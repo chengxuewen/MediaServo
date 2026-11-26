@@ -150,6 +150,7 @@ pub fn admin_router(state: AdminState) -> Router {
         // mutations = admin-only (auth_middleware denies non-GET for non-admin).
         // axum 0.7 / matchit 0.7 = :param syntax ({param} is axum 0.8+ and would
         // silently match NOTHING as a literal path).
+        .route("/api/admin/floor", get(floor_index))
         .route("/api/admin/floor/:room", get(floor_snapshot))
         .route(
             "/api/admin/floor/:room/force-release",
@@ -1210,6 +1211,65 @@ fn floor_json(room: &str, g: &crate::floor::FloorRoom) -> serde_json::Value {
     })
 }
 
+/// GET /api/admin/floor — every talk room at once (read-only).
+///
+/// Contract (intercom-board plan §4 W1):
+/// - source of truth = `signaling.floor_rooms` (rooms.yaml `kind: talk` +
+///   `MEDIASERVO_FLOOR_ROOMS`), never a WS join -> the observer cannot pollute
+///   `roster_count`;
+/// - `state` is derived (held / queued / idle) so the board does not re-invent it;
+/// - `name` is null until a display-name store exists (UI falls back to room_id).
+async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value> {
+    if !state.signaling.floor_enabled {
+        return Json(serde_json::json!({ "rooms": [], "floor_enabled": false }));
+    }
+    let mut ids: Vec<String> = state
+        .signaling
+        .floor_rooms
+        .iter()
+        .map(|e| e.key().clone())
+        .collect();
+    ids.sort();
+    let mut rooms = Vec::with_capacity(ids.len());
+    for id in ids {
+        let roster_count = state
+            .signaling
+            .roster
+            .get(&id)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let Some(lock) = state
+            .signaling
+            .floor_rooms
+            .get(&id)
+            .map(|a| std::sync::Arc::clone(a.value()))
+        else {
+            continue;
+        };
+        let g = lock.lock().await;
+        let derived = {
+            let st = g.state();
+            if !st.grants().is_empty() {
+                "held"
+            } else if !st.queue().is_empty() {
+                "queued"
+            } else {
+                "idle"
+            }
+        };
+        let mut v = floor_json(&id, &g);
+        v["state"] = serde_json::json!(derived);
+        v["roster_count"] = serde_json::json!(roster_count);
+        v["name"] = serde_json::Value::Null;
+        rooms.push(v);
+    }
+    Json(serde_json::json!({
+        "rooms": rooms,
+        "floor_enabled": true,
+        "source": "floor_rooms",
+    }))
+}
+
 /// GET /api/admin/floor/{room} — snapshot + policy (admin + dispatcher).
 async fn floor_snapshot(
     State(state): State<AdminState>,
@@ -2160,6 +2220,82 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+async fn floor_index_lists_every_seeded_room_with_derived_state() {
+    let mut state = make_state().await;
+    state.signaling.floor_enabled = true;
+    seed_floor_room(&state, "talk-beta");
+    seed_floor_room(&state, "talk-alpha");
+    let token = admin_token(&state);
+    let app = admin_router(state);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/admin/floor")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let rooms = v["rooms"].as_array().unwrap();
+    assert_eq!(rooms.len(), 2, "one row per seeded room");
+    assert_eq!(rooms[0]["room_id"], "talk-alpha", "sorted by room id");
+    assert_eq!(rooms[1]["room_id"], "talk-beta");
+    for r in rooms {
+        assert_eq!(r["state"], "idle");
+        assert_eq!(r["roster_count"], 0);
+        assert!(r["name"].is_null(), "no display-name store yet");
+        assert!(r["queue"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(v["floor_enabled"], true);
+}
+
+#[tokio::test]
+async fn floor_index_reports_roster_count_without_joining() {
+    let mut state = make_state().await;
+    state.signaling.floor_enabled = true;
+    seed_floor_room(&state, "talk-alpha");
+    let inner = dashmap::DashMap::new();
+    for peer in ["p1", "p2"] {
+        inner.insert(
+            peer.to_string(),
+            crate::signaling::RosterEntry {
+                username: Some(peer.into()),
+                role: None,
+                device_id: None,
+                sender: None,
+            },
+        );
+    }
+    state.signaling.roster.insert("talk-alpha".to_string(), inner);
+    let token = admin_token(&state);
+    let app = admin_router(state);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/admin/floor")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["rooms"][0]["roster_count"], 2);
+}
+
+#[tokio::test]
     async fn floor_rest_disabled_gate_404s_even_when_seeded() {
         let mut state = make_state().await;
         state.signaling.floor_enabled = false; // the MEDIASERVO_FLOOR_ENABLED gate

@@ -153,6 +153,28 @@ impl SignalingServer {
         }
     }
 
+    /// W0 (intercom board): every `kind: talk` room declared in rooms.yaml becomes a
+    /// floor room at startup, so the group list has groups without an env override.
+    /// `MEDIASERVO_FLOOR_ROOMS` still seeds extra rooms (kept for tests/deploy).
+    pub fn sync_floor_rooms_from_store(&self) {
+        let Some(store) = &self.floor_room_store else {
+            return;
+        };
+        for room in store.list().into_iter().filter(|r| r.kind == "talk") {
+            if self.floor_rooms.contains_key(&room.id) {
+                continue;
+            }
+            self.floor_rooms.insert(
+                room.id.clone(),
+                Arc::new(tokio::sync::Mutex::new(crate::floor::FloorRoom::new(
+                    room.id.clone(),
+                    mediaservo_common::floor::FloorMode::Exclusive,
+                    self.floor_limits_for(&room.id),
+                ))),
+            );
+        }
+    }
+
     #[cfg(feature = "sfu-mediasoup")]
     pub fn new(
         _sfu: Arc<crate::sfu::SfuManager>,

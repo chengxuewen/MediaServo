@@ -332,6 +332,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                 srv.devices_path = std::sync::Arc::from(devices_path.as_str());
                 // SB-2 (J3=C): rooms.yaml per-room floor overlay (then re-bake seeded rooms)
                 srv.floor_room_store = Some(std::sync::Arc::clone(&room_config));
+                srv.sync_floor_rooms_from_store();
                 srv.refresh_floor_limits();
                 // psk-admin-management: config first + env fallback (dead-config fix -- server.yaml psk formally wired into auth)
                 let merged_psk =
@@ -351,6 +352,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         srv.device_registry = std::sync::Arc::clone(&device_registry);
         // SB-2 (J3=C): rooms.yaml per-room floor overlay (then re-bake seeded rooms)
         srv.floor_room_store = Some(std::sync::Arc::clone(&room_config));
+        srv.sync_floor_rooms_from_store();
         srv.refresh_floor_limits();
         srv.allow_dev_enroll =
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(allow_dev_enroll));
