@@ -1,5 +1,32 @@
 # Prototypes CHANGELOG
 
+## v1.130 — 2026-11-26 (portal-unified) — N-38 Fleet lens retired, device filter bar delivered (D80=A; pending review)
+User: "admin device 详情页为什么显示 Fleet？取消 Fleet，顶部加 kind/status 筛选" + research request.
+Evidence for the pattern: Microsoft Intune keeps ONE "All devices" list with **filter/sort + platform
+views** and puts monitoring in its own section (learn.microsoft.com/intune/device-management/overview;
+Tech Community "New Intune Devices experience"); Jamf uses **Smart Groups** = saved compound filters
+(learn.jamf.com Smart_Groups). No mainstream console uses a second same-page "lens" for a health subset.
+- **Retired**: `#fleetLens` seg (All devices / Fleet) + `#fleetStrip` + `renderFleetStrip()` +
+  `devLens` state; the overview card's button now reads "View vehicles" (goto devices + kind=vehicle).
+  Fleet's *filtering* function is fully covered by the new kind filter; its 5 counters stay as the
+  Overview Fleet card (single health summary, no duplicate rendering of `fleetCounts` on Devices).
+- **Added**: device filter bar — kind segmented control (All/Vehicle/Desktop/Camera/Audio/Talk/Meet
+  with facet counts) + Status select (All/Online/Degraded/Offline/Pending with counts) + result count
+  (`N devices`) + Clear; plus **Vehicle-only health chips** (Signal lost / Agent unreachable / Stalled
+  topics / Down processes, counts, aria-pressed toggle) that act as drill-down filters; the legacy
+  head seg (All/Pending) was folded into the status select (single filter model).
+- **Rows**: vehicle rows now always show their health line (previously only in the retired fleet lens).
+- Verified: targeted-case policy (no full sweep): devices-filter PASS + NEG-OK; device-drawer /
+  device-config / device-role still PASS (4 cases + 1 NEG ≈ 25 s wall-clock vs ~4 min full run).
+  MCP: bar height 30 px, "3 devices" count, chips text correct, `#devSeg` gone, search intact;
+  screenshot n32-devices; lint clean; stamps x8.
+- Fixes en route: first assertion read stale chip nodes after re-render (detached node keeps old
+  aria-pressed) -> re-query each step; health filter may legitimately return 0 rows (assert subset,
+  not non-empty).
+- Known leftover (not this round): `--r10` is still defined and consumed by `.card/.tbl-wrap/.stat`
+  (D57 retired the 10px tier but this var survived the literal sweep) -> fold into the consistency
+  remainder batch.
+
 ## v1.129 — 2026-11-25 (portal-unified) — N-37 overview Quick check card removed (pending review)
 User: the Overview "Quick check (≤4 tiles)" card is not needed.
 - Card markup removed (title + #ovQuick mini-wall + "Multi-tile wall monitoring lives in…" note/link).

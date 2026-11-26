@@ -275,38 +275,27 @@ const CASES = [
      credError=false;credLoading=false;renderDrawer();
      return {resetOnce,revokeSemantics,focusRestore,escOrder,guardKeyboard,errState,retryLoading};`
   ]],
-  ['fleet', `myRole='admin';goto('devices');
-    document.querySelector('#fleetLens [data-lens=fleet]').click();
-    var rows=[...document.querySelectorAll('#devBody tr')];
-    var lensFilter=rows.length===3&&rows.every(r=>r.textContent.includes('VH-'));
-    var lensAria=document.getElementById('fleetLens').getAttribute('role')==='radiogroup'&&document.querySelector('#fleetLens [data-lens=fleet]').getAttribute('aria-checked')==='true'&&document.querySelector('#fleetLens [data-lens=all]').tabIndex===-1;
-    var strip=document.getElementById('fleetStrip').textContent;
-    var healthStrip=strip.includes('3')&&strip.includes('Signal lost')&&strip.includes('Agent unreachable')&&strip.includes('Stalled topics')&&strip.includes('Down processes');
-    var rowSummary=document.getElementById('devBody').textContent.includes('up 12h');
-    goto('overview');document.getElementById('ovFleetOpen').click();
-    var deepLink=current==='devices'&&devLens==='fleet';
-    openDevDrawer('VH-07');document.querySelector('.dd-tab[data-dt=telemetry]').click();
-    var t7=document.getElementById('ddBody').textContent;
-    var telemetrySignalUptime=t7.includes('ok')&&t7.includes('12h')&&t7.includes('1920x1080');
-    openDevDrawer('VH-02');document.querySelector('.dd-tab[data-dt=telemetry]').click();
-    var t2=document.getElementById('ddBody').textContent;
-    var procThreeState=t2.includes('down')&&t2.includes('lost');
-    var topicStalled=t2.includes('stalled');
-    openDevDrawer('VH-11');document.querySelector('.dd-tab[data-dt=telemetry]').click();
-    var unreachable=document.getElementById('ddBody').textContent.includes('Agent unreachable');
-    closeDevDrawer();goto('accounts');document.getElementById('accNew').click();
-    var scopeIds=[...document.querySelectorAll('#accScope [data-sc]')].map(x=>x.dataset.sc).filter(id=>id.startsWith('VH-'));
-    var scopeCrossLink=scopeIds.length===3;
-    document.getElementById('accCancel').click();
-    applyProto('sim','fleeterror');
-    var errState=document.getElementById('fleetStrip').textContent.includes('unreachable');
-    document.getElementById('fleetRetry').click();
-    var loadingState=fleetLoading;
-    fleetError=false;fleetLoading=false;
-    document.querySelector('#devSeg [data-f=pending]').click();
-    var emptyState=document.getElementById('devBody').textContent.includes('No devices match');
-    document.querySelector('#devSeg [data-f=all]').click();
-    return {lensFilter,lensAria,healthStrip,rowSummary,deepLink,telemetrySignalUptime,procThreeState,topicStalled,unreachable,scopeCrossLink,errState,loadingState,emptyState};`],
+  ['devices-filter', `myRole='admin';goto('devices');
+    var kindsOk=document.querySelectorAll('#devKindSeg button[data-k]').length===7;
+    var statusOk=document.querySelectorAll('#devStatusSel option').length===5;
+    document.querySelector('#devKindSeg button[data-k=vehicle]').click();
+    var rowsVeh=[...document.querySelectorAll('#devBody tr')];
+    var kindFilters=rowsVeh.length>0&&rowsVeh.every(r=>/VH-/.test(r.textContent));
+    var chipCount=document.querySelectorAll('#devHealthChips button[data-h]').length;
+    document.querySelector('#devHealthChips button[data-h=signal]').click();
+    var rowsSig=[...document.querySelectorAll('#devBody tr')];
+    var sigPressed=document.querySelector('#devHealthChips button[data-h=signal]').getAttribute('aria-pressed')==='true';
+    var healthFilters=sigPressed&&chipCount===4&&rowsSig.length<=rowsVeh.length&&rowsSig.every(r=>/VH-/.test(r.textContent));
+    document.querySelector('#devHealthChips button[data-h=signal]').click();
+    var sel=document.getElementById('devStatusSel');sel.value='degraded';sel.dispatchEvent(new Event('change',{bubbles:true}));
+    var rowsDeg=[...document.querySelectorAll('#devBody tr')];
+    var statusFilters=rowsDeg.every(r=>/degraded/i.test(r.textContent))&&document.getElementById('devStatusSel').value==='degraded';
+    document.getElementById('devClear').click();
+    var rowsAll=[...document.querySelectorAll('#devBody tr')];
+    var allKindActive=document.querySelector('#devKindSeg button[data-k=all]').getAttribute('aria-checked')==='true';
+    var clearWorks=rowsAll.length>=rowsVeh.length&&allKindActive&&document.getElementById('devHealthChips').hidden;
+    var countOk=new RegExp('^'+rowsAll.length+' devices?$').test(document.getElementById('devFCount').textContent);
+    return {kindsOk,statusOk,kindFilters,healthFilters,statusFilters,clearWorks,countOk};`],
   ['monitor-link', `goto('monitor');openPicker();
     var treeRole=document.getElementById('pickAvail').getAttribute('role')==='tree';
     var tw=document.querySelector('#pickAvail button.tw');tw.focus();
@@ -1574,7 +1563,7 @@ const NEG = {
   accounts: `renderAccounts=function(){};`,
   psk: `doRotate=function(){};`,
   creds: `resetSecret=function(){};`,
-  fleet: `renderFleetStrip=function(){};`,
+  'devices-filter': `renderDevices=function(){};`,
   'monitor-link': `renderAvail=function(){};`,
   'audit-ring': `renderAudit=function(){};`,
   'meet-lobby': `renderMeeting=function(){};`,

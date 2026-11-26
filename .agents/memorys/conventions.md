@@ -781,3 +781,22 @@ Checks:
 **约束**: 任何面向交付的产品代码改动（Rust/入口/配置默认），**源码修复 ≠ 交付完成**：必须 ① `build image prod`（重烤含新二进制与烤入手册）② `package image`（双品牌产物集按需重打包）③ 验证镜像内二进制串（`grep -a`）与烤入/随包手册含新内容。否则现场拿到的是旧 tar——修复到不了现场（本轮实测：代码提交后 3 小时镜像仍旧，用户问"手册同步了吗"才暴露）。
 
 **验证**: 镜像 `CreatedSince` 晚于相关提交；`grep -ac <新串> /opt/<brand>/bin/<brand>-server` ≥1；烤入与随包手册 grep 命中新行。
+
+## C62: 原型改动验证分层触发——定向 case 单跑，全量+NEG 只在收口/提交前 (2026-11-26，用户裁)
+
+**约束**: 原型（portal-unified）改动不再"每改必跑全量"：① 纯 CSS/视觉 → 受影响 1–3 case `H9ONLY=<name>`；② 改渲染/JS → 相关 3–5 case；③ 新增/改断言 → 该 case + `--negative` 单跑；④ **每轮收口或提交前**跑一次全量+NEG；⑤ 提交前 `results.json` mtime 必须晚于最后一次源码改动（否则重跑）。禁"没跑就口头全绿"。
+
+**验证**: `H9ONLY=<case> HARNESS_PORT=8201 timeout 120 node scripts/ui-harness.mjs`（单 case 5–7s）；收口时 `timeout 700 ... ui-harness.mjs` 与 `--negative` 各一次；CHANGELOG 记实际跑法（例："4 targeted cases + 1 NEG ≈25s"）。
+
+## C63: 改名/换默认值改动＝grep 归零＋计数一致＋合计=分项（三件套） (2026-11-26)
+
+**约束**: 计划/代码里出现"权威包改名、默认值更换、范围 N→M"类决策时，同笔必须：① 旧词 `grep -n` 清单归零（历史注记除外）；② 派生计数全部对齐（组合数/截图数/case 总数/表格行数）；③ 工作量等区间数字"合计 = 分项加总"（脚本核，禁手感）。
+
+**验证**: 见 PIT-261/262 的 grep 与求和命令；复审时先跑这三条再读正文。
+
+## C64: MCP 活体预览＝复制到 `.cache/tmp/ba/live.html` 并带 `?v=N` 破缓存 (2026-11-26)
+
+**约束**: 改完原型要目检时：`cp docs/ui/prototypes/portal-unified.html .cache/tmp/ba/live.html` → `http://127.0.0.1:8158/live.html?v=<递增>`；只 reload 不带 `?v=` 会拿到内存缓存旧页（表现为"改了没变"）。
+
+**验证**: 页面标题显示当前版本戳（`MediaServo Portal — Unified Prototype vX.Y`）与文件头一致；MCP `browser_evaluate` 读到的 computed 与源码取值一致。
+

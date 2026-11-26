@@ -977,3 +977,30 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
   - 12h 不可吊销 JWT（admin.rs:278）违反平台态不变量④；混合吊销拿到即时吊销上限 + 宕机不全灭下限。
 - **Impact**: docs/modules/05-auth-permissions.md §1/§2/§6 与 02-deployment-modes.md §4 同笔改写（gRPC→OIDC）；父仓新轮 docs/plans/oidc-provider-contract/PLAN.md 承载裁决台账与契约细节（裁决 1=A/2=A/3=B/4=C/5=B/6=A）；PROGRAM S5 文档门语义收窄为只锁 AccessBase 专属行。实现开工门仍闭，须用户明示；B-sec 五件套为并行前置。
 - **验证**: 本笔为文档/记忆变更，零代码；契约机制实现期以 dev 参考 OP e2e 验证（source-driven 核对 OIDC/Keycloak 官方文档）。
+
+## D299: 多风格范围定为 8 包（参考 7 + 自研 mediaservo），默认/权威=mediaservo（2026-11-26，用户逐项亲裁 D58/D77/K1–K3）
+
+- **Decision**: 多风格原型与产品都做 **8 包 × 明暗 2 = 16 组合**：参考库 7（ant/fluent/material/carbon/cupertino/geist/broadsheet）+ **自研 `mediaservo`**（电蓝 #4361EE、系统栈、半径 2/4/6/8、ctl-h 30）；**默认包与设计权威包均为 `mediaservo`**，`broadsheet` 降为参考包（WorkOS 风墨绿）；会话面冻结（字体/字号/ctl-h/动效/video 15 键/**圆角**）；入口分层 `UI_STYLE_ENTRY=none|admin|all`（默认 admin）+ 用户覆盖优先；执行计划 `docs/plans/design-multi-style/PLAN-v3-7-packs.md` v4.7。
+- **Date**: 2026-11-26
+- **Supersedes**: design-multi-style v2 的 B3c 停放/B4 取消（D59 重开）；D57 半径死值→角色序；D52 820 硬值→跨状态恒等+一次预算。
+- **Reason**: 客户按厂商语言挑皮（IBM→carbon、MS→fluent、Apple→cupertino、Google→material、AntD→ant），主流设备台（Intune/Jamf）证明"列表+筛选"而非"同页 lens"；自研与 broadsheet 气质接近，必须用独立命名与"来源=自有"投影说明避免血统造假。
+- **Impact**: 计划 v4.7（27–35 人日）；产品面 8 个 `packs/*.css`；`data-style`(原型) ≡ `data-pack`(产品) 双名桥接入契约。
+- **验证**: 计划文档 §3 八行/§13 索引 D58–D79；后续以 P0–P3 门（覆盖率/规则/对比 256 条）验收。
+
+## D300: 设备页 Fleet lens 退役，改 kind/status/health 筛选条（2026-11-26，D80=A）
+
+- **Decision**: 删除 `#fleetLens`/`#fleetStrip`/`renderFleetStrip`/`devLens`；Devices 页顶部改**筛选条**（kind 分段带 facet 计数 + Status 下拉带计数 + 结果数 + Clear + 方向键），车辆四项健康（Signal lost/Agent unreachable/Stalled topics/Down processes）作 Vehicle 视图下的**可点 chips**（钻取筛选）；Overview 的 Fleet 卡保留为唯一健康摘要；旧 head seg（All/Pending）并入 Status。
+- **Date**: 2026-11-26
+- **Supersedes**: 设备页"Fleet lens"（同页第二套视角）。
+- **Reason**: 主流（Intune 单一列表+筛选+平台视图；Jamf Smart Groups）无同页 health lens；Fleet 的筛选职能被 kind 覆盖，其 4 项健康指标无法用 status 表达 → 保留为 chips+Overview 摘要；消除 `fleetCounts` 两处重复。
+- **Impact**: 原型 v1.130；harness `fleet` case → `devices-filter`；`--r10` 残留（.card/.tbl-wrap/.stat）记入一致性余额。
+- **验证**: `devices-filter` PASS + NEG-OK；device-drawer/config/role 回归 PASS；MCP 条高 30/计数/清空复原；截图 n32-devices。
+
+## D301: 原型验证策略改为分层触发（定向单跑 + 收口全量）（2026-11-26，用户裁）
+
+- **Decision**: 不再每次改动自动跑 70 case 全量；按 C62 分层：定向 case（5–7s/个）→ 收口全量+NEG（4–10 分钟）→ 提交前校验 `results.json` 时间戳。禁未跑即声称全绿。
+- **Date**: 2026-11-26
+- **Reason**: 实测单 case 5–7s、每 case 固定等待 ≥0.9s、全量 3–5 分钟、NEG 翻倍；全手动会重演 v1.106 假绿。
+- **Impact**: CHANGELOG 需记实际跑法；PLAN 验证行改为"定向 N case + NEG"。
+- **验证**: 见 C62 命令；提交前 `stat -c %Y results.json` 晚于源码 mtime。
+

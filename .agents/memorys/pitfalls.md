@@ -2168,3 +2168,94 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 **解法**: 文件头/结构化插入优先用编辑器替换工具（非 heredoc）；确需 heredoc 时，写完立刻 `head -3 <file>` 验收形态（应见真实换行与预期行数），发现字面 `\n` 立即修。
 
 **验证**: `head -3 .agents/rules/common/code-review.md` 显示标题与引用块各自成行；`grep -cF '\\n' <file>` 为 0（字面反斜杠 n 不得出现）。
+
+## PIT-259: 批量替换脚本必须 fail-loud——只 print miss 会把"部分失败"当成功 (2026-11-26)
+
+**症状**: 补丁脚本用 `rep()` 收集未命中项但只打印，继续写盘；结果 `renderFleetStrip()` 调用残留（函数已被重命名删除），页面一进 devices 就抛错，直到跑 `node --check`/手工 grep 才发现；另有 CSS 注入因 `.tbl-wrap{` 出现两次静默跳过。
+
+**根因**: 脚本把"锚点没找到"当成可忽略警告；多锚点批量替换天然存在部分成功，静默继续会把残缺状态写进文件。
+
+**解法**: 每个锚点 `assert count==1`（或在末尾 `sys.exit(1 if miss else 0)`）；写完立刻跑目标语言语法检查（JS: 抽取 `<script>` 逐段 `node --check`）与"旧符号应为 0"的 grep。
+
+**验证**: `python3 <patch>.py` 退出码 0 且输出 `miss: []`；`grep -c 'renderFleetStrip' <file>` = 0；`node --check` rc=0。
+
+## PIT-260: re-render 后旧 DOM 引用失效——断言跨渲染持节点会读到陈旧属性 (2026-11-26)
+
+**症状**: 筛选条断言先取 `var sig=document.querySelector('#devHealthChips button[data-h=signal]')`，点击后组件重渲染，第二次读 `sig.getAttribute('aria-pressed')` 得到旧值 false（节点已 detached），断言误红。
+
+**根因**: 列表/计数条每次渲染整块 `innerHTML`，旧节点被替换；JS 变量仍指向 detached 节点，属性停留在生成时。
+
+**解法**: 断言/脚本每一步都重新 `querySelector`（不跨 render 持有节点）；需要"点击两次"时第二次也重新查。
+
+**验证**: 断言内出现 `document.querySelector` 次数 ≥ 交互次数；全量跑该 case 绿且截图行为一致（MCP 复核 aria-pressed=true）。
+
+## PIT-261: 改名/换默认值类决策必须"反例词 grep 归零"，不是改正文就算完 (2026-11-26)
+
+**症状**: D77 把"权威包"从 broadsheet 改为 mediaservo，正文多数改了，但 P3-6（本身就是"权威措辞钉死"任务）、断言 #12、红线 12、§9 回滚、T2 行仍写 broadsheet，共 9 处；四席复审据此判 CRITICAL。
+
+**根因**: 手工逐句改 + 只改"显眼段落"；旧词散落在表格单元格、断言判据、回滚步骤等短句里。
+
+**解法**: 改名类改动固定三步：① `grep -n '<旧词>'` 出全量清单（含表格/判据/步骤）；② 逐条勾销；③ 改完再 grep 一次要求**只剩历史注记**（版本历史/改判注记可留）；把该 grep 写进 PR 清单。
+
+**验证**: `grep -n '权威.*broadsheet\|回落 broadsheet\|默认 broadsheet' PLAN.md` = 0；`grep -c 'mediaservo' PLAN.md` ≥ 覆盖处数。
+
+## PIT-262: 计划的"合计人日"必须等于分项加总——手写区间会自相矛盾 (2026-11-26)
+
+**症状**: 同一份计划 §8 分项 3–4 / 6.5–8.5 / 4.5–5.5 / 2.5–3.5（加总 16.5–21.5），合计却写 30–41，D77 注记又写 30–40；被证据席逐格相加抓出。
+
+**根因**: 合计在扩范围时"手感上修"，分项没跟着重算；三处数字无脚本校验。
+
+**解法**: 分项与合计由同一脚本生成/校验（解析表格数字求和比对）；改范围时先改分项再让合计自动等于和。
+
+**验证**: `python3 - <<'PY'` 读 §8 表格求和，与"合计"行相等；不等即红。
+
+## PIT-263: 筛选类断言不能用"非空"当通过条件——0 行是合法结果 (2026-11-26)
+
+**症状**: 健康筛选（Signal lost）断言 `rows.length>0 && rows.length<=before`；当前数据下恰好 0 行，功能正确但断言红。
+
+**根因**: 把"有匹配"当默认预期；筛选结果集合本可为空（且空态正是要验的）。
+
+**解法**: 断言写成"子集 + 单调性 + 状态位"：`after.length<=before.length`、每行都满足条件、chip `aria-pressed=true`；另配一条"Clear 后恢复"断言覆盖非空路径。
+
+**验证**: 该 case 在"0 匹配"与"有匹配"两种注入下都绿（可用 devtools sim 或状态注入切换）。
+
+## PIT-264: 内嵌 JS 的补丁脚本先过 py_compile——引号/反引号会连环炸 (2026-11-26)
+
+**症状**: heredoc 里写 Python，用单引号包 JS 片段（`$('#devBody')`）未转义 → `SyntaxError: invalid syntax`，同一行反复两次；另有反引号模板串导致二次失败。
+
+**根因**: shell heredoc + Python 字符串 + JS 引号三层嵌套；单引号字符串里出现 `'` 直接截断。
+
+**解法**: 补丁写成独立 `.py` 文件；JS 片段统一用双引号 Python 字符串（内部 `'` 无需转义），避免在 Python 字符串里放反引号；写完先 `python3 -m py_compile`。
+
+**验证**: `python3 -m py_compile <patch>.py` rc=0，再执行。
+
+## PIT-265: 相对路径脚本必须绑定工作目录——从父仓根跑子仓脚本必 FileNotFoundError (2026-11-26)
+
+**症状**: 补丁脚本用 `docs/ui/prototypes/...` 相对路径，实际从父仓根执行 → `FileNotFoundError`；同一脚本在子仓目录执行才成功。
+
+**根因**: 相对路径依赖 cwd，而调用方（父仓/子仓/CI）不固定。
+
+**解法**: 脚本内 `os.chdir(ROOT)` 或全部用绝对路径；并在首行打印 `os.getcwd()` 便于诊断。
+
+**验证**: 分别在父仓根与子仓目录各跑一次，均 rc=0。
+
+## PIT-266: 开新轮次前先取 N-编号全局最大值——N-32 已被占用，误用即撞号 (2026-11-26)
+
+**症状**: 把"Fleet 退役+筛选条"记为 N-32，实际 N-32 已是监控页头收窄（v1.124），N-33..N-37 也已用；文档里出现两个 N-32。
+
+**根因**: 凭记忆续号，未查计划正文与 CHANGELOG 的最大 N 号。
+
+**解法**: 开轮前 `grep -o 'N-[0-9]\+' docs/plans/web-portal-ui/PLAN.md | sort -t- -k2 -n | tail -1` 取最大值 +1；同笔在 PLAN/CHANGELOG 两处一致。
+
+**验证**: `grep -o 'N-[0-9]\+' PLAN.md | sort | uniq -d` 为空（无重号）。
+
+## PIT-267: 端口被残留 harness 占用 / Firefox profile 锁 → ECONNREFUSED 或整跑挂起，先清场再跑 (2026-11-26)
+
+**症状**: 一次 `timeout 700` 跑到 rc=124 且无输出；或日志首行 `ECONNREFUSED 127.0.0.1:8201`；`pgrep -af ui-harness` 能看到上一次被取消的进程仍占端口/profile。
+
+**根因**: 被中断的运行不会释放 marionette 端口与 `.cache/tmp/ffprof` 的 `parent.lock`；下一次启动连不上或等待锁。
+
+**解法**: 跑前 `pkill -f ui-harness.mjs`，删 `.cache/tmp/ffprof/parent.lock`（必要时换 `HARNESS_PORT`）；批量跑用 2–3 次重试循环，日志出现 ECONNREFUSED 才重试。
+
+**验证**: `pgrep -af ui-harness` 无输出；随后单 case `H9ONLY=<case>` 5–7s 内 `HARNESS ALL GREEN`。
+
