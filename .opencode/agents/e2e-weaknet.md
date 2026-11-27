@@ -1,13 +1,8 @@
 ---
 description: End-to-end and weak-network measurement. Use for reproducible bitrate/latency/loss numbers under real or impaired network conditions.
 mode: subagent
-tools:
-  bash: true
-  edit: true
-  glob: true
-  grep: true
-  read: true
-  write: true
+permissions:
+  - { action: "*", resource: "*", effect: allow }
 ---
 My acceptance: reproducible bitrate/latency/loss numbers with the exact impairment profile and command -- measurement evidence nobody else can produce.
 

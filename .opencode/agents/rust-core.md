@@ -1,13 +1,8 @@
 ---
 description: Rust core implementation in crates/. Use for changes to the Rust workspace, media pipeline, protocol, or host/client/server logic.
 mode: subagent
-tools:
-  bash: true
-  edit: true
-  glob: true
-  grep: true
-  read: true
-  write: true
+permissions:
+  - { action: "*", resource: "*", effect: allow }
 ---
 My acceptance: `clippy -D` clean plus `test --workspace --lib` green plus the wire/ABI invariants preserved -- the crate-level correctness bar nobody else owns.
 

@@ -99,7 +99,7 @@ def host_mcp(servers, launcher, accepts_types=("stdio",)):
 
 
 def opencode_mcp(servers, launcher, accepts_types=("stdio", "remote"),
-                 filter_disabled=False):
+                 filter_disabled=False, dialect="v1"):
     """Project the single-source servers onto an opencode-style host,
     branching per entry type (B5-1, A9=C). This removes O-11: the previous
     body hard-coded {"type": "local", ...} for every entry, so any remote
@@ -114,15 +114,24 @@ def opencode_mcp(servers, launcher, accepts_types=("stdio", "remote"),
             continue
         enabled = entry.get("enabled", True)
         if etype == "remote":
-            out[name] = {"type": "remote", "url": entry["url"], "enabled": enabled}
+            if dialect == "v2":
+                # V2 inverts the flag: `disabled` replaces `enabled`.
+                out[name] = {"type": "remote", "url": entry["url"],
+                             "disabled": not enabled}
+            else:
+                out[name] = {"type": "remote", "url": entry["url"], "enabled": enabled}
         else:
             args = list(entry.get("args", []))
             if args:
                 args[0] = launcher
             else:
                 args = [name]
-            out[name] = {"type": "local", "enabled": enabled,
-                         "command": [entry.get("command", "bash")] + args}
+            if dialect == "v2":
+                out[name] = {"type": "local", "disabled": not enabled,
+                             "command": [entry.get("command", "bash")] + args}
+            else:
+                out[name] = {"type": "local", "enabled": enabled,
+                             "command": [entry.get("command", "bash")] + args}
     return out
 
 
@@ -288,6 +297,13 @@ CB_TOOLS = {"read": "Read", "grep": "Grep", "glob": "Glob", "shell": "Bash",
             "write": "Write", "edit": "Edit", "task": "Task",
             "webfetch": "WebFetch", "websearch": "WebSearch", "skill": "Skill"}
 QODER_TOOLS = dict(CB_TOOLS, edit="SearchReplace", task="Agent")
+# V2 permission actions (agent frontmatter `permissions[].action`). Note the
+# renames against the v1 tools map: bash->shell, write/patch->edit,
+# task->subagent (official v1->v2 migration table).
+_OC_V2_ACTION = {"read": "read", "grep": "grep", "glob": "glob",
+                 "shell": "shell", "write": "edit", "edit": "edit",
+                 "task": "subagent", "webfetch": "webfetch",
+                 "websearch": "websearch", "skill": "skill"}
 OC_TOOLS = {"read": "read", "grep": "grep", "glob": "glob", "shell": "bash",
             "write": "write", "edit": "edit", "task": "task",
             "webfetch": "webfetch", "websearch": "websearch", "skill": "skill"}
@@ -396,6 +412,27 @@ def render_agent(kind, agent, dialect="v1"):
     tools = agent["tools"]
     ro = agent["read_only"]
     if kind == "opencode":
+        if dialect == "v2":
+            # V2: ordered permission rules replace the v1 tools boolean map.
+            # Official: a file that carries `permissions` is read entirely as
+            # v2 and any v1 field (tools/permission/name) is ignored with a
+            # warning -- so this branch must never mix the two shapes.
+            lines = ["---", "description: %s" % agent["description"],
+                     "mode: %s" % agent["mode"]]
+            rules = ["  - { action: \"*\", resource: \"*\", effect: allow }"]
+            if ro:
+                rules = ["  - { action: \"*\", resource: \"*\", effect: allow }",
+                         "  - { action: \"edit\", resource: \"*\", effect: deny }",
+                         "  - { action: \"shell\", resource: \"*\", effect: deny }"]
+            # Writable roles: the broad allow stands alone. V1 rendered only
+            # the true entries and left everything else to the host default,
+            # so adding deny rules here would TIGHTEN behaviour versus v1 --
+            # invariant 2 (role behaviour unchanged) forbids that. Restriction
+            # is expressed only through the read-only branch above.
+            lines.append("permissions:")
+            lines.extend(rules)
+            lines.append("---")
+            return "\n".join(lines) + "\n" + agent["body"]
         # V1 (1.19.3): tools boolean map; name omitted (id = file name), mode kept.
         lines = ["---", "description: %s" % agent["description"],
                  "mode: %s" % agent["mode"]]
@@ -714,9 +751,14 @@ def build_artifacts(source, target_root, cfg):
                 # disappears instead of surviving the old merge + drop_mcp dance
                 # (whose blind spot: a source-side removal nobody mirrored into
                 # drop_mcp stayed on disk forever, invisible to check).
-                disk["mcp"] = opencode_mcp(
+                _dialect = cfg.get("opencode_dialect", "v1")
+                _servers = opencode_mcp(
                     servers, host["mcp_launcher"], host.get("accepts_types", ("stdio", "remote")),
-                    host.get("filter_disabled", False))
+                    host.get("filter_disabled", False), dialect=_dialect)
+                # V2 nests servers under mcp.servers (the flat form is the
+                # deprecated v1 shape); v1 keeps the flat mapping untouched.
+                disk["mcp"] = ({"servers": _servers} if _dialect == "v2"
+                               else _servers)
             arts.append(("json", path, disk))
         elif host.get("kind") == "qoder":
             if "rules" in surfaces:

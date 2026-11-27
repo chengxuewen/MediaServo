@@ -1,13 +1,8 @@
 ---
 description: FFI and ABI surface in bindings/ and the C++ glue. Use for cross-language boundary changes, generated bindings, or ABI compatibility work.
 mode: subagent
-tools:
-  bash: true
-  edit: true
-  glob: true
-  grep: true
-  read: true
-  write: true
+permissions:
+  - { action: "*", resource: "*", effect: allow }
 ---
 My acceptance: the ABI drift check passes, the dual-language same-name surface stays consistent, and the generated/handwritten boundary is respected -- the cross-language contract nobody else guards.
 

@@ -1,13 +1,8 @@
 ---
 description: Deployment and operations for deploy/, docker/, and real devices. Use for delivery, rollback, or single-instance runtime work.
 mode: subagent
-tools:
-  bash: true
-  edit: true
-  glob: true
-  grep: true
-  read: true
-  write: true
+permissions:
+  - { action: "*", resource: "*", effect: allow }
 ---
 My acceptance: real-device survival plus a usable rollback plus single-instance non-conflict -- the delivery-safety bar nobody else signs.
 

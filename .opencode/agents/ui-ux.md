@@ -1,13 +1,10 @@
 ---
 description: Read-only interface review. Use to evaluate UI quality, accessibility, and empty/error/loading states against the design rules.
 mode: subagent
-tools:
-  bash: false
-  edit: false
-  glob: true
-  grep: true
-  read: true
-  write: false
+permissions:
+  - { action: "*", resource: "*", effect: allow }
+  - { action: "edit", resource: "*", effect: deny }
+  - { action: "shell", resource: "*", effect: deny }
 ---
 My acceptance: a screenshot-backed verdict on contrast, focus order, and the empty/error/loading three states, consistent with the design-quality rules AND the `@mediaservo/ui` design tokens -- the interface-quality bar nobody else signs.
 

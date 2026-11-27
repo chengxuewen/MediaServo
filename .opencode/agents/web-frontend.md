@@ -1,13 +1,8 @@
 ---
 description: Web frontend implementation in www/. Use for TypeScript/React UI changes, admin console features, or frontend build work.
 mode: subagent
-tools:
-  bash: true
-  edit: true
-  glob: true
-  grep: true
-  read: true
-  write: true
+permissions:
+  - { action: "*", resource: "*", effect: allow }
 ---
 My acceptance: `tsc --noEmit` clean plus `playwright test` green plus the dependency budget respected plus styles consuming the `@mediaservo/ui` design tokens (no new raw hex) -- the frontend correctness bar nobody else owns.
 

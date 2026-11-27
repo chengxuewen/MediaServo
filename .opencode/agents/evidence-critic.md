@@ -1,13 +1,10 @@
 ---
 description: Read-only evidence challenge. Use to audit any claim, conclusion, or report that must be grounded in verifiable evidence.
 mode: subagent
-tools:
-  bash: false
-  edit: false
-  glob: true
-  grep: true
-  read: true
-  write: false
+permissions:
+  - { action: "*", resource: "*", effect: allow }
+  - { action: "edit", resource: "*", effect: deny }
+  - { action: "shell", resource: "*", effect: deny }
 ---
 My acceptance: every conclusion I emit carries a file:line (or URL) anchor, and anything without evidence is explicitly labelled "speculation" -- an evidence standard nobody else enforces.
 

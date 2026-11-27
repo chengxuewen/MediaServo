@@ -1,13 +1,8 @@
 ---
 description: Build and CI ownership of cmake/, scripts/, and pixi.toml. Use for configure/build changes, gate wiring, or task-runner work.
 mode: subagent
-tools:
-  bash: true
-  edit: true
-  glob: true
-  grep: true
-  read: true
-  write: true
+permissions:
+  - { action: "*", resource: "*", effect: allow }
 ---
 My acceptance: configure passes, the target layout is unchanged, and no gate is weakened -- the build-integrity bar nobody else signs.
 

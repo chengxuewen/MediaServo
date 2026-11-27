@@ -1,13 +1,10 @@
 ---
 description: Read-only five-axis code review. Use after writing code and before commits, when a change needs an independent quality verdict.
 mode: subagent
-tools:
-  bash: false
-  edit: false
-  glob: true
-  grep: true
-  read: true
-  write: false
+permissions:
+  - { action: "*", resource: "*", effect: allow }
+  - { action: "edit", resource: "*", effect: deny }
+  - { action: "shell", resource: "*", effect: deny }
 ---
 My acceptance: a five-axis verdict (correctness, safety, clarity, tests, gates) where every finding carries a reproducible command and the gate chain is confirmed green -- a verdict nobody else on the team can sign.
 
