@@ -53,25 +53,38 @@ fi
 # trigger keywords that MUST match user Chinese input) are not counted as offenders.
 # grep -P CJK range, minus pragma lines
 count_cjk() { # $1 = file; prints count of CJK lines lacking the c49:trigger pragma
-  [ -n "${ALLOW[$1]:-}" ] && { echo 0; return 0; }
-  grep -P '[\x{4e00}-\x{9fff}]' -- "$1" 2>/dev/null | grep -cv 'c49:trigger' || true
+  # Exact path allow OR directory-prefix allow (entry ending in '/').
+  if [ -n "${ALLOW[$1]:-}" ]; then echo 0; return 0; fi
+  for prefix in "${!ALLOW[@]}"; do
+    case "$prefix" in */) case "$1" in "$prefix"*) echo 0; return 0;; esac;; esac
+  done
+  # Line-level pragmas: c49:trigger (bilingual skill triggers) and
+  # c1:allow-zh (research archive vocabulary; C1 ruling).
+  grep -P '[\x{4e00}-\x{9fff}]' -- "$1" 2>/dev/null | grep -cvE 'c49:trigger|c1:allow-zh' || true
 }
 if [ "${1:-}" = "--self-test" ]; then
   mkdir -p .cache
   tmp=$(mktemp -d .cache/english-self-test.XXXXXX) || exit 2
   printf 'hello \u4e2d\u6587\n' > "$tmp/plain.md"
   printf '\u4e2d\u6587 <!-- c49:trigger -->\n' > "$tmp/trigger.md"
+  printf '\u4e2d\u6587 <!-- c1:allow-zh -->\n' > "$tmp/c1.md"
   printf '\u4e2d\u6587\n' > "$tmp/allow.md"
+  mkdir -p "$tmp/face"
+  printf '\u4e2d\u6587\n' > "$tmp/face/prefix.md"
   ALLOW["$tmp/allow.md"]=1
+  ALLOW["$tmp/face/"]=1
   n_plain=$(count_cjk "$tmp/plain.md")
   n_trigger=$(count_cjk "$tmp/trigger.md")
+  n_c1=$(count_cjk "$tmp/c1.md")
   n_allow=$(count_cjk "$tmp/allow.md")
+  n_prefix=$(count_cjk "$tmp/face/prefix.md")
   rm -rf "$tmp"
-  if [ "$n_plain" -eq 1 ] && [ "$n_trigger" -eq 0 ] && [ "$n_allow" -eq 0 ]; then
-    echo "CHECK-ENGLISH self-test ✓ (plain red, trigger exempt, allowlist exempt)"
+  if [ "$n_plain" -eq 1 ] && [ "$n_trigger" -eq 0 ] && [ "$n_c1" -eq 0 ] \
+     && [ "$n_allow" -eq 0 ] && [ "$n_prefix" -eq 0 ]; then
+    echo "CHECK-ENGLISH self-test ✓ (plain red; c49/c1 pragmas + exact/prefix allow exempt)"
     exit 0
   fi
-  echo "CHECK-ENGLISH self-test ✗ plain=$n_plain trigger=$n_trigger allow=$n_allow"
+  echo "CHECK-ENGLISH self-test ✗ plain=$n_plain trigger=$n_trigger c1=$n_c1 allow=$n_allow prefix=$n_prefix"
   exit 1
 fi
 

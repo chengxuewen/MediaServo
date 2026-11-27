@@ -1004,3 +1004,12 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **Impact**: CHANGELOG 需记实际跑法；PLAN 验证行改为"定向 N case + NEG"。
 - **验证**: 见 C62 命令；提交前 `stat -c %Y results.json` 晚于源码 mtime。
 
+
+## D302: C49 双语面政策——门只管该管的面 (2026-11-27, user-adjudicated one by one, adjudication-walkthrough)
+
+- **Context**: Full#3 实测 C49 红从 5 涨到 14；多数新增是产品面向中文用户的界面文案与研究档案词汇（不是工程错误），门扫全仓把真红假红混在一起。
+- **Decision (B)**: 明确允许中文的面 = 原型/UI 面（`docs/ui/`）、研究档案（`docs/reference/research/`）、语言政策文档与引用型台账（精确路径）；行级 `c1:allow-zh` 标记与既有 `c49:trigger` 一样被识别。仍强制英文 = 代码注释（crates/www）、scripts、rules、skills、agents/teams、配置。改后红 14 → 9（余下 9 处为工程注释，归其作者收口）。
+- **Why not A**: 14 条假红永久挂门上，以后真红被淹没——门失去信息量。
+- **Why not C**: 把产品中文界面文案改成英文是错误方向，且要动并行会话在途文件（越界）。
+- **Gate discipline (bottom line #2)**: 未削弱门——复用既有 allowlist 机制，不改扫描规则只按裁决登记面；扩展 `--self-test` 覆盖五态（plain 红 / c49 pragma / c1 pragma / 精确 allow / 目录前缀 allow），并做破坏性负证：删掉 c1 识别 → self-test 转红 → 恢复转绿。
+- **验证**: `bash scripts/check-english-only.sh --self-test` 绿；故意违规（强制面临时中文文件）14→15 报红、删除回 14；改后 `--summary` = 9/913。

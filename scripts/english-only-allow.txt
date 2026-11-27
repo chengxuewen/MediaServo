@@ -1,3 +1,8 @@
 # English-only allowlist (C49). One file per line: path|reason.
 # Use only for historical/translation artifacts; new user-facing docs stay English.
 docs/modules/25-abi-baseline.md|historical ABI baseline; CJK retained for fidelity (translation is a separate task)
+# C49 policy ruling (2026-11-27, adjudication B): user-facing/translation artifacts.
+docs/ui/|prototype surfaces & UI copy carry user-facing Chinese by design; not engineering docs
+docs/reference/research/|research archives preserve vendor vocabulary verbatim (c1:allow-zh per line too)
+docs/governance/language-convention.md|the language-policy document necessarily cites Chinese examples
+docs/reference/design-library.md|ledger cites donor CSV vocabulary (包豪斯) verbatim
