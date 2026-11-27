@@ -130,5 +130,43 @@
       "path": "docs",
       "description": "Architecture, reference and plans"
     }
+  },
+  "commands": {
+    "audit": {
+      "description": "Run the repo-audit sweep across all domains",
+      "template": "Run /repo-audit. Report the per-domain verdict table and any findings with file:line evidence.",
+      "agent": "agent-infra",
+      "subagent": true
+    },
+    "docs": {
+      "description": "Run the doc-audit consistency sweep",
+      "template": "Run /doc-audit. Report self-consistency, completeness and gap findings.",
+      "agent": "agent-infra",
+      "subagent": true
+    },
+    "review": {
+      "description": "Five-axis review of the current change",
+      "template": "Review the current change using /code-review-and-quality. Use the fusion report template.",
+      "agent": "code-reviewer",
+      "subagent": true
+    },
+    "ui": {
+      "description": "Interface review plus prototype conformance",
+      "template": "Review the interface change with /ui-ux-review, then check prototype conformance with /ui-conformance.",
+      "agent": "ui-ux",
+      "subagent": true
+    },
+    "secure": {
+      "description": "Security audit of the current change",
+      "template": "Run /security-hardening on the current change: OWASP top 10, hardcoded secrets, auth flow.",
+      "agent": "code-reviewer",
+      "subagent": true
+    },
+    "lesson": {
+      "description": "Extract lessons from the current session",
+      "template": "Run /lesson-review on this session. Bank durable lessons, list what stays unrecorded.",
+      "agent": "agent-infra",
+      "subagent": true
+    }
   }
 }
