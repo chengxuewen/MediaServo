@@ -18,6 +18,7 @@ MediaServo/
 ├── .omo/
 ├── .opencode/  # OpenCode configuration (plugins, MCP, LSP, instructions)
 ├── .qoder/
+├── .smoke-tmp/
 ├── .vscode/
 ├── PolyOrch/  # product-surface submodule (orchestration UI)
 ├── bindings/  # FFI bindings (python / c)
@@ -192,6 +193,7 @@ _Project has entered the code implementation phase. Current state:_
 | `test-driven-development` | Red-green-refactor for MediaServo Rust and protocol work: write the failing test first, make it pass minimally, then refactor under the gate |
 | `test-harness` | MediaServo multi-language automated test harness. |
 | `think-before-act` | Meta-constraint: check before acting, list options for user approval, no brute-forcing. |
+| `ui-conformance` | Fourth layer of the UI workflow -- pixel-diff the implemented surface against the prototype (screenshot evidence, C1/C2/C3 checks) before ha |
 | `ui-ux-review` | Structured interface-quality review method. |
 | `weaknet-testing` | Weak-network reproduction and measurement discipline for MediaServo (tc netem + the mediaservo-weaknet agent, optional web panel). |
 <!-- END:agents-skills -->
@@ -207,11 +209,8 @@ _Project has entered the code implementation phase. Current state:_
 ### pitfalls (last 15)
 
 ### conventions (last 10)
-- C50: Cross-end signaling & media-negotiation compatibility governance — four-plane model (2026-10-14, user-ratified)
-- C51: commit message shape — subject <=50 chars, one fact per body line (2026-10-19 user ruling; mirror of main-repo C55, with this repo's 200-char-subject history as the negative exhibit)
 
 ### status (last 6)
-- 2026-11-02: full-gate portability
 - 2026-11-02: delivery smoke fix
 - 2026-11-05: examples-ide-unification (four bands on the PolyOrch faces)
 - repo-audit

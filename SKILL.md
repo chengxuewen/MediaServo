@@ -64,6 +64,7 @@ Skills are auto-activated by AI agents based on task context. No manual invocati
 | `test-driven-development` | Red-green-refactor for MediaServo Rust and protocol work: write the failing test first, make it pass minimally, then refactor under the gate |
 | `test-harness` | MediaServo multi-language automated test harness. |
 | `think-before-act` | Meta-constraint: check before acting, list options for user approval, no brute-forcing. |
+| `ui-conformance` | Fourth layer of the UI workflow -- pixel-diff the implemented surface against the prototype (screenshot evidence, C1/C2/C3 checks) before ha |
 | `ui-ux-review` | Structured interface-quality review method. |
 | `weaknet-testing` | Weak-network reproduction and measurement discipline for MediaServo (tc netem + the mediaservo-weaknet agent, optional web panel). |
 <!-- END:skill-registry -->
