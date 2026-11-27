@@ -1276,7 +1276,14 @@ async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value>
         let mut v = floor_json(&id, &g);
         v["state"] = serde_json::json!(derived);
         v["roster_count"] = serde_json::json!(roster_count);
-        v["name"] = serde_json::Value::Null;
+        // V59 P5: the display name comes from rooms.yaml (`name:` on the managed
+        // room). Absent = null, and the board falls back to the room id.
+        v["name"] = state
+            .room_config
+            .get(&id)
+            .and_then(|r| r.name.clone())
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null);
         rooms.push(v);
     }
     Json(serde_json::json!({
@@ -1405,6 +1412,8 @@ struct ManagedRoomCreateRequest {
     id: String,
     kind: String,
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     video: Option<bool>,
     /// SB-2 (J3=C): optional per-room floor limits overlay.
     #[serde(default)]
@@ -1451,7 +1460,13 @@ async fn managed_rooms_create(
         ));
     }
     let entry =
-        crate::room_config::ManagedRoom { id: id.clone(), kind: req.kind, video: req.video, floor: req.floor };
+        crate::room_config::ManagedRoom {
+        id: id.clone(),
+        kind: req.kind,
+        name: req.name,
+        video: req.video,
+        floor: req.floor,
+    };
     state.room_config.create(entry).map_err(|e| {
         (StatusCode::CONFLICT, Json(ErrorResponse { error: e.to_string() }))
     })?;
@@ -2266,7 +2281,10 @@ async fn floor_index_lists_every_seeded_room_with_derived_state() {
     for r in rooms {
         assert_eq!(r["state"], "idle");
         assert_eq!(r["roster_count"], 0);
-        assert!(r["name"].is_null(), "no display-name store yet");
+        assert!(
+            r["name"].is_null(),
+            "no managed-room entry -> null, the board falls back to the id"
+        );
         assert!(r["queue"].as_array().unwrap().is_empty());
     }
     assert_eq!(v["floor_enabled"], true);
@@ -2411,6 +2429,53 @@ async fn floor_index_counts_people_not_connections() {
         "two connections from one account are one person"
     );
 }
+
+
+    #[tokio::test]
+    async fn floor_index_uses_the_managed_room_display_name() {
+        // V59 P5: the aggregate used to hardcode `name: null`; the display name now
+        // comes from the managed room entry (rooms.yaml `name:`), falling back to
+        // null so the board keeps showing the room id.
+        let mut state = make_state().await;
+        state.signaling.floor_enabled = true;
+        seed_floor_room(&state, "talk-named");
+
+        let dir = std::env::temp_dir().join(format!("msrv-v59-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rooms.yaml");
+        std::fs::write(&path, "rooms: []\n").unwrap();
+        state.room_config = std::sync::Arc::new(
+            crate::room_config::RoomConfigStore::load(&path).expect("temp rooms file"),
+        );
+        state
+            .room_config
+            .create(crate::room_config::ManagedRoom {
+                id: "talk-named".into(),
+                kind: "talk".into(),
+                name: Some("Alpha · Gate crew".into()),
+                video: None,
+                floor: None,
+            })
+            .expect("create managed room");
+
+        let token = admin_token(&state);
+        let app = admin_router(state);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/admin/floor")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["rooms"][0]["name"], "Alpha · Gate crew");
+    }
 
 #[tokio::test]
     async fn floor_rest_disabled_gate_404s_even_when_seeded() {

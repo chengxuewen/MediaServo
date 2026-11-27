@@ -23,6 +23,11 @@ use std::sync::RwLock;
 pub struct ManagedRoom {
     pub id: String,
     pub kind: String,
+    /// V59 P5: human display name (`Alpha · Gate crew`). Optional and additive:
+    /// an old rooms.yaml without it loads unchanged, and the aggregate falls back
+    /// to the room id (the board already renders that).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<bool>,
     /// SB-2 (J3=C): optional per-room floor limits overlay; absent = keep the
@@ -228,12 +233,13 @@ mod tests {
         std::fs::remove_file(&path).ok();
         let store = RoomConfigStore::empty_with_path(&path);
         store
-            .create(ManagedRoom { id: "talk-ops".into(), kind: "talk".into(), video: None, floor: None })
+            .create(ManagedRoom { id: "talk-ops".into(), kind: "talk".into(), name: None, video: None, floor: None })
             .unwrap();
         store
             .create(ManagedRoom {
                 id: "meet-voice".into(),
                 kind: "meet".into(),
+                name: None,
                 video: Some(false),
                 floor: None,
             })
@@ -254,18 +260,18 @@ mod tests {
         let path = tmp_path("dup");
         let store = RoomConfigStore::empty_with_path(&path);
         store
-            .create(ManagedRoom { id: "fleet1".into(), kind: "view".into(), video: None, floor: None })
+            .create(ManagedRoom { id: "fleet1".into(), kind: "view".into(), name: None, video: None, floor: None })
             .unwrap();
         assert!(
             store
-                .create(ManagedRoom { id: "fleet1".into(), kind: "talk".into(), video: None, floor: None })
+                .create(ManagedRoom { id: "fleet1".into(), kind: "talk".into(), name: None, video: None, floor: None })
                 .is_err()
         );
         assert_eq!(store.get("fleet1").unwrap().kind, "view", "memory unchanged");
         // bad kind label maps to 400-shaped Err at the store boundary too
         assert!(
             store
-                .create(ManagedRoom { id: "x".into(), kind: "banana".into(), video: None, floor: None })
+                .create(ManagedRoom { id: "x".into(), kind: "banana".into(), name: None, video: None, floor: None })
                 .is_err()
         );
         std::fs::remove_file(&path).ok();
