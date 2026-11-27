@@ -204,8 +204,10 @@ test('in-room count comes only from the aggregate (no phantom +1 from our own WS
 for (const [w, areas, rowH] of [
   [1000, '"name mode" "state timer" "queue actions"', 119],
   [760, '"name mode" "state timer" "queue actions"', 119],
-  [600, '"name name" "mode timer" "state state" "queue queue" "actions actions"', 167],
-  [420, '"name name" "mode timer" "state state" "queue queue" "actions actions"', 167],
+  // 175 = 167 + 8: the mode chip is now 30px like the buttons (V57), so the
+  // "mode timer" line grew; the prototype keeps 22px there.
+  [600, '"name name" "mode timer" "state state" "queue queue" "actions actions"', 175],
+  [420, '"name name" "mode timer" "state state" "queue queue" "actions actions"', 175],
 ] as const) {
   test(`narrow ${w}px: prototype card reflow, no clipped actions`, async ({ page }) => {
     await page.setViewportSize({ width: w, height: 900 });
@@ -256,6 +258,24 @@ for (const [w, areas, rowH] of [
       expect(Math.abs(edges.chipLeft - edges.actionsLeft)).toBeLessThanOrEqual(2);
       expect(edges.timerLeft).toBeGreaterThan(edges.chipRight);
     }
+  });
+}
+
+// V57 (user ruling): the mode chip must be the same height as the icon buttons,
+// so the row reads as one control height. Deviation from the prototype's 22px is
+// deliberate and recorded in PLAN §12.
+for (const w of [1600, 1000, 760, 600]) {
+  test(`mode chip matches icon-button height @${w}px`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: 900 });
+    await gotoBoard(page);
+    const row = page.locator('.msr-board-row').first();
+    const chip = (await row.locator('.msr-mode-chip').boundingBox())!;
+    const act = (await row.locator('.msr-act').first().boundingBox())!;
+    expect(Math.round(chip.height)).toBe(30);
+    expect(Math.round(act.height)).toBe(30);
+    expect(Math.round(chip.height)).toBe(Math.round(act.height));
+    // It still hugs the text instead of growing into a band (unless stretched).
+    if (w > 1000) expect(Math.round(chip.width)).toBeLessThanOrEqual(92);
   });
 }
 
