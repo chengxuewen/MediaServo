@@ -77,6 +77,58 @@
       "action": "provider.use",
       "resource": "new-api",
       "effect": "allow"
+    },
+    {
+      "action": "skill.use",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "mcp.use",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "plugin.use",
+      "resource": "*",
+      "effect": "allow"
     }
-  ]
+  ],
+  "watcher": {
+    "ignore": [
+      "**/__pycache__/**",
+      "**/node_modules/**",
+      "**/target/**",
+      "**/.pixi/**",
+      "**/.git/**",
+      "**/skills/**/tests/fixtures/**",
+      "**/skills/**/scripts/tests/**"
+    ]
+  },
+  "permissions": [
+    {
+      "action": "subagent",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "*",
+      "effect": "ask"
+    }
+  ],
+  "default_agent": "build",
+  "skills": [
+    ".agents/skills"
+  ],
+  "references": {
+    "memorys": {
+      "path": ".agents/memorys",
+      "description": "Project memory (status/conventions/decisions/pitfalls)"
+    },
+    "docs": {
+      "path": "docs",
+      "description": "Architecture, reference and plans"
+    }
+  }
 }
