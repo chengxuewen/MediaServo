@@ -196,6 +196,69 @@ test('in-room count comes only from the aggregate (no phantom +1 from our own WS
   await expect(rows.nth(1).locator('.msr-sub')).toContainText('3 in room');
 });
 
+// Prototype reflow tiers (portal-unified.html): <=1000px the row becomes a
+// three-line card ("name mode" / "state timer" / "queue actions"), <=600px a
+// five-line card with left-aligned actions. Buttons stay 30x30 and everything
+// must remain inside the viewport -- the six fixed columns used to overflow and
+// clip the fifth button.
+for (const [w, areas, rowH] of [
+  [1000, '"name mode" "state timer" "queue actions"', 119],
+  [760, '"name mode" "state timer" "queue actions"', 119],
+  [600, '"name name" "mode timer" "state state" "queue queue" "actions actions"', 167],
+  [420, '"name name" "mode timer" "state state" "queue queue" "actions actions"', 167],
+] as const) {
+  test(`narrow ${w}px: prototype card reflow, no clipped actions`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: 900 });
+    await gotoBoard(page);
+    const row = page.locator('.msr-board-row').first();
+    expect(await row.evaluate((e) => getComputedStyle(e).gridTemplateAreas)).toBe(areas);
+    expect(await row.evaluate((e) => getComputedStyle(e).rowGap)).toBe('6px');
+    const box = (await row.boundingBox())!;
+    expect(Math.round(box.height)).toBe(rowH);
+
+    // Nothing may stick out of the viewport.
+    const doc = await page.evaluate(() => ({
+      sw: document.documentElement.scrollWidth,
+      cw: document.documentElement.clientWidth,
+    }));
+    expect(doc.sw).toBeLessThanOrEqual(doc.cw + 1);
+
+    // All five actions are visible, 30x30, and fully inside the row.
+    const acts = row.locator('.msr-act');
+    await expect(acts).toHaveCount(5);
+    for (let i = 0; i < 5; i += 1) {
+      const b = (await acts.nth(i).boundingBox())!;
+      expect(Math.round(b.width)).toBe(30);
+      expect(Math.round(b.height)).toBe(30);
+      expect(b.x).toBeGreaterThanOrEqual(box.x - 1);
+      expect(b.x + b.width).toBeLessThanOrEqual(box.x + box.width + 1);
+    }
+
+    // Alignment follows the prototype's own track pairing:
+    //   <=1000px: "name mode" / "state timer" / "queue actions" -> the chip and
+    //             the actions share the RIGHT column, so their right edges match;
+    //   <=600px : "mode timer" / "actions actions" -> the chip and the actions
+    //             are both full-width on their row, so their LEFT edges match
+    //             and the timer sits alone on the right.
+    const edges = await row.evaluate((e) => {
+      const r = (sel: string) => e.querySelector(sel)!.getBoundingClientRect();
+      return {
+        chipLeft: Math.round(r('.msr-mode-chip').left),
+        chipRight: Math.round(r('.msr-mode-chip').right),
+        actionsLeft: Math.round(r('.msr-row-actions').left),
+        actionsRight: Math.round(r('.msr-row-actions').right),
+        timerLeft: Math.round(r('.msr-timer').left),
+      };
+    });
+    if (w > 600) {
+      expect(Math.abs(edges.chipRight - edges.actionsRight)).toBeLessThanOrEqual(2);
+    } else {
+      expect(Math.abs(edges.chipLeft - edges.actionsLeft)).toBeLessThanOrEqual(2);
+      expect(edges.timerLeft).toBeGreaterThan(edges.chipRight);
+    }
+  });
+}
+
 test('legend carries the four states and the interaction hint', async ({ page }) => {
   await gotoBoard(page);
   const legend = page.locator('.msr-board-legend');

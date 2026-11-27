@@ -21,6 +21,7 @@
 .msr-board-row {
   display: grid;
   grid-template-columns: minmax(120px, 210px) minmax(64px, 92px) minmax(120px, 1fr) 76px 60px 200px;
+  grid-template-areas: 'name mode state timer queue actions';
   align-items: center;
   gap: var(--ms-space-3);
   padding: var(--ms-space-2) var(--ms-space-3);
@@ -36,6 +37,7 @@
 .msr-board-row.is-held { border-left: 3px solid var(--ms-color-success); }
 
 .msr-col-name {
+  grid-area: name;
   display: grid;
   gap: 1px;
   min-width: 0;
@@ -61,6 +63,7 @@
 
 /* Prototype .mode-chip: 92x22, 11px/600, r4, sunken fill; `hybrid` is violet. */
 .msr-mode-chip {
+  grid-area: mode;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -85,6 +88,7 @@
 }
 
 .msr-col-state {
+  grid-area: state;
   display: flex;
   align-items: center;
   gap: var(--ms-space-2);
@@ -119,6 +123,7 @@
 
 /* Prototype .timer: 16px mono, always green (it only ever shows a live hold). */
 .msr-timer {
+  grid-area: timer;
   font-family: var(--ms-font-family-mono, ui-monospace, monospace);
   font-size: 16px;
   font-variant-numeric: tabular-nums;
@@ -129,6 +134,7 @@
 
 /* Prototype .qdepth: 12px mono, amber. */
 .msr-qdepth {
+  grid-area: queue;
   font-family: var(--ms-font-family-mono, ui-monospace, monospace);
   font-size: 12px;
   color: #7a4e00;
@@ -139,6 +145,7 @@
    visible. Slot 5 is either the disband button (temporary groups) or the
    `.act-ph` placeholder, so the remaining buttons never shift position. */
 .msr-row-actions {
+  grid-area: actions;
   display: grid;
   grid-template-columns: repeat(6, 30px);
   gap: 4px;
@@ -189,6 +196,43 @@
 
 /* Prototype .act-ph: an invisible 30x30 slot that keeps the row's rhythm. */
 .msr-act-ph { width: 30px; height: 30px; visibility: hidden; }
+
+/* Prototype reflow tiers (portal-unified.html, measured 2026-11-27):
+   <=1000px  three rows  "name mode" / "state timer" / "queue actions", row-gap 6
+   <=600px   five rows   "name name" / "mode timer" / "state state" / "q q" /
+                         "actions actions", actions left-aligned
+   Buttons stay 30x30 in both tiers (only pointer:coarse grows them).
+   Without these the six fixed columns overflowed and clipped the 5th button. */
+@media (max-width: 1000px) {
+  .msr-board-row {
+    grid-template-columns: 1fr auto;
+    grid-template-areas: 'name mode' 'state timer' 'queue actions';
+    row-gap: 6px;
+  }
+  /* Prototype keeps the right column one width: the chip, the timer and the
+     actions all share the 200px track, so they line up on the same edge. */
+  .msr-mode-chip { justify-self: stretch; max-width: none; }
+}
+
+@media (max-width: 600px) {
+  .msr-board-row {
+    grid-template-columns: 1fr auto;
+    grid-template-areas: 'name name' 'mode timer' 'state state' 'queue queue' 'actions actions';
+    row-gap: 6px;
+  }
+  .msr-row-actions { justify-content: start; }
+  .msr-board-legend { align-items: flex-start; }
+}
+
+/* Touch: the prototype grows the six action slots to 44px. */
+@media (pointer: coarse) {
+  .msr-row-actions { grid-template-columns: repeat(6, 44px); }
+  .msr-act {
+    width: 44px; min-width: 44px; max-width: 44px;
+    height: 44px; min-height: 44px; max-height: 44px;
+  }
+  .msr-act-ph { width: 44px; height: 44px; }
+}
 
 /* Prototype `.canvas-foot`: its own bordered card under the rows (surface fill,
    1px border, r8, margin-top 8, padding 8/16), legend items gap 6, 11px, tx3. */
