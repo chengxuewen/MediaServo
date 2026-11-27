@@ -9,8 +9,6 @@
     "buffer": "15%"
   },
   "instructions": [
-    ".agents/memorys/status.md",
-    ".agents/memorys/conventions.md",
     ".agents/rules/common/security.md",
     ".agents/rules/common/coding-style.md",
     ".agents/rules/common/agents.md",
@@ -124,11 +122,7 @@
   "references": {
     "memorys": {
       "path": ".agents/memorys",
-      "description": "Project memory (status/conventions/decisions/pitfalls)"
-    },
-    "docs": {
-      "path": "docs",
-      "description": "Architecture, reference and plans"
+      "description": "Project memory chronicle (status/conventions/decisions/pitfalls) -- read on demand, not every turn"
     }
   },
   "commands": {

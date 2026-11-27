@@ -1,23 +1,44 @@
 {
   "source": ".agents",
   "repo_artifacts": true,
-  "expected_hosts": ["codebuddy", "qoder", "opencode"],
+  "expected_hosts": [
+    "codebuddy",
+    "qoder",
+    "opencode"
+  ],
   "opencode_dialect": "v2",
-  "generated_tracked": [".mcp.json", "SKILL.md", "CONSTRAINTS.md", "AGENTS.md", ".opencode/opencode.json", ".codebuddy/agents", ".qoder/agents", ".opencode/agents", ".codebuddy/skills", ".codebuddy/rules", ".qoder/rules/constraints.md"],
+  "generated_tracked": [
+    ".mcp.json",
+    "SKILL.md",
+    "CONSTRAINTS.md",
+    "AGENTS.md",
+    ".opencode/opencode.json",
+    ".codebuddy/agents",
+    ".qoder/agents",
+    ".opencode/agents",
+    ".codebuddy/skills",
+    ".codebuddy/rules",
+    ".qoder/rules/constraints.md"
+  ],
   "hosts": [
     {
       "label": "opencode",
       "kind": "opencode",
       "file": ".opencode/opencode.json",
-      "surfaces": ["instructions", "mcp", "agents"],
+      "surfaces": [
+        "instructions",
+        "mcp",
+        "agents"
+      ],
       "agents_source": ".agents/agents",
       "agents_target": ".opencode/agents",
       "mcp_launcher": "scripts/agents/mcp-launch.sh",
-      "accepts_types": ["stdio", "remote"],
+      "accepts_types": [
+        "stdio",
+        "remote"
+      ],
       "filter_disabled": false,
       "instructions": [
-        ".agents/memorys/status.md",
-        ".agents/memorys/conventions.md",
         ".agents/rules/common/security.md",
         ".agents/rules/common/coding-style.md",
         ".agents/rules/common/agents.md",
@@ -38,14 +59,22 @@
       "label": "project",
       "kind": "mcp",
       "file": ".mcp.json",
-      "surfaces": ["mcp"],
+      "surfaces": [
+        "mcp"
+      ],
       "mcp_launcher": "scripts/agents/mcp-launch.sh",
-      "accepts_types": ["stdio"]
+      "accepts_types": [
+        "stdio"
+      ]
     },
     {
       "label": "codebuddy",
       "kind": "codebuddy",
-      "surfaces": ["agents", "skills", "constraints"],
+      "surfaces": [
+        "agents",
+        "skills",
+        "constraints"
+      ],
       "agents_source": ".agents/agents",
       "agents_target": ".codebuddy/agents",
       "skills_source": ".agents/skills",
@@ -55,7 +84,10 @@
     {
       "label": "qoder",
       "kind": "qoder",
-      "surfaces": ["agents", "constraints"],
+      "surfaces": [
+        "agents",
+        "constraints"
+      ],
       "agents_source": ".agents/agents",
       "agents_target": ".qoder/agents",
       "constraints_target": ".qoder/rules/constraints.md"

@@ -167,19 +167,18 @@ webrtc-sys (C++, libwebrtc)
 
 ---
 
-## C10: OMO 插件版本监控
+## C10: OMO 插件版本监控（已停止适用）
 
+**[2026-11-27 停止适用]** 本约定所述监控流程不再执行：oh-my-openagent 已于
+2026-11-27 从 `plugins` 数组移除（opencode-v2-migration 裁决 8）。依据为实测——
+该插件在 OpenCode 2 下的 `setup()` 只打印一行日志，agents/tools/hooks 全部不注册
+（上游 PR #10439 自认 "Out of scope"）。OMO 已转型为独立运行时（senpi 底座）。
+
+原文保留以供追溯：
 **约束**：每次 OMO 插件版本升级前，应检查 changelog 和与当前配置的兼容性。
-
-**检查步骤**：
-1. `npm view oh-my-opencode version` — 对比本地版本
-2. 检查 breaking changes（主要版本升级）vs patch（直接升级）
-3. 检查 oh-my-openagent.jsonc schema 是否变更
-4. 重启 opencode 后验证 agent/技能加载正常
-
-**当前状态**：v4.19.2（npm 最新 4.19.3，待升级）
-
-**来源**：ecosystem-scan 审计（2026-07-29）
+**检查步骤**：① `npm view oh-my-opencode version` 对比本地版本 ② 检查 breaking
+changes ③ 检查 oh-my-openagent.jsonc schema 变更 ④ 重启后验证加载。
+**当时状态**：v4.19.2（npm 最新 4.19.3）· **来源**：ecosystem-scan 审计（2026-07-29）
 
 ---
 
@@ -800,3 +799,9 @@ Checks:
 
 **验证**: 页面标题显示当前版本戳（`MediaServo Portal — Unified Prototype vX.Y`）与文件头一致；MCP `browser_evaluate` 读到的 computed 与源码取值一致。
 
+**[2026-11-27 修订]** 上述 8,500 tokens 目标已不成立：实测 instructions 曾达
+53,921 tokens（目标 6.3 倍）。根因不是阈值算错，而是 `.agents/memorys/` 下两个
+编年史文件（status 77KB + conventions 71KB）占了 68%——它们属"参考"而非"每轮约束"，
+本就不该全量注入。处置：两者移出 instructions、改挂 `references`（按需读取），
+instructions 降至 16,952 tokens。修订后的判据是**按性质分**而非按总额卡：
+rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史（进 references）。
