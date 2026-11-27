@@ -31,6 +31,7 @@ Skills are auto-activated by AI agents based on task context. No manual invocati
 | `adjudication-walkthrough` | one-at-a-time adjudication protocol. |
 | `api-interface-design` | Contract-first design for MediaServo: Rust traits (Component/Plugin), WebSocket signaling protocol (SignalingMessage enum), and REST API bou |
 | `book-to-skill` | Converts books and documents (PDF, EPUB, DOCX, HTML, Markdown, plain text, RTF, MOBI/AZW with Calibre) into structured agent skills, extract |
+| `branch-isolation-and-closeout` | Isolate a long or risky change in a worktree, then close the branch: verify the suite, determine the base, present the merge / pull-request  |
 | `browser-testing` | Admin Dashboard testing via Playwright/DevTools MCP. |
 | `ci-cd-automation` | MediaServo CI/CD pipeline management: Docker compose (server + SFU), GitHub Actions (fmt/check/clippy/test/mediasoup/benchmark), pixi tasks  |
 | `code-review-and-quality` | Review MediaServo changes on five axes (correctness, security, maintainability, tests, docs/ops), label findings Nit/Optional/FYI/Blocking,  |
@@ -49,10 +50,9 @@ Skills are auto-activated by AI agents based on task context. No manual invocati
 | `mechanism-porting` | Execute a USER-RULED adoption of an external mechanism (agent-subagent-layer B11, N31). |
 | `observability-and-instrumentation` | Instrument MediaServo with useful logs, metrics, and traces: structured fields, RED metrics, spans across signaling/media, symptom-based ale |
 | `openspec-apply-change` | [inoperative] Implement tasks from an OpenSpec change. |
-| `openspec-archive-change` | [inoperative] Archive a completed change in the experimental workflow. |
 | `openspec-explore` | > |
 | `openspec-propose` | > |
-| `openspec-sync-specs` | [inoperative] Sync delta specs from a change to main specs. |
+| `parallel-subagent-delivery` | Dispatch work to subagents inside one session: one fresh implementer per task, a spec-and-quality review after each, a bounded fix loop, and |
 | `performance-optimization` | MediaServo performance profiling and optimization. |
 | `repo-audit` | Whole-repo engineering audit across 11 domains (skills, rules, mcp, scripts, docs, book, cli, tests, structure, naming, agents/teams) + gove |
 | `repo-triage` | Triage an ambiguous MediaServo task into the right layer and files before editing: Rust crates, C ABI/FFI, mediasoup, Admin Dashboard, agent |

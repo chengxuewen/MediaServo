@@ -26,11 +26,11 @@
 | Pick the right context for a polyglot task | `context-engineering` | Which layer/files -> `repo-triage`; symbol impact -> `lsp-code-analysis` |
 | Audit .agents/ or scan the community for adoptables | `repo-audit` | Internal doc consistency -> `doc-audit`; whether to adopt -> `think-before-act` |
 | Execute a ruled mechanism adoption/port | `mechanism-porting` | Discovery -> `repo-audit`; whether to adopt -> `think-before-act` (user ruling required) |
+| Execute a plan by dispatching subagents task by task | `parallel-subagent-delivery` | Slicing one implementation -> `incremental-implementation`; adjudicating one artifact across roles -> `expert-panel-review`; landing a ruled port -> `mechanism-porting` |
+| Isolate work in a worktree / close out a branch | `branch-isolation-and-closeout` | Release and rollback -> `shipping-and-launch`; pipeline mechanics -> `ci-cd-automation` |
 
-| Batch-review a session and bank the lessons | `lesson-review` | One concrete failure -> `debugging-and-error-recovery`; durable decision -> `documentation-and-adr` |
+| Batch-review a session and bank the lessons | `lesson-review` | One concrete failure -> `debugging-and-error-recovery`; durable decision -> `documentation-and-adrs` |
 | Implement tasks from an OpenSpec change | `openspec-apply-change` | **INOPERATIVE** -- requires the missing `openspec` CLI (status: inoperative); until it lands use `openspec-explore` + manual planning |
-| Archive a completed OpenSpec change | `openspec-archive-change` | **INOPERATIVE** -- requires the missing `openspec` CLI (status: inoperative) |
-| Sync delta specs to main specs | `openspec-sync-specs` | **INOPERATIVE** -- requires the missing `openspec` CLI (status: inoperative); `openspec-propose`/`openspec-explore` stay usable (no CLI dependency) |
 | Quick hardcoded secrets/ports/URLs scan | `security-hardening` | Phase 1 covers the quick scan (absorbed `review-hardcode`, B11); the full audit is the same skill |
 | Reproduce/measure under network impairment | `weaknet-testing` | Latency/bitrate tracing -> `performance-optimization`; reproduce-first discipline -> `debugging-and-error-recovery` |
 
@@ -51,8 +51,8 @@
 - `browser-testing` owns browser-facing verification; `weaknet-testing` owns network-impairment measurement (tc netem + the weaknet agent).
 - `context-engineering` owns task-context routing; `repo-triage` owns the layer/file map.
 - `repo-audit` owns the external community scan; `doc-audit` owns internal consistency.
-- `lesson-review` owns batch lesson extraction; `documentation-and-adr` owns the durable decision record.
-- `openspec-apply-change` / `openspec-archive-change` / `openspec-sync-specs` are inoperative until the `openspec` CLI exists (frontmatter `status: inoperative`, B4-4); `openspec-propose` / `openspec-explore` remain usable (file-surface only, no CLI).
+- `lesson-review` owns batch lesson extraction; `documentation-and-adrs` owns the durable decision record.
+- `openspec-apply-change` is inoperative until the `openspec` CLI exists (frontmatter `status: inoperative`, B4-4) and is kept deliberately as the family's landing path (ruling 15 -- the sibling archive/sync skills were retired to `docs/archive/skills/`); `openspec-propose` / `openspec-explore` remain usable (file-surface only, no CLI).
 - The quick hardcoded-values scan lives in `security-hardening` Phase 1 (absorbed `review-hardcode`, retired B11); the deep security pass is the same skill.
 
 ## Naming Rule
