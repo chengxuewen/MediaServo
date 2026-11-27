@@ -230,3 +230,193 @@ test('M6 force-release: the board drops the holder, end to end', async ({ page, 
   }
   await page.mouse.up();
 });
+
+/** Switch a room's floor mode through the admin REST face. */
+async function setMode(
+  request: APIRequestContext,
+  page: Page,
+  mode: 'exclusive' | 'hybrid',
+  room = ROOM,
+): Promise<void> {
+  const res = await request.post(`/api/admin/floor/${room}/mode`, {
+    headers: { Authorization: `Bearer ${await token(page)}` },
+    data: { mode },
+  });
+  expect(res.ok(), `mode ${mode} should be accepted`).toBeTruthy();
+}
+
+/**
+ * Join as a second, distinct identity (its own context: empty storage).
+ *
+ * "PTT enabled" is NOT proof of joining — the page sets `live` even when the
+ * microphone never works. The gate is the server's own roster count.
+ */
+async function joinAs(page: Page, room = ROOM): Promise<void> {
+  await page.goto(`http://127.0.0.1:8080/talk-lab/?room=${room}&fake=1`);
+  await page.fill('input[aria-label="Username"]', 'dispatcher');
+  await page.fill('input[aria-label="Password"]', 'dispatch123');
+  await page.click('button[type="submit"]');
+  await expect(page.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 20_000 });
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(async (r) => {
+          const res = await fetch('/api/admin/floor', {
+            headers: { Authorization: `Bearer ${localStorage.getItem('mediaservo_admin_token')}` },
+          });
+          const body = (await res.json()) as { rooms: Array<{ room_id: string; roster_count: number }> };
+          return (body.rooms.find((x) => x.room_id === r) || { roster_count: 0 }).roster_count;
+        }, room),
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThan(0);
+}
+
+test('M4 release promotes the head of the queue', async ({ page, request, browser }) => {
+  await openLab(page);
+  const ptt = page.locator('.msr-chan-ptt');
+  const box = (await ptt.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
+
+  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const member = await ctx.newPage();
+    await joinAs(member);
+    await member.locator('.msr-chan-ptt').click();
+    await expect.poll(async () => (await floor(request, page)).queue.length, { timeout: 10_000 }).toBe(1);
+
+    await page.mouse.up();
+    // Release → the queued peer is promoted by the server.
+    await expect
+      .poll(async () => (await floor(request, page)).grants, { timeout: 10_000 })
+      .toEqual([expect.any(String)]);
+    expect((await floor(request, page)).queue).toEqual([]);
+  } finally {
+    await ctx.close().catch(() => undefined);
+  }
+});
+
+test('M5 emergency insert wins against an equal-rank holder', async ({ page, request, browser }) => {
+  // V59 A1: the emergency click sends the sender's DEFAULT priority, which for
+  // admin and dispatcher is both the ceiling (100) and equal — so this scenario
+  // only passes because the reducer now accepts `>=`. If it fails, A1 is gone.
+  await openLab(page);
+  const ptt = page.locator('.msr-chan-ptt');
+  const box = (await ptt.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
+
+  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const member = await ctx.newPage();
+    await joinAs(member);
+    const emergency = member.getByRole('button', { name: /Emergency insert/ });
+    await emergency.click();
+    // Two-click arm, with the 150ms floor between clicks (V58 ruling).
+    await expect(member.getByRole('button', { name: 'Confirm insert?' })).toBeVisible();
+    await member.waitForTimeout(250);
+    await member.getByRole('button', { name: 'Confirm insert?' }).click();
+
+    await expect
+      .poll(async () => (await floor(request, page)).grants.length, { timeout: 10_000 })
+      .toBe(1);
+    // The displaced holder is us: our own page must stop claiming the floor.
+    await expect(ptt).toHaveAttribute('aria-pressed', 'false');
+  } finally {
+    await ctx.close().catch(() => undefined);
+    await page.mouse.up();
+  }
+});
+
+test('M7 a muted peer is refused the floor', async ({ page, request, browser }) => {
+  // The member joins FIRST: `peer_joined` is presence-only on the wire and the
+  // channel page only parses the `room_peers` snapshot, so a peer that arrives
+  // after us is not listed until a rejoin (logged as an open item).
+  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const member = await ctx.newPage();
+    await joinAs(member);
+    await openLab(page);
+    await expect(page.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 20_000 });
+
+    // The admin (dispatch scope) mutes the dispatcher from the participants row.
+    const row = page.locator('.msr-part-row', { hasText: 'dispatcher' });
+    await expect(row).toBeVisible({ timeout: 15_000 });
+    await row.getByRole('button', { name: /^Mute dispatcher/ }).click();
+
+    await expect
+      .poll(async () => {
+        const res = await request.get('/api/admin/floor', {
+          headers: { Authorization: `Bearer ${await token(page)}` },
+        });
+        const body = (await res.json()) as { rooms: Array<{ room_id: string; muted: string[] }> };
+        return (body.rooms.find((r) => r.room_id === ROOM)?.muted ?? []).length;
+      }, { timeout: 10_000 })
+      // Mute is per connection on the wire and a person owns two, so the server
+      // records more than one id. Any of them is enough for the assertion below.
+      .toBeGreaterThan(0);
+
+    // The muted peer asks for the floor and is refused (reason stays on the wire).
+    await member.locator('.msr-chan-ptt').click();
+    await expect(member.locator('.msr-chan-cue')).toContainText(/unauthorized/i);
+    expect((await floor(request, page)).grants).toEqual([]);
+  } finally {
+    await ctx.close().catch(() => undefined);
+  }
+});
+
+test('M8 hybrid lets two peers hold at once (capacity from the endpoint)', async ({
+  page,
+  request,
+  browser,
+}) => {
+  const capacity = (await floor(request, page)).limits?.max_peers ?? 2;
+  await setMode(request, page, 'hybrid');
+  expect((await floor(request, page)).mode).toBe('hybrid');
+
+  await openLab(page);
+  const ptt = page.locator('.msr-chan-ptt');
+  const box = (await ptt.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
+
+  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const member = await ctx.newPage();
+    await joinAs(member);
+    const mbox = (await member.locator('.msr-chan-ptt').boundingBox())!;
+    await member.mouse.move(mbox.x + mbox.width / 2, mbox.y + mbox.height / 2);
+    await member.mouse.down();
+
+    await expect
+      .poll(async () => (await floor(request, page)).grants.length, { timeout: 10_000 })
+      .toBe(Math.min(2, capacity));
+    await member.mouse.up();
+  } finally {
+    await ctx.close().catch(() => undefined);
+    await page.mouse.up();
+    await setMode(request, page, 'exclusive');
+  }
+});
+
+test('M9 the hold times out and releases itself', async ({ page, request }) => {
+  test.slow(); // max_hold_secs is 30 by default — this one is deliberately slow
+  await openLab(page);
+  const maxHold = (await floor(request, page)).limits?.max_hold_secs ?? 30;
+  const ptt = page.locator('.msr-chan-ptt');
+  const box = (await ptt.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
+
+  // Queue must be empty, otherwise a timeout would promote the head instead.
+  expect((await floor(request, page)).queue).toEqual([]);
+  await expect
+    .poll(async () => (await floor(request, page)).grants, { timeout: (maxHold + 10) * 1000 })
+    .toEqual([]);
+  await page.mouse.up();
+});

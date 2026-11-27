@@ -218,6 +218,12 @@ export class SfuConsumerClient {
   private pendingProducer: { producer_id: string; kind: string; label?: string; peer_id?: string } | null = null;
   /** P3-3: floor-frame delegation hook (see constructor options). */
   private floorDelegate: ((data: string) => boolean) | null = null;
+  /**
+   * V59: roster frames (`room_peers` / `peer_joined` / `peer_left` / `room_leave`)
+   * are NOT floor frames, so they never reached `onFloorFrame` and the channel
+   * page could not list anybody but itself. This hook gives them an exit.
+   */
+  private presenceDelegate: ((data: string) => void) | null = null;
   /** P4-5: TURN/STUN servers injected into the transport-window PCs (scoped
    *  patch, see withIceServers). Empty/undefined = LAN default, no patching. */
   private iceServers: RTCIceServer[] | undefined = undefined;
@@ -248,12 +254,15 @@ export class SfuConsumerClient {
        *  here FIRST (return true = consumed; false = legacy handling). The
        *  dispatch console uses this to feed FloorClient.handleWire. */
       onFloorFrame?: (data: string) => boolean;
+      /** Roster/presence frames (identity included only for dispatch scope). */
+      onPresence?: (data: string) => void;
     },
   ) {
     this.onTrack = callbacks.onTrack;
     this.onStatus = callbacks.onStatus;
     this.onMetrics = callbacks.onMetrics;
     this.floorDelegate = options?.onFloorFrame ?? null;
+    this.presenceDelegate = options?.onPresence ?? null;
     if (options?.labels?.length) this.labels = new Set(options.labels);
     else if (options?.expectedLabel) this.labels = new Set([options.expectedLabel]);
     if (options?.isolatedLabels?.length) this.isolatedLabels = new Set(options.isolatedLabels);
@@ -553,6 +562,17 @@ export class SfuConsumerClient {
 
   handleMessage(data: string): void {
     try {
+      // V59: presence frames have no other exit (they are not floor_* and the
+      // legacy chain below has no case for them).
+      if (
+        this.presenceDelegate &&
+        (data.includes('"room_peers"') ||
+          data.includes('"peer_joined"') ||
+          data.includes('"peer_left"') ||
+          data.includes('"room_leave"'))
+      ) {
+        this.presenceDelegate(data);
+      }
       // P3-3: floor frames delegate first (consumed = the delegate owns them;
       // the if/else chain below never sees floor_* types).
       if (this.floorDelegate && data.includes('"floor_') && this.floorDelegate(data)) return;

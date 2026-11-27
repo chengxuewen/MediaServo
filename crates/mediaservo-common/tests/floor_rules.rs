@@ -3,7 +3,7 @@
 //! Rule map (each test names its rule):
 //! R1 exclusive cap-1 grant + queue           R2 release → auto-promote head
 //! R3 priority ordering (desc, FIFO ties)     R4 duplicate Request idempotent
-//! R5 preempt strictly-higher swap / deny     R6 MediaDown = immediate release
+//! R5 preempt equal-or-higher swap / lower deny  R6 MediaDown = immediate release
 //! R7 timeout → idle(reason)                  R8 no-ops leave generation UNCHANGED
 //! R9 mode switches (X→O drop, O→X keep-first, H cap-2) + mute + queue purge (D16)
 
@@ -234,7 +234,27 @@ fn r5_preempt_strictly_higher_swaps_and_notifies_old_holder() {
 }
 
 #[test]
-fn r5_preempt_equal_priority_denied() {
+fn r5_preempt_equal_priority_wins() {
+    // V59 A1 (user ruling): equal rank may preempt. The emergency button sends
+    // the sender's DEFAULT priority, and each role's default is its ceiling, so
+    // a strictly-greater rule made "Emergency insert" unusable between two
+    // dispatchers (both at 100) — the case where it matters most.
+    let s = state(FloorMode::Exclusive);
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("p1"), priority: 3, preempt: false },
+        &FloorLimits::default(),
+    );
+    let (s, out) = s.apply(
+        &FloorEvent::Request { peer: pid("p2"), priority: 3, preempt: true },
+        &FloorLimits::default(),
+    );
+    assert_eq!(emitted(&out), vec!["taken(p2)", "granted([\"p2\"])"]);
+    assert_eq!(s.grants(), &[pid("p2")]);
+}
+
+#[test]
+fn r5_preempt_lower_priority_still_denied() {
+    // The hierarchy is unchanged: a lower rank never displaces a higher one.
     let s = state(FloorMode::Exclusive);
     let (s, _) = s.apply(
         &FloorEvent::Request { peer: pid("p1"), priority: 3, preempt: false },
@@ -242,7 +262,7 @@ fn r5_preempt_equal_priority_denied() {
     );
     let g = generation(&s);
     let (s, out) = s.apply(
-        &FloorEvent::Request { peer: pid("p2"), priority: 3, preempt: true },
+        &FloorEvent::Request { peer: pid("p2"), priority: 2, preempt: true },
         &FloorLimits::default(),
     );
     assert_eq!(emitted(&out), vec!["denied(PreemptPriority)"]);

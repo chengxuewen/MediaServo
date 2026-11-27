@@ -218,12 +218,21 @@ impl FloorState {
                     return (next, out);
                 }
 
-                // R5 preempt: strictly-higher priority may displace the sole
-                // exclusive holder (modules/01: preempt is an Exclusive-mode
-                // instrument; other modes ignore the flag — space path below)
+                // R5 preempt: priority >= the sitting holder's may displace it
+                // (modules/01: preempt is an Exclusive-mode instrument; other
+                // modes ignore the flag — space path below).
+                //
+                // V59 A1 (user ruling 2026-11-27): this used to require strictly
+                // greater, but the emergency button sends the sender's DEFAULT
+                // priority while every role's default IS its ceiling — two
+                // dispatchers are both at 100, so "Emergency insert" could never
+                // win against a peer of the same rank. Equal-rank preemption is
+                // allowed; lower rank is still denied (the hierarchy is intact),
+                // and the two-click confirm plus the per-minute rate cap bound
+                // any take-back.
                 if *preempt && self.mode == FloorMode::Exclusive && !self.grants.is_empty() {
                     let holder_priority = self.grant_priority[0];
-                    if *priority > holder_priority {
+                    if *priority >= holder_priority {
                         next.grants = vec![peer.clone()];
                         next.grant_priority = vec![*priority];
                         next.generation += 1;

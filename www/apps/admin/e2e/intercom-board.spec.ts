@@ -457,3 +457,34 @@ test.describe('action slots match server capability', () => {
     await expect.poll(() => floorCalls, { timeout: 8000 }).toBeGreaterThan(before);
   });
 });
+
+/**
+ * V59 P3 — M10: a lost connection must read UNKNOWN, never Idle (K discipline).
+ * Two independent paths, because the server has no `unknown` state of its own:
+ * the aggregate's contract value (10a) and a real dropped socket (10b).
+ */
+test.describe('M10 unknown is not idle', () => {
+  test('M10a the aggregate contract value renders Unknown', async ({ page }) => {
+    await gotoBoard(page, [
+      { room_id: 'talk-alpha', name: 'Alpha', mode: null, state: 'unknown', grants: [], queue: [], roster_count: 0 },
+    ]);
+    const row = page.locator('.msr-board-row').first();
+    await expect(row).toHaveAttribute('data-state', 'unknown');
+    await expect(row.locator('.msr-holder')).toHaveText('Unknown');
+    await expect(row.locator('.msr-sub')).toContainText('state unknown — not idle');
+  });
+
+  test('M10b a dropped socket renders Unknown, not Idle', async ({ page }) => {
+    // Every WS attempt is closed by the route: the board can never reach
+    // `connected`, so the row must fall back to the UNKNOWN contract.
+    await page.routeWebSocket(/\/ws(\?|$)/, (ws) => ws.close());
+    await stubAggregate(page, [
+      { room_id: 'talk-alpha', name: 'Alpha', mode: 'exclusive', state: 'idle', grants: [], queue: [], roster_count: 0 },
+    ]);
+    await page.goto('/intercom');
+    const row = page.locator('.msr-board-row').first();
+    await expect(row).toBeVisible();
+    await expect.poll(async () => row.getAttribute('data-state')).toBe('unknown');
+    await expect(row.locator('.msr-holder')).toHaveText('Unknown');
+  });
+});

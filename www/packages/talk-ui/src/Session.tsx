@@ -322,6 +322,9 @@ export function ChannelSession({
         // floor frames delegate to the same FloorClient (P3-3 seam, voice
         // DispatchPage pattern) -- generation filtering dedupes both feeds.
         onFloorFrame: handleWire,
+        // Roster frames are not floor frames: without this the participant list
+        // only ever contained "you" (V59 P3, found by M7).
+        onPresence: handleWire,
       },
     );
     consumerRef.current = consumer;
@@ -425,11 +428,35 @@ export function ChannelSession({
       : 'floor free';
   // The join snapshot excludes the joiner by contract (server sends every OTHER
   // peer), so self must be added back or a solo channel reads "0 participants".
+  // One row per PERSON. A web client opens two connections (listening + producing)
+  // and the roster lists both, so listing connections made one human appear twice
+  // and disagree with the board's "N in room" (deduped by identity server-side).
+  // `ids` keeps every connection of that person: floor grants land on one of them
+  // and mute must reach all of them.
+  const people = new Map<
+    string,
+    { peer_id: string; ids: string[]; username?: string; role?: string; device_id?: string }
+  >();
+  for (const m of members) {
+    if (m.peer_id === selfPeer) continue;
+    const key = m.username ?? m.device_id ?? m.peer_id;
+    const seen = people.get(key);
+    if (seen) seen.ids.push(m.peer_id);
+    else people.set(key, { ...m, ids: [m.peer_id] });
+  }
   const rows = [
     ...(selfPeer
-      ? [{ peer_id: selfPeer, username: 'you', role: 'you', device_id: undefined as string | undefined }]
+      ? [
+          {
+            peer_id: selfPeer,
+            ids: [selfPeer],
+            username: 'you',
+            role: 'you',
+            device_id: undefined as string | undefined,
+          },
+        ]
       : []),
-    ...members.filter((m) => m.peer_id !== selfPeer),
+    ...people.values(),
   ];
   const listening = rows.length;
 
@@ -573,8 +600,9 @@ export function ChannelSession({
           <div className="msr-part-head">Participants · {listening}</div>
           {rows.map((m) => {
             const isSelf = m.peer_id === selfPeer;
-            const isHeld = grants.includes(m.peer_id);
-            const isMuted = mutedPeers.includes(m.peer_id);
+            const isHeld = m.ids.some((id) => grants.includes(id));
+            // A person is muted only when every one of their connections is.
+            const isMuted = m.ids.every((id) => mutedPeers.includes(id));
             const vol = peerVol[m.peer_id] ?? 0.7;
             return (
               <div className={`msr-part-row${isHeld ? ' is-speaking' : ''}`} key={m.peer_id} data-peer={m.peer_id}>
@@ -593,7 +621,7 @@ export function ChannelSession({
                     value={Math.round(vol * 100)}
                     aria-label={`Volume ${m.username ?? m.peer_id}`}
                     title="Your listen volume for this participant (local only, not sent to others)"
-                    onChange={(e) => setPeerVolume(m.peer_id, Number(e.target.value) / 100)}
+                    onChange={(e) => m.ids.forEach((id) => setPeerVolume(id, Number(e.target.value) / 100))}
                   />
                 )}
                 <span className="msr-p-actions">
@@ -605,11 +633,14 @@ export function ChannelSession({
                     title={isMuted ? `Unmute ${m.username ?? m.peer_id}` : `Mute ${m.username ?? m.peer_id}`}
                     disabled={!dispatchScope || isSelf}
                     onClick={() =>
-                      micRef.current?.sendFloorCommand({
-                        type: 'floor_mute_set',
-                        target_peer_id: m.peer_id,
-                        muted: !isMuted,
-                      })
+                      // Mute is per connection on the wire; a person owns several.
+                      m.ids.forEach((id) =>
+                        micRef.current?.sendFloorCommand({
+                          type: 'floor_mute_set',
+                          target_peer_id: id,
+                          muted: !isMuted,
+                        }),
+                      )
                     }
                   >
                     <svg className="msr-ic" viewBox="0 0 24 24" aria-hidden="true">
