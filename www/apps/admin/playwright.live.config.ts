@@ -1,4 +1,41 @@
 import { defineConfig } from '@playwright/test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+/**
+ * V59 P4: Chromium can capture a WAV instead of the microphone
+ * (`--use-file-for-fake-audio-capture`), which is how the Jitsi torture suite
+ * feeds deterministic audio to headless participants. The file must exist before
+ * the browser launches, so it is generated here at config-evaluation time (not
+ * committed: a generated 88 KB binary would only be noise in the diff).
+ */
+function fakeAudioFile(): string {
+  const file = path.join(os.tmpdir(), 'mediaservo-live-tone.wav');
+  if (fs.existsSync(file)) return file;
+  const rate = 44_100;
+  const samples = rate; // 1 s
+  const buf = Buffer.alloc(44 + samples * 2);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + samples * 2, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16); // PCM chunk size
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28); // byte rate
+  buf.writeUInt16LE(2, 32); // block align
+  buf.writeUInt16LE(16, 34); // bits per sample
+  buf.write('data', 36);
+  buf.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i += 1) {
+    const v = Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * 0.2 * 32767);
+    buf.writeInt16LE(v, 44 + i * 2);
+  }
+  fs.writeFileSync(file, buf);
+  return file;
+}
 
 /**
  * V59 live suite — the intercom's real-state gate.
@@ -49,6 +86,7 @@ export default defineConfig({
             '--use-fake-device-for-media-stream',
             '--use-fake-ui-for-media-stream',
             '--autoplay-policy=no-user-gesture-required',
+            `--use-file-for-fake-audio-capture=${fakeAudioFile()}`,
           ],
         },
       },

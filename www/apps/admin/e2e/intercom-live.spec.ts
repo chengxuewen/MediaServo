@@ -420,3 +420,32 @@ test('M9 the hold times out and releases itself', async ({ page, request }) => {
     .toEqual([]);
   await page.mouse.up();
 });
+
+test('M12 audio actually flows: the receiver plays the sender', async ({ page, browser }) => {
+  test.slow();
+  // The holder produces (Session produces eagerly; the server pauses the track
+  // unless the peer holds the floor), and the browser captures the generated WAV
+  // via --use-file-for-fake-audio-capture. "An audio element exists" would prove
+  // nothing — the assertion is that its playback clock advances.
+  await openLab(page);
+  const ptt = page.locator('.msr-chan-ptt');
+  const box = (await ptt.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+
+  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const member = await ctx.newPage();
+    await joinAs(member);
+    const played = async () =>
+      member.evaluate(() =>
+        Array.from(document.querySelectorAll('audio')).reduce((max, el) => Math.max(max, el.currentTime), 0),
+      );
+    await expect
+      .poll(played, { timeout: 20_000, message: 'the receiver must advance its playback clock' })
+      .toBeGreaterThan(0.2);
+  } finally {
+    await ctx.close().catch(() => undefined);
+    await page.mouse.up();
+  }
+});
