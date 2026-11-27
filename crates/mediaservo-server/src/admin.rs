@@ -1232,11 +1232,14 @@ async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value>
     ids.sort();
     let mut rooms = Vec::with_capacity(ids.len());
     for id in ids {
+        // Participants only: consumer-role connections are read-only viewers
+        // (this very board opens one per room), so counting them would report a
+        // phantom "+1" in every row (D295).
         let roster_count = state
             .signaling
             .roster
             .get(&id)
-            .map(|m| m.len())
+            .map(|m| m.iter().filter(|e| !e.value().observer).count())
             .unwrap_or(0);
         let Some(lock) = state
             .signaling
@@ -2266,6 +2269,7 @@ async fn floor_index_reports_roster_count_without_joining() {
         inner.insert(
             peer.to_string(),
             crate::signaling::RosterEntry {
+                observer: false,
                 username: Some(peer.into()),
                 role: None,
                 device_id: None,
@@ -2293,6 +2297,59 @@ async fn floor_index_reports_roster_count_without_joining() {
     let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["rooms"][0]["roster_count"], 2);
+}
+
+#[tokio::test]
+async fn floor_index_does_not_count_consumer_observers() {
+    let mut state = make_state().await;
+    state.signaling.floor_enabled = true;
+    seed_floor_room(&state, "talk-alpha");
+    let inner = dashmap::DashMap::new();
+    // One real participant plus the board's own read-only viewer connection:
+    // the aggregate must report 1, not 2 (D295 observer rule).
+    inner.insert(
+        "p1".to_string(),
+        crate::signaling::RosterEntry {
+            observer: false,
+            username: Some("field.03".into()),
+            role: None,
+            device_id: None,
+            sender: None,
+        },
+    );
+    inner.insert(
+        "viewer".to_string(),
+        crate::signaling::RosterEntry {
+            observer: true,
+            username: Some("admin".into()),
+            role: None,
+            device_id: None,
+            sender: None,
+        },
+    );
+    state.signaling.roster.insert("talk-alpha".to_string(), inner);
+    let token = admin_token(&state);
+    let app = admin_router(state);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/admin/floor")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v["rooms"][0]["roster_count"], 1,
+        "the board's own consumer connection must not inflate the count"
+    );
 }
 
 #[tokio::test]

@@ -7,7 +7,8 @@ import { test, expect, type Page } from '@playwright/test';
  * Wire values `exclusive`/`hybrid` read `Solo`/`Multi`; the counter is
  * `<n> in room` (connected sessions, never "listening"); the queue column is a
  * people count and never renders a `0:0` clock; the five action icons keep the
- * prototype semantics and are revealed on hover (always visible on touch).
+ * prototype semantics, drawn as the prototype's stroked 14px icons and ALWAYS
+ * visible in six 30px slots (the prototype does not reveal them on hover).
  *
  * Rows come from `GET /api/admin/floor` (read-only aggregate). The WS-driven
  * scenarios below still exercise the store: those tests drive the page's own
@@ -73,6 +74,19 @@ test('row keeps the prototype six columns', async ({ page }) => {
   expect(Math.round((await row.boundingBox())!.height)).toBeGreaterThanOrEqual(44);
 });
 
+test('rows sit 2px apart and the footer is its own bordered card', async ({ page }) => {
+  await gotoBoard(page);
+  const rows = page.locator('.msr-board-row');
+  const a = (await rows.nth(0).boundingBox())!;
+  const b = (await rows.nth(1).boundingBox())!;
+  expect(Math.round(b.y - (a.y + a.height))).toBe(2);
+  const legend = page.locator('.msr-board-legend');
+  expect(await legend.evaluate((e) => getComputedStyle(e).borderRadius)).toBe('8px');
+  expect(await legend.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(255, 255, 255)');
+  expect(await legend.evaluate((e) => getComputedStyle(e).marginTop)).toBe('8px');
+  expect(await legend.evaluate((e) => getComputedStyle(e).gap)).toBe('16px');
+});
+
 test('name/id pair and Solo/Multi mode labels come from the prototype', async ({ page }) => {
   await gotoBoard(page);
   await expect(page.locator('.msr-grp-name').first()).toHaveText('Alpha · Gate crew');
@@ -110,15 +124,16 @@ test('held row shows holder, sub line, live timer; queue is a count with no cloc
   await expect(held.locator('.msr-timer')).toHaveText(/^\d+:\d{2}$/);
 
   const queued = page.locator('.msr-board-row').nth(1);
-  await expect(queued.locator('.msr-qdepth')).toHaveText('Q 1');
+  await expect(queued.locator('.msr-qdepth')).toHaveText('Q:1');
   await expect(queued.locator('.msr-sub')).toContainText('waiting for floor');
   // "0:0" must never appear: the queue column is a count.
+  // "0:0" must never appear; `Q:<n>` is the prototype's own format.
   for (const q of await page.locator('.msr-qdepth').allTextContents()) {
-    expect(q).not.toContain(':');
+    expect(q).toMatch(/^Q:\d+$/);
   }
 });
 
-test('five 30x30 icon actions with prototype tooltips, revealed on hover', async ({ page }) => {
+test('six 30px action slots with prototype icons, always visible', async ({ page }) => {
   await gotoBoard(page);
   const row = page.locator('.msr-board-row').first();
   const acts = row.locator('.msr-act');
@@ -132,15 +147,53 @@ test('five 30x30 icon actions with prototype tooltips, revealed on hover', async
   ]) {
     await expect(row.locator(`.msr-act[aria-label="${label}"]`)).toHaveCount(1);
   }
+
+  // Geometry: 30x30, r6, gap 4, six slots -> 200px (sixth is the placeholder).
   const box = (await acts.first().boundingBox())!;
   expect(Math.round(box.width)).toBe(30);
   expect(Math.round(box.height)).toBe(30);
   expect(await acts.first().evaluate((e) => getComputedStyle(e).borderRadius)).toBe('6px');
+  const boxLeft = (await acts.first().boundingBox())!.x;
+  const boxRight = (await acts.nth(1).boundingBox())!.x;
+  expect(Math.round(boxRight - boxLeft)).toBe(34); // 30 + 4 gap
+  const group = row.locator('.msr-row-actions');
+  expect(Math.round((await group.boundingBox())!.width)).toBe(200);
+  expect(await group.evaluate((e) => getComputedStyle(e).gap)).toBe('4px');
+  expect(await row.locator('.msr-act-ph').evaluate((e) => getComputedStyle(e).visibility)).toBe('hidden');
 
-  const actions = row.locator('.msr-row-actions');
-  expect(await actions.evaluate((e) => getComputedStyle(e).opacity)).toBe('0');
+  // Always visible: no hover needed, and hovering must not change the opacity.
+  expect(await group.evaluate((e) => getComputedStyle(e).opacity)).toBe('1');
   await row.hover();
-  await expect.poll(() => actions.evaluate((e) => getComputedStyle(e).opacity)).toBe('1');
+  expect(await group.evaluate((e) => getComputedStyle(e).opacity)).toBe('1');
+
+  // Icons are the prototype's stroked SVG paths, not text glyphs.
+  for (const name of ['check', 'micOff', 'trash', 'star', 'tower'] as const) {
+    void name;
+  }
+  const svgs = acts.locator('svg.msr-ic');
+  await expect(svgs).toHaveCount(5);
+  const first = svgs.first();
+  expect(Math.round((await first.boundingBox())!.width)).toBe(14);
+  expect(await first.evaluate((e) => getComputedStyle(e).strokeWidth)).toBe('1.8px');
+  expect(await first.evaluate((e) => getComputedStyle(e).fill)).toBe('none');
+  expect(await first.locator('path').first().getAttribute('d')).toBe('M5 12.5l4.5 4.5L19 7.5');
+
+  // No invented table header: the prototype board has none.
+  await expect(page.locator('.msr-board-head')).toHaveCount(0);
+});
+
+test('in-room count comes only from the aggregate (no phantom +1 from our own WS join)', async ({ page }) => {
+  // The board streams floor state over a WS per room, so that room's live
+  // roster always contains this tab. If the count were taken from there every
+  // row would read "1 in room" while the server reports zero sessions.
+  await gotoBoard(page, [
+    { room_id: 'talk-alpha', name: 'Alpha', mode: 'exclusive', state: 'idle', grants: [], queue: [], roster_count: 0 },
+    { room_id: 'talk-bravo', name: 'Bravo', mode: 'exclusive', state: 'idle', grants: [], queue: [], roster_count: 3 },
+  ]);
+  const rows = page.locator('.msr-board-row');
+  await expect(rows.nth(0).locator('.msr-inroom')).toHaveCount(0);
+  await expect(rows.nth(0).locator('.msr-sub')).not.toContainText('in room');
+  await expect(rows.nth(1).locator('.msr-sub')).toContainText('3 in room');
 });
 
 test('legend carries the four states and the interaction hint', async ({ page }) => {

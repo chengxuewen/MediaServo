@@ -1,41 +1,39 @@
 /* talk-ui board styles (T5) -- tokens-only, import AFTER ui tokens.css and
  * react/react.css. Every value comes from --ms-* (see @mediaservo/ui TOKENS.md). */
 
+/* Prototype rows sit 2px apart (`.board-row{margin-bottom:var(--sp2)}`) and the
+   footer card starts 8px below the last row. */
 .msr-board {
   display: grid;
-  gap: var(--ms-space-2);
+  gap: 0;
 }
 
-/* Board = prototype `renderBoard()` (intercom-board §3/§3b): six columns,
-   measured on the prototype at 1600px: 210/92/284/76/60/200, gap 12, pad 8/12,
-   row height 48, r6, 1px bottom border. Widths are proportional here so the
-   board survives narrow viewports instead of scrolling sideways. */
-.msr-board-head,
+/* Board = prototype `renderBoard()` (measured 2026-11-27 @1600px):
+     row   grid 210 | 92 | 1fr(604) | 76 | 60 | 200, gap 12, pad 8/12,
+           min-height 44 (renders 48), r6, 1px border
+     chip  92x22, 11px/600, r4, sunken fill
+     timer 16px mono, green whenever the row knows a hold  ("--:--" when idle)
+     queue 12px mono, amber, "Q:0"
+     acts  six 30x30 slots, gap 4 (one slot is a hidden placeholder), 14px
+           stroked icons, ALWAYS visible — the prototype does not hide them
+   The board used to hide the actions until hover; that was our invention, not
+   the prototype's, and it also broke touch/keyboard reachability. */
 .msr-board-row {
   display: grid;
-  grid-template-columns: minmax(140px, 1.3fr) 74px minmax(180px, 1.7fr) 56px 52px 150px;
+  grid-template-columns: minmax(120px, 210px) minmax(64px, 92px) minmax(120px, 1fr) 76px 60px 200px;
   align-items: center;
   gap: var(--ms-space-3);
   padding: var(--ms-space-2) var(--ms-space-3);
-}
-
-.msr-board-head {
-  font-size: 11px;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-  color: var(--ms-color-text-muted);
-  border-bottom: 1px solid var(--ms-color-border);
-  padding-bottom: var(--ms-space-1);
-}
-
-.msr-board-row {
-  min-height: 48px;
+  min-height: 44px;
   background: var(--ms-color-surface);
   border: 1px solid var(--ms-color-border);
   border-radius: 6px;
+  margin-bottom: 2px;
 }
 
-.msr-board-row.is-down { opacity: .72; }
+.msr-board-row:hover { border-color: var(--ms-color-border-strong); background: var(--ms-color-surface-hover); }
+.msr-board-row.is-down { opacity: .72; border-style: dashed; }
+.msr-board-row.is-held { border-left: 3px solid var(--ms-color-success); }
 
 .msr-col-name {
   display: grid;
@@ -55,27 +53,35 @@
 .msr-grp-id {
   font-family: var(--ms-font-family-mono, ui-monospace, monospace);
   font-size: 11px;
-  color: var(--ms-color-text-muted);
+  color: var(--ms-color-text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Prototype .mode-chip: 92x22, 11px/600, r4, sunken fill. */
+/* Prototype .mode-chip: 92x22, 11px/600, r4, sunken fill; `hybrid` is violet. */
 .msr-mode-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   height: 22px;
   max-width: 92px;
-  padding: 0 var(--ms-space-2);
+  padding: 0 8px;
   font-size: 11px;
   font-weight: 600;
   border-radius: 4px;
   background: var(--ms-color-surface-muted);
   border: 1px solid var(--ms-color-border);
   color: var(--ms-color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Prototype calls this state `hybrid`; we label it `Multi` but keep the violet. */
+.msr-mode-chip.mode-multi {
+  color: #7a3fbf;
+  border-color: #7a3fbf;
 }
 
 .msr-col-state {
@@ -102,7 +108,8 @@
 
 .msr-sub {
   font-size: 11px;
-  color: var(--ms-color-text-muted);
+  color: var(--ms-color-text-tertiary);
+  font-family: var(--ms-font-family-mono, ui-monospace, monospace);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -110,38 +117,33 @@
 
 .msr-inroom { color: var(--ms-color-text-secondary); }
 
-/* Prototype .timer: 16px, green only while someone holds the floor. */
+/* Prototype .timer: 16px mono, always green (it only ever shows a live hold). */
 .msr-timer {
+  font-family: var(--ms-font-family-mono, ui-monospace, monospace);
   font-size: 16px;
   font-variant-numeric: tabular-nums;
-  color: var(--ms-color-text-muted);
+  color: var(--ms-color-success, #157a42);
 }
 
-.msr-timer.is-live { color: var(--ms-color-success, #157a42); }
+.msr-timer.is-idle { color: var(--ms-color-text-muted); }
 
-/* Prototype .qdepth: 12px, amber. */
+/* Prototype .qdepth: 12px mono, amber. */
 .msr-qdepth {
+  font-family: var(--ms-font-family-mono, ui-monospace, monospace);
   font-size: 12px;
-  color: var(--ms-color-text-secondary);
+  color: #7a4e00;
   white-space: nowrap;
 }
 
-/* Prototype .row-actions: five 30x30 r6 icon buttons, revealed on hover.
-   focus-within keeps them reachable by keyboard; a coarse pointer (touch)
-   always shows them, because hover does not exist there. */
+/* Prototype .row-actions: `repeat(6, 30px)` gap 4, justified right, ALWAYS
+   visible. Slot 5 is either the disband button (temporary groups) or the
+   `.act-ph` placeholder, so the remaining buttons never shift position. */
 .msr-row-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--ms-space-2);
-  opacity: 0;
-  transition: opacity .12s ease;
-}
-
-.msr-board-row:hover .msr-row-actions,
-.msr-board-row:focus-within .msr-row-actions { opacity: 1; }
-
-@media (hover: none) {
-  .msr-row-actions { opacity: 1; }
+  display: grid;
+  grid-template-columns: repeat(6, 30px);
+  gap: 4px;
+  justify-content: end;
+  align-items: center;
 }
 
 .msr-act {
@@ -153,10 +155,9 @@
   min-height: 30px;
   max-height: 30px;
   padding: 0;
-  display: inline-grid;
-  place-items: center;
-  font-size: 13px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 6px;
   border: 1px solid var(--ms-color-border);
   background: var(--ms-color-surface-muted);
@@ -164,25 +165,51 @@
   cursor: pointer;
 }
 
-.msr-act:hover:not(:disabled) { border-color: var(--ms-color-border-strong); color: var(--ms-color-text); }
-.msr-act:disabled { opacity: .38; cursor: not-allowed; }
-.msr-act.act-ok { border-color: var(--ms-color-success, #1f9d55); color: var(--ms-color-success, #157a42); }
-.msr-act.act-danger { border-color: var(--ms-color-danger, #e5484d); color: var(--ms-color-danger-ink, #b8262e); }
+/* Prototype .act .ic { width: 14px; stroke-width: 1.8; fill: none }. */
+.msr-act .msr-ic {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 
+.msr-act:hover:not(:disabled) { color: var(--ms-color-text); border-color: var(--ms-color-border-strong); }
+.msr-act:disabled { opacity: .35; cursor: not-allowed; }
+.msr-act.act-ok { border-color: var(--ms-color-success, #1f9d55); color: var(--ms-color-success, #157a42); }
+.msr-act.act-danger { border-color: var(--ms-color-danger, #e5484d); color: var(--ms-color-danger, #b8262e); }
+.msr-act.is-on {
+  background: var(--ms-color-primary-soft);
+  border-color: var(--ms-color-accent);
+  color: var(--ms-color-accent);
+}
+
+/* Prototype .act-ph: an invisible 30x30 slot that keeps the row's rhythm. */
+.msr-act-ph { width: 30px; height: 30px; visibility: hidden; }
+
+/* Prototype `.canvas-foot`: its own bordered card under the rows (surface fill,
+   1px border, r8, margin-top 8, padding 8/16), legend items gap 6, 11px, tx3. */
 .msr-board-legend {
   display: flex;
   align-items: center;
-  gap: var(--ms-space-3);
-  padding-top: var(--ms-space-2);
+  gap: var(--ms-space-4);
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: var(--ms-space-2) var(--ms-space-4);
   font-size: 11px;
-  color: var(--ms-color-text-muted);
-  border-top: 1px solid var(--ms-color-border);
+  color: var(--ms-color-text-tertiary);
+  background: var(--ms-color-surface);
+  border: 1px solid var(--ms-color-border);
+  border-radius: 8px;
 }
 
 .msr-board-legend .lg-item {
   display: inline-flex;
   align-items: center;
-  gap: var(--ms-space-1);
+  gap: 6px;
 }
 
 .msr-board-legend .lg-actions { margin-left: auto; }

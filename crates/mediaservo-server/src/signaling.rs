@@ -526,26 +526,47 @@ pub(crate) type WsSender = std::sync::Arc<
 /// catch-all) and deployed binaries cannot be updated on our schedule (§7-20).
 #[derive(Debug, Clone)]
 pub(crate) struct RosterEntry {
+    /// `peer_role == consumer` at join: a read-only viewer (the intercom board
+    /// opens one such connection per room to stream floor state). Observers are
+    /// present in the room but must not be counted as participants, otherwise
+    /// every row reads "1 in room" while nobody is actually there (D295).
+    pub observer: bool,
     pub username: Option<String>,
     pub role: Option<crate::roles::CockpitRole>,
     pub device_id: Option<String>,
     pub sender: Option<WsSender>,
 }
 
-fn roster_entry_for(identity: &SessionIdentity, sender: Option<WsSender>) -> RosterEntry {
+fn roster_entry_for(
+    identity: &SessionIdentity,
+    sender: Option<WsSender>,
+    peer_role: mediaservo_common::protocol::PeerRole,
+) -> RosterEntry {
+    // Consumers are read-only viewers (the admin intercom board streams floor
+    // state this way); they count as present but not as participants.
+    let observer = matches!(peer_role, mediaservo_common::protocol::PeerRole::Consumer);
     match identity {
         SessionIdentity::Account(a) => RosterEntry {
+            observer,
             username: Some(a.username.clone()),
             role: Some(a.role),
             device_id: None,
             sender,
         },
-        SessionIdentity::Device(id) => {
-            RosterEntry { username: None, role: None, device_id: Some(id.clone()), sender: None }
-        }
-        SessionIdentity::Legacy => {
-            RosterEntry { username: None, role: None, device_id: None, sender: None }
-        }
+        SessionIdentity::Device(id) => RosterEntry {
+            observer,
+            username: None,
+            role: None,
+            device_id: Some(id.clone()),
+            sender: None,
+        },
+        SessionIdentity::Legacy => RosterEntry {
+            observer,
+            username: None,
+            role: None,
+            device_id: None,
+            sender: None,
+        },
     }
 }
 
@@ -571,6 +592,7 @@ mod roster_tests {
 
     fn account(role: CockpitRole) -> RosterEntry {
         RosterEntry {
+            observer: false,
             username: Some("carol".into()),
             role: Some(role),
             device_id: None,
@@ -593,6 +615,7 @@ mod roster_tests {
     #[test]
     fn device_id_is_always_visible() {
         let d = RosterEntry {
+            observer: false,
             username: None,
             role: None,
             device_id: Some("ms-car1".into()),
@@ -1458,6 +1481,7 @@ async fn handle_socket(socket: WebSocket, server: SignalingServer, jwt_token: Op
         let entry = roster_entry_for(
             &session_identity,
             Some(std::sync::Arc::clone(&ws_sender)),
+            role.clone(),
         );
         // Snapshot goes ONLY to account sessions: strict deployed device
         // clients (host-legacy 11-19 build) hard-fail on unknown variants.
