@@ -6,56 +6,186 @@
   gap: var(--ms-space-2);
 }
 
-.msr-talk-row {
+/* Board = prototype `renderBoard()` (intercom-board §3/§3b): six columns,
+   measured on the prototype at 1600px: 210/92/284/76/60/200, gap 12, pad 8/12,
+   row height 48, r6, 1px bottom border. Widths are proportional here so the
+   board survives narrow viewports instead of scrolling sideways. */
+.msr-board-head,
+.msr-board-row {
   display: grid;
-  grid-template-columns: auto 1fr minmax(0, auto) auto auto;
+  grid-template-columns: minmax(140px, 1.3fr) 74px minmax(180px, 1.7fr) 56px 52px 150px;
   align-items: center;
   gap: var(--ms-space-3);
   padding: var(--ms-space-2) var(--ms-space-3);
-  background: var(--ms-color-surface);
-  border: 1px solid var(--ms-color-border);
-  border-radius: var(--ms-radius-md);
 }
 
-.msr-talk-id {
+.msr-board-head {
+  font-size: 11px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--ms-color-text-muted);
+  border-bottom: 1px solid var(--ms-color-border);
+  padding-bottom: var(--ms-space-1);
+}
+
+.msr-board-row {
+  min-height: 48px;
+  background: var(--ms-color-surface);
+  border: 1px solid var(--ms-color-border);
+  border-radius: 6px;
+}
+
+.msr-board-row.is-down { opacity: .72; }
+
+.msr-col-name {
   display: grid;
-  gap: var(--ms-space-1);
+  gap: 1px;
   min-width: 0;
 }
 
-.msr-talk-name {
-  font-size: var(--ms-font-size-base);
-  font-weight: var(--ms-font-weight-semibold);
+.msr-grp-name {
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ms-color-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.msr-talk-mode {
-  font-size: var(--ms-font-size-xs);
+.msr-grp-id {
+  font-family: var(--ms-font-family-mono, ui-monospace, monospace);
+  font-size: 11px;
   color: var(--ms-color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.msr-talk-state {
-  font-size: var(--ms-font-size-sm);
+/* Prototype .mode-chip: 92x22, 11px/600, r4, sunken fill. */
+.msr-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  max-width: 92px;
+  padding: 0 var(--ms-space-2);
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 4px;
+  background: var(--ms-color-surface-muted);
+  border: 1px solid var(--ms-color-border);
   color: var(--ms-color-text-secondary);
   white-space: nowrap;
 }
 
-.msr-talk-queue {
-  font-size: var(--ms-font-size-xs);
-  color: var(--ms-color-text-muted);
-  border: 1px solid var(--ms-color-border-strong);
-  border-radius: var(--ms-radius-sm);
-  padding: 0 var(--ms-space-2);
+.msr-col-state {
+  display: flex;
+  align-items: center;
+  gap: var(--ms-space-2);
+  min-width: 0;
+}
+
+.msr-state-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.msr-holder {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ms-color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.msr-talk-actions {
-  display: flex;
-  gap: var(--ms-space-2);
+.msr-sub {
+  font-size: 11px;
+  color: var(--ms-color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
+.msr-inroom { color: var(--ms-color-text-secondary); }
+
+/* Prototype .timer: 16px, green only while someone holds the floor. */
+.msr-timer {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ms-color-text-muted);
+}
+
+.msr-timer.is-live { color: var(--ms-color-success, #157a42); }
+
+/* Prototype .qdepth: 12px, amber. */
+.msr-qdepth {
+  font-size: 12px;
+  color: var(--ms-color-text-secondary);
+  white-space: nowrap;
+}
+
+/* Prototype .row-actions: five 30x30 r6 icon buttons, revealed on hover.
+   focus-within keeps them reachable by keyboard; a coarse pointer (touch)
+   always shows them, because hover does not exist there. */
+.msr-row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--ms-space-2);
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+
+.msr-board-row:hover .msr-row-actions,
+.msr-board-row:focus-within .msr-row-actions { opacity: 1; }
+
+@media (hover: none) {
+  .msr-row-actions { opacity: 1; }
+}
+
+.msr-act {
+  box-sizing: border-box;
+  width: 30px;
+  min-width: 30px;
+  max-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  max-height: 30px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--ms-color-border);
+  background: var(--ms-color-surface-muted);
+  color: var(--ms-color-text-secondary);
+  cursor: pointer;
+}
+
+.msr-act:hover:not(:disabled) { border-color: var(--ms-color-border-strong); color: var(--ms-color-text); }
+.msr-act:disabled { opacity: .38; cursor: not-allowed; }
+.msr-act.act-ok { border-color: var(--ms-color-success, #1f9d55); color: var(--ms-color-success, #157a42); }
+.msr-act.act-danger { border-color: var(--ms-color-danger, #e5484d); color: var(--ms-color-danger-ink, #b8262e); }
+
+.msr-board-legend {
+  display: flex;
+  align-items: center;
+  gap: var(--ms-space-3);
+  padding-top: var(--ms-space-2);
+  font-size: 11px;
+  color: var(--ms-color-text-muted);
+  border-top: 1px solid var(--ms-color-border);
+}
+
+.msr-board-legend .lg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ms-space-1);
+}
+
+.msr-board-legend .lg-actions { margin-left: auto; }
 
 .msr-board-empty {
   padding: var(--ms-space-4);

@@ -39,6 +39,40 @@ function wsUrlFor(): string {
 const selfGranted = (grants: string[], self: string | undefined) =>
   Boolean(self && grants.includes(self));
 
+/**
+ * V55 (intercom-board ruling 1): the mic is only reachable from a SECURE
+ * context. Opening the console at http://<lan-ip>:8080 leaves
+ * `navigator.mediaDevices` undefined, and touching it threw a raw TypeError
+ * that the session rendered as `microphone unavailable: Cannot read ...`.
+ */
+export const MIC_INSECURE_HINT =
+  'Microphone needs a secure page: open this console via https:// or http://localhost (LAN IP over http is blocked by the browser).';
+
+export function micBlockedReason(): string | null {
+  if (!window.isSecureContext) return MIC_INSECURE_HINT;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return 'This browser does not expose microphone capture (navigator.mediaDevices is missing).';
+  }
+  return null;
+}
+
+/** Request the mic, or throw a message a human can act on. */
+async function requestMic(): Promise<MediaStream> {
+  const blocked = micBlockedReason();
+  if (blocked) throw new Error(blocked);
+  return navigator.mediaDevices.getUserMedia({ audio: true });
+}
+
+/** Turn a getUserMedia failure into an actionable sentence. */
+export function describeMicFailure(e: unknown): string {
+  const name = e instanceof DOMException ? e.name : '';
+  if (name === 'NotAllowedError') return 'Microphone permission denied — allow it in the browser site settings, then reload.';
+  if (name === 'NotFoundError') return 'No microphone found on this device.';
+  if (name === 'NotReadableError') return 'The microphone is busy (another app is using it).';
+  const msg = e instanceof Error ? e.message : String(e);
+  return msg.startsWith('Microphone') || msg.startsWith('This browser') ? msg : `microphone unavailable: ${msg}`;
+}
+
 export function ChannelSession({
   roomId,
   holdSecs = 30,
@@ -183,7 +217,7 @@ export function ChannelSession({
     };
     void (async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await requestMic();
         if (disposed) return;
         await mic.produceAudio(stream.getAudioTracks()[0]);
         floor.resync();
@@ -197,7 +231,7 @@ export function ChannelSession({
         // honest gate: mic unavailable -- floor CONTROL still works (the
         // server grants, then its no-producer grace auto-revokes shortly after;
         // the cue explains why audio never flows). Keep the session live.
-        setDenied(`microphone unavailable: ${e instanceof Error ? e.message : String(e)}`);
+        setDenied(describeMicFailure(e));
         setLive(true);
       }
     })();
