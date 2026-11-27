@@ -70,6 +70,26 @@ the superseded entry (file + PIT-n or section) and one line on why it no longer
 holds. The old entry stays verbatim for history; the supersedes note is what the
 next reader consults.
 
+## Archive exception (the one sanctioned way to shrink a memory file)
+
+Append-only forbids EDITING or DELETING an entry. It does not forbid moving a
+whole block of old entries into a sibling archive file, because nothing is lost:
+the text survives verbatim, only its home changes. This is the single sanctioned
+exception, and it carries four conditions:
+
+1. **Copy first, then remove.** Write the block into `<file>-archived.md`, verify
+   it landed byte-for-byte, and only then delete it from the live file.
+2. **Leave a pointer.** Line 4 of the live file names the archive file, so a
+   reader who looks for an old entry knows where to go.
+3. **Never rewrite the moved text.** Archive is a move, not an edit; wording,
+   numbering and typos travel unchanged.
+4. **Never archive current-state material.** Archive only what has stopped being
+   operatively true (superseded rounds, closed incidents). Anything a session
+   still acts on stays live.
+
+The parent shell's `status-archived.md` (240 KB) against its 51 KB live file is
+the worked example this exception was written from.
+
 ## Pitfall template (required content when writing to pitfalls.md)
 
 ```markdown
