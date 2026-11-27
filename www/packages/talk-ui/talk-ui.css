@@ -273,112 +273,361 @@
   border-radius: var(--ms-radius-md);
 }
 
-/* -- session view (T11) -- */
-.msr-session {
+/* -- channel view (V58) ----------------------------------------------------
+   Prototype `renderChannel()` measured at 1600x900:
+     head   1330x60, r10, pad 12/16, gap 12, white
+     title  16/600  sub 12 tx3
+     chip   22 high r4 (we keep the 30px equal-height ruling from V57)
+     enc    78x18, 11px, r4, 4px gap
+     stage  1330x134, r10, pad 20/16, gap 20
+     avatar 56 circle | name 14/600 | sub 12 | wave 69x28
+     ptt    115x30, r6, accent tint
+     cols   participants 1fr + side 300, gap 12
+     part   30x30 initials r6, row 51 high pad 10/12, btn 30x30 r4
+     tab    72x30 r6; card 300 wide pad 12 r10; btn 274x30
+   -------------------------------------------------------------------------- */
+.msr-chan {
   display: grid;
-  gap: var(--ms-space-4);
-}
-
-.msr-session-head {
-  display: flex;
-  align-items: center;
   gap: var(--ms-space-3);
 }
 
-.msr-ptt {
-  width: 120px;
-  height: 120px;
-  border-radius: var(--ms-radius-full);
-  border: 2px solid var(--ms-color-border-strong);
+.msr-chan-head,
+.msr-chan-stage,
+.msr-part-list,
+.msr-chan-card {
   background: var(--ms-color-surface);
+  border: 1px solid var(--ms-color-border);
+  border-radius: 10px;
+}
+
+.msr-chan-head {
+  display: flex;
+  align-items: center;
+  gap: var(--ms-space-3);
+  padding: 12px 16px;
+  min-height: 60px;
+}
+
+.msr-chan-back {
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--ms-color-border);
+  border-radius: 8px;
+  background: var(--ms-color-surface-muted);
+  color: var(--ms-color-text-secondary);
+  cursor: pointer;
+}
+
+.msr-chan-back:hover { color: var(--ms-color-text); border-color: var(--ms-color-border-strong); }
+
+.msr-chan-id { display: grid; gap: 1px; min-width: 0; }
+
+.msr-chan-title {
+  font-size: 16px;
+  font-weight: 600;
   color: var(--ms-color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msr-chan-sub {
+  font-size: 12px;
+  color: var(--ms-color-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msr-chan-spacer { flex: 1 1 auto; }
+
+.msr-chan-timer {
+  font-family: var(--ms-font-family-mono, ui-monospace, monospace);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ms-color-text-muted);
+  white-space: nowrap;
+}
+
+/* `encrypted` / `Enable replay buffer` exist in the prototype but the server has
+   no such capability; they stay visible and disabled with a reason tooltip
+   (USER RULING 2026-11-27, PLAN section 13). */
+.msr-enc-tag,
+.msr-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-family: inherit;
+  border: 1px solid var(--ms-color-border);
+  border-radius: 6px;
+  background: var(--ms-color-surface);
+  color: var(--ms-color-text-secondary);
+  white-space: nowrap;
+}
+
+.msr-enc-tag[disabled],
+.msr-chip-btn[disabled] {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.msr-chan .msr-ic { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- stage ---- */
+.msr-chan-stage {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto auto;
+  grid-template-areas: 'avatar text wave ptt hint';
+  align-items: center;
+  gap: 20px;
+  padding: 20px 16px;
+}
+
+.msr-chan-avatar {
+  grid-area: avatar;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ms-color-surface-muted);
+  color: var(--ms-color-text-secondary);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* Prototype .ch-avatar.talking is the accent-filled circle. */
+.msr-chan-avatar.is-talking {
+  background: var(--ms-color-accent);
+  color: var(--ms-color-text-inverse);
+}
+
+.msr-chan-stage-text { grid-area: text; display: grid; gap: 1px; min-width: 0; }
+
+.msr-chan-name { font-size: 14px; font-weight: 600; color: var(--ms-color-text); }
+.msr-chan-stage-sub { font-size: 12px; color: var(--ms-color-text-tertiary); }
+
+/* Prototype .wave: 12 bars, 69x28, gap 3; animated only while talking. */
+.msr-chan-wave { grid-area: wave; display: flex; align-items: center; gap: 3px; height: 28px; }
+.msr-chan-wave i { width: 2px; height: 6px; background: var(--ms-color-border-strong); border-radius: 1px; }
+.msr-chan-wave.is-live i { background: var(--ms-color-accent); animation: msr-wave 1s ease-in-out infinite; }
+.msr-chan-wave i:nth-child(2n) { animation-delay: .12s; }
+.msr-chan-wave i:nth-child(3n) { animation-delay: .24s; }
+@media (prefers-reduced-motion: reduce) { .msr-chan-wave.is-live i { animation: none; height: 14px; } }
+@keyframes msr-wave { 0%, 100% { height: 6px; } 50% { height: 22px; } }
+
+/* Prototype .ptt: 115x30 pill, accent tint, 12/600. */
+.msr-chan-ptt {
+  grid-area: ptt;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px;
   font: inherit;
-  font-size: var(--ms-font-size-sm);
-  font-weight: var(--ms-font-weight-semibold);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--ms-color-primary-soft-border);
+  border-radius: 6px;
+  background: var(--ms-color-primary-soft);
+  color: var(--ms-color-accent);
   cursor: pointer;
   touch-action: none;
   user-select: none;
-  transition: var(--ms-transition-fast);
+  white-space: nowrap;
 }
 
-.msr-ptt:focus-visible {
-  outline: var(--ms-focus-ring-width) solid var(--ms-focus-ring-color);
-  outline-offset: 2px;
-}
+.msr-chan-ptt:hover:not(:disabled) { border-color: var(--ms-color-accent); }
+.msr-chan-ptt.is-on-air { background: var(--ms-color-danger); border-color: var(--ms-color-danger); color: var(--ms-color-text-inverse); }
+.msr-chan-ptt[disabled] { opacity: .5; cursor: not-allowed; }
 
-.msr-ptt--live {
-  background: var(--ms-color-danger);
-  border-color: var(--ms-color-danger);
-  color: var(--ms-color-text-inverse);
-}
-
-.msr-ptt[aria-disabled='true'] {
-  cursor: not-allowed;
+.msr-chan-hint {
+  grid-area: hint;
+  font-size: 11px;
   color: var(--ms-color-text-muted);
-  background: var(--ms-color-surface-muted);
+  max-width: 340px;
 }
 
-.msr-session-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--ms-space-4);
-}
-
-.msr-session-block h3 {
-  margin: 0 0 var(--ms-space-2);
-  font-size: var(--ms-font-size-sm);
-  color: var(--ms-color-text-muted);
-  font-weight: var(--ms-font-weight-semibold);
-}
-
-.msr-members {
-  list-style: none;
+/* Mic problem: one quiet line (ruling 5), never a full-width red banner. */
+.msr-chan-cue {
   margin: 0;
-  padding: 0;
-  display: grid;
-  gap: var(--ms-space-2);
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--ms-color-danger);
+  background: var(--ms-color-danger-soft);
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.msr-members li {
-  display: flex;
+/* ---- columns ---- */
+.msr-chan-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 12px;
+  align-items: start;
+}
+
+.msr-part-list { display: grid; align-content: start; overflow: hidden; }
+
+.msr-part-head {
+  padding: 8px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ms-color-text-tertiary);
+  border-bottom: 1px solid var(--ms-color-border);
+}
+
+.msr-part-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto auto auto;
   align-items: center;
-  gap: var(--ms-space-2);
-  font-size: var(--ms-font-size-sm);
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ms-color-border-subtle);
+  font-size: 13px;
+}
+
+.msr-part-row:last-child { border-bottom: 0; }
+.msr-part-row.is-speaking { background: var(--ms-color-success-soft); }
+
+.msr-p-ini {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--ms-color-surface-muted);
+  color: var(--ms-color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.msr-p-name { display: grid; gap: 1px; min-width: 0; }
+.msr-p-name b { font-size: 13px; font-weight: 600; color: var(--ms-color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msr-p-role { font-size: 11px; color: var(--ms-color-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.msr-p-vol { width: 88px; accent-color: var(--ms-color-accent); }
+
+.msr-p-actions { display: flex; gap: 4px; }
+
+.msr-p-btn {
+  box-sizing: border-box;
+  width: 30px;
+  height: 30px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--ms-color-border);
+  border-radius: 4px;
+  background: var(--ms-color-surface-muted);
+  color: var(--ms-color-text-secondary);
+  cursor: pointer;
+}
+
+.msr-p-btn:hover:not(:disabled) { color: var(--ms-color-text); border-color: var(--ms-color-border-strong); }
+.msr-p-btn[disabled] { opacity: .45; cursor: not-allowed; }
+.msr-p-btn.is-off { color: var(--ms-color-danger); border-color: var(--ms-color-danger); }
+
+.msr-part-empty { padding: 16px 12px; font-size: 12px; color: var(--ms-color-text-muted); }
+
+/* ---- side panel ---- */
+.msr-chan-side { display: grid; gap: 12px; min-width: 0; }
+
+/* Four tabs must fit 300px (prototype: 74+72+56... = 300 with gap 4), so shrink
+   the horizontal padding and let the row wrap instead of pushing the panel wide. */
+.msr-chan-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+
+.msr-chan-tab {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 7px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--ms-color-text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.msr-chan-tab:hover { background: var(--ms-color-surface-muted); }
+.msr-chan-tab.is-on { background: var(--ms-color-primary-soft); color: var(--ms-color-accent); }
+
+.msr-chan-card { padding: 12px; display: grid; gap: 10px; min-width: 0; }
+
+.msr-card-title { font-size: 13px; font-weight: 600; color: var(--ms-color-text); }
+
+.msr-chan-q { font-size: 12px; color: var(--ms-color-text-secondary); }
+.msr-chan-q-order {
+  margin-top: 2px;
+  font-family: var(--ms-font-family-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--ms-color-text-muted);
+}
+
+.msr-chan-actions { display: grid; gap: 8px; }
+
+.msr-btn {
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--ms-color-border);
+  border-radius: 6px;
+  background: var(--ms-color-surface);
   color: var(--ms-color-text);
+  cursor: pointer;
+}
+
+.msr-btn:hover:not(:disabled) { border-color: var(--ms-color-border-strong); }
+.msr-btn[disabled] { opacity: .45; cursor: not-allowed; }
+
+.msr-btn-danger { color: var(--ms-color-danger); border-color: var(--ms-color-danger); }
+.msr-btn-danger.is-armed { background: var(--ms-color-danger); color: var(--ms-color-text-inverse); }
+
+.msr-vol-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ms-color-text-secondary);
+}
+
+.msr-vol { accent-color: var(--ms-color-accent); }
+
+.msr-chan-note { margin: 0; font-size: 11px; color: var(--ms-color-text-muted); }
+.msr-chan-empty { font-size: 12px; color: var(--ms-color-text-muted); }
+
+/* Narrow: the prototype keeps the columns side by side but the stage stacks. */
+@media (max-width: 1000px) {
+  .msr-chan-stage {
+    grid-template-columns: auto 1fr;
+    grid-template-areas: 'avatar text' 'wave ptt' 'hint hint';
+    row-gap: 12px;
+  }
+  .msr-chan-cols { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 600px) {
-  .msr-session-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.msr-controls {
-  display: flex;
-  align-items: center;
-  gap: var(--ms-space-3);
-}
-
-.msr-volume {
-  display: flex;
-  align-items: center;
-  gap: var(--ms-space-2);
-  font-size: var(--ms-font-size-xs);
-  color: var(--ms-color-text-muted);
-}
-
-.msr-muted-tag {
-  font-size: var(--ms-font-size-xs);
-  color: var(--ms-color-text-inverse);
-  background: var(--ms-color-warning);
-  border-radius: var(--ms-radius-sm);
-  padding: 0 var(--ms-space-2);
-}
-
-.msr-replay {
-  display: flex;
-  align-items: center;
-  gap: var(--ms-space-2);
-  font-size: var(--ms-font-size-xs);
-  color: var(--ms-color-text-muted);
+  .msr-chan-head { flex-wrap: wrap; }
+  .msr-part-row { grid-template-columns: 30px minmax(0, 1fr) auto; row-gap: 8px; }
+  .msr-p-vol { width: 100%; grid-column: 2 / 4; }
 }

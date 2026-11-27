@@ -14,7 +14,7 @@ import {
   mixStreams,
   type FloorServerEvent,
 } from '@mediaservo/client';
-import { Button, Confirm, StatusGlyph, type GlyphShape, type GlyphTone } from '@mediaservo/react';
+import { Confirm, StatusGlyph } from '@mediaservo/react';
 import { MON_CAP, useRoomScan } from './scan';
 
 export interface ChannelSessionProps {
@@ -31,13 +31,27 @@ export interface ChannelSessionProps {
   className?: string;
 }
 
+/**
+ * V58: the SFU clients append `/ws` themselves (`${protocol}//${host}/ws`), so
+ * this must return the bare origin. It used to return `.../ws`, which produced
+ * `ws://host/ws/ws` and every channel-page socket failed the handshake -- the
+ * roster and floor frames therefore never arrived.
+ */
 function wsUrlFor(): string {
   const origin = typeof location !== 'undefined' ? location.origin : '';
-  return `${origin.replace(/^http/, 'ws')}/ws`;
+  return origin.replace(/^http/, 'ws');
 }
 
 const selfGranted = (grants: string[], self: string | undefined) =>
   Boolean(self && grants.includes(self));
+
+/** Prototype `exclusive` / `hybrid` -> plain words (wire values unchanged). */
+const modeLabel = (mode: string): string =>
+  mode === 'exclusive' ? 'Solo' : mode === 'hybrid' ? 'Multi' : mode;
+
+/** `m:ss` for the hold countdown. */
+const fmtHold = (secs: number): string =>
+  `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
 /**
  * V55 (intercom-board ruling 1): the mic is only reachable from a SECURE
@@ -94,12 +108,22 @@ export function ChannelSession({
   const [volume, setVolume] = useState(0.9);
   const [mutedPeers, setMutedPeers] = useState<string[]>([]);
   const [dispatchScope, setDispatchScope] = useState(false);
+  /** V58: queue depth (only present in dispatch-scoped snapshots). */
+  const [queueLen, setQueueLen] = useState(0);
   const [replayRecording, setReplayRecording] = useState(false);
-  const [replayEnabled, setReplayEnabled] = useState(true);
+  const [replayEnabled, setReplayEnabled] = useState(true); // drives the Recordings tab toggle
   const [retainOpen, setRetainOpen] = useState(false);
   const [retainMsg, setRetainMsg] = useState<string | null>(null);
   const [scanOn, setScanOn] = useState(false);
-  const [armedUntil, setArmedUntil] = useState<number | null>(null);
+  /** V58: channel-page tab. Only Floor is wired; the rest say "not connected". */
+  const [tab, setTab] = useState<'floor' | 'rec' | 'comms' | 'diag'>('floor');
+  /** V58: per-participant listen volume (local only, keyed by wire peer id). */
+  const [peerVol, setPeerVol] = useState<Record<string, number>>({});
+  /** V58: the wire peer that owns each delivered producer (per-row volume). */
+  const peerOfProducer = useRef(new Map<string, string | undefined>());
+  /** V58: armed emergency insert = { at } with a 150ms floor between clicks. */
+  const [emergArm, setEmergArm] = useState<number | null>(null);
+  const [emergMsg, setEmergMsg] = useState<string | null>(null);
 
   const micRef = useRef<SfuMicProducer | null>(null);
   const floorRef = useRef<FloorClient | null>(null);
@@ -108,6 +132,9 @@ export function ChannelSession({
   const audioEls = useRef(new Map<string, HTMLAudioElement>());
   const audioCtxRef = useRef<AudioContext | null>(null);
   const volumeRef = useRef(0.9);
+  /** V58: per-peer listen volume, mirrored in a ref so onTrack (which runs
+   *  outside React's render) can apply the current value to a new element. */
+  const peerVolumeRef = useRef<Record<string, number>>({});
   const soundOnRef = useRef(true);
   const selfPeerRef = useRef<string | undefined>(undefined);
   const wasHoldingRef = useRef(false);
@@ -187,6 +214,7 @@ export function ChannelSession({
           setMutedPeers(ev.snapshot.muted);
           // the queue rides only in dispatch-scoped snapshots (server pruning)
           setDispatchScope(ev.snapshot.queue !== undefined);
+          setQueueLen(ev.snapshot.queue?.length ?? 0);
         } else if (ev.type === 'floor_idle') applyGrants([]);
         if (ev.type === 'floor_denied') {
           setDenied(ev.reason);
@@ -200,8 +228,10 @@ export function ChannelSession({
       },
     });
     floorRef.current = floor;
-    mic.onFloorFrame = (data: string) => {
-      // roster frames ride the same ws (T6); parse them alongside floor frames
+    // Roster parsing is shared: it must work on the CONSUMER connection too,
+    // because the mic connection needs real hardware (absent on LAN-over-http)
+    // and then no roster would ever arrive.
+    const handleWire = (data: string): boolean => {
       if (data.includes('"peer_joined"')) cue('join');
       if (data.includes('"room_peers"')) {
         try {
@@ -214,6 +244,10 @@ export function ChannelSession({
         }
       }
       floor.handleWire(data);
+      return true;
+    };
+    mic.onFloorFrame = (data: string) => {
+      handleWire(data);
     };
     void (async () => {
       try {
@@ -222,7 +256,7 @@ export function ChannelSession({
         await mic.produceAudio(stream.getAudioTracks()[0]);
         floor.resync();
         mixRef.current?.add(stream);
-        if (mic.sessionPeerId) {
+        if (mic.sessionPeerId && !selfPeerRef.current) {
           selfPeerRef.current = mic.sessionPeerId;
           setSelfPeer(mic.sessionPeerId);
         }
@@ -243,11 +277,15 @@ export function ChannelSession({
       onTrack: (stream, meta) => {
         mixRef.current?.add(stream);
         const key = meta?.producerId ?? `unknown-${Math.random()}`;
+        // V58: remember which peer owns this producer so the participant row's
+        // slider can drive exactly this audio element.
+        peerOfProducer.current.set(key, meta?.peerId);
         let el = audioEls.current.get(key);
         if (!el) {
           el = document.createElement('audio');
           el.autoplay = true;
-          el.volume = volumeRef.current;
+          const own = meta?.peerId ? peerVolumeRef.current[meta.peerId] : undefined;
+          el.volume = own !== undefined ? own : volumeRef.current;
           el.srcObject = stream;
           document.body.appendChild(el);
           el.style.display = 'none';
@@ -260,10 +298,16 @@ export function ChannelSession({
       {
         // floor frames delegate to the same FloorClient (P3-3 seam, voice
         // DispatchPage pattern) -- generation filtering dedupes both feeds.
-        onFloorFrame: (data: string) => floor.handleWire(data),
+        onFloorFrame: handleWire,
       },
     );
     consumerRef.current = consumer;
+    // (re-attach right before connect in case the constructor path differs)
+    consumer.onJoined = (pid: string) => {
+      if (disposed) return;
+      selfPeerRef.current = pid;
+      setSelfPeer(pid);
+    };
     void (async () => {
       try {
         await consumer.connect();
@@ -308,23 +352,6 @@ export function ChannelSession({
     floorRef.current?.release();
   };
 
-  // armed double-click (K16 category 2: second-degree irreversible = armed)
-  useEffect(() => {
-    if (armedUntil === null) return;
-    const t = setTimeout(() => setArmedUntil(null), Math.max(0, armedUntil - Date.now()));
-    return () => clearTimeout(t);
-  }, [armedUntil]);
-  const emergencyPress = () => {
-    const nowMs = Date.now();
-    if (armedUntil !== null && nowMs < armedUntil) {
-      setArmedUntil(null);
-      floorRef.current?.request(undefined, true); // preempt leg (server applies)
-      return;
-    }
-    setArmedUntil(nowMs + 3000);
-  };
-  const armed = armedUntil !== null && Date.now() < armedUntil;
-
   const replayNow = () => {
     const clip = replayRef.current?.exportClip(15_000);
     if (!clip) return;
@@ -359,217 +386,427 @@ export function ChannelSession({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- press/release close over refs
   }, [live, onBack]);
 
-  const tone: GlyphTone = holding ? 'ok' : denied ? 'danger' : 'off';
-  const shape: GlyphShape = holding ? 'dot' : denied ? 'triangle' : 'ring';
+
+  // --- V58 derived view state (prototype channel screen) -------------------
+  const youHold = holding;
+  const otherHolder = grants.find((g) => g !== selfPeer) ?? null;
+  const holderName = youHold
+    ? 'You · transmitting'
+    : otherHolder
+      ? `${peerLabel(otherHolder)} · transmitting`
+      : 'No one transmitting';
+  const subText = youHold
+    ? 'you are transmitting'
+    : otherHolder
+      ? `${peerLabel(otherHolder)} speaking`
+      : 'floor free';
+  // The join snapshot excludes the joiner by contract (server sends every OTHER
+  // peer), so self must be added back or a solo channel reads "0 participants".
+  const rows = [
+    ...(selfPeer
+      ? [{ peer_id: selfPeer, username: 'you', role: 'you', device_id: undefined as string | undefined }]
+      : []),
+    ...members.filter((m) => m.peer_id !== selfPeer),
+  ];
+  const listening = rows.length;
+
+  /** Display name for a peer id, falling back to the id itself. */
+  function peerLabel(peerId: string): string {
+    const m = members.find((x) => x.peer_id === peerId);
+    return m?.username ?? m?.device_id ?? peerId;
+  }
+
+  /** Initials chip, prototype `.p-ini` (30x30 r6). */
+  const initials = (peerId: string): string => {
+    const m = members.find((x) => x.peer_id === peerId);
+    const base = m?.username ?? m?.device_id ?? peerId;
+    const parts = base.replace(/[._-]+/g, ' ').trim().split(/\s+/);
+    const s2 = parts.length > 1 ? parts[0][0] + parts[1][0] : base.slice(0, 2);
+    return s2.toUpperCase();
+  };
+
+  /** V58: local-only per-participant volume (never sent to the server). */
+  const setPeerVolume = (peerId: string, v: number) => {
+    peerVolumeRef.current[peerId] = v;
+    setPeerVol((cur) => ({ ...cur, [peerId]: v }));
+    for (const [key, el] of audioEls.current) {
+      if (peerOfProducer.current.get(key) === peerId) el.volume = v;
+    }
+  };
+
+  /** V58: two-click emergency insert, with a 150ms floor between clicks so a
+   *  double-click cannot fire it (user ruling 2026-11-27). */
+  const emergencyClick = () => {
+    const t = Date.now();
+    if (emergArm !== null && t - emergArm >= 150 && t - emergArm <= 3000) {
+      setEmergArm(null);
+      setEmergMsg(null);
+      floorRef.current?.request(undefined, true);
+      return;
+    }
+    setEmergArm(t);
+    setEmergMsg('Click again within 3s to confirm');
+  };
+  const armed = emergArm !== null && Date.now() - emergArm <= 3000;
+  useEffect(() => {
+    if (emergArm === null) return;
+    const t = setTimeout(() => {
+      setEmergArm(null);
+      setEmergMsg(null);
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [emergArm]);
+
+  const backBtn = onBack ? (
+    <button type="button" className="msr-chan-back" onClick={onBack} title="Back to board (Esc)" aria-label="back to the board">
+      <svg className="msr-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+    </button>
+  ) : null;
 
   return (
-    <div className={['msr-session', className].filter(Boolean).join(' ')}>
-      <div className="msr-session-head">
-        {onBack && (
-          <Button size="sm" onClick={onBack} aria-label="back to the board">
-            &larr; Board
-          </Button>
-        )}
-        <strong className="msr-talk-name">{roomId}</strong>
-        <StatusGlyph
-          tone={tone}
-          shape={shape}
-          label={holding ? `held by you (${holdLeft ?? holdSecs}s left)` : denied ?? 'idle'}
-        />
-        <span className="msr-talk-mode">{mode}</span>
+    <div className={['msr-chan', className].filter(Boolean).join(' ')}>
+      {/* ---- channel head (prototype .chan-head: 60px, r10, pad 12/16) ---- */}
+      <div className="msr-chan-head">
+        {backBtn}
+        <div className="msr-chan-id">
+          <div className="msr-chan-title">{roomId}</div>
+          <div className="msr-chan-sub">
+            {modeLabel(mode)} · {listening} in room
+          </div>
+        </div>
+        <span className="msr-chan-spacer" />
+        <span className={`msr-mode-chip mode-${modeLabel(mode).toLowerCase()}`}>{modeLabel(mode)}</span>
+        <button
+          type="button"
+          className="msr-enc-tag"
+          disabled
+          title="Not available: the server does not report media encryption state"
+        >
+          <svg className="msr-ic" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="4" y="10" width="16" height="10" rx="2" />
+            <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+          </svg>
+          encrypted
+        </button>
+        <button
+          type="button"
+          className="msr-chip-btn"
+          disabled
+          title="Not available: no server-side recording store (the 15s replay buffer is local, see Recordings)"
+        >
+          Enable replay buffer
+        </button>
+        <span className="msr-chan-timer">{youHold ? `${fmtHold(holdLeft ?? 0)} · ${holdLeft ?? 0}s left` : '--:--'}</span>
       </div>
+
+      {/* ---- stage (prototype .chan-stage: avatar | name | wave | PTT | hint) ---- */}
+      <div className={`msr-chan-stage${youHold ? ' is-talking' : ''}`}>
+        <div className={`msr-chan-avatar${youHold ? ' is-talking' : ''}`} aria-hidden="true">
+          {youHold ? 'YOU' : otherHolder ? initials(otherHolder) : '—'}
+        </div>
+        <div className="msr-chan-stage-text">
+          <div className="msr-chan-name">{holderName}</div>
+          <div className="msr-chan-stage-sub">
+            {subText} · {listening} in room
+          </div>
+        </div>
+        <div className={`msr-chan-wave${youHold ? ' is-live' : ''}`} aria-hidden="true">
+          {Array.from({ length: 12 }).map((_, k) => <i key={k} />)}
+        </div>
+        <span className="msr-chan-spacer" />
+        <button
+          type="button"
+          className={`msr-chan-ptt${youHold ? ' is-on-air' : ''}`}
+          aria-pressed={youHold}
+          onPointerDown={press}
+          onPointerUp={releasePress}
+          onPointerLeave={youHold ? releasePress : undefined}
+          disabled={!live}
+          aria-disabled={!live}
+          title={live ? undefined : 'connecting — mic and floor are being set up'}
+        >
+          <svg className="msr-ic" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+          </svg>
+          {youHold ? 'ON AIR' : 'Hold to talk'}
+        </button>
+        <div className="msr-chan-hint">
+          Hold the button or Space to talk · release to yield · Esc back to board
+          {otherHolder && mode === 'exclusive' ? ` · floor held by ${peerLabel(otherHolder)}` : ''}
+        </div>
+      </div>
+
+      {/* V58 ruling 5: the mic problem is one non-blocking line, not a banner. */}
       {denied && (
-        <p className="msr-error" role="alert">
+        <p className="msr-chan-cue" role="status" title={denied}>
           {denied}
         </p>
       )}
-      <button
-        type="button"
-        className={holding ? 'msr-ptt msr-ptt--live' : 'msr-ptt'}
-        aria-pressed={holding}
-        onPointerDown={press}
-        onPointerUp={releasePress}
-        onPointerLeave={holding ? releasePress : undefined}
-        disabled={!live}
-        aria-disabled={!live}
-        data-reason={live ? undefined : 'connecting -- mic and floor are being set up'}
-      >
-        {holding ? `TALKING - ${holdLeft ?? holdSecs}s` : 'HOLD TO TALK'}
-      </button>
-      <p className="msr-hint">Hold the button (or hold Space). Release to give up the floor.</p>
-      <div className="msr-controls">
-        <Button
-          size="sm"
-          aria-pressed={soundOn}
-          onClick={() => {
-            soundOnRef.current = !soundOnRef.current;
-            setSoundOn(soundOnRef.current);
-            // shared preference: the cross-page notification host reads it
-            localStorage.setItem('mediaservo_cues_muted', soundOnRef.current ? '0' : '1');
-          }}
-        >
-          {soundOn ? 'Sound on' : 'Sound off'}
-        </Button>
-        <span className="msr-replay">
-          <StatusGlyph
-            tone={replayRecording ? 'ok' : 'off'}
-            shape={replayRecording ? 'dot' : 'ring'}
-            label={replayRecording ? 'replay buffer recording (cleared on exit)' : 'replay buffer off'}
-          />
-          replay
-          <Button
-            size="sm"
-            aria-pressed={replayEnabled}
-            disabled={!mixRef.current}
-            disabledReason="no audio source yet"
-            onClick={() => {
-              const replay = replayRef.current;
-              if (!replay) return;
-              const next = !replayEnabled;
-              setReplayEnabled(next);
-              replay.setEnabled(next);
-              if (next && mixRef.current) {
-                try {
-                  replay.attach(mixRef.current.stream);
-                } catch {
-                  /* MediaRecorder unavailable */
-                }
-              }
-            }}
-          >
-            {replayEnabled ? 'on' : 'off'}
-          </Button>
-          <Button
-            size="sm"
-            disabled={!replayRecording}
-            disabledReason="nothing buffered yet"
-            onClick={replayNow}
-          >
-            replay 15s
-          </Button>
-          {onRetain && (
-            <Button
-              size="sm"
-              disabled={!replayRecording}
-              disabledReason="nothing buffered yet"
-              onClick={() => {
-                setRetainMsg(null);
-                setRetainOpen(true);
-              }}
-            >
-              retain 15s
-            </Button>
-          )}
-        </span>
-        {retainMsg && (
-          <p className="msr-hint" role="status">
-            {retainMsg}
-          </p>
-        )}
-        {retainOpen && (
-          <Confirm
-            open
-            title="Retain the last 15 s?"
-            message="Saves the recent audio to the server with 7-day retention. Every retain / download / withdraw is audited. Nothing is uploaded without this explicit consent."
-            confirmLabel="Retain"
-            onConfirm={() => {
-              setRetainOpen(false);
-              const clip = replayRef.current?.exportClip(15_000);
-              if (!clip || !onRetain) {
-                setRetainMsg('nothing buffered yet');
-                return;
-              }
-              onRetain(clip)
-                .then(() => setRetainMsg('retained — see Evidence (7-day retention, audited)'))
-                .catch((e: unknown) =>
-                  setRetainMsg(`retain failed: ${e instanceof Error ? e.message : String(e)}`),
-                );
-            }}
-            onCancel={() => setRetainOpen(false)}
-          />
-        )}
-        <Button
-          size="sm"
-          aria-pressed={scanOn}
-          disabled={(scanRooms ?? []).length <= 1}
-          disabledReason="no other talk rooms to scan"
-          onClick={() => setScanOn((v) => !v)}
-        >
-          scan {scanOn ? 'on' : 'off'} ({(scanRooms ?? []).length > MON_CAP ? `${Math.min((scanRooms ?? []).length, MON_CAP)}/${MON_CAP}` : `${(scanRooms ?? []).length}/${MON_CAP}`})
-        </Button>
-        {dispatchScope && (
-          <Button
-            size="sm"
-            variant={armed ? 'danger' : 'secondary'}
-            aria-pressed={armed}
-            disabled={holding || !live}
-            disabledReason={holding ? 'you already hold the floor' : !live ? 'connecting' : undefined}
-            onClick={emergencyPress}
-          >
-            {armed ? 'ARMED — click again' : 'emergency preempt'}
-          </Button>
-        )}
-        <label className="msr-volume">
-          volume
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={volume}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              volumeRef.current = v;
-              setVolume(v);
-              for (const [, el] of audioEls.current) el.volume = v;
-            }}
-          />
-        </label>
-      </div>
-      <div className="msr-session-grid">
-        <div className="msr-session-block">
-          <h3>Members</h3>
-          <ul className="msr-members">
-            {members.map((m) => {
-              const isMuted = mutedPeers.includes(m.peer_id);
-              const isSelf = m.peer_id === selfPeer;
-              return (
-                <li key={m.peer_id}>
-                  <StatusGlyph
-                    tone={m.device_id ? 'ok' : 'off'}
-                    shape={m.device_id ? 'dot' : 'ring'}
-                    label={m.username ?? m.device_id ?? m.peer_id}
+
+      {/* ---- columns: participants | side panel ---- */}
+      <div className="msr-chan-cols">
+        <div className="msr-part-list">
+          <div className="msr-part-head">Participants · {listening}</div>
+          {rows.map((m) => {
+            const isSelf = m.peer_id === selfPeer;
+            const isHeld = grants.includes(m.peer_id);
+            const isMuted = mutedPeers.includes(m.peer_id);
+            const vol = peerVol[m.peer_id] ?? 0.7;
+            return (
+              <div className={`msr-part-row${isHeld ? ' is-speaking' : ''}`} key={m.peer_id} data-peer={m.peer_id}>
+                <span className="msr-p-ini">{isSelf ? 'ME' : initials(m.peer_id)}</span>
+                <span className="msr-p-name">
+                  <b>{isSelf ? 'you' : (m.username ?? m.device_id ?? m.peer_id)}</b>
+                  <span className="msr-p-role">{isSelf ? 'you · this console' : (m.role ?? m.device_id ?? 'device')}</span>
+                </span>
+                <StatusGlyph tone={isHeld ? 'ok' : 'off'} shape={isHeld ? 'dot' : 'ring'} label={isHeld ? 'speaking' : 'idle'} />
+                {!isSelf && (
+                  <input
+                    type="range"
+                    className="msr-p-vol"
+                    min={0}
+                    max={100}
+                    value={Math.round(vol * 100)}
+                    aria-label={`Volume ${m.username ?? m.peer_id}`}
+                    title="Your listen volume for this participant (local only, not sent to others)"
+                    onChange={(e) => setPeerVolume(m.peer_id, Number(e.target.value) / 100)}
                   />
-                  <span>{m.username ?? m.device_id ?? m.peer_id}</span>
-                  {m.role && <span className="msr-talk-mode">{m.role}</span>}
-                  {isSelf && <span className="msr-talk-mode">you</span>}
-                  {isMuted && <span className="msr-muted-tag">muted</span>}
-                  {dispatchScope && !isSelf && (
-                    <Button
-                      size="sm"
-                      aria-pressed={isMuted}
-                      onClick={() =>
-                        micRef.current?.sendFloorCommand({
-                          type: 'floor_mute_set',
-                          target_peer_id: m.peer_id,
-                          muted: !isMuted,
-                        })
-                      }
-                    >
-                      {isMuted ? 'unmute' : 'mute'}
-                    </Button>
+                )}
+                <span className="msr-p-actions">
+                  <button
+                    type="button"
+                    className={`msr-p-btn${isMuted ? ' is-off' : ''}`}
+                    aria-pressed={isMuted}
+                    aria-label={`Mute ${m.username ?? m.peer_id}`}
+                    title={isMuted ? `Unmute ${m.username ?? m.peer_id}` : `Mute ${m.username ?? m.peer_id}`}
+                    disabled={!dispatchScope || isSelf}
+                    onClick={() =>
+                      micRef.current?.sendFloorCommand({
+                        type: 'floor_mute_set',
+                        target_peer_id: m.peer_id,
+                        muted: !isMuted,
+                      })
+                    }
+                  >
+                    <svg className="msr-ic" viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="9" y="3" width="6" height="11" rx="3" />
+                      <path d="M5 11a7 7 0 0 0 14 0M12 18v3M4 4l16 16" />
+                    </svg>
+                  </button>
+                  {!isSelf && (
+                    <>
+                      <button type="button" className="msr-p-btn" disabled aria-label={`Whisper to ${m.username ?? m.peer_id}`} title="Not available: no whisper channel on the server">
+                        <svg className="msr-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4" /></svg>
+                      </button>
+                      <button type="button" className="msr-p-btn" disabled aria-label={`Call ${m.username ?? m.peer_id}`} title="Not available: no 1:1 call signalling on the server">
+                        <svg className="msr-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" /></svg>
+                      </button>
+                    </>
                   )}
-                </li>
-              );
-            })}
-            {!members.length && <li className="msr-hint">roster arrives with the join snapshot...</li>}
-          </ul>
+                </span>
+              </div>
+            );
+          })}
+          {!rows.length && (
+            <div className="msr-part-empty">roster arrives with the join snapshot…</div>
+          )}
         </div>
-        <div className="msr-session-block">
-          <h3>Now holding</h3>
-          <p className="msr-talk-state">{holding ? 'you' : grants.join(' + ') || '-'}</p>
+
+        <div className="msr-chan-side">
+          <div className="msr-chan-tabs" role="tablist">
+            {([['floor', 'Floor'], ['rec', 'Recordings'], ['comms', 'Comms'], ['diag', 'Diagnostics']] as const).map(([id, label]) => (
+              <button
+                key={id}
+                role="tab"
+                type="button"
+                id={`msr-tab-${id}`}
+                aria-selected={tab === id}
+                aria-controls="msr-chan-panel"
+                tabIndex={tab === id ? 0 : -1}
+                className={`msr-chan-tab${tab === id ? ' is-on' : ''}`}
+                onClick={() => setTab(id)}
+                onKeyDown={(e) => {
+                  const order = ['floor', 'rec', 'comms', 'diag'] as const;
+                  const at = order.indexOf(tab);
+                  if (e.key === 'ArrowRight') { e.preventDefault(); setTab(order[(at + 1) % 4]); }
+                  if (e.key === 'ArrowLeft') { e.preventDefault(); setTab(order[(at + 3) % 4]); }
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="msr-chan-panel" id="msr-chan-panel" role="tabpanel" aria-labelledby={`msr-tab-${tab}`}>
+            {tab === 'floor' && (
+              <div className="msr-chan-card">
+                <div className="msr-card-title">Floor</div>
+                <div className="msr-chan-q">
+                  Holder: <b>{youHold ? 'you' : otherHolder ? peerLabel(otherHolder) : '—'}</b> · Queue: <b>{queueLen}</b>
+                  <div className="msr-chan-q-order">{queueLen ? `${queueLen} waiting` : 'queue empty'}</div>
+                </div>
+                <div className="msr-chan-actions">
+                  <button type="button" className="msr-btn" disabled={!live || youHold} onClick={press} title={youHold ? 'you already hold the floor' : undefined}>
+                    Request floor
+                  </button>
+                  <button type="button" className="msr-btn" disabled={!youHold} onClick={releasePress} title={youHold ? undefined : 'no one holds the floor'}>
+                    Release floor
+                  </button>
+                  <button
+                    type="button"
+                    className="msr-btn"
+                    aria-pressed={mutedPeers.includes(selfPeer ?? '')}
+                    disabled={!selfPeer}
+                    title="Stops your own listening for this channel (local)"
+                    onClick={() => {
+                      soundOnRef.current = !soundOnRef.current;
+                      setSoundOn(soundOnRef.current);
+                      localStorage.setItem('mediaservo_cues_muted', soundOnRef.current ? '0' : '1');
+                      for (const [, el] of audioEls.current) el.muted = !soundOnRef.current;
+                    }}
+                  >
+                    {soundOn ? 'Mute channel (listen off)' : 'Unmute channel'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`msr-btn msr-btn-danger${armed ? ' is-armed' : ''}`}
+                    aria-pressed={armed}
+                    disabled={!dispatchScope || !live || youHold}
+                    title={
+                      dispatchScope
+                        ? 'Emergency insert: preempt the current holder (two clicks)'
+                        : 'Not available: needs the dispatcher role'
+                    }
+                    onClick={emergencyClick}
+                  >
+                    {armed ? 'Confirm insert?' : 'Emergency insert'}
+                  </button>
+                  <label className="msr-vol-row">
+                    <span>Listen volume</span>
+                    <input
+                      type="range"
+                      className="msr-vol"
+                      min={0}
+                      max={100}
+                      value={Math.round(volume * 100)}
+                      aria-label="Listen volume"
+                      onChange={(e) => {
+                        const v = Number(e.target.value) / 100;
+                        volumeRef.current = v;
+                        setVolume(v);
+                        for (const [, el] of audioEls.current) el.volume = v;
+                      }}
+                    />
+                  </label>
+                </div>
+                {emergMsg && <p className="msr-chan-note" role="status">{emergMsg}</p>}
+                {!dispatchScope && (
+                  <p className="msr-chan-note">Floor controls beyond request/release need the dispatcher role.</p>
+                )}
+              </div>
+            )}
+
+            {tab !== 'floor' && (
+              <div className="msr-chan-card">
+                <div className="msr-card-title">
+                  {{ rec: 'Recordings', comms: 'Comms', diag: 'Diagnostics' }[tab as 'rec' | 'comms' | 'diag']}
+                </div>
+                <div className="msr-chan-empty">
+                  {tab === 'rec' && 'Not connected: the server has no recording store. The 15s replay buffer is local only.'}
+                  {tab === 'comms' && 'Not connected: no comms backend yet.'}
+                  {tab === 'diag' && 'Not connected: no per-session diagnostics yet.'}
+                </div>
+                {tab === 'rec' && (
+                  <div className="msr-chan-actions">
+                    <button
+                      type="button"
+                      className="msr-btn"
+                      aria-pressed={replayEnabled}
+                      disabled={!mixRef.current}
+                      title={mixRef.current ? 'Local rolling buffer (wiped when you leave)' : 'no audio source yet'}
+                      onClick={() => {
+                        const replay = replayRef.current;
+                        if (!replay) return;
+                        const next = !replayEnabled;
+                        setReplayEnabled(next);
+                        replay.setEnabled(next);
+                        if (next && mixRef.current) {
+                          try {
+                            replay.attach(mixRef.current.stream);
+                          } catch {
+                            /* MediaRecorder unavailable */
+                          }
+                        }
+                      }}
+                    >
+                      replay buffer {replayEnabled ? 'on' : 'off'}
+                    </button>
+                    <button type="button" className="msr-btn" disabled={!replayRecording} onClick={replayNow} title={replayRecording ? 'Play the last 15s captured locally' : 'nothing buffered yet'}>
+                      replay 15s
+                    </button>
+                    {onRetain && (
+                      <button type="button" className="msr-btn" disabled={!replayRecording} onClick={() => { setRetainMsg(null); setRetainOpen(true); }}>
+                        retain 15s
+                      </button>
+                    )}
+                  </div>
+                )}
+                {tab === 'rec' && retainMsg && <p className="msr-chan-note" role="status">{retainMsg}</p>}
+                {tab === 'diag' && (
+                  <div className="msr-chan-actions">
+                    <button
+                      type="button"
+                      className="msr-btn"
+                      aria-pressed={soundOn}
+                      onClick={() => {
+                        soundOnRef.current = !soundOnRef.current;
+                        setSoundOn(soundOnRef.current);
+                        localStorage.setItem('mediaservo_cues_muted', soundOnRef.current ? '0' : '1');
+                      }}
+                    >
+                      Cues {soundOn ? 'on' : 'off'}
+                    </button>
+                    <button
+                      type="button"
+                      className="msr-btn"
+                      aria-pressed={scanOn}
+                      disabled={(scanRooms ?? []).length <= 1}
+                      title={(scanRooms ?? []).length <= 1 ? 'no other talk rooms to scan' : 'listen across monitored groups'}
+                      onClick={() => setScanOn((v) => !v)}
+                    >
+                      scan {scanOn ? 'on' : 'off'} ({Math.min((scanRooms ?? []).length, MON_CAP)}/{MON_CAP})
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      {retainOpen && (
+        <Confirm
+          open
+          title="Retain the last 15 s?"
+          message="Saves the recent audio to the server with 7-day retention. Every retain / download / withdraw is audited. Nothing is uploaded without this explicit consent."
+          confirmLabel="Retain"
+          onConfirm={() => {
+            setRetainOpen(false);
+            const clip = replayRef.current?.exportClip(15_000);
+            if (!clip || !onRetain) {
+              setRetainMsg('nothing buffered yet');
+              return;
+            }
+            onRetain(clip)
+              .then(() => setRetainMsg('retained — see Evidence (7-day retention, audited)'))
+              .catch((e: unknown) =>
+                setRetainMsg(`retain failed: ${e instanceof Error ? e.message : String(e)}`),
+              );
+          }}
+          onCancel={() => setRetainOpen(false)}
+        />
+      )}
     </div>
   );
 }

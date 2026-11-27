@@ -59,6 +59,12 @@ export function mapIceCandidates(list: WireIceCandidate[]): Array<Record<string,
 export interface StreamMeta {
   producerId: string;
   label?: string;
+  /**
+   * Wire `peer_id` of the producer's owner, straight from the `new_producer`
+   * frame. The channel view keys per-participant listen volume by this value,
+   * so it must survive the consume path (it used to be dropped).
+   */
+  peerId?: string;
 }
 /** O21 pure label-filter predicate (unit-tested): M1 (empty set) accepts every
  *  producer; M2 (non-empty set) accepts only labeled producers in the set.
@@ -153,6 +159,16 @@ export class SfuConsumerClient {
   private mutedTicks = 0; // H1: consecutive muted tick counter (2s tick)
   // F2: media freshness watchdog (second pillar of the double guarantee — no fake LIVE even if signaling is fully lost)
   private playingSeen = false;
+  /** Server-assigned peer identity for this connection (room_joined.peer_id). */
+  private selfPeerId: string | null = null;
+  /** Fires once the server tells us who we are (before any producer arrives). */
+  onJoined: ((peerId: string) => void) | null = null;
+
+  /** Server-assigned peer id, or undefined before room_joined. */
+  get peerId(): string | undefined {
+    return this.selfPeerId ?? undefined;
+  }
+
   /** S0: dialect version negotiated with the server (room_joined.protocol; default = 1 for old servers). */
   private negotiatedProtocol = 1;
 
@@ -199,7 +215,7 @@ export class SfuConsumerClient {
    *  isolation) and implicitly joins the subscription set; everything else rides the shared transport. */
   private labels: ReadonlySet<string> = new Set();
   private isolatedLabels: ReadonlySet<string> = new Set();
-  private pendingProducer: { producer_id: string; kind: string; label?: string } | null = null;
+  private pendingProducer: { producer_id: string; kind: string; label?: string; peer_id?: string } | null = null;
   /** P3-3: floor-frame delegation hook (see constructor options). */
   private floorDelegate: ((data: string) => boolean) | null = null;
   /** P4-5: TURN/STUN servers injected into the transport-window PCs (scoped
@@ -363,7 +379,7 @@ export class SfuConsumerClient {
     if (this.pendingProducer) {
       const p = this.pendingProducer;
       this.pendingProducer = null;
-      void this.consumeProducer(p.producer_id, p.kind, p.label);
+      void this.consumeProducer(p.producer_id, p.kind, p.label, undefined, p.peer_id);
     }
   }
 
@@ -476,6 +492,7 @@ export class SfuConsumerClient {
     kind: string,
     label?: string,
     tr?: { transport: MsTransport; transportId: string },
+    peerId?: string,
   ): Promise<void> {
     const transport = tr?.transport ?? this.transport;
     const transportId = tr?.transportId ?? this.transportId;
@@ -519,7 +536,7 @@ export class SfuConsumerClient {
       this.playingSeen = true;
       this.stalled = false;
       this.stallTicks = 0;
-      this.onTrack(new MediaStream([consumer.track]), { producerId, label });
+      this.onTrack(new MediaStream([consumer.track]), { producerId, label, peerId });
       this.onStatus('playing');
       if (firstStream) this.startMetrics();
     } catch (err) {
@@ -542,7 +559,15 @@ export class SfuConsumerClient {
       const msg = JSON.parse(data);
 
       // S0: store the negotiation result (missing protocol = v1) — read point for control-DC / (future) resume gating.
-      if (msg.type === 'room_joined' && typeof msg.protocol === 'number') this.negotiatedProtocol = msg.protocol;
+      if (msg.type === 'room_joined') {
+        if (typeof msg.protocol === 'number') this.negotiatedProtocol = msg.protocol;
+        // The SERVER assigns the identity (`<room>-<username>-<rand>`); our local
+        // sfuPeerId is only a transport key and must not be shown as "you".
+        if (typeof msg.peer_id === 'string') {
+          this.selfPeerId = msg.peer_id;
+          this.onJoined?.(msg.peer_id);
+        }
+      }
 
       // RPC single-shot side channel takes priority (caps/consumed) — removed immediately after consumption.
       if (msg.type === 'router_rtp_capabilities' && this.capsResolver) { this.capsResolver(msg.capabilities); return; }
@@ -591,15 +616,15 @@ export class SfuConsumerClient {
               void this.playDeadlineHit();
               return;
             }
-            await this.consumeProducer(msg.producer_id, msg.kind, label, tr);
+            await this.consumeProducer(msg.producer_id, msg.kind, label, tr, msg.peer_id);
           })();
           return;
         }
         if (this.transportId && this.transport) {
-          void this.consumeProducer(msg.producer_id, msg.kind, label);
+          void this.consumeProducer(msg.producer_id, msg.kind, label, undefined, msg.peer_id);
         } else {
           this.logT('new_producer before transport, queuing');
-          this.pendingProducer = { producer_id: msg.producer_id, kind: msg.kind, label };
+          this.pendingProducer = { producer_id: msg.producer_id, kind: msg.kind, label, peer_id: msg.peer_id };
         }
       } else if (msg.type === 'producer_closed') {
         // S4′: data-producer (remote-control DC domain) death is unrelated to the video stream — do not trigger a media-plane restart,
@@ -946,6 +971,13 @@ export class SfuMicProducer {
    *  share one peer identity). Set BEFORE produceAudio(); floor_* frames are
    *  routed here FIRST (route() never sees them). */
   onFloorFrame: ((data: string) => void) | null = null;
+  /**
+   * Fires as soon as `room_joined` gives us our peer id -- BEFORE a track is
+   * produced. The channel view needs its own peer id to render the "you" row
+   * even when no microphone exists (headless/LAN-over-http), where
+   * `produceAudio` is never reached.
+   */
+  onJoined: ((peerId: string) => void) | null = null;
 
   /** P3-3: the session peer id (the floor actor identity; undefined until
    *  produceAudio ran and the server answered room_joined). */
@@ -1008,6 +1040,7 @@ export class SfuMicProducer {
     send({ type: 'room_join', room_id: this.roomId, peer_role: 'consumer', protocol: 4 });
     const joined = await this.rpcWait('room_joined', (m) => ({ peer_id: String(m.peer_id ?? '') }));
     this.sessionPeer = joined.peer_id;
+    this.onJoined?.(joined.peer_id);
     const capsP = this.rpcWait('router_rtp_capabilities', (m) => m.capabilities);
     send({ type: 'get_router_rtp_capabilities', room_id: this.roomId });
     const device = new Device();

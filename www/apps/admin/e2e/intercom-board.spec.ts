@@ -304,14 +304,16 @@ test('offline flips every row to UNKNOWN, online recovers', async ({ page }) => 
 test('session view opens from a row and degrades honestly without a mic', async ({ page }) => {
   await gotoBoard(page);
   await page.locator('.msr-board-row', { hasText: 'talk-alpha' }).click();
-  await expect(page.getByRole('button', { name: /HOLD TO TALK/ })).toBeVisible({ timeout: 10_000 });
+  // V58 channel view: the PTT is the prototype's small pill, not a big circle.
+  await expect(page.locator('.msr-chan-ptt')).toBeVisible({ timeout: 10_000 });
   // Headless chromium has no microphone. The cue must be a sentence a human can
-  // act on (secure-context hint), not a raw TypeError.
-  const cue = page.locator('.msr-error');
+  // act on, and it must stay a single quiet line (PLAN §13 ruling 5).
+  const cue = page.locator('.msr-chan-cue');
   await expect(cue).toBeVisible({ timeout: 10_000 });
   await expect(cue).toContainText(/secure page|localhost|permission|microphone/i);
   await expect(cue).not.toContainText('Cannot read properties');
-  await expect(page.getByRole('button', { name: /HOLD TO TALK/ })).toBeEnabled();
+  // The channel still WORKS: local identity arrives over the consumer socket.
+  await expect(page.locator('.msr-part-head')).not.toHaveText('Participants · 0', { timeout: 15_000 });
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Intercom' })).toBeVisible();
 });
