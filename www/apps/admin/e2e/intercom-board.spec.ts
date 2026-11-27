@@ -146,7 +146,7 @@ test('six 30px action slots with prototype icons, always visible', async ({ page
   for (const label of [
     'Grant floor to dispatch',
     'Revoke current holder',
-    'Clear: revoke floor and empty the queue',
+    'Clear the waiting queue',
     'Toggle priority queue policy',
     'Monitor (listen) this group alongside others (max 4)',
   ]) {
@@ -376,21 +376,27 @@ test.describe('action slots match server capability', () => {
         const title = (await act.getAttribute('title')) ?? '';
         expect(title.trim().length, `${label} must explain itself`).toBeGreaterThan(0);
         // The only wired actions are grant (WS) and revoke (REST).
+        // The wired actions only. P5 added the queue clear (still a real command).
         if (await act.isEnabled()) {
-          expect(['Grant floor to dispatch', 'Revoke current holder']).toContain(label);
+          expect([
+            'Grant floor to dispatch',
+            'Revoke current holder',
+            'Clear the waiting queue',
+          ]).toContain(label);
         }
       }
     }
   });
 
-  test('clear, priority and monitor are disabled with server-gap reasons', async ({ page }) => {
+  test('priority and monitor stay disabled; clear is wired but armed', async ({ page }) => {
     await gotoBoard(page);
     const row = page.locator('.msr-board-row').first();
-    await expect(row.getByRole('button', { name: 'Clear: revoke floor and empty the queue' })).toBeDisabled();
-    await expect(row.getByRole('button', { name: 'Clear: revoke floor and empty the queue' })).toHaveAttribute(
-      'title',
-      /no clear-queue command/,
-    );
+    // P5: the queue clear is a real command now, but it is destructive — the
+    // first click only arms it (the prototype shows a confirm dialog instead).
+    const clear = row.getByRole('button', { name: 'Clear the waiting queue' });
+    await expect(clear).toBeEnabled();
+    await clear.click();
+    await expect(clear).toHaveAttribute('title', /confirm/i);
     await expect(row.getByRole('button', { name: 'Toggle priority queue policy' })).toBeDisabled();
     await expect(row.getByRole('button', { name: 'Toggle priority queue policy' })).toHaveAttribute(
       'title',

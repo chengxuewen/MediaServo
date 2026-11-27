@@ -786,3 +786,41 @@ fn force_release_promotes_head_and_noops_on_non_holder() {
     assert!(out2.is_empty());
     assert_eq!(generation(&s2), gen_pre, "no-op keeps the generation unchanged (R8)");
 }
+
+#[test]
+fn queue_clear_empties_the_queue_and_keeps_the_holder() {
+    let s = state(FloorMode::Exclusive);
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("holder"), priority: 0, preempt: false },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("q1"), priority: 0, preempt: false },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("q2"), priority: 0, preempt: false },
+        &FloorLimits::default(),
+    );
+    assert_eq!(s.queue().len(), 2);
+    let g = generation(&s);
+    let (s, _) = s.apply(
+        &FloorEvent::QueueClear { actor: pid("dispatcher") },
+        &FloorLimits::default(),
+    );
+    assert!(s.queue().is_empty(), "the queue is emptied");
+    assert_eq!(s.grants(), &[pid("holder")], "the sitting holder is untouched");
+    assert!(generation(&s) > g, "a real mutation bumps the generation");
+}
+
+#[test]
+fn queue_clear_on_empty_queue_is_a_noop() {
+    let s = state(FloorMode::Exclusive);
+    let g = generation(&s);
+    let (s, out) = s.apply(
+        &FloorEvent::QueueClear { actor: pid("dispatcher") },
+        &FloorLimits::default(),
+    );
+    assert!(out.is_empty());
+    assert_eq!(generation(&s), g, "no-op keeps the generation");
+}

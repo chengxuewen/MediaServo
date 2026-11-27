@@ -12,7 +12,7 @@
 // - a down connection is UNKNOWN, never idle (K discipline).
 //
 // Rendering only: state lives in BoardStore, styling in tokens (D4).
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { BoardRoomSnapshot, FloorCommand } from '@mediaservo/client';
 import { StatusGlyph } from '@mediaservo/react';
 import type { GlyphShape, GlyphTone } from '@mediaservo/react';
@@ -65,6 +65,10 @@ export interface FloorBoardProps {
    * disabled and says so — the row never offers a button that cannot act.
    */
   onForceRelease?: (roomId: string) => void;
+  /** Clear the waiting queue (dispatch scope; two-click armed). */
+  canClear?: boolean;
+  /** Called after a queue mutation so the aggregate is re-read. */
+  onMutation?: () => void;
   /** Legend chip state: the 5 s aggregate re-read. */
   autoRefresh?: boolean;
   onToggleAutoRefresh?: () => void;
@@ -205,6 +209,8 @@ interface ActionSpec {
   /** Undefined = the invisible `.act-ph` slot (prototype geometry). */
   icon?: keyof typeof ICON_PATHS;
   label?: string;
+  /** Tooltip override (the armed state of a destructive action says so). */
+  title?: string;
   tone?: 'ok' | 'danger';
   enabled?: boolean;
   why?: string;
@@ -219,6 +225,8 @@ function FloorRow({
   send,
   onOpen,
   onForceRelease,
+  canClear,
+  onMutation,
 }: {
   s: BoardRoomSnapshot;
   inRoom?: number;
@@ -227,8 +235,13 @@ function FloorRow({
   send: (roomId: string, cmd: FloorCommand) => void;
   onOpen?: (roomId: string) => void;
   onForceRelease?: (roomId: string) => void;
+  canClear?: boolean;
+  onMutation?: () => void;
 }) {
   const { phase, holders, queue, mode } = derive(s, srv);
+  // Destructive actions arm on the first click (prototype shows a confirm dialog;
+  // a two-click arm is the same guarantee without a modal).
+  const [clearArmed, setClearArmed] = useState(false);
   const down = s.stale || s.conn !== 'connected';
   // Prototype order and slots: grant | revoke | clear | priority | (disband
   // or placeholder) | monitor. Only temporary groups can be disbanded, which
@@ -261,9 +274,24 @@ function FloorRow({
     {
       key: 'clear',
       icon: 'trash',
-      label: 'Clear: revoke floor and empty the queue',
-      enabled: false,
-      why: 'Server has no clear-queue command (force-release leaves the queue).',
+      // Honest scope: the prototype's Clear also revokes the holder, which needs
+      // a separate admin-only force-release; here it only empties the queue.
+      label: 'Clear the waiting queue',
+      title: clearArmed
+        ? 'Confirm — click again to empty the queue for everyone'
+        : 'Dispatcher clear: empty the waiting queue',
+      enabled: !down && Boolean(canClear),
+      why: down ? DOWN : canClear ? undefined : 'queue clear needs a dispatch account',
+      run: () => {
+        if (!clearArmed) {
+          setClearArmed(true);
+          window.setTimeout(() => setClearArmed(false), 3000);
+          return;
+        }
+        setClearArmed(false);
+        send(s.roomId, { type: 'floor_queue_clear' });
+        onMutation?.();
+      },
     },
     {
       key: 'priority',
@@ -330,7 +358,7 @@ function FloorRow({
               key={a.key}
               type="button"
               className={`msr-act${a.tone ? ` act-${a.tone}` : ''}`}
-              title={a.why ?? a.label}
+              title={a.why ?? a.title ?? a.label}
               aria-label={a.label}
               disabled={!a.enabled}
               onClick={(e) => {
@@ -356,6 +384,8 @@ export function FloorBoard({
   server,
   onOpenRoom,
   onForceRelease,
+  canClear,
+  onMutation,
   autoRefresh,
   onToggleAutoRefresh,
   className = '',
@@ -383,6 +413,8 @@ export function FloorBoard({
               send={send}
               onOpen={onOpenRoom}
               onForceRelease={onForceRelease}
+              canClear={canClear}
+              onMutation={onMutation}
             />
           ) : (
             <FloorRow
@@ -394,6 +426,8 @@ export function FloorBoard({
               send={send}
               onOpen={onOpenRoom}
               onForceRelease={onForceRelease}
+              canClear={canClear}
+              onMutation={onMutation}
             />
           );
         })}

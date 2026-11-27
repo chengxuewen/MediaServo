@@ -137,6 +137,11 @@ export default function Intercom() {
           // would get 403, so the button is disabled with that reason instead of
           // offering a click that cannot act.
           onForceRelease={getRole() === 'admin' ? (id) => void forceRelease(id) : undefined}
+          // Queue clear is dispatch-only on the wire; the board sends it over its
+          // own socket and then asks for a re-read (the queue never rides the
+          // broadcast wire, so the row would otherwise keep showing Q:n).
+          canClear={['admin', 'dispatcher'].includes(getRole() ?? '')}
+          onMutation={() => void loadFloor()}
           autoRefresh={autoRefresh}
           onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
         />

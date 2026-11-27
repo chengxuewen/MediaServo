@@ -1955,6 +1955,50 @@ async fn handle_socket(
                             }
                             continue;
                         }
+                        SignalingMessage::FloorQueueClear => {
+                            // V59 P5: dispatch-only, like the prototype's Clear action.
+                            let dispatch = matches!(
+                                relay_floor_role,
+                                Some(CockpitRole::Admin | CockpitRole::Dispatcher)
+                            );
+                            match (floor_conn_id.as_deref(), dispatch) {
+                                (Some(conn_id), true) => {
+                                    apply_floor_event(
+                                        &server,
+                                        &relay_room,
+                                        conn_id,
+                                        FloorEvent::QueueClear {
+                                            actor: relay_peer_id.clone(),
+                                        },
+                                    )
+                                    .await;
+                                }
+                                (Some(_), false) => {
+                                    let err = SignalingMessage::Error {
+                                        code: 4033,
+                                        message: "queue clear needs a dispatch account".into(),
+                                    };
+                                    let _ = direct_sender
+                                        .lock()
+                                        .await
+                                        .send(Message::Text(send_msg(&err).unwrap()))
+                                        .await;
+                                }
+                                (None, _) => {
+                                    let err = SignalingMessage::Error {
+                                        code: 4032,
+                                        message: "floor requires dialect 4 and an account session"
+                                            .into(),
+                                    };
+                                    let _ = direct_sender
+                                        .lock()
+                                        .await
+                                        .send(Message::Text(send_msg(&err).unwrap()))
+                                        .await;
+                                }
+                            }
+                            continue;
+                        }
                         SignalingMessage::FloorModeSet { mode } => {
                             if let Some(conn_id) = floor_conn_id.as_deref() {
                                 if !floor_command_allowed(&relay_floor_role) {
@@ -2618,6 +2662,7 @@ pub(crate) async fn apply_floor_event(
         FloorEvent::QueuePrioritySet { actor, peer, .. } => {
             ("queue_priority_set", format!("{actor}->{peer}"))
         }
+        FloorEvent::QueueClear { actor } => ("queue_clear", actor.clone()),
     };
     let floor_detail = format!("{event:?}");
     audit::log_event(AuditEvent::FloorAction {
@@ -2638,6 +2683,9 @@ pub(crate) async fn apply_floor_event(
     // SB-4 (spike ③, §0 exception): floor_mode_set used to reply to the sender
     // only — every other member kept a stale mode until they re-joined.
     let original_was_mode_change = matches!(pending[0], FloorEvent::ModeChange { .. });
+    // Queue contents never ride the broadcast wire, so a queue mutation must
+    // announce the base state (grants/mode) instead of relying on signals.
+    let original_was_queue_clear = matches!(pending[0], FloorEvent::QueueClear { .. });
     let mut out_signals: Vec<FloorSignal> = Vec::new();
     let mut no_media_peers: Vec<String> = Vec::new();
     let mut superseded = false;
@@ -2804,7 +2852,7 @@ pub(crate) async fn apply_floor_event(
     // on the broadcast wire — field scopes never see it; dispatchers refresh
     // their scoped view via resync/join). Granted/Taken/Idle already broadcast
     // above; mute/queue-priority staleness is a registered follow-up.
-    if original_was_mode_change {
+    if original_was_mode_change || original_was_queue_clear {
         let msg = floor_snapshot_msg(server, room_id, None).await;
         let _ = server.floor_registry.broadcast_room(room_id, &msg);
     }

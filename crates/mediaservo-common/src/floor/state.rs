@@ -111,6 +111,12 @@ pub enum FloorEvent {
         peer: PeerId,
         on: bool,
     },
+    /// V59 P5: dispatcher empties the queue (the prototype's "Clear" action).
+    /// Announcement rides the server's base-state broadcast — queue contents are
+    /// never on the broadcast wire (field scopes must not see them).
+    QueueClear {
+        actor: PeerId,
+    },
     /// O18: dispatcher adjusts a queued peer's request priority. The peer must
     /// currently be queued; the queue reorders priority-first (stable). The
     /// reducer emits nothing — the server follows up with private position
@@ -327,6 +333,16 @@ impl FloorState {
                 next.grant_priority.remove(idx);
                 next.generation += 1;
                 Self::promote_or_idle(&mut next, &mut out, limits);
+                (next, out)
+            }
+
+            // ── V59 P5: QueueClear — empty the queue, keep the sitting holder ──
+            FloorEvent::QueueClear { .. } => {
+                if self.queue.is_empty() {
+                    return (next, out); // no-op, no generation bump
+                }
+                next.queue.clear();
+                next.generation += 1;
                 (next, out)
             }
 

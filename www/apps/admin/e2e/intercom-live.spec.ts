@@ -421,7 +421,7 @@ test('M9 the hold times out and releases itself', async ({ page, request }) => {
   await page.mouse.up();
 });
 
-test('M12 audio actually flows: the receiver plays the sender', async ({ page, browser }) => {
+test('M12 audio actually flows: the receiver plays the sender', async ({ page, request, browser }) => {
   test.slow();
   // The holder produces (Session produces eagerly; the server pauses the track
   // unless the peer holds the floor), and the browser captures the generated WAV
@@ -433,19 +433,74 @@ test('M12 audio actually flows: the receiver plays the sender', async ({ page, b
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
 
+  // The sender must really be producing before we judge the receiver: a peer
+  // without a producer is revoked after the media grace and its track stays
+  // paused, which would look like an audio bug (this used to flake exactly here).
+  const grace = (await floor(request, page)).limits?.media_grace_secs ?? 2;
+  await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
+  await page.waitForTimeout((grace + 1) * 1000);
+  expect((await floor(request, page)).grants.length, 'sender lost the floor').toBe(1);
+
   const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
   try {
     const member = await ctx.newPage();
     await joinAs(member);
+    // Two separate failures deserve two messages: no element at all (signalling)
+    // vs an element that never plays (media/autoplay).
+    await expect
+      .poll(
+        () => member.evaluate(() => document.querySelectorAll('audio').length),
+        { timeout: 20_000, message: 'the receiver never got a remote track' },
+      )
+      .toBeGreaterThan(0);
+    // A real gesture satisfies any remaining autoplay guard (the login click is
+    // enough in most runs, but this one is about media, not about forms).
+    await member.mouse.click(8, 8);
     const played = async () =>
       member.evaluate(() =>
         Array.from(document.querySelectorAll('audio')).reduce((max, el) => Math.max(max, el.currentTime), 0),
       );
     await expect
-      .poll(played, { timeout: 20_000, message: 'the receiver must advance its playback clock' })
+      .poll(played, { timeout: 40_000, message: 'the receiver must advance its playback clock' })
       .toBeGreaterThan(0.2);
   } finally {
     await ctx.close().catch(() => undefined);
+    await page.mouse.up();
+  }
+});
+
+test('M13 queue clear empties the queue but keeps the holder', async ({ page, request, browser }) => {
+  await openLab(page);
+  const ptt = page.locator('.msr-chan-ptt');
+  const box = (await ptt.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
+
+  const ctxB = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const ctxBoard = await browser.newContext({ storageState: '.auth/live.json' });
+  try {
+    const member = await ctxB.newPage();
+    await joinAs(member);
+    await member.locator('.msr-chan-ptt').click();
+    await expect.poll(async () => (await floor(request, page)).queue.length, { timeout: 10_000 }).toBe(1);
+
+    const board = await ctxBoard.newPage();
+    await board.goto('http://127.0.0.1:8080/intercom');
+    const row = board.locator('.msr-board-row', { hasText: ROOM });
+    const clear = row.getByRole('button', { name: 'Clear the waiting queue' });
+    await clear.click(); // arm
+    await expect(clear).toHaveAttribute('title', /confirm/i);
+    await clear.click(); // confirm
+
+    // The outcome: queue gone, holder untouched.
+    await expect.poll(async () => (await floor(request, page)).queue, { timeout: 10_000 }).toEqual([]);
+    expect((await floor(request, page)).grants.length).toBe(1);
+    // The board re-read the aggregate, so the row tells the truth without a reload.
+    await expect(row.locator('.msr-qdepth')).toHaveText('Q:0');
+  } finally {
+    await ctxBoard.close().catch(() => undefined);
+    await ctxB.close().catch(() => undefined);
     await page.mouse.up();
   }
 });

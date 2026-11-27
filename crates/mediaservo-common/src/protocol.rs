@@ -464,6 +464,9 @@ pub enum SignalingMessage {    /// Request to join a room. Sent by Host or Remot
     FloorSetPriority { target_peer_id: String, priority: u8 },
     /// C→S: request a role-scoped floor snapshot.
     FloorResync,
+    /// V59 P5: dispatcher empties the waiting queue (prototype "Clear").
+    /// Additive: an old server answers with an error frame, never mis-parses.
+    FloorQueueClear,
     // ── media plane (O18; any room — NOT a floor command: no kind gate, no
     //    dispatcher role; ownership checked server-side) ────────────────────
     /// C→S: request a key frame on one of the caller's own consumers. A peer
