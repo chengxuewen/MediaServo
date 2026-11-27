@@ -53,6 +53,17 @@
 		file_server
 	}
 
+	# talk lab 应用磁盘 SPA（intercom-board V59）：同源 /talk-lab 伺服
+	# ./web/talk-lab（跨主机对讲客户端，登录态与 admin 共享）；姿态同 /monitor。
+	@talklabroot path /talk-lab
+	redir @talklabroot "/talk-lab/?{query}" 308
+	handle_path /talk-lab/* {
+		root * ./web/talk-lab
+		try_files {path} /index.html
+		encode zstd gzip
+		file_server
+	}
+
 	# ③ 其余 → 静态 dist（vite hash 资源强缓存；入口 no-cache 防版本偏斜）
 	handle {
 		root * ./web

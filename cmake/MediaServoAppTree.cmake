@@ -116,10 +116,19 @@ function(_mediaservo_app_web_legs)
         message(FATAL_ERROR
             "Error: no artifacts in ${_monitor_dist} — pnpm build:monitor not run or failed")
     endif()
+    # talk lab disk face (intercom-board V59): staged at web/talk-lab — the caddy
+    # /talk-lab route serves it same-origin (shared JWT). Loud-missing parity with
+    # admin/voice/monitor, never silently hollow.
+    set(_talklab_dist "${MEDIASERVO_REPO_ROOT}/www/apps/talk-lab/dist")
+    if(NOT EXISTS "${_talklab_dist}/index.html")
+        message(FATAL_ERROR
+            "Error: no artifacts in ${_talklab_dist} — pnpm build:talk-lab not run or failed")
+    endif()
     install(CODE "execute_process(COMMAND \"\${CMAKE_COMMAND}\" -E rm -rf \"\${CMAKE_INSTALL_PREFIX}/web\")")
     install(DIRECTORY "${_dist}/" DESTINATION web USE_SOURCE_PERMISSIONS)
     install(DIRECTORY "${_voice_dist}/" DESTINATION web/voice USE_SOURCE_PERMISSIONS)
     install(DIRECTORY "${_monitor_dist}/" DESTINATION web/monitor USE_SOURCE_PERMISSIONS)
+    install(DIRECTORY "${_talklab_dist}/" DESTINATION web/talk-lab USE_SOURCE_PERMISSIONS)
 endfunction()
 
 # -- swap-install leg (build mode only): file(COPY) into a side dir (preserves

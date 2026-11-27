@@ -6,10 +6,12 @@
     "dev": "turbo run dev",
     "dev:admin": "turbo run dev --filter=@mediaservo/admin",
     "dev:monitor": "turbo run dev --filter=@mediaservo/monitor",
+    "dev:talk-lab": "turbo run dev --filter=@mediaservo/talk-lab",
     "build": "turbo run build",
     "build:admin": "turbo run build --filter=@mediaservo/admin",
     "build:voice": "turbo run build --filter=@mediaservo/voice",
     "build:monitor": "turbo run build --filter=@mediaservo/monitor",
+    "build:talk-lab": "turbo run build --filter=@mediaservo/talk-lab",
     "lint": "turbo run lint"
   },
   "devDependencies": {

@@ -1232,14 +1232,27 @@ async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value>
     ids.sort();
     let mut rooms = Vec::with_capacity(ids.len());
     for id in ids {
-        // Participants only: consumer-role connections are read-only viewers
-        // (this very board opens one per room), so counting them would report a
-        // phantom "+1" in every row (D295).
+        // Participants only: count PEOPLE, not connections. One web client opens
+        // two consumer connections to the same room (listening + producing), and
+        // the board opens an observing one per room. Observers are excluded at
+        // join (`?observe=1`), the rest collapse by account/device identity.
         let roster_count = state
             .signaling
             .roster
             .get(&id)
-            .map(|m| m.iter().filter(|e| !e.value().observer).count())
+            .map(|m| {
+                let mut people = std::collections::HashSet::new();
+                for e in m.iter().filter(|e| !e.value().observer) {
+                    let v = e.value();
+                    let key = v
+                        .username
+                        .clone()
+                        .or_else(|| v.device_id.clone())
+                        .unwrap_or_else(|| e.key().clone());
+                    people.insert(key);
+                }
+                people.len()
+            })
             .unwrap_or(0);
         let Some(lock) = state
             .signaling
@@ -2349,6 +2362,53 @@ async fn floor_index_does_not_count_consumer_observers() {
     assert_eq!(
         v["rooms"][0]["roster_count"], 1,
         "the board's own consumer connection must not inflate the count"
+    );
+}
+
+#[tokio::test]
+async fn floor_index_counts_people_not_connections() {
+    // V59 (A6): one web client opens TWO connections to a room (a listening
+    // consumer plus a producing one). Both are participants -- only the board's
+    // explicit `?observe=1` connection is an observer -- and they must collapse
+    // to one person, otherwise "N in room" reads 2 for a single human.
+    let mut state = make_state().await;
+    state.signaling.floor_enabled = true;
+    seed_floor_room(&state, "talk-alpha");
+    let inner = dashmap::DashMap::new();
+    for peer in ["listen-1", "produce-1"] {
+        inner.insert(
+            peer.to_string(),
+            crate::signaling::RosterEntry {
+                observer: false,
+                username: Some("dispatch.a".into()),
+                role: None,
+                device_id: None,
+                sender: None,
+            },
+        );
+    }
+    state.signaling.roster.insert("talk-alpha".to_string(), inner);
+    let token = admin_token(&state);
+    let app = admin_router(state);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/admin/floor")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v["rooms"][0]["roster_count"], 1,
+        "two connections from one account are one person"
     );
 }
 

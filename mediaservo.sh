@@ -509,7 +509,11 @@ _ms_ensure_admin_dist() {
     # incremental by mtime (C24/C13 dual-track parity): dist missing or any src
     # file newer than dist/index.html → pnpm build:admin; zero cost otherwise.
     local dist="$ROOT/www/apps/admin/dist/index.html" src="$ROOT/www/apps/admin/src"
-    if [ -f "$dist" ] && [ -d "$src" ] && [ -z "$(find "$src" -type f -newer "$dist" -print -quit 2>/dev/null)" ]; then
+    # www/packages is scanned too: every app imports @mediaservo/{client,react,talk-ui,ui}
+    # from source, so a package change must invalidate the app dist. Checking only
+    # apps/<app>/src silently shipped a stale bundle (V59 P1: a talk-ui fix never
+    # reached the lab build).
+    if [ -f "$dist" ] && [ -d "$src" ] && [ -z "$(find "$src" "$ROOT/www/packages" -type f -newer "$dist" -print -quit 2>/dev/null)" ]; then
         echo "admin dist up to date (www/apps/admin/dist — no src changes) — skipping frontend build, reusing existing dist"
         return 0
     fi
@@ -523,7 +527,11 @@ _ms_ensure_voice_dist() {
     # stages web/voice and the R8 smoke asserts /voice content — missing dist
     # must FATAL loud (AppTree web-legs parity), never silently hollow.
     local dist="$ROOT/www/apps/voice/dist/index.html" src="$ROOT/www/apps/voice/src"
-    if [ -f "$dist" ] && [ -d "$src" ] && [ -z "$(find "$src" -type f -newer "$dist" -print -quit 2>/dev/null)" ]; then
+    # www/packages is scanned too: every app imports @mediaservo/{client,react,talk-ui,ui}
+    # from source, so a package change must invalidate the app dist. Checking only
+    # apps/<app>/src silently shipped a stale bundle (V59 P1: a talk-ui fix never
+    # reached the lab build).
+    if [ -f "$dist" ] && [ -d "$src" ] && [ -z "$(find "$src" "$ROOT/www/packages" -type f -newer "$dist" -print -quit 2>/dev/null)" ]; then
         echo "voice dist up to date (www/apps/voice/dist — no src changes) — skipping frontend build, reusing existing dist"
         return 0
     fi
@@ -537,7 +545,11 @@ _ms_ensure_monitor_dist() {
     # stages web/monitor and caddy /monitor serves it same-origin (shared JWT).
     # Loud-missing parity with admin/voice (AppTree web-legs), never silently hollow.
     local dist="$ROOT/www/apps/monitor/dist/index.html" src="$ROOT/www/apps/monitor/src"
-    if [ -f "$dist" ] && [ -d "$src" ] && [ -z "$(find "$src" -type f -newer "$dist" -print -quit 2>/dev/null)" ]; then
+    # www/packages is scanned too: every app imports @mediaservo/{client,react,talk-ui,ui}
+    # from source, so a package change must invalidate the app dist. Checking only
+    # apps/<app>/src silently shipped a stale bundle (V59 P1: a talk-ui fix never
+    # reached the lab build).
+    if [ -f "$dist" ] && [ -d "$src" ] && [ -z "$(find "$src" "$ROOT/www/packages" -type f -newer "$dist" -print -quit 2>/dev/null)" ]; then
         echo "monitor dist up to date (www/apps/monitor/dist — no src changes) — skipping frontend build, reusing existing dist"
         return 0
     fi
@@ -546,12 +558,31 @@ _ms_ensure_monitor_dist() {
     echo "[build] pnpm build:monitor  (cwd: $ROOT/www)"
     (cd "$ROOT/www" && pnpm build:monitor) || exit $?
 }
+_ms_ensure_talk_lab_dist() {
+    # talk lab dist (intercom-board V59): the deploy tree stages web/talk-lab and
+    # the caddy /talk-lab route serves it same-origin (shared JWT/login state).
+    # Loud-missing parity with admin/voice/monitor (AppTree web-legs).
+    local dist="$ROOT/www/apps/talk-lab/dist/index.html" src="$ROOT/www/apps/talk-lab/src"
+    # www/packages is scanned too: every app imports @mediaservo/{client,react,talk-ui,ui}
+    # from source, so a package change must invalidate the app dist. Checking only
+    # apps/<app>/src silently shipped a stale bundle (V59 P1: a talk-ui fix never
+    # reached the lab build).
+    if [ -f "$dist" ] && [ -d "$src" ] && [ -z "$(find "$src" "$ROOT/www/packages" -type f -newer "$dist" -print -quit 2>/dev/null)" ]; then
+        echo "talk-lab dist up to date (www/apps/talk-lab/dist — no src changes) — skipping frontend build, reusing existing dist"
+        return 0
+    fi
+    _ms_check pnpm "pnpm not installed — required for the frontend build (or run manually: cd www && pnpm build:talk-lab)"
+    echo "talk-lab dist stale/missing — building frontend (tsc -b && vite build)..."
+    echo "[build] pnpm build:talk-lab  (cwd: $ROOT/www)"
+    (cd "$ROOT/www" && pnpm build:talk-lab) || exit $?
+}
 _ms_build_web() {
     # frontend-only fast lane: vite invocation stays here (language-native builder,
     # F30); the placement rides the app-tree cmake face (staging=web).
     _ms_ensure_admin_dist
     _ms_ensure_voice_dist
     _ms_ensure_monitor_dist
+    _ms_ensure_talk_lab_dist
     _msvc_app_install server "" Debug "${MSRTC_OUT_ROOT:-$ROOT/out}/server" web
 }
 _ms_build_stage_weaknet() {
@@ -683,6 +714,7 @@ _ms_build_server() {
     if [ "$2" = 1 ] || [ -z "$1" ]; then
         _ms_ensure_admin_dist
         _ms_ensure_voice_dist
+        _ms_ensure_talk_lab_dist
         _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
         if [ -z "${MESON:-}" ] && [ "${MEDIASERVO_NO_PIXI:-}" != 1 ]; then
             echo "Error: MESON environment variable not set — invoke via ./mediaservo.sh (source pixi-shell.sh injects the activation env)" >&2

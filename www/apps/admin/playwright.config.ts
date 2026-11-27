@@ -8,8 +8,10 @@ export default defineConfig({
     // Admin suite (admin token): existing dashboard/settings/sfu video + H3 admin view
     {
       name: 'admin',
-      // F4: deployment-dependent specs are excluded here (not just documented)
-      testIgnore: /roles-(dispatcher|operator)\.spec\.ts|login\.spec\.ts|restart-heal\.spec\.ts|sfu\.spec\.ts|vehicle-.*\.spec\.ts/,
+      // F4: deployment-dependent specs are excluded here (not just documented).
+      // V59: intercom-live runs against the DEPLOYED :8080 entry via its own
+      // config (playwright.live.config.ts) — it must never leak into this suite.
+      testIgnore: /roles-(dispatcher|operator)\.spec\.ts|login\.spec\.ts|restart-heal\.spec\.ts|sfu\.spec\.ts|vehicle-.*\.spec\.ts|intercom-live\.spec\.ts/,
       use: { baseURL: 'http://localhost:5173', storageState: '.auth/admin.json' },
     },
     // dispatcher suite (H3 role-aware read-only view)

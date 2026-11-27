@@ -403,6 +403,7 @@ pub fn signaling_router(server: SignalingServer) -> Router {
 async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     State(server): State<SignalingServer>,
 ) -> impl IntoResponse {
     // Extract JWT from the sec-websocket-protocol header -- supports both "Bearer <jwt>" and a bare <jwt>
@@ -421,9 +422,14 @@ async fn ws_handler(
         .map(|s| s.split(',').map(|p| p.trim().to_string()).collect())
         .unwrap_or_default();
     let max_size = server.ws_max_message_size;
+    // `?observe=1` = "I am only watching" (the intercom board opens one such
+    // connection per room). Transport-level and additive: old servers ignore it.
+    let observe_only = uri
+        .query()
+        .is_some_and(|q| q.split('&').any(|kv| kv == "observe=1"));
     ws.max_message_size(max_size)
         .protocols(client_protocols)
-        .on_upgrade(move |socket| handle_socket(socket, server, jwt_token))
+        .on_upgrade(move |socket| handle_socket(socket, server, jwt_token, observe_only))
 }
 
 /// Send a signaling message to this peer directly (not broadcast).
@@ -541,10 +547,14 @@ fn roster_entry_for(
     identity: &SessionIdentity,
     sender: Option<WsSender>,
     peer_role: mediaservo_common::protocol::PeerRole,
+    observe_only: bool,
 ) -> RosterEntry {
-    // Consumers are read-only viewers (the admin intercom board streams floor
-    // state this way); they count as present but not as participants.
-    let observer = matches!(peer_role, mediaservo_common::protocol::PeerRole::Consumer);
+    // A connection is an OBSERVER only when it says so (`?observe=1` on the WS
+    // URL). It used to be inferred from `peer_role == Consumer`, but every web
+    // client -- including the channel page's own listening connection -- joins as
+    // a consumer, so that rule hid real participants and "N in room" read 0 for
+    // web peers (V59 P0 probe). Explicit intent, not role guesswork.
+    let observer = observe_only && matches!(peer_role, mediaservo_common::protocol::PeerRole::Consumer);
     match identity {
         SessionIdentity::Account(a) => RosterEntry {
             observer,
@@ -667,7 +677,12 @@ mod jwt_rejection_tests {
     }
 }
 
-async fn handle_socket(socket: WebSocket, server: SignalingServer, jwt_token: Option<String>) {
+async fn handle_socket(
+    socket: WebSocket,
+    server: SignalingServer,
+    jwt_token: Option<String>,
+    observe_only: bool,
+) {
     // Track active connection count
     server.active_connections.fetch_add(1, Ordering::Relaxed);
 
@@ -1482,6 +1497,7 @@ async fn handle_socket(socket: WebSocket, server: SignalingServer, jwt_token: Op
             &session_identity,
             Some(std::sync::Arc::clone(&ws_sender)),
             role.clone(),
+            observe_only,
         );
         // Snapshot goes ONLY to account sessions: strict deployed device
         // clients (host-legacy 11-19 build) hard-fail on unknown variants.

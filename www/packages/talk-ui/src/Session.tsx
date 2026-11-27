@@ -96,6 +96,8 @@ export function ChannelSession({
   className = '',
 }: ChannelSessionProps) {
   const [selfPeer, setSelfPeer] = useState<string | undefined>(undefined);
+  /** The MIC connection's peer id — the identity that sends floor commands. */
+  const [floorPeer, setFloorPeer] = useState<string | undefined>(undefined);
   const [grants, setGrants] = useState<string[]>([]);
   const [mode, setMode] = useState<string>('exclusive');
   const [denied, setDenied] = useState<string | null>(null);
@@ -137,6 +139,7 @@ export function ChannelSession({
   const peerVolumeRef = useRef<Record<string, number>>({});
   const soundOnRef = useRef(true);
   const selfPeerRef = useRef<string | undefined>(undefined);
+  const floorPeerRef = useRef<string | undefined>(undefined);
   const wasHoldingRef = useRef(false);
   const grantsLatest = useRef<string[]>([]);
   const replayRef = useRef<ReplayBuffer | null>(null);
@@ -179,7 +182,7 @@ export function ChannelSession({
     }
   };
 
-  const holding = selfGranted(grants, selfPeer);
+  const holding = selfGranted(grants, floorPeer ?? selfPeer);
   const holdLeft =
     holding && heldAtRef.current !== null
       ? Math.max(0, Math.ceil(holdSecs - (now - heldAtRef.current) / 1000))
@@ -199,6 +202,18 @@ export function ChannelSession({
     let disposed = false;
     const mic = new SfuMicProducer(wsUrl, roomId, token);
     micRef.current = mic;
+    // The floor identity is THIS connection (it sends floor_request). Capture it
+    // as soon as room_joined delivers it: waiting for produce to resolve missed
+    // the case where the join lands later, and the page then rendered the holder
+    // as a stranger (V59 P1 M2).
+    mic.onJoined = (pid) => {
+      floorPeerRef.current = pid;
+      setFloorPeer(pid);
+      if (!selfPeerRef.current) {
+        selfPeerRef.current = pid;
+        setSelfPeer(pid);
+      }
+    };
     const floor = new FloorClient({
       send: (cmd) => mic.sendFloorCommand(cmd),
       roomId,
@@ -221,7 +236,7 @@ export function ChannelSession({
           cue('denied');
         }
         // self-centric cues (refs: the closure predates state updates)
-        const nowHolding = selfGranted(grantsLatest.current, selfPeerRef.current);
+        const nowHolding = selfGranted(grantsLatest.current, floorPeerRef.current ?? selfPeerRef.current);
         if (nowHolding && !wasHoldingRef.current) cue('granted');
         if (!nowHolding && wasHoldingRef.current) cue('lost');
         wasHoldingRef.current = nowHolding;
@@ -256,9 +271,17 @@ export function ChannelSession({
         await mic.produceAudio(stream.getAudioTracks()[0]);
         floor.resync();
         mixRef.current?.add(stream);
-        if (mic.sessionPeerId && !selfPeerRef.current) {
-          selfPeerRef.current = mic.sessionPeerId;
-          setSelfPeer(mic.sessionPeerId);
+        // The floor identity is the MIC connection (it sends floor_request), and
+        // it is a different peer id than the consumer connection that joins
+        // first. Keeping only the first id made the page render "someone else is
+        // talking" while you held the floor (V59 P1 M2).
+        if (mic.sessionPeerId) {
+          floorPeerRef.current = mic.sessionPeerId;
+          setFloorPeer(mic.sessionPeerId);
+          if (!selfPeerRef.current) {
+            selfPeerRef.current = mic.sessionPeerId;
+            setSelfPeer(mic.sessionPeerId);
+          }
         }
         setLive(true);
       } catch (e) {
@@ -389,7 +412,7 @@ export function ChannelSession({
 
   // --- V58 derived view state (prototype channel screen) -------------------
   const youHold = holding;
-  const otherHolder = grants.find((g) => g !== selfPeer) ?? null;
+  const otherHolder = grants.find((g) => g !== (floorPeer ?? selfPeer)) ?? null;
   const holderName = youHold
     ? 'You · transmitting'
     : otherHolder
