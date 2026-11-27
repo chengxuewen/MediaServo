@@ -188,6 +188,37 @@ export async function getSfuStats(producerId?: string, consumerId?: string): Pro
 // P4-2 (ADJ-1=B): floor snapshot is READ-ONLY here — the control face lives in
 // the voice dispatch console (/dispatch/:room); a 404 means the room is not a
 // designated talk room (floor disabled) and the caller should stop polling it.
+/** One row of `GET /api/admin/floor` (V59 W1 aggregate). */
+export interface FloorIndexRow {
+  room_id: string;
+  name: string | null;
+  mode: string | null;
+  state: string;
+  roster_count?: number;
+  queue?: unknown[];
+  grants?: string[];
+  generation?: number;
+}
+
+/** Read-only floor aggregate: every designated talk room, without joining. */
+export async function getFloorIndex(): Promise<{ rooms: FloorIndexRow[]; floor_enabled?: boolean }> {
+  return request('/floor');
+}
+
+/**
+ * V59 P2: drop the sitting holder (admin-only REST). 409 when the floor is idle —
+ * callers treat that as "already idle" and re-read the aggregate.
+ */
+export async function forceReleaseFloor(roomId: string): Promise<{
+  room_id: string;
+  mode: string | null;
+  grants: string[];
+  queue: unknown[];
+  generation: number;
+}> {
+  return request(`/floor/${encodeURIComponent(roomId)}/force-release`, { method: 'POST' });
+}
+
 export async function getFloorSnapshot(roomId: string): Promise<FloorSnapshot> {
   return request(`/floor/${encodeURIComponent(roomId)}`);
 }

@@ -200,3 +200,33 @@ test('M11b one member counts once, however many connections it opens', async ({
     await ctx.close().catch(() => undefined);
   }
 });
+test('M6 force-release: the board drops the holder, end to end', async ({ page, request, browser }) => {
+  await openLab(page);
+  const ptt = page.locator('.msr-chan-ptt');
+  const box = (await ptt.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
+
+  // The board runs in its own context: navigating the holder's page away would
+  // end the hold before the revoke could be observed.
+  const ctx = await browser.newContext({ storageState: '.auth/live.json' });
+  try {
+    const board = await ctx.newPage();
+    await board.goto('http://127.0.0.1:8080/intercom');
+    const row = board.locator('.msr-board-row', { hasText: ROOM });
+    await expect(row).toHaveAttribute('data-state', 'held');
+
+    await row.getByRole('button', { name: 'Revoke current holder' }).click();
+
+    // The assertion is the OUTCOME: the holder's grant is gone on the server.
+    await expect
+      .poll(async () => (await floor(request, page)).grants, { timeout: 10_000 })
+      .toEqual([]);
+    // ...and the row says so without waiting for a refresh (patched from the POST response).
+    await expect(row).toHaveAttribute('data-state', 'idle');
+  } finally {
+    await ctx.close().catch(() => undefined);
+  }
+  await page.mouse.up();
+});

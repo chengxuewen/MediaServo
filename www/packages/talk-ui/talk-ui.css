@@ -61,10 +61,10 @@
   white-space: nowrap;
 }
 
-/* Prototype .mode-chip: 92x22, 11px/600, r4, sunken fill; `hybrid` is violet.
+/* Prototype .mode-chip: 92x30, 11px/600, r4, sunken fill; `hybrid` is violet.
    V57 (user ruling 2026-11-27): the chip must match the 30px icon-button height,
-   so it reads as the same control row. The prototype's 22px is a case where we
-   deliberately deviate -- documented in PLAN §12. */
+   so it reads as the same control row. V59: the prototype was unified to 30px
+   too, so design source and implementation now agree (PLAN §12). */
 .msr-mode-chip {
   grid-area: mode;
   display: inline-flex;
@@ -228,8 +228,8 @@
   .msr-board-legend { align-items: flex-start; }
 }
 
-/* Touch: the prototype grows the six action slots to 44px. The chip follows the
-   button height so the two stay equal at every pointer class (V57). */
+/* Touch: the prototype grows the six action slots and the mode chip to 44px.
+   The chip follows the button height so the two stay equal at every pointer class (V57). */
 @media (pointer: coarse) {
   .msr-row-actions { grid-template-columns: repeat(6, 44px); }
   .msr-mode-chip { height: 44px; min-height: 44px; }
@@ -262,7 +262,30 @@
   gap: 6px;
 }
 
-.msr-board-legend .lg-actions { margin-left: auto; }
+.msr-board-legend .lg-spacer { margin-left: auto; }
+.msr-board-legend .lg-actions { color: var(--ms-color-text-muted); }
+
+/* Prototype `.chip-btn` (portal-unified.html:547): 30px high, pad 0/12, r6,
+   12px, surface fill; `.on` = accent tint. The footer's two buttons use it. */
+.msr-chip-btn {
+  height: 30px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--ms-color-border);
+  border-radius: 6px;
+  background: var(--ms-color-surface);
+  color: var(--ms-color-text-secondary);
+  cursor: pointer;
+}
+.msr-chip-btn:hover:not(:disabled) { border-color: var(--ms-color-border-strong); }
+.msr-chip-btn.on {
+  background: var(--ms-color-primary-soft);
+  border-color: var(--ms-color-accent);
+  color: var(--ms-color-accent);
+}
+.msr-chip-btn[disabled] { opacity: .45; cursor: not-allowed; }
 
 .msr-board-empty {
   padding: var(--ms-space-4);

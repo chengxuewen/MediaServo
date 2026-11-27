@@ -1,5 +1,17 @@
 # Prototypes CHANGELOG
 
+## v1.131 — 2026-11-27 (portal-unified) — Intercom board mode chip height matches the action buttons (user finding, pending review)
+User: board screenshot — the `exclusive` chip is shorter than the icon buttons on its right; unify the height.
+- `.mode-chip` is now a 30px control: `display:inline-flex; align-items:center; justify-content:center;
+  height/min-height:var(--ctl-h)` and `padding:0 8px` (was `4px 8px` → 22px). Column width (92px) and
+  11px/600 type are unchanged.
+- `pointer:coarse`: `.mode-chip` joins the 44px tier (same as `.act`), so the row keeps one height on touch.
+- Verified: rendered prototype at 1600/1000/760/600 → chip=act=30; touch → 44/44. The 600px card grows
+  165→173 (chip +8). Prototype↔implementation parity is asserted by `intercom-board.spec.ts`
+  `prototype and app agree: mode chip height == icon-button height`.
+- Evidence: `docs/plans/intercom-board/evidence/chip-height-proto-v59-{1600,760,600}.png`
+  (184×60 and 60×60 device pixels at 2x = 92×30 / 30×30 CSS).
+
 ## v1.130 — 2026-11-26 (portal-unified) — N-38 Fleet lens retired, device filter bar delivered (D80=A; pending review)
 User: "admin device 详情页为什么显示 Fleet？取消 Fleet，顶部加 kind/status 筛选" + research request.
 Evidence for the pattern: Microsoft Intune keeps ONE "All devices" list with **filter/sort + platform

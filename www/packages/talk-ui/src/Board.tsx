@@ -60,6 +60,14 @@ export interface FloorBoardProps {
   server?: Record<string, { state?: string; mode?: string | null; grants?: string[]; queue?: unknown[] }>;
   /** Open the level-2 session view for a room (board row click). */
   onOpenRoom?: (roomId: string) => void;
+  /**
+   * Force-release another peer's floor (admin REST). Without it the action is
+   * disabled and says so — the row never offers a button that cannot act.
+   */
+  onForceRelease?: (roomId: string) => void;
+  /** Legend chip state: the 5 s aggregate re-read. */
+  autoRefresh?: boolean;
+  onToggleAutoRefresh?: () => void;
   className?: string;
 }
 
@@ -187,13 +195,20 @@ const modeLabel = (mode: string | null): string =>
 const fmtHold = (secs: number): string =>
   `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
+/**
+ * One row action. The shape is the honesty contract (V59 A2/A3): a slot either
+ * has a `run` and can be pressed, or it is disabled and carries a `why` that
+ * says what the SERVER cannot do. There is no third state.
+ */
 interface ActionSpec {
   key: string;
-  icon: keyof typeof ICON_PATHS;
-  label: string;
+  /** Undefined = the invisible `.act-ph` slot (prototype geometry). */
+  icon?: keyof typeof ICON_PATHS;
+  label?: string;
   tone?: 'ok' | 'danger';
-  disabled: boolean;
-  run: () => void;
+  enabled?: boolean;
+  why?: string;
+  run?: () => void;
 }
 
 function FloorRow({
@@ -203,6 +218,7 @@ function FloorRow({
   srv,
   send,
   onOpen,
+  onForceRelease,
 }: {
   s: BoardRoomSnapshot;
   inRoom?: number;
@@ -210,21 +226,27 @@ function FloorRow({
   srv?: { state?: string; mode?: string | null; grants?: string[]; queue?: unknown[] };
   send: (roomId: string, cmd: FloorCommand) => void;
   onOpen?: (roomId: string) => void;
+  onForceRelease?: (roomId: string) => void;
 }) {
   const { phase, holders, queue, mode } = derive(s, srv);
   const down = s.stale || s.conn !== 'connected';
-  const why = down ? 'connection down — state unknown' : undefined;
-
   // Prototype order and slots: grant | revoke | clear | priority | (disband
   // or placeholder) | monitor. Only temporary groups can be disbanded, which
   // this board never creates -> slot 5 is the invisible `.act-ph`.
+  // Prototype order: grant | revoke | clear | priority | (disband/placeholder) |
+  // monitor. Every entry below maps to a real capability, or to the exact reason
+  // the capability does not exist (force-release REST is admin-only; the queue
+  // cannot be emptied because the reducer's Release/ForceRelease never touch it;
+  // priority is per-peer on the wire; monitoring is the read-only observer story).
+  const DOWN = 'connection down — state unknown';
   const actions: ActionSpec[] = [
     {
       key: 'grant',
       icon: 'check',
       label: 'Grant floor to dispatch',
       tone: 'ok',
-      disabled: down || Boolean(holders),
+      enabled: !down && !holders,
+      why: down ? DOWN : holders ? `Floor already held by ${holders} — revoke first.` : undefined,
       run: () => send(s.roomId, { type: 'floor_request' }),
     },
     {
@@ -232,29 +254,31 @@ function FloorRow({
       icon: 'micOff',
       label: 'Revoke current holder',
       tone: 'danger',
-      disabled: down || !holders,
-      run: () => send(s.roomId, { type: 'floor_release' }),
+      enabled: !down && Boolean(holders) && Boolean(onForceRelease),
+      why: down ? DOWN : !holders ? 'No one holds the floor.' : 'force-release needs the admin API.',
+      run: () => onForceRelease?.(s.roomId),
     },
     {
       key: 'clear',
       icon: 'trash',
       label: 'Clear: revoke floor and empty the queue',
-      disabled: down,
-      run: () => send(s.roomId, { type: 'floor_release' }),
+      enabled: false,
+      why: 'Server has no clear-queue command (force-release leaves the queue).',
     },
     {
       key: 'priority',
       icon: 'star',
       label: 'Toggle priority queue policy',
-      disabled: down,
-      run: () => undefined,
+      enabled: false,
+      why: 'Priority is per-peer on the wire; there is no group policy.',
     },
+    { key: 'disband' },
     {
       key: 'monitor',
       icon: 'tower',
       label: 'Monitor (listen) this group alongside others (max 4)',
-      disabled: down,
-      run: () => undefined,
+      enabled: false,
+      why: 'The board is a read-only observer surface (D295).',
     },
   ];
 
@@ -300,46 +324,42 @@ function FloorRow({
       </span>
 
       <span className="msr-row-actions" role="group" aria-label="group actions">
-        {actions.slice(0, 4).map((a) => (
-          <button
-            key={a.key}
-            type="button"
-            className={`msr-act${a.tone ? ` act-${a.tone}` : ''}`}
-            title={why ?? a.label}
-            aria-label={a.label}
-            disabled={a.disabled}
-            onClick={(e) => {
-              e.stopPropagation();
-              a.run();
-            }}
-          >
-            <ActionIcon name={a.icon} />
-          </button>
-        ))}
-        {/* Slot 5: disband for temporary groups (never created here) -> placeholder. */}
-        <span className="msr-act-ph" aria-hidden="true" />
-        {actions.slice(4).map((a) => (
-          <button
-            key={a.key}
-            type="button"
-            className={`msr-act${a.tone ? ` act-${a.tone}` : ''}`}
-            title={why ?? a.label}
-            aria-label={a.label}
-            disabled={a.disabled}
-            onClick={(e) => {
-              e.stopPropagation();
-              a.run();
-            }}
-          >
-            <ActionIcon name={a.icon} />
-          </button>
-        ))}
+        {actions.map((a) =>
+          a.icon ? (
+            <button
+              key={a.key}
+              type="button"
+              className={`msr-act${a.tone ? ` act-${a.tone}` : ''}`}
+              title={a.why ?? a.label}
+              aria-label={a.label}
+              disabled={!a.enabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                a.run?.();
+              }}
+            >
+              <ActionIcon name={a.icon} />
+            </button>
+          ) : (
+            <span key={a.key} className="msr-act-ph" aria-hidden="true" />
+          ),
+        )}
       </span>
     </div>
   );
 }
 
-export function FloorBoard({ rooms, names, inRoom, server, onOpenRoom, className = '' }: FloorBoardProps) {
+export function FloorBoard({
+  rooms,
+  names,
+  inRoom,
+  server,
+  onOpenRoom,
+  onForceRelease,
+  autoRefresh,
+  onToggleAutoRefresh,
+  className = '',
+}: FloorBoardProps) {
   const { snap, send } = useBoardStore(rooms);
   if (!rooms.length) {
     return (
@@ -354,7 +374,16 @@ export function FloorBoard({ rooms, names, inRoom, server, onOpenRoom, className
         {rooms.map((id) => {
           const s = snap.rooms[id];
           return s ? (
-            <FloorRow key={id} s={s} inRoom={inRoom?.[id]} name={names?.[id] ?? id} srv={server?.[id]} send={send} onOpen={onOpenRoom} />
+            <FloorRow
+              key={id}
+              s={s}
+              inRoom={inRoom?.[id]}
+              name={names?.[id] ?? id}
+              srv={server?.[id]}
+              send={send}
+              onOpen={onOpenRoom}
+              onForceRelease={onForceRelease}
+            />
           ) : (
             <FloorRow
               key={id}
@@ -364,6 +393,7 @@ export function FloorBoard({ rooms, names, inRoom, server, onOpenRoom, className
               srv={server?.[id]}
               send={send}
               onOpen={onOpenRoom}
+              onForceRelease={onForceRelease}
             />
           );
         })}
@@ -373,6 +403,27 @@ export function FloorBoard({ rooms, names, inRoom, server, onOpenRoom, className
         <span className="lg-item"><StatusGlyph tone="warn" shape="seg" label="queued" />Queued</span>
         <span className="lg-item"><StatusGlyph tone="off" shape="ring" label="idle" />Idle</span>
         <span className="lg-item"><StatusGlyph tone="unknown" shape="triangle" label="unknown" />Unknown</span>
+        {/* V59: the prototype footer's two chip buttons. Auto-refresh is real
+            (5 s re-read of the aggregate); Temp group has no create-room API. */}
+        <span className="lg-spacer" />
+        <button
+          type="button"
+          className="msr-chip-btn"
+          disabled
+          title="Not available: the server has no create-room API"
+        >
+          Temp group
+        </button>
+        <button
+          type="button"
+          className={`msr-chip-btn${autoRefresh ? ' on' : ''}`}
+          aria-pressed={Boolean(autoRefresh)}
+          disabled={!onToggleAutoRefresh}
+          title="Re-read the floor aggregate every 5 s"
+          onClick={onToggleAutoRefresh}
+        >
+          Auto-refresh
+        </button>
         <span className="lg-actions">click a row to open · Esc to go back</span>
       </div>
     </div>

@@ -1,4 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PROTOTYPE = path.resolve(HERE, '../../../../docs/ui/prototypes/portal-unified.html');
 
 /**
  * Intercom board — prototype row alignment (docs/plans/intercom-board PLAN §3).
@@ -262,8 +267,8 @@ for (const [w, areas, rowH] of [
 }
 
 // V57 (user ruling): the mode chip must be the same height as the icon buttons,
-// so the row reads as one control height. Deviation from the prototype's 22px is
-// deliberate and recorded in PLAN §12.
+// so the row reads as one control height. V59: the prototype itself was unified
+// to the same 30px (it was 22px), so design source and implementation agree.
 for (const w of [1600, 1000, 760, 600]) {
   test(`mode chip matches icon-button height @${w}px`, async ({ page }) => {
     await page.setViewportSize({ width: w, height: 900 });
@@ -278,6 +283,37 @@ for (const w of [1600, 1000, 760, 600]) {
     if (w > 1000) expect(Math.round(chip.width)).toBeLessThanOrEqual(92);
   });
 }
+
+// V59 (user finding 2026-11-27 15:44): the design source had the mismatch too
+// (`.mode-chip` 22px vs `.act` 30px). Compare the rendered prototype against the
+// implementation at the same widths so neither side can drift again.
+test('prototype and app agree: mode chip height == icon-button height', async ({ page }) => {
+  const heights = async (p: Page, chipSel: string, actSel: string) => {
+    const row = p.locator('.board-row, .msr-board-row').first();
+    await expect(row).toBeVisible();
+    const chip = (await row.locator(chipSel).first().boundingBox())!;
+    const act = (await row.locator(actSel).first().boundingBox())!;
+    return { chip: Math.round(chip.height), act: Math.round(act.height) };
+  };
+
+  const proto = await page.context().newPage();
+  await proto.goto(`file://${PROTOTYPE}`);
+  await proto.waitForFunction(() => typeof (window as unknown as { goto?: unknown }).goto === 'function');
+  await proto.evaluate(() => (window as unknown as { goto: (view: string) => void }).goto('intercom'));
+
+  for (const w of [1600, 1000, 760, 600]) {
+    await proto.setViewportSize({ width: w, height: 900 });
+    const design = await heights(proto, '.mode-chip', '.act');
+    expect(design.chip).toBe(design.act);
+
+    await page.setViewportSize({ width: w, height: 900 });
+    await gotoBoard(page);
+    const ours = await heights(page, '.msr-mode-chip', '.msr-act');
+    expect(ours.chip).toBe(ours.act);
+    expect(ours.chip).toBe(design.chip);
+  }
+  await proto.close();
+});
 
 test('legend carries the four states and the interaction hint', async ({ page }) => {
   await gotoBoard(page);
@@ -316,4 +352,108 @@ test('session view opens from a row and degrades honestly without a mic', async 
   await expect(page.locator('.msr-part-head')).not.toHaveText('Participants · 0', { timeout: 15_000 });
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Intercom' })).toBeVisible();
+});
+/**
+ * V59 P2 — the honesty contract (PLAN §14.7).
+ *
+ * A slot either has a real capability behind it or it is disabled with the
+ * reason the SERVER cannot do it. These assertions make the rule mechanical, so
+ * a future edit cannot quietly reintroduce a clickable no-op.
+ */
+test.describe('action slots match server capability', () => {
+  test('no enabled action is a dead end', async ({ page }) => {
+    await gotoBoard(page);
+    const rows = page.locator('.msr-board-row');
+    const n = await rows.count();
+    expect(n).toBeGreaterThan(0);
+    for (let i = 0; i < n; i += 1) {
+      const acts = rows.nth(i).locator('.msr-act');
+      const m = await acts.count();
+      expect(m).toBe(5); // grant, revoke, clear, priority, monitor (slot 5 is the placeholder)
+      for (let j = 0; j < m; j += 1) {
+        const act = acts.nth(j);
+        const label = (await act.getAttribute('aria-label')) ?? '';
+        const title = (await act.getAttribute('title')) ?? '';
+        expect(title.trim().length, `${label} must explain itself`).toBeGreaterThan(0);
+        // The only wired actions are grant (WS) and revoke (REST).
+        if (await act.isEnabled()) {
+          expect(['Grant floor to dispatch', 'Revoke current holder']).toContain(label);
+        }
+      }
+    }
+  });
+
+  test('clear, priority and monitor are disabled with server-gap reasons', async ({ page }) => {
+    await gotoBoard(page);
+    const row = page.locator('.msr-board-row').first();
+    await expect(row.getByRole('button', { name: 'Clear: revoke floor and empty the queue' })).toBeDisabled();
+    await expect(row.getByRole('button', { name: 'Clear: revoke floor and empty the queue' })).toHaveAttribute(
+      'title',
+      /no clear-queue command/,
+    );
+    await expect(row.getByRole('button', { name: 'Toggle priority queue policy' })).toBeDisabled();
+    await expect(row.getByRole('button', { name: 'Toggle priority queue policy' })).toHaveAttribute(
+      'title',
+      /per-peer/,
+    );
+    await expect(row.getByRole('button', { name: /Monitor \(listen\)/ })).toBeDisabled();
+    await expect(row.getByRole('button', { name: /Monitor \(listen\)/ })).toHaveAttribute(
+      'title',
+      /read-only observer/,
+    );
+  });
+
+  test('grant follows the prototype guard: idle yes, held no', async ({ page }) => {
+    await gotoBoard(page, [
+      { room_id: 'talk-alpha', name: 'Alpha', mode: 'exclusive', state: 'held', grants: ['field.03'], queue: [], roster_count: 1 },
+      { room_id: 'talk-bravo', name: 'Bravo', mode: 'exclusive', state: 'idle', grants: [], queue: [], roster_count: 0 },
+    ]);
+    const held = page.locator('.msr-board-row').first();
+    const idle = page.locator('.msr-board-row').nth(1);
+    await expect(held.getByRole('button', { name: 'Grant floor to dispatch' })).toBeDisabled();
+    await expect(held.getByRole('button', { name: 'Grant floor to dispatch' })).toHaveAttribute(
+      'title',
+      /already held by field\.03 — revoke first/,
+    );
+    await expect(idle.getByRole('button', { name: 'Grant floor to dispatch' })).toBeEnabled();
+    await expect(idle.getByRole('button', { name: 'Revoke current holder' })).toBeDisabled();
+  });
+
+  test('revoke force-releases via REST and patches the row from the response', async ({ page }) => {
+    await gotoBoard(page, [
+      { room_id: 'talk-alpha', name: 'Alpha', mode: 'exclusive', state: 'held', grants: ['field.03'], queue: [], roster_count: 1 },
+    ]);
+    let posted = false;
+    await page.route('**/api/admin/floor/talk-alpha/force-release', async (route) => {
+      posted = route.request().method() === 'POST';
+      await route.fulfill({
+        json: { room_id: 'talk-alpha', mode: 'exclusive', grants: [], queue: [], generation: 2 },
+      });
+    });
+    const row = page.locator('.msr-board-row').first();
+    await expect(row).toHaveAttribute('data-state', 'held');
+    await row.getByRole('button', { name: 'Revoke current holder' }).click();
+    expect(posted).toBe(true);
+    // Patched from the response — no refetch needed for the row to tell the truth.
+    await expect(row).toHaveAttribute('data-state', 'idle');
+  });
+
+  test('Auto-refresh re-reads the aggregate; Temp group is honest about the missing API', async ({ page }) => {
+    let floorCalls = 0;
+    page.on('request', (r) => {
+      if (r.url().includes('/api/admin/floor') && !r.url().includes('force-release')) floorCalls += 1;
+    });
+    await gotoBoard(page);
+    await expect(page.getByRole('button', { name: 'Temp group' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Temp group' })).toHaveAttribute(
+      'title',
+      /no create-room API/,
+    );
+    const chip = page.getByRole('button', { name: 'Auto-refresh' });
+    await expect(chip).toHaveAttribute('aria-pressed', 'false');
+    const before = floorCalls;
+    await chip.click();
+    await expect(chip).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => floorCalls, { timeout: 8000 }).toBeGreaterThan(before);
+  });
 });

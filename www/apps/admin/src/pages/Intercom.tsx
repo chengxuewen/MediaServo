@@ -1,20 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FloorBoard } from '@mediaservo/talk-ui';
-import { listManagedRooms } from '../api/client';
+import { forceReleaseFloor, getFloorIndex, listManagedRooms } from '../api/client';
+import { getRole } from '@mediaservo/client';
 import Rooms from './Rooms';
 import Evidence from './Evidence';
-
-/** One row of `GET /api/admin/floor` (intercom-board plan §4 W1). */
-interface FloorRow {
-  room_id: string;
-  name: string | null;
-  mode: string | null;
-  state: 'held' | 'queued' | 'idle' | string;
-  roster_count?: number;
-  queue?: unknown[];
-  grants?: string[];
-}
 
 /**
  * Intercom board page (talk-app T5 → intercom-board W3): one row per talk
@@ -36,49 +26,75 @@ export default function Intercom() {
     Record<string, { state?: string; mode?: string | null; grants?: string[]; queue?: unknown[] }>
   >({});
   const [error, setError] = useState<string | null>(null);
+  /** Prototype footer `Auto-refresh`: default OFF, 5 s aggregate re-read. */
+  const [autoRefresh, setAutoRefresh] = useState(false);
+
+  // The aggregate is the board's only state source (V59 A2). It is re-read on
+  // mount, on demand (Auto-refresh), and after a mutation; the per-room WS stays
+  // a command channel + liveness signal, never a display source.
+  const loadFloor = useCallback(async () => {
+    try {
+      const body = await getFloorIndex();
+      const rows = body.rooms ?? [];
+      if (!rows.length) {
+        // floor disabled or nothing seeded: keep the managed-rooms list as the
+        // name source, but say so instead of showing an empty board.
+        const r = await listManagedRooms();
+        setRooms(r.rooms.filter((x) => x.kind === 'talk').map((x) => x.id));
+        return;
+      }
+      setRooms(rows.map((r) => r.room_id));
+      setNames(Object.fromEntries(rows.filter((r) => r.name).map((r) => [r.room_id, r.name as string])));
+      setInRoom(Object.fromEntries(rows.map((r) => [r.room_id, r.roster_count ?? 0])));
+      setServer(
+        Object.fromEntries(
+          rows.map((r) => [
+            r.room_id,
+            { state: r.state, mode: r.mode, grants: r.grants ?? [], queue: r.queue ?? [] },
+          ]),
+        ),
+      );
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
 
   useEffect(() => {
-    let alive = true;
+    void loadFloor();
+  }, [loadFloor]);
 
-    const fallback = () =>
-      listManagedRooms().then((r) => {
-        if (!alive) return;
-        setRooms(r.rooms.filter((x) => x.kind === 'talk').map((x) => x.id));
-      });
+  // 5 s = the prototype's Auto-refresh constant (portal-unified.html:2181).
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const t = setInterval(() => void loadFloor(), 5000);
+    return () => clearInterval(t);
+  }, [autoRefresh, loadFloor]);
 
-    fetch('/api/admin/floor', {
-      headers: { Authorization: `Bearer ${localStorage.getItem('mediaservo_admin_token') || ''}` },
-    })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((body: { rooms?: FloorRow[]; floor_enabled?: boolean }) => {
-        if (!alive) return;
-        const rows = body.rooms ?? [];
-        if (!rows.length) {
-          // floor disabled or nothing seeded: keep the managed-rooms list as the
-          // name source, but say so instead of showing an empty board.
-          return fallback();
-        }
-        setRooms(rows.map((r) => r.room_id));
-        setNames(Object.fromEntries(rows.filter((r) => r.name).map((r) => [r.room_id, r.name as string])));
-        setInRoom(Object.fromEntries(rows.map((r) => [r.room_id, r.roster_count ?? 0])));
-        setServer(
-          Object.fromEntries(
-            rows.map((r) => [
-              r.room_id,
-              { state: r.state, mode: r.mode, grants: r.grants ?? [], queue: r.queue ?? [] },
-            ]),
-          ),
-        );
-      })
-      .catch(() => fallback())
-      .catch((e: unknown) => {
-        if (alive) setError(e instanceof Error ? e.message : String(e));
-      });
-
-    return () => {
-      alive = false;
-    };
-  }, []);
+  /**
+   * Force-release returns the room's new floor JSON, so the row is patched from
+   * the response (no second round-trip, no stale window). 409 means the floor was
+   * already idle — re-read so the row says the truth either way.
+   */
+  const forceRelease = useCallback(
+    async (roomId: string) => {
+      try {
+        const snap = await forceReleaseFloor(roomId);
+        setServer((prev) => ({
+          ...prev,
+          [roomId]: {
+            ...prev[roomId],
+            mode: snap.mode,
+            grants: snap.grants ?? [],
+            queue: snap.queue ?? [],
+          },
+        }));
+      } catch {
+        void loadFloor();
+      }
+    },
+    [loadFloor],
+  );
 
   return (
     <section>
@@ -117,6 +133,12 @@ export default function Intercom() {
           inRoom={inRoom}
           server={server}
           onOpenRoom={(id) => navigate(`/intercom/${id}`)}
+          // force-release is admin-only (admin.rs: non-GET = admin): a dispatcher
+          // would get 403, so the button is disabled with that reason instead of
+          // offering a click that cannot act.
+          onForceRelease={getRole() === 'admin' ? (id) => void forceRelease(id) : undefined}
+          autoRefresh={autoRefresh}
+          onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
         />
       )}
     </section>
