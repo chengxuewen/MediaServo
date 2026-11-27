@@ -1,6 +1,7 @@
 ---
 description: FFI and ABI surface in bindings/ and the C++ glue. Use for cross-language boundary changes, generated bindings, or ABI compatibility work.
 mode: subagent
+model: new-api/deepseek-v4-pro
 permissions:
   - { action: "*", resource: "*", effect: allow }
 ---

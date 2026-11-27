@@ -1,6 +1,7 @@
 ---
 description: Read-only five-axis code review. Use after writing code and before commits, when a change needs an independent quality verdict.
 mode: subagent
+model: new-api/fast
 permissions:
   - { action: "*", resource: "*", effect: allow }
   - { action: "edit", resource: "*", effect: deny }

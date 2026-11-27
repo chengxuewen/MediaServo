@@ -1,6 +1,7 @@
 ---
 description: Agent toolchain ownership of scripts/agents/. The only role allowed to edit cli.py. Use for generator, gate, or MCP-launcher changes.
 mode: subagent
+model: new-api/deepseek-v4-pro
 permissions:
   - { action: "*", resource: "*", effect: allow }
 ---

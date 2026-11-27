@@ -1,6 +1,7 @@
 ---
 description: Web frontend implementation in www/. Use for TypeScript/React UI changes, admin console features, or frontend build work.
 mode: subagent
+model: new-api/deepseek-v4-pro
 permissions:
   - { action: "*", resource: "*", effect: allow }
 ---

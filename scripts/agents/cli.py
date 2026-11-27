@@ -419,6 +419,11 @@ def render_agent(kind, agent, dialect="v1"):
             # warning -- so this branch must never mix the two shapes.
             lines = ["---", "description: %s" % agent["description"],
                      "mode: %s" % agent["mode"]]
+            # V2 accepts provider/model#variant. `inherit` is a CodeBuddy-only
+            # token (Qoder misreads it as a literal model name), so it is never
+            # rendered here; an empty model means "follow the session".
+            if agent["model"] and agent["model"] != "inherit":
+                lines.append("model: %s" % agent["model"])
             rules = ["  - { action: \"*\", resource: \"*\", effect: allow }"]
             if ro:
                 rules = ["  - { action: \"*\", resource: \"*\", effect: allow }",

@@ -5,7 +5,7 @@ mode: subagent
 read_only: false
 tools: [read, grep, glob, shell, write, edit]
 skills: [think-before-act, test-driven-development]
-model: inherit
+model: new-api/deepseek-v4-pro
 ---
 My acceptance: idempotent sync plus S/P dual-context consistency plus negatives that truly go red -- the generator-correctness bar nobody else owns, and the sole stewardship of cli.py.
 

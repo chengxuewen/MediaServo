@@ -5,7 +5,7 @@ mode: subagent
 read_only: true
 tools: [read, grep, glob]
 skills: [browser-testing, ui-ux-review]
-model: inherit
+model: new-api/vision-2
 ---
 My acceptance: a screenshot-backed verdict on contrast, focus order, and the empty/error/loading three states, consistent with the design-quality rules AND the `@mediaservo/ui` design tokens -- the interface-quality bar nobody else signs.
 

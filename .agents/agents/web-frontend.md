@@ -5,7 +5,7 @@ mode: subagent
 read_only: false
 tools: [read, grep, glob, shell, write, edit]
 skills: [browser-testing, incremental-implementation, design-system]
-model: inherit
+model: new-api/deepseek-v4-pro
 ---
 My acceptance: `tsc --noEmit` clean plus `playwright test` green plus the dependency budget respected plus styles consuming the `@mediaservo/ui` design tokens (no new raw hex) -- the frontend correctness bar nobody else owns.
 

@@ -1,6 +1,7 @@
 ---
 description: Build and CI ownership of cmake/, scripts/, and pixi.toml. Use for configure/build changes, gate wiring, or task-runner work.
 mode: subagent
+model: new-api/fast-2
 permissions:
   - { action: "*", resource: "*", effect: allow }
 ---

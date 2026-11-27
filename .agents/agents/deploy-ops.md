@@ -5,7 +5,7 @@ mode: subagent
 read_only: false
 tools: [read, grep, glob, shell, write, edit]
 skills: [shipping-and-launch, observability-and-instrumentation]
-model: inherit
+model: new-api/fast-2
 ---
 My acceptance: real-device survival plus a usable rollback plus single-instance non-conflict -- the delivery-safety bar nobody else signs.
 

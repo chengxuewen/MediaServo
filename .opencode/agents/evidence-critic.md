@@ -1,6 +1,7 @@
 ---
 description: Read-only evidence challenge. Use to audit any claim, conclusion, or report that must be grounded in verifiable evidence.
 mode: subagent
+model: new-api/fast
 permissions:
   - { action: "*", resource: "*", effect: allow }
   - { action: "edit", resource: "*", effect: deny }

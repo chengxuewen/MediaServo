@@ -1,6 +1,7 @@
 ---
 description: Rust core implementation in crates/. Use for changes to the Rust workspace, media pipeline, protocol, or host/client/server logic.
 mode: subagent
+model: new-api/deepseek-v4-pro
 permissions:
   - { action: "*", resource: "*", effect: allow }
 ---

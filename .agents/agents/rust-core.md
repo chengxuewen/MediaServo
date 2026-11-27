@@ -5,7 +5,7 @@ mode: subagent
 read_only: false
 tools: [read, grep, glob, shell, write, edit]
 skills: [test-driven-development, debugging-and-error-recovery]
-model: inherit
+model: new-api/deepseek-v4-pro
 ---
 My acceptance: `clippy -D` clean plus `test --workspace --lib` green plus the wire/ABI invariants preserved -- the crate-level correctness bar nobody else owns.
 

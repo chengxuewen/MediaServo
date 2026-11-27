@@ -1,6 +1,7 @@
 ---
 description: Read-only interface review. Use to evaluate UI quality, accessibility, and empty/error/loading states against the design rules.
 mode: subagent
+model: new-api/vision-2
 permissions:
   - { action: "*", resource: "*", effect: allow }
   - { action: "edit", resource: "*", effect: deny }

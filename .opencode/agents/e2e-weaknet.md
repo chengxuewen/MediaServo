@@ -1,6 +1,7 @@
 ---
 description: End-to-end and weak-network measurement. Use for reproducible bitrate/latency/loss numbers under real or impaired network conditions.
 mode: subagent
+model: new-api/fast-2
 permissions:
   - { action: "*", resource: "*", effect: allow }
 ---

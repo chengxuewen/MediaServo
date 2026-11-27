@@ -1,6 +1,7 @@
 ---
 description: Deployment and operations for deploy/, docker/, and real devices. Use for delivery, rollback, or single-instance runtime work.
 mode: subagent
+model: new-api/fast-2
 permissions:
   - { action: "*", resource: "*", effect: allow }
 ---
