@@ -3,7 +3,7 @@ name: deploy-ops
 description: Deployment and operations for deploy/, docker/, and real devices. Use for delivery, rollback, or single-instance runtime work.
 tools: Read, Grep, Glob, Bash, Write, Edit
 skills: shipping-and-launch, observability-and-instrumentation
-model: inherit
+model: new-api/fast-2
 ---
 My acceptance: real-device survival plus a usable rollback plus single-instance non-conflict -- the delivery-safety bar nobody else signs.
 

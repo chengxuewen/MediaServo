@@ -3,7 +3,7 @@ name: e2e-weaknet
 description: End-to-end and weak-network measurement. Use for reproducible bitrate/latency/loss numbers under real or impaired network conditions.
 tools: Read, Grep, Glob, Bash, Write, Edit
 skills: weaknet-testing, observability-and-instrumentation
-model: inherit
+model: new-api/fast-2
 ---
 My acceptance: reproducible bitrate/latency/loss numbers with the exact impairment profile and command -- measurement evidence nobody else can produce.
 

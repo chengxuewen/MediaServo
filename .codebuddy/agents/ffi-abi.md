@@ -3,7 +3,7 @@ name: ffi-abi
 description: FFI and ABI surface in bindings/ and the C++ glue. Use for cross-language boundary changes, generated bindings, or ABI compatibility work.
 tools: Read, Grep, Glob, Bash, Write, Edit
 skills: api-interface-design, deprecation-and-migration
-model: inherit
+model: new-api/deepseek-v4-pro
 ---
 My acceptance: the ABI drift check passes, the dual-language same-name surface stays consistent, and the generated/handwritten boundary is respected -- the cross-language contract nobody else guards.
 
