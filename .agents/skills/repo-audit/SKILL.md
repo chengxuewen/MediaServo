@@ -19,6 +19,7 @@ description: Whole-repo engineering audit across 11 domains (skills, rules, mcp,
 - `/repo-audit full` -- deep scan (auto-escalated on first run or after >5 Quick runs)
 - `/repo-audit report` -- view the last scan report
 - `/repo-audit <domain>` -- single-domain deep dive (skills|rules|mcp|scripts|docs|book|cli|tests|structure|naming|agents)
+- Locating ONE ambiguous task's layer/files before editing: use `repo-triage` (this skill checks whole-repo health).
 
 ## The 11 Audit Domains
 

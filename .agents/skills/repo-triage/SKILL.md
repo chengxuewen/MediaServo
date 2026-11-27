@@ -17,6 +17,7 @@ description: "Triage an ambiguous MediaServo task into the right layer and files
 ## Do Not Use
 
 - The user asks which *skill* to use: use `skill-router`.
+- Whole-repo health check or ecosystem scan: use `repo-audit` (this skill scopes one task only).
 - The task is a pure design exploration: use `openspec-explore`.
 - The owning file is already known and the change is small: edit it.
 
