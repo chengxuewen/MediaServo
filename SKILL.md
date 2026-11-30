@@ -54,6 +54,7 @@ Skills are auto-activated by AI agents based on task context. No manual invocati
 | `openspec-propose` | > |
 | `parallel-subagent-delivery` | Dispatch work to subagents inside one session: one fresh implementer per task, a spec-and-quality review after each, a bounded fix loop, and |
 | `performance-optimization` | MediaServo performance profiling and optimization. |
+| `plan-brief` | Compress one plan document into a browsable brief — a one-table status card, a condensed ruling ledger, an ASCII task graph, acceptance prog |
 | `repo-audit` | Whole-repo engineering audit across 11 domains (skills, rules, mcp, scripts, docs, book, cli, tests, structure, naming, agents/teams) + gove |
 | `repo-triage` | Triage an ambiguous MediaServo task into the right layer and files before editing: Rust crates, C ABI/FFI, mediasoup, Admin Dashboard, agent |
 | `reuse-first` | Borrow before build: prove the existing supplier face cannot take it BEFORE writing any new mechanism (CMake target/function, script verb, w |
