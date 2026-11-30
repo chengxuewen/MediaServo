@@ -191,8 +191,15 @@ fn denied_requests_are_visible() {
     assert!(out.iter().any(|m| matches!(m, FloorSignal::FloorGranted { .. })));
     state = s;
 
-    // Equal priority cannot pre-empt: the denial is explicit.
-    let (_, out) = state.apply(&req("b", 2, true), &limits);
+    // V60 A1 (user ruling): equal priority MAY pre-empt — every role's default
+    // priority is its ceiling, so Emergency insert between two dispatchers would
+    // otherwise never work. The swap is announced as a take.
+    let (s, out) = state.apply(&req("b", 2, true), &limits);
+    assert!(out.iter().any(|m| matches!(m, FloorSignal::FloorTaken { .. })));
+    state = s;
+
+    // …but a LOWER priority is still refused, visibly.
+    let (_, out) = state.apply(&req("c", 1, true), &limits);
     assert!(out.iter().any(|m| matches!(
         m,
         FloorSignal::FloorDenied { reason: DenyReason::PreemptPriority, .. }
@@ -200,10 +207,10 @@ fn denied_requests_are_visible() {
 
     // A muted peer's request is refused visibly, not silently.
     let (s, _) = state.apply(
-        &FloorEvent::MuteSet { actor: "a".to_string(), peer: "b".to_string(), on: true },
+        &FloorEvent::MuteSet { actor: "b".to_string(), peer: "c".to_string(), on: true },
         &limits,
     );
-    let (_, out) = s.apply(&req("b", 1, false), &limits);
+    let (_, out) = s.apply(&req("c", 0, false), &limits);
     assert!(
         out.iter().any(|m| matches!(
             m,

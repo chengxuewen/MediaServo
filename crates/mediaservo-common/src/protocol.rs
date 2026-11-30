@@ -1989,6 +1989,7 @@ mod tests {
         let json = serde_json::to_value(SignalingMessage::FloorRequest {
             priority: Some(7),
             preempt: Some(true),
+            source: None,
         })
         .unwrap();
         assert_eq!(json["priority"], 7);
