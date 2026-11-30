@@ -1,6 +1,9 @@
 //! Multiproc crash-recovery test child: keeps publishing frames to the given topic (default 10fps small frames) until killed.
 //!
-//! Usage: framebus_pub_loop <topic> [frame_bytes] [fps]
+//! Usage: framebus_pub_loop <topic> [frame_bytes] [fps] [wire_major]
+//!   wire_major=0 (default): v0 payload, meta.version=0
+//!   wire_major=1: v1 payload (MSF1 extension + 3 I420 planes), meta.version=1;
+//!                 frame_bytes is derived from 1920x1080 (3110400) and the argument is ignored.
 
 use mediaservo_link::{
     CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, FrameBus, FrameMeta, FrameTopic,
@@ -10,10 +13,50 @@ use mediaservo_link::{
 const PRIV_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b+Le6kKOI/+pE+4+YhXUlr6X6h7q8p/MjvHmXT\n-----END PRIVATE KEY-----\n";
 const PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgXprEbnahCZoZtLpiUqR0ruqtzEfRXk/Gl/6F6PEm4o=\n-----END PUBLIC KEY-----\n";
 
+/// Build a v1 frame payload: extension header + plane descriptors + I420 bytes.
+fn v1_payload() -> Vec<u8> {
+    const W: u32 = 1920;
+    const H: u32 = 1080;
+    const CW: u32 = W / 2;
+    const CH: u32 = H / 2;
+    let y = (W * H) as usize;
+    let u = (CW * CH) as usize;
+    let payload_len = y + u + u;
+    let ext_len = 20 + 3 * 16;
+    let mut buf = Vec::with_capacity(ext_len + payload_len);
+    buf.extend_from_slice(b"MSF1");
+    buf.extend_from_slice(&(ext_len as u32).to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes()); // flags
+    buf.extend_from_slice(&(payload_len as u32).to_le_bytes());
+    buf.push(3); // plane_count
+    buf.push(1); // wire_minor
+    buf.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    for (offset, stride, width, height) in
+        [(0u32, W, W, H), (y as u32, CW, CW, CH), ((y + u) as u32, CW, CW, CH)]
+    {
+        buf.extend_from_slice(&offset.to_le_bytes());
+        buf.extend_from_slice(&stride.to_le_bytes());
+        buf.extend_from_slice(&width.to_le_bytes());
+        buf.extend_from_slice(&height.to_le_bytes());
+    }
+    buf.resize(ext_len + payload_len, 0xAB);
+    buf
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let topic = args.first().cloned().unwrap_or_else(|| "camera/crash/raw".to_string());
-    let frame_bytes: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(64);
+    let wire: u8 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let frame_bytes: usize = if wire == 1 {
+        1920 * 1080 * 3 / 2
+    } else {
+        args.get(1).and_then(|v| v.parse().ok()).unwrap_or(64)
+    };
+    let (width, height) = if wire == 1 || frame_bytes == 1920 * 1080 * 3 / 2 {
+        (1920u32, 1080u32)
+    } else {
+        (16u32, 16u32)
+    };
     let fps: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(10);
     let interval = std::time::Duration::from_millis(1000 / fps);
 
@@ -23,19 +66,23 @@ fn main() {
     let tok = CapabilityToken::sign(&acl, 3600, &sk).expect("sign token");
     let bus = FrameBus::attach("", &tok, &vk).expect("attach");
 
-    let payload = vec![0xCDu8; frame_bytes];
+    let payload = if wire == 1 { v1_payload() } else { vec![0xCDu8; frame_bytes] };
     let mut seq = 0u64;
     loop {
         seq += 1;
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
         let meta = FrameMeta {
             seq,
-            width: 16,
-            height: 16,
+            width,
+            height,
             format: 1, // I420
-            version: FrameMeta::WIRE_VERSION,
+            version: wire,
             is_keyframe: seq == 1,
-            ts_mono_ns: seq,
-            ts_epoch_ns: 0,
+            ts_mono_ns: 0,
+            ts_epoch_ns: now_ns,
         };
         bus.publish(&FrameTopic::new(topic.as_str()), &payload, &meta).expect("publish");
         std::thread::sleep(interval);

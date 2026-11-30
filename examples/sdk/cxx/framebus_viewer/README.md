@@ -1,0 +1,120 @@
+# framebus_viewer — FrameBus debugging tool
+
+Live topic list on the left, one textured tile per checked topic on the right. Built on the
+`imgui_shell` SDL3 + Dear ImGui shell (examples-private; the SDK ships the prebuilt binary).
+
+```text
++----------------------+----------------------------------------------+
+| refresh   alive: 3   |  camera/cam0  wire=0 I420 1920x1080          |
+| [x] camera/cam0      |  fps=30.0  2.1ms p99=4.8 gaps=0 bytes=3110400|
+| [x] camera/v1/cam0   |  +----------------------------------------+  |
+| [ ] video/stitch     |  |                texture                 |  |
++----------------------+----------------------------------------------+
+```
+
+## Run
+
+```bash
+# no arguments: auto-discovers a read-capable token (env MEDIASERVO_LINK_TOKEN,
+# MEDIASERVO_INSTANCE_DIR, ./etc/link, ../etc/link, ../../host/etc/link, out/host/etc/link;
+# ros-vision.token -> agent.token -> recorder.token -> caps.json)
+./mediaservo-framebus-viewer
+
+# explicit credential
+./mediaservo-framebus-viewer --token /path/etc/link/ros-vision.token
+./mediaservo-framebus-viewer --caps /path/etc/link/caps.json
+
+# subscribe every discovered topic at startup (default: check the first one; click All in the UI)
+./mediaservo-framebus-viewer --all
+
+# print the bus topic list and exit (no credential needed)
+./mediaservo-framebus-viewer --list-topics
+
+# preselect topics (repeatable), refresh period
+./mediaservo-framebus-viewer --topic camera/cam0 --topic camera/v1/cam0 --refresh-ms 1000
+
+# build capability marker (release packaging requires profile=desktop)
+./mediaservo-framebus-viewer --version
+```
+
+The left panel has `refresh`, `all`, `none`; newly appearing topics are listed automatically every
+`--refresh-ms` and can be ticked without restarting. If no credential is found the tool prints the
+searched paths and the `host token issue --for-ros <instance>` hint.
+
+Deployment naming (D4): the SDK package ships `bin/mediaservo-framebus-viewer`; a branded host
+tree ships `bin/<brand>-framebus-viewer` (e.g. `msrtc-framebus-viewer`) next to the other host
+binaries. A host tree also carries the runtime library the viewer loads
+(`lib/libmediaservo_link.so*`) and the third-party licenses — it is **not** an SDK (no headers,
+no examples); compiling consumers needs `deploy bindings`.
+
+Headless acceptance (CI / no display):
+
+```bash
+SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS=3 ./mediaservo-framebus-viewer --token ... --duration 3
+# -> [frame] t=1s topics=1 frames=31 fps=30.5 ...
+#    [frame] exit topics=1 frames=90
+
+# deterministic screenshot (fixed 1280x720, live counters hidden) -> PPM + hash baseline
+SDL_VIDEODRIVER=dummy ./mediaservo-framebus-viewer --token ... --topic camera/cam0 \
+  --screenshot-out /tmp/framebus.ppm --duration 3
+```
+
+`scripts/e2e-viewer.sh` compares the PPM hash against
+`tests/screenshot.sha256` (dummy renderer, no Xvfb/ImageMagick needed); `UPDATE_BASELINE=1` accepts a
+new frame after an intentional UI change.
+
+`MSRTC_RUN_SECS` and `--duration` are equivalent (seconds; 0 = run until the window closes).
+
+## Build (from this repo)
+
+```bash
+./mediaservo.sh build example framebus_viewer
+# artifact: target/examples/bin/mediaservo-framebus-viewer
+```
+
+**X11 is required by default.** Without the X11 dev group the build fails with the install
+command instead of silently producing a dummy-only binary (that binary dies at runtime with
+"No available video device"). If you only need the headless CI smoke, opt in explicitly:
+
+```bash
+MEDIASERVO_ALLOW_HEADLESS_VIEWER=1 ./mediaservo.sh build example framebus_viewer
+```
+
+The same gate covers `deploy host|bindings` and `package host|sdk-field`: a headless viewer is
+not deployed/packaged unless `MEDIASERVO_ALLOW_HEADLESS_VIEWER=1`; `package --release` always
+requires `profile=desktop` (D5).
+
+The source is reference material: building it needs the repo's SDL3/ImGui `gui-deps` build, which
+is not part of the SDK tar. The SDK ships the prebuilt `bin/mediaservo-framebus-viewer` plus the
+third-party licenses (`licenses/SDL3-LICENSE.txt`, `licenses/ImGui-LICENSE.txt`).
+
+## What it shows
+
+- `wire` = `FrameMeta.version`; the tile decodes v1 extension/planes/TLV with the same reference
+  parser as the console examples (`examples/common/frame_v1.h`). `wire>1` prints
+  `wire=N unsupported` and does not parse the payload.
+- `fps` is measured on arrival (not publisher timestamps), `latency` uses `ts_epoch_ns` (fallback
+  `ts_mono_ns`), `p99` over the last 300 frames, `gaps` from `seq` jumps (latest-only staging drops
+  show up here), `bytes` = last payload length.
+- `format=4` (JSON) shows a placeholder line; `NV12`/`RGBA` are marked unsupported (no texture path).
+- v1 padded plane layouts are marked unsupported; packed I420 (the v0 layout) renders directly.
+
+## No available video device
+
+`SDL_Init(video) failed: No available video device` means the build has no real window support
+(headless profile, `SDL_X11=OFF`) or the session has no `DISPLAY`. The tool exits with code 3 and
+prints the fix:
+
+- GUI: build on a machine with X11 headers:
+  `./mediaservo.sh build gui-deps --profile linux-desktop && ./mediaservo.sh build example framebus_viewer`
+- headless smoke: `SDL_VIDEODRIVER=dummy ./mediaservo-framebus-viewer --token ... --duration 3`
+
+`./mediaservo-framebus-viewer --version` reports `profile=desktop|headless`; `package --release`
+refuses a headless build (D5).
+
+## Limits
+
+- The viewer subscribes to the enumerated topic names (topic-as-dialect already separates v0/v1);
+  it does not synthesize `base/v<major>/<id>` names.
+- One tile per checked topic; each 1080p I420 frame is ~3.1 MB, so check only what you need.
+- Same-UID processes can impersonate each other; isolate with separate users / `security.socket_group`.

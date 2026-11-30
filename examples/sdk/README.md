@@ -1,0 +1,102 @@
+# FrameBus console examples (C / C++)
+
+Two minimal consumers that prove the SDK is usable without ROS or any framework:
+
+| File | Language | API |
+|------|----------|-----|
+| `c/framebus_stats.c` | C11 | C ABI (`mediaservo/link.h`) |
+| `cxx/framebus_stats.cpp` | C++11 | RAII wrapper (`mediaservo/link.hpp`) |
+| `common/frame_v1.h` | C99/C++ | FrameMeta v1 extension parser (reference) |
+| `cxx/framebus_viewer/` | C++17 | imgui debugging tool (topic list + video tiles); shipped as a prebuilt `bin/` tool |
+
+Both subscribe to every shared video topic (or the ones you name), and print one stats line per
+topic per interval **from inside the frame callback**:
+
+```text
+[bus] wire=1
+[stats] topic=camera/cam0 wire=1 fmt=I420 1920x1080 fps=30.0 latency_avg_ms=2.46 frames=60 gaps=0 bad=0 planes=3
+```
+
+- `wire` is the frame's wire major (`0` = frozen 36B prefix, `1` = prefix + MSF1 extension).
+- `latency_avg_ms` uses `ts_epoch_ns` (falls back to `ts_mono_ns`); a publisher that leaves both zero
+  reports `0.00`.
+- `gaps` counts `seq` jumps (dropped frames), `bad` counts rejected v1 frames (bounds/TLV failure —
+  the frame is dropped, the stream keeps running), `planes` is the parsed v1 plane count.
+
+## Build
+
+Against an unpacked SDK (the shipped layout has `include/` + `lib/`):
+
+```bash
+cc  -std=c11   -O2 -I include -I examples/sdk/common examples/sdk/c/framebus_stats.c \
+    -L lib -lmediaservo_link -o framebus_stats
+c++ -std=c++11 -O2 -I include -I examples/sdk/common examples/sdk/cxx/framebus_stats.cpp \
+    -L lib -lmediaservo_link -o framebus_stats_cxx
+```
+
+Running needs the library on the loader path:
+
+```bash
+export LD_LIBRARY_PATH="$PWD/lib:$LD_LIBRARY_PATH"   # macOS: DYLD_LIBRARY_PATH
+```
+
+## Get a token
+
+Read-only consumers can use the host's open-topic whitelist (`--caps`), everything else needs a
+token. With a host instance directory:
+
+```bash
+host token issue --for-ros <instance>          # etc/link/ros-vision.token (Perception preset)
+./framebus_stats --token <instance>/etc/link/ros-vision.token --duration 5
+./framebus_stats --caps  <instance>/etc/link/caps.json --duration 5
+```
+
+`--caps` was written by `host init`; it lists `security.open_subscribe` and the wire versions the
+observer may use. Publishing always needs a token.
+
+## Options
+
+```text
+--token PATH        MSTK token file (attach_file)
+--caps PATH         caps.json read-only observer (attach_local)
+--topic TOPIC       subscribe only this topic (repeatable); default = list_topics()
+--duration SEC      run seconds (default 5)
+--interval-ms MS    stats line period (default 1000)
+```
+
+## Viewer (debugging tool)
+
+`bin/mediaservo-framebus-viewer` (prebuilt in the SDK tar) shows every shared video topic as a live
+tile: topic list + checkboxes on the left, textured tiles with `wire / fmt / size / fps / latency /
+gaps` overlays on the right. Headless smoke:
+
+```bash
+SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS=3 ./bin/mediaservo-framebus-viewer --token <token> --duration 3
+```
+
+Source + limits: `cxx/framebus_viewer/README.md` (needs the repo's SDL3/ImGui build; the SDK tar
+ships only the binary + `licenses/`). A branded host tree ships `bin/<brand>-framebus-viewer`
+plus its runtime library `lib/libmediaservo_link.so*`; that host tree is not an SDK — use
+`deploy bindings` when a consumer needs headers/toolchains.
+
+## v0 / v1
+
+The extension parser validates every length/offset before reading; malformed v1 frames are rejected
+as a whole (PLAN ruling 8). Unknown TLV tags are skipped. The 36B prefix is identical for both
+majors, so a v0 consumer that ignores `meta.version` still reads the prefix correctly.
+
+Reference producer for local testing (Rust, from the source tree):
+
+```bash
+cargo run -p mediaservo-link --bin framebus_pub_loop -- camera/sdk/raw 3110400 30 0   # v0
+cargo run -p mediaservo-link --bin framebus_pub_loop -- camera/v1/sdk   3110400 30 1  # v1
+```
+
+## Notes
+
+- Same-UID processes can impersonate each other; isolation needs separate OS users, a shared
+  `security.socket_group`, or ACLs (see the SDK docs on local auth).
+- `token` expiry only gates new attaches; a process that already attached keeps running until it
+  reconnects (PLAN ruling 18).
+- The C++ wrapper catches callback exceptions; three consecutive ones stop that stream and are
+  counted in `Stream::callback_errors()`.

@@ -168,4 +168,23 @@ foreach(entry ${EXAMPLE_DIRS})
         endif()
     endif()
 endforeach()
+# -- B2: FrameBus debug viewer (ships as a prebuilt bin in the SDK package) ---------
+# Deliberately outside the G4 glob: examples/sdk is not an example band directory, and the
+# viewer needs the band's GUI deps + link faces. Non-G4 target name = the shipped bin name.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../sdk/cxx/framebus_viewer/CMakeLists.txt")
+    add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../sdk/cxx/framebus_viewer" framebus_viewer)
+    # The mount above is outside the G4 glob, so the band's run/debug registration loop never
+    # sees this target; register the same supplier faces explicitly (IDE run button + F5 row).
+    if(TARGET mediaservo-framebus-viewer)
+        if(COMMAND polyorch_example_run)
+            polyorch_example_run(TARGET mediaservo-framebus-viewer GUI
+                WORKING_DIRECTORY "${REPO_ROOT}"
+                FOLDER "${MEDIASERVO_IDE_ROOT}examples/sdk/cxx/framebus_viewer")
+            add_dependencies("mediaservo-framebus-viewer-run" mediaservo-framebus-viewer)
+        endif()
+        if(COMMAND polyorch_native_debug)
+            polyorch_native_debug(TARGET mediaservo-framebus-viewer SEG "examples/sdk" CWD "${REPO_ROOT}")
+        endif()
+    endif()
+endif()
 message(STATUS "mediaservo examples: ${_known_targets}")
