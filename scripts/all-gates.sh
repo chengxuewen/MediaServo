@@ -101,11 +101,19 @@ fi
 
 # ── compile surface ──
 gate "check --workspace"          cargo check --workspace
+gate "frame meta layout"          bash scripts/check-frame-meta-layout.sh
+# U3 negative gate: on a box without X11 headers the viewer build must refuse (not silently headless).
+if [ ! -f /usr/include/X11/Xlib.h ]; then
+    gate "viewer x11 gate"        bash -c 'env -u MEDIASERVO_ALLOW_HEADLESS_VIEWER bash mediaservo.sh build example framebus_viewer >/dev/null 2>&1; [ $? -ne 0 ]'
+else
+    SKIP "viewer x11 gate" "X11 dev headers present (desktop profile is the normal path)"
+fi
 gate "clippy -D --workspace"      cargo clippy --workspace -- -D warnings
 gate "server stub --all-targets"  cargo test -p mediaservo-server --no-default-features --all-targets -- --test-threads=1 # known g3 parallel-race flake (09-11/09-18 double evidence); gate = deterministic verdict
 
 # ── test surface ──
 gate "test --workspace (lib)"     cargo test --workspace --lib
+gate "v1 fuzz (frame_v1)"         cargo test -p mediaservo-link --lib frame_v1
 gate "openapi validate"           target/debug/mediaservo-gates openapi
 
 # ── heavy gates (--full) ──
@@ -114,7 +122,13 @@ if [ "$FULL" = 1 ]; then
     gate "test-cxx"               bash -c 'LD_LIBRARY_PATH=$PWD/target/debug bash scripts/test-cxx.sh'
     gate "abi drift+client"       bash -c 'bash scripts/check-abi-drift.sh && bash scripts/check-abi-client.sh'
     gate "delivery smoke"         bash scripts/e2e-delivery.sh
-    gate "gui example"            bash -c 'MSRTC_RUN_SECS=0 bash mediaservo.sh build example && ctest --test-dir target/examples/build -R core --output-on-failure'
+    gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
+    gate "sdk examples (B1)"      bash scripts/e2e-sdk-examples.sh
+    gate "link compat matrix"     bash scripts/e2e-link-compat.sh
+    gate "auth multiuser"         bash scripts/e2e-auth-multiuser.sh
+    gate "multipublish bench"     bash scripts/bench-multipublish.sh
+    gate "gui example"            bash -c 'MEDIASERVO_ALLOW_HEADLESS_VIEWER=1 MSRTC_RUN_SECS=0 bash mediaservo.sh build example && ctest --test-dir target/examples/build -R core --output-on-failure'
+    gate "viewer dummy"           bash scripts/e2e-viewer.sh
     gate "gstreamer"              "$PIXI" run test-gstreamer
     if port_busy; then SKIP "mediasoup e2e" "live instance on 9800, PIT-192"
     else gate "mediasoup"         cargo test -p mediaservo-server --features sfu-mediasoup; fi

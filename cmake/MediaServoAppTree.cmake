@@ -468,6 +468,42 @@ function(_mediaservo_app_tree_host)
             "leg and this configure — D266)")
     endif()
 
+    # -- B2 viewer + runtime (D1/D3/D4) -------------------------------------
+    # D4: host binaries carry the brand; the SDK keeps the fixed public name.
+    set(_viewer_src "${MEDIASERVO_REPO_ROOT}/target/examples/bin/mediaservo-framebus-viewer${_exe}")
+    if(EXISTS "${_viewer_src}")
+        if(MEDIASERVO_BRAND)
+            set(_viewer_dn "${MEDIASERVO_BRAND}-framebus-viewer${_exe}")
+        else()
+            set(_viewer_dn "mediaservo-framebus-viewer${_exe}")
+        endif()
+        install(PROGRAMS "${_viewer_src}" DESTINATION bin RENAME "${_viewer_dn}")
+        list(APPEND _landed "${_viewer_dn}")
+        message(STATUS "  bin/${_viewer_dn}: framebus viewer staged")
+        # D1: the viewer NEEDED libmediaservo_link.so.0 — ship the cdylib triple next to bin.
+        file(GLOB _link_libs "${_srcdir}/libmediaservo_link.so*")
+        if(_link_libs)
+            install(FILES ${_link_libs} DESTINATION lib)
+            message(STATUS "  lib/: libmediaservo_link.so* staged (viewer runtime)")
+        else()
+            message(FATAL_ERROR
+                "viewer present but ${_srcdir}/libmediaservo_link.so* missing — run build bindings/build-c first (D1)")
+        endif()
+    else()
+        message(FATAL_ERROR
+            "no ${_viewer_src} — run `build example framebus_viewer` first (D2); deploy/package must not ship a host tree without the viewer")
+    endif()
+    # D3: static SDL3/ImGui licenses travel with the binary; host gets no source/examples.
+    file(GLOB _sdl_licenses "${MEDIASERVO_REPO_ROOT}/build/3rdparty/*/sdl3/source/LICENSE.txt")
+    if(_sdl_licenses)
+        list(GET _sdl_licenses 0 _sdl_license)
+        install(FILES "${_sdl_license}" DESTINATION licenses RENAME SDL3-LICENSE.txt)
+    endif()
+    if(EXISTS "${MEDIASERVO_REPO_ROOT}/build/3rdparty/imgui/source/LICENSE.txt")
+        install(FILES "${MEDIASERVO_REPO_ROOT}/build/3rdparty/imgui/source/LICENSE.txt"
+                DESTINATION licenses RENAME ImGui-LICENSE.txt)
+    endif()
+
     # bin whitelist reclaim (deploy-ops 4 + the client/streamer-compat-chain
     # residue of D269): delete role-suffixed files not landed by THIS layout.
     # Symlinks and directories are never touched (python predicate mirrored).

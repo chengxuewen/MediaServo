@@ -1,4 +1,7 @@
 # MediaServoBindings.cmake — bindings lanes + delivery manifest renderers (S3)
+
+set(MEDIASERVO_REQUIRE_VIEWER OFF CACHE BOOL
+    "Fail the bindings install when the prebuilt framebus viewer is missing (release/package sets this)")
 #
 # Scope (parent-repo docs/plans/polyorch-adoption/PLAN.md §4 S3, as-built):
 #   * Lanes: the four C-shim cdylibs + the napi cdylib ride the supplier SHARED
@@ -248,6 +251,57 @@ function(mediaservo_setup_bindings)
     # f8f85db rule: script-mode legs use if(IS_DIRECTORY), never IN_LIST; recursive
     # delete = ${CMAKE_COMMAND} -E rm -rf (file(REMOVE_RECURSIVE) is NOT a file()
     # sub-command — measured on cmake 4.4.4 when the first smoke install died on it).
+    # examples/sdk (B1): standalone console examples + the reference v1 extension parser.
+    # Source of truth is the repo tree, so the row is identical in build-assembly and
+    # cross-tree mirror mode; sdk-client packaging simply never installs this subtree.
+    install(DIRECTORY "${_root}/examples/sdk/" DESTINATION examples)
+    # B2: prebuilt viewer (present only after `build example framebus_viewer`; release packaging
+    # runs that first). Absent in a plain bindings-only assembly = STATUS note, not a hard fail.
+    if(EXISTS "${_root}/target/examples/bin/mediaservo-framebus-viewer")
+        # Default-X11 gate (CLI passes MEDIASERVO_ALLOW_HEADLESS_VIEWER when explicitly opted in):
+        # a headless (dummy-only) viewer must not enter the delivery tree by accident.
+        execute_process(COMMAND "${_root}/target/examples/bin/mediaservo-framebus-viewer" --version
+                        OUTPUT_VARIABLE _ms_viewer_ver ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(_ms_viewer_ver MATCHES "profile=headless" AND NOT MEDIASERVO_ALLOW_HEADLESS_VIEWER)
+            if(MEDIASERVO_REQUIRE_VIEWER)
+                message(FATAL_ERROR
+                    "headless viewer cannot be packaged (build profile=headless). Install X11 headers and rebuild, or set MEDIASERVO_ALLOW_HEADLESS_VIEWER=1 for a dummy-only CI artifact.")
+            endif()
+            # remove a previously staged headless copy so it cannot ride a later package
+            install(CODE "file(REMOVE \"\${CMAKE_INSTALL_PREFIX}/bin/mediaservo-framebus-viewer\")")
+            message(STATUS "bindings: headless viewer NOT staged (X11 missing; set MEDIASERVO_ALLOW_HEADLESS_VIEWER=1 for dummy-only CI)")
+        else()
+            install(PROGRAMS "${_root}/target/examples/bin/mediaservo-framebus-viewer" DESTINATION bin)
+            # --strip does not reach install(PROGRAMS) rows (same family as the install(FILES)
+            # finding above): strip the landed copy, never the build-tree artifact.
+            install(CODE "
+                if(CMAKE_INSTALL_DO_STRIP)
+                    find_program(_ms_strip strip)
+                    if(_ms_strip)
+                        execute_process(COMMAND \"\${_ms_strip}\" --strip-unneeded
+                            \"\${CMAKE_INSTALL_PREFIX}/bin/mediaservo-framebus-viewer\"
+                            RESULT_VARIABLE _ms_sr OUTPUT_QUIET ERROR_QUIET)
+                    endif()
+                endif()
+            ")
+        endif()
+    elseif(MEDIASERVO_REQUIRE_VIEWER)
+        message(FATAL_ERROR
+            "MEDIASERVO_REQUIRE_VIEWER=ON but target/examples/bin/mediaservo-framebus-viewer is missing — run build example framebus_viewer (D2)")
+    else()
+        message(STATUS "bindings: mediaservo-framebus-viewer absent — run `build example framebus_viewer` before packaging to ship it")
+    endif()
+    # B2 third-party licenses for the prebuilt viewer (present when the gui-deps build ran).
+    file(GLOB _sdl_licenses "${_root}/build/3rdparty/*/sdl3/source/LICENSE.txt")
+    if(_sdl_licenses)
+        list(GET _sdl_licenses 0 _sdl_license)
+        install(FILES "${_sdl_license}" DESTINATION licenses RENAME SDL3-LICENSE.txt)
+    endif()
+    if(EXISTS "${_root}/build/3rdparty/imgui/source/LICENSE.txt")
+        install(FILES "${_root}/build/3rdparty/imgui/source/LICENSE.txt"
+                DESTINATION licenses RENAME ImGui-LICENSE.txt)
+    endif()
+
     if(MEDIASERVO_BINDINGS_SRC)
         foreach(_sub wheel node docs)
             if(IS_DIRECTORY "${MEDIASERVO_BINDINGS_SRC}/${_sub}")

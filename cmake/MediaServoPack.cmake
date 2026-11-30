@@ -204,6 +204,19 @@ function(_msr_pack_sdk domain crate sdks)
         endforeach()
         install(DIRECTORY "${MEDIASERVO_BIND_OUT}/wheel" DESTINATION .)
         install(DIRECTORY "${MEDIASERVO_BIND_OUT}/node" DESTINATION .)
+        # B1: console examples (c/, cxx/, common/) ship only with sdk-field.
+        if(IS_DIRECTORY "${MEDIASERVO_BIND_OUT}/examples")
+            install(DIRECTORY "${MEDIASERVO_BIND_OUT}/examples" DESTINATION .)
+        endif()
+        # B2: prebuilt debug viewer (delivery tree bin/ is populated when it was built).
+        # USE_SOURCE_PERMISSIONS: install(DIRECTORY) defaults to 0644 here, which shipped the
+        # tool non-executable (measured in the SDK tar); the source tree carries 0755.
+        if(IS_DIRECTORY "${MEDIASERVO_BIND_OUT}/bin")
+            install(DIRECTORY "${MEDIASERVO_BIND_OUT}/bin" DESTINATION . USE_SOURCE_PERMISSIONS)
+        endif()
+        if(IS_DIRECTORY "${MEDIASERVO_BIND_OUT}/licenses")
+            install(DIRECTORY "${MEDIASERVO_BIND_OUT}/licenses" DESTINATION .)
+        endif()
     endif()
 
     # legs: links+sweep first (manifest then reads the landed dev .so names), then the
@@ -288,6 +301,9 @@ function(_msr_pack_host)
     set(_gen "${CMAKE_CURRENT_BINARY_DIR}/pkg-gen")
     set(HOST_BIN_NAME "${_hostdn}")
     set(RUST_BRAND "${_rust_brand}")
+    # host-legs.cmake.in substitutes @OXMGR_BIN@ (the script-mode copy/version legs); without
+    # this alias the generated file gets an empty path and COPY_FILE fails at install time.
+    set(OXMGR_BIN "${MEDIASERVO_OXMGR_BIN}")
     configure_file("${MEDIASERVO_PACK_LEGS}/host-legs.cmake.in"
                    "${_gen}/host-legs.cmake" @ONLY)
     install(SCRIPT "${_gen}/host-legs.cmake")

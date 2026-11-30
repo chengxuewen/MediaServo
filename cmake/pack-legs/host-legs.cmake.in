@@ -67,4 +67,18 @@ if(_strip)
             message(WARNING "  warning: strip ${_bn} failed (skipped — package size not optimized)")
         endif()
     endforeach()
+    # D1: viewer runtime libraries (lib/) get the same strip pass; symlinks stay as links.
+    # install(FILES) lands them non-executable, so no IS_EXECUTABLE predicate here.
+    file(GLOB _libs LIST_DIRECTORIES FALSE "${_root}/lib/*")
+    foreach(_f IN LISTS _libs)
+        if(IS_SYMLINK "${_f}")
+            continue()
+        endif()
+        execute_process(COMMAND "${_strip}" --strip-unneeded "${_f}"
+                        RESULT_VARIABLE _src OUTPUT_QUIET ERROR_QUIET)
+        if(NOT _src EQUAL 0)
+            get_filename_component(_bn "${_f}" NAME)
+            message(WARNING "  warning: strip ${_bn} failed (skipped — package size not optimized)")
+        endif()
+    endforeach()
 endif()

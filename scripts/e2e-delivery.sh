@@ -22,6 +22,23 @@ for lib in link field; do
 done
 [ "$FAIL" = 0 ] && echo "OK: no FFmpeg DT_NEEDED in link/field (deck/sdk surface is exempt)"
 
+# ①b B1 examples payload: the console examples + reference v1 parser ship with sdk-field.
+for f in examples/README.md examples/common/frame_v1.h examples/c/framebus_stats.c \
+         examples/cxx/framebus_stats.cpp; do
+    [ -f "$OUT/$f" ] || { echo "FAIL: delivery tree lacks $f (B1 examples payload)"; FAIL=1; }
+done
+[ "$FAIL" = 0 ] && echo "OK: examples/sdk payload present (README + frame_v1.h + C/C++ stats)"
+
+# ①c B2 prebuilt viewer (present only after `build example framebus_viewer`).
+if [ -x "target/examples/bin/mediaservo-framebus-viewer" ]; then
+    [ -x "$OUT/bin/mediaservo-framebus-viewer" ] || { echo "FAIL: delivery tree lacks bin/mediaservo-framebus-viewer"; FAIL=1; }
+    [ -f "$OUT/licenses/ImGui-LICENSE.txt" ] && [ -f "$OUT/licenses/SDL3-LICENSE.txt" ] \
+        || { echo "FAIL: delivery tree lacks the viewer third-party licenses"; FAIL=1; }
+    [ "$FAIL" = 0 ] && echo "OK: prebuilt viewer + licenses staged"
+else
+    echo "NOTE: viewer not built — bin/licenses asserts skipped (run: ./mediaservo.sh build example framebus_viewer)"
+fi
+
 # ② find_package three surfaces
 mkdir -p "$TMP/pkg"
 cat > "$TMP/pkg/CMakeLists.txt" <<'CM'

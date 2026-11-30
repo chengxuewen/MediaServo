@@ -19,6 +19,12 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; rm -rf /tmp/iceoryx2 /dev/shm/iox2_*' EXIT
 
 note "deploy host --prefix $TMP"
+# Layout/lifecycle smoke is display-agnostic: allow the headless viewer here. The GUI build
+# itself is gated by MEDIASERVO_ALLOW_HEADLESS_VIEWER in the CLI (U3).
+if [ ! -f /usr/include/X11/Xlib.h ]; then
+    export MEDIASERVO_ALLOW_HEADLESS_VIEWER=1
+    echo "NOTE: no X11 headers — deploy smoke uses the headless viewer (GUI build gate not exercised here)"
+fi
 ./mediaservo.sh deploy host --prefix "$TMP"
 
 BIN="$TMP/bin"
@@ -33,6 +39,20 @@ if [ -x "$BIN/oxmgr" ]; then
     echo "OK: oxmgr packaged ($("$BIN/oxmgr" --version 2>/dev/null || echo '?'))"
 else
     echo "WARN: oxmgr not packaged (no oxmgr on PATH) — the doctor oxmgr check will fail (expected, documented)"
+fi
+
+# ── 1b. viewer + runtime (D1/D3/D4) ───────────────────────
+[ -x "$BIN/mediaservo-framebus-viewer" ] || { echo "FAIL: bin/mediaservo-framebus-viewer missing (D2/D4)"; FAIL=1; }
+if [ -x "$BIN/mediaservo-framebus-viewer" ]; then
+    echo "OK: viewer $("$BIN/mediaservo-framebus-viewer" --version 2>/dev/null || echo '?')"
+    "$BIN/mediaservo-framebus-viewer" --help >/dev/null 2>&1 || { echo "FAIL: viewer --help failed"; FAIL=1; }
+fi
+[ -e "$TMP/lib/libmediaservo_link.so.0" ] || { echo "FAIL: lib/libmediaservo_link.so.0 missing (D1)"; FAIL=1; }
+[ -f "$TMP/licenses/ImGui-LICENSE.txt" ] && [ -f "$TMP/licenses/SDL3-LICENSE.txt" ] \
+    || { echo "FAIL: licenses/{ImGui,SDL3} missing (D3)"; FAIL=1; }
+if [ "${MEDIASERVO_REQUIRE_DESKTOP_VIEWER:-0}" = 1 ]; then
+    "$BIN/mediaservo-framebus-viewer" --version 2>/dev/null | grep -q 'profile=desktop' \
+        || { echo "FAIL: viewer is not a desktop-profile build (D5)"; FAIL=1; }
 fi
 
 # ── 2. D-H13 layout asserts ───────────────────────────────
@@ -96,7 +116,7 @@ fi
 note "start/status/stop roundtrip"
 rm -rf /tmp/iceoryx2 /dev/shm/iox2_*
 env PATH="$BIN:$PATH" "$BIN/mediaservo-host" stop "$TMP" >/dev/null 2>&1
-pkill -x host-agent 2>/dev/null; pkill -x host-capturer 2>/dev/null; pkill -x oxmgr 2>/dev/null
+pkill -x host-agent 2>/dev/null || true; pkill -x host-capturer 2>/dev/null || true; pkill -x oxmgr 2>/dev/null || true
 sleep 1
 env PATH="$BIN:$PATH" "$BIN/mediaservo-host" start "$TMP" >/dev/null 2>&1 || { echo "FAIL: host start"; FAIL=1; }
 sleep 8   # daemon cold-start window (oxmgr 30s ready probe + process spawn)

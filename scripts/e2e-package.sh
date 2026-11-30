@@ -48,20 +48,22 @@ PROC_BASE=$(ps -eo comm 2>/dev/null | grep -cE '^(mediaservo-|msrtc-|oxmgr)' || 
 ARCH=$(python3 -c 'import platform; print({"x86_64":"amd64","amd64":"amd64","aarch64":"arm64","arm64":"arm64"}.get(platform.machine().lower(), platform.machine().lower()))')
 HOST_TGZ="dist/mediaservo-host-$VER-linux-$ARCH.tar.gz"
 HOST_ROOT="mediaservo-host-$VER-linux-$ARCH"
-SDK_TGZ="dist/mediaservo-sdk-$VER-linux-$ARCH.tar.gz"
-SDK_ROOT="mediaservo-sdk-$VER-linux-$ARCH"
+SDK_TGZ="dist/mediaservo-sdk-field-$VER-linux-$ARCH.tar.gz"
+SDK_ROOT="mediaservo-sdk-field-$VER-linux-$ARCH"
 
 if [ "$SDK_ONLY" = 0 ]; then
 # ── 1. package host ─────────────────────────────────────
 note "package host (ver=$VER)"
-env MEDIASERVO_BRAND=mediaservo bash ./mediaservo.sh package host
+# HOST_TGZ lives under dist/; the package verb defaults to <out>/packages (F12) — pin --dist.
+env MEDIASERVO_BRAND=mediaservo bash ./mediaservo.sh package host --dist "$PWD/dist"
 [ -f "$HOST_TGZ" ] || { echo "FAIL: missing $HOST_TGZ"; FAIL=1; }
 
 # ── 2. host package content asserts (versioned top dir + D-H13 layout + host-version.txt) ────
 note "host tar contents"
 LIST=$(tar tzf "$HOST_TGZ" || true)
 [ -n "$LIST" ] || { echo "FAIL: cannot read $HOST_TGZ"; FAIL=1; }
-echo "$LIST" | grep -q "^$HOST_ROOT/$" || { echo "FAIL: package lacks versioned top dir $HOST_ROOT/"; FAIL=1; }
+# CPack does not emit a standalone top-dir entry; the first path carries the prefix.
+echo "$LIST" | head -1 | grep -q "^$HOST_ROOT/" || { echo "FAIL: package lacks versioned top dir $HOST_ROOT/"; FAIL=1; }
 for b in mediaservo-host host-agent host-capturer host-streamer host-recorder \
          host-controller host-emergency host-audio; do
     echo "$LIST" | grep -q "^$HOST_ROOT/bin/$b$" || { echo "FAIL: package lacks $HOST_ROOT/bin/$b"; FAIL=1; }
@@ -75,11 +77,17 @@ if command -v oxmgr >/dev/null 2>&1; then
 else
     echo "NOTE: no oxmgr on PATH — skipping the bin/oxmgr assert (deploy host did not package it; doctor failure expected)"
 fi
-for f in etc/host.yaml etc/link/signing.pem etc/link/cam0.token etc/link/cam0-stream-stream.token \
-         etc/link/recorder.token etc/link/agent.token etc/link/ros_bridge.yaml \
-         etc/link/issuance.jsonl identity.json host-version.txt CHANGES.md; do
+for f in etc/host.yaml etc/link/signing.pem etc/link/signing.pub etc/link/cam0.token etc/link/cam0-stream.token \
+         etc/link/recorder.token etc/link/agent.token etc/link/ros_bridge.yaml etc/link/caps.json \
+         etc/link/issuance.jsonl identity.json host-version.txt CHANGES.md \
+         bin/mediaservo-framebus-viewer lib/libmediaservo_link.so.0 lib/libmediaservo_link.so \
+         licenses/ImGui-LICENSE.txt licenses/SDL3-LICENSE.txt; do
     echo "$LIST" | grep -q "^$HOST_ROOT/$f$" || { echo "FAIL: package lacks $HOST_ROOT/$f"; FAIL=1; }
 done
+if [ "${MEDIASERVO_REQUIRE_DESKTOP_VIEWER:-0}" = 1 ]; then
+    target/examples/bin/mediaservo-framebus-viewer --version 2>/dev/null | grep -q 'profile=desktop' \
+        || { echo "FAIL: packaged viewer is not a desktop-profile build (D5)"; FAIL=1; }
+fi
 echo "$LIST" | grep -q "^$HOST_ROOT/run/logs/$" || { echo "FAIL: package lacks $HOST_ROOT/run/logs/"; FAIL=1; }
 echo "$LIST" | grep -q "^$HOST_ROOT/recordings/$" || { echo "FAIL: package lacks $HOST_ROOT/recordings/"; FAIL=1; }
 echo "OK: host package layout complete (versioned top dir $HOST_ROOT/ + bin 8 + oxmgr + etc/link credentials + run/logs + recordings + identity.json + host-version.txt)"
@@ -123,7 +131,9 @@ fi   # SDK_ONLY==0 host sections 1-3 end
 
 # ── 4. package bindings ──────────────────────────────
 note "package bindings (ver=$VER)"
-env MEDIASERVO_BRAND=mediaservo bash ./mediaservo.sh package bindings
+# SDK_TGZ below is under dist/; the package verb defaults to <out>/packages (F12), so pin --dist.
+# Absolute path: CPack symlink rows require it (relative dist fails with RelativePath).
+env MEDIASERVO_BRAND=mediaservo bash ./mediaservo.sh package sdk-field --dist "$PWD/dist"
 [ -f "$SDK_TGZ" ] || { echo "FAIL: missing $SDK_TGZ"; FAIL=1; }
 
 # ── 5. SDK package key-file asserts ────────────────────────
@@ -144,13 +154,25 @@ for f in \
     lib/cmake/mediaservo/mediaservoConfig.cmake lib/cmake/mediaservo/mediaservoConfigVersion.cmake \
     node/mediaservo/package.json node/mediaservo/mediaservo.node node/mediaservo/lib/index.mjs \
     docs/sdk-cxx/field.md docs/sdk-cxx/link.md docs/sdk-cxx/deck.md \
-    sdk-version.txt manifest.json CHANGES.md; do
+    examples/README.md examples/common/frame_v1.h \
+    examples/c/framebus_stats.c examples/cxx/framebus_stats.cpp \
+    sdk-field-version.txt manifest.json CHANGES.md; do
     echo "$LIST" | grep -q "^$SDK_ROOT/$f$" || { echo "FAIL: SDK package lacks $f"; FAIL=1; }
 done
 echo "$LIST" | grep -qE "^$SDK_ROOT/lib/python3\.[0-9]+/site-packages/mediaservo/" || { echo "FAIL: SDK package lacks the python package"; FAIL=1; }
+# D2: package sdk-field auto-builds the viewer, so these are unconditional.
+[ -x target/examples/bin/mediaservo-framebus-viewer ] || { echo "FAIL: viewer artifact missing after package (D2)"; FAIL=1; }
+echo "$LIST" | grep -q "^$SDK_ROOT/bin/mediaservo-framebus-viewer$" || { echo "FAIL: SDK package lacks bin/mediaservo-framebus-viewer"; FAIL=1; }
+echo "$LIST" | grep -q "^$SDK_ROOT/licenses/ImGui-LICENSE.txt$" || { echo "FAIL: SDK package lacks licenses/ImGui-LICENSE.txt"; FAIL=1; }
+echo "$LIST" | grep -q "^$SDK_ROOT/licenses/SDL3-LICENSE.txt$" || { echo "FAIL: SDK package lacks licenses/SDL3-LICENSE.txt"; FAIL=1; }
+echo "OK: SDK package carries bin/mediaservo-framebus-viewer + third-party licenses"
+if [ "${MEDIASERVO_REQUIRE_DESKTOP_VIEWER:-0}" = 1 ]; then
+    target/examples/bin/mediaservo-framebus-viewer --version 2>/dev/null | grep -q 'profile=desktop' \
+        || { echo "FAIL: SDK viewer is not a desktop-profile build (D5)"; FAIL=1; }
+fi
 echo "$LIST" | grep -qE "^$SDK_ROOT/wheel/mediaservo-.*\.whl$" || { echo "FAIL: SDK package lacks the wheel"; FAIL=1; }
 echo "$LIST" | grep -q "^$SDK_ROOT/docs/sdk-cxx/client.md$" && { echo "FAIL: sdk-field package polluted by cockpit-side docs"; FAIL=1; }
-echo "OK: SDK package key files complete (versioned top dir $SDK_ROOT/ + lib triplet real files+symlinks + include + python + wheel + node + .pc + cmake + sdk-version.txt)"
+echo "OK: SDK package key files complete (versioned top dir $SDK_ROOT/ + lib triplet real files+symlinks + include + python + wheel + node + .pc + cmake + sdk-field-version.txt)"
 
 # ── V1b cockpit-half package (sdk-client standalone form) ──
 # pre-existing bug caught at first-ever execution of this section (10-22): MSRTC_CLI was
@@ -202,20 +224,20 @@ PYV
 # ── 6. Version contract file content (D-H14 minimal: workspace + FrameMeta wire version) ──
 note "version contract file"
 mkdir -p "$TMP/sdk"
-tar xzf "$SDK_TGZ" -C "$TMP/sdk" "$SDK_ROOT/sdk-version.txt"
-grep -q "workspace_version: $VER" "$TMP/sdk/$SDK_ROOT/sdk-version.txt" || { echo "FAIL: sdk-version.txt lacks workspace_version=$VER"; FAIL=1; }
+tar xzf "$SDK_TGZ" -C "$TMP/sdk" "$SDK_ROOT/sdk-field-version.txt"
+grep -q "workspace_version: $VER" "$TMP/sdk/$SDK_ROOT/sdk-field-version.txt" || { echo "FAIL: sdk-field-version.txt lacks workspace_version=$VER"; FAIL=1; }
 FW=$(grep -oE "pub const WIRE_VERSION: u8 = [0-9]+" crates/mediaservo-link/src/frame.rs | grep -oE "[0-9]+$")
-grep -q "^frame_meta_version: $FW$" "$TMP/sdk/$SDK_ROOT/sdk-version.txt" || { echo "FAIL: sdk-version.txt frame_meta_version != source value $FW (floating-number pin)"; FAIL=1; }
+grep -q "^frame_meta_version: $FW$" "$TMP/sdk/$SDK_ROOT/sdk-field-version.txt" || { echo "FAIL: sdk-field-version.txt frame_meta_version != source value $FW (floating-number pin)"; FAIL=1; }
 TV=$(grep -oE "pub const VERSION: u8 = [0-9]+" crates/mediaservo-link/src/token.rs | grep -oE "[0-9]+$")
-grep -q "^token_schema_version: $TV$" "$TMP/sdk/$SDK_ROOT/sdk-version.txt" || { echo "FAIL: token_schema_version != source value $TV (floating-number pin)"; FAIL=1; }
-grep -q "^signaling_protocol_version: $SPV$" "$TMP/sdk/$SDK_ROOT/sdk-version.txt" || { echo "FAIL: sdk-version.txt signaling_protocol_version != source value $SPV (C50/G1 pin)"; FAIL=1; }
-grep -q "^signaling_min_supported: $SMIN$" "$TMP/sdk/$SDK_ROOT/sdk-version.txt" || { echo "FAIL: sdk-version.txt signaling_min_supported != source value $SMIN (C50/G1 pin)"; FAIL=1; }
-grep -q "^token_schema_version: 1$" "$TMP/sdk/$SDK_ROOT/sdk-version.txt" || { echo "FAIL: sdk-version.txt lacks token_schema_version"; FAIL=1; }
+grep -q "^token_schema_version: $TV$" "$TMP/sdk/$SDK_ROOT/sdk-field-version.txt" || { echo "FAIL: token_schema_version != source value $TV (floating-number pin)"; FAIL=1; }
+grep -q "^signaling_protocol_version: $SPV$" "$TMP/sdk/$SDK_ROOT/sdk-field-version.txt" || { echo "FAIL: sdk-field-version.txt signaling_protocol_version != source value $SPV (C50/G1 pin)"; FAIL=1; }
+grep -q "^signaling_min_supported: $SMIN$" "$TMP/sdk/$SDK_ROOT/sdk-field-version.txt" || { echo "FAIL: sdk-field-version.txt signaling_min_supported != source value $SMIN (C50/G1 pin)"; FAIL=1; }
+grep -q "^token_schema_version: 1$" "$TMP/sdk/$SDK_ROOT/sdk-field-version.txt" || { echo "FAIL: sdk-field-version.txt lacks token_schema_version"; FAIL=1; }
 if [ "$SDK_ONLY" = 0 ]; then
     grep -q "workspace_version: $VER" <(tar xzf "$HOST_TGZ" -O "$HOST_ROOT/host-version.txt") || { echo "FAIL: host-version.txt lacks workspace_version=$VER"; FAIL=1; }
-    echo "OK: version contract files (host-version.txt + sdk-version.txt) content correct"
+    echo "OK: version contract files (host-version.txt + sdk-field-version.txt) content correct"
 else
-    echo "OK: version contract file (sdk-version.txt) content correct (host leg skipped: --sdk-only)"
+    echo "OK: version contract file (sdk-field-version.txt) content correct (host leg skipped: --sdk-only)"
 fi
 
 # ── 7. dist/ gitignore ──────────────────────────────

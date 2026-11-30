@@ -76,6 +76,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
 
+  v1-fuzz:
+    # B0a: the FrameMeta v1 extension parser is fuzzed with a deterministic corpus (random 36B prefix +
+    # arbitrary ext/plane/TLV bytes) and must never panic — a bad frame is dropped, the stream keeps going.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Frame v1 extension fuzz (deterministic)
+        run: cargo test -p mediaservo-link --lib frame_v1 -- --nocapture
+
   test-server-stub:
     # V5 dual-posture gate: stub (--no-default-features) lib+tests compile surface. The 09-17 twin-mine clearance
     # (signaling E0599 / handle_sfu_message test E0425 = silent-regression faces of the cfg gate) is welded into a guard.
@@ -105,6 +116,14 @@ jobs:
           sudo apt-get install -y cmake python3-pip
       - name: Delivery smoke
         run: bash scripts/e2e-delivery.sh
+      - name: SDK console examples (B1)
+        # Compiles the shipped C/C++ stats examples against out/bindings, runs them against a
+        # live publisher and asserts wire/fmt/fps/latency for both wire majors.
+        run: bash scripts/e2e-sdk-examples.sh
+      - name: Link version-compat matrix (B3, Linux rows)
+        run: bash scripts/e2e-link-compat.sh
+      - name: Cross-user auth matrix (B3, Docker)
+        run: bash scripts/e2e-auth-multiuser.sh
 
   test-cxx:
     # cxx header-only family compile+run gate (four SDK test programs) + C ABI symbol inspection
@@ -144,10 +163,14 @@ jobs:
         run: cargo build -p mediaservo-client-c
       - name: Dev soname symlinks (same discipline as test-cxx)
         run: cd target/debug && ln -sf libmediaservo_client_c.so libmediaservo_client_c.so.0
-      - name: Build GUI examples (gui-deps verb + import, headless/desktop auto)
+      - name: Build GUI examples (explicit headless viewer opt-in; no X11 in this job)
         run: ./mediaservo.sh build example
+        env:
+          MEDIASERVO_ALLOW_HEADLESS_VIEWER: "1"
       - name: ctest viewer_core
         run: ctest --test-dir target/examples/build -R core --output-on-failure
+      - name: Viewer dummy smoke + screenshot baseline
+        run: bash scripts/e2e-viewer.sh
 
   test-gui-x11:
     # sr8 P5 (the conditional X11 leg; trigger fired when P3 retired the hand-rolled
