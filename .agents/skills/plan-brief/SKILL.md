@@ -98,8 +98,10 @@ grep -n '^| O[0-9]' <plan-file>        # open items
 
 1. **Numbers come from the plan, not from re-counting.** Quote its own figures; if
    you must recompute, show the command beside the number.
-2. **Nothing is dropped.** Unfinished acceptance items and open items are always
-   listed in full; prose may shrink, obligations never do.
+2. **Nothing is dropped.** Unfinished acceptance items and open items are copied
+   **verbatim, qualifiers included** (paths, counts, "in a container", "= 30
+   runs"). Prose may shrink; obligations never do. A shortened clause that loses
+   a path, a number or a condition is a failure, not compression.
 3. **Read-only.** Never edit the plan, tick a checkbox, or reorder batches.
 4. **One screen by default** (about 60 lines). If it overflows, compress the ruling
    ledger first (decisions stay, reasons shrink), then the diagram. Open items may
@@ -108,9 +110,12 @@ grep -n '^| O[0-9]' <plan-file>        # open items
    longer exists, a count that has moved), still summarize it, add one `STALE:`
    line naming the contradiction, and route the discrepancy to `doc-audit`. Never
    quietly restate a stale number as current.
-6. **Delivered plans get three blocks**: result, deviations, open items. The task
+6. **Open items are copied, not paraphrased.** Reproduce each open item row’s
+   own words (status column and owner included). Summarizing its conditions
+   hides exactly what the reader needs.
+7. **Delivered plans get three blocks**: result, deviations, open items. The task
    graph of a finished plan is history, not a plan.
-7. **Follow the user's language.** ASCII only; no images, no external renderers.
+8. **Follow the user's language.** ASCII only; no images, no external renderers.
 
 ## Verification (evidence)
 
@@ -121,6 +126,8 @@ Before sending the brief:
 - Every task id in the graph exists in the plan (`grep -n '<id>'`).
 - No sentence claims a fact the plan does not contain. Anything inferred is
   labelled "inferred".
+- Every acceptance item and open item appears with its **original wording**; if
+  you shortened one, diff it against the plan before sending.
 
 ## Anti-excuses
 
