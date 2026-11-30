@@ -321,6 +321,18 @@
   font-weight: 600;
   color: var(--ms-color-text-secondary);
 }
+.msr-synth-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border: 1px solid var(--ms-color-accent);
+  border-radius: 4px;
+  background: var(--ms-color-primary-soft);
+  color: var(--ms-color-accent);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
 .msr-synth-hint {
   margin-left: auto;
   font-size: 12px;

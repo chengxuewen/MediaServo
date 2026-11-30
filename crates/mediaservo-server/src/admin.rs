@@ -1278,6 +1278,18 @@ async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value>
         let mut v = floor_json(&id, &g);
         v["state"] = serde_json::json!(derived);
         v["roster_count"] = serde_json::json!(roster_count);
+        // V60: parallel to `grants` (`mic` unless the peer asked for synthetic).
+        v["grant_sources"] = serde_json::json!(g
+            .state()
+            .grants()
+            .iter()
+            .map(|p| state
+                .signaling
+                .grant_sources
+                .get(&(id.clone(), p.clone()))
+                .map(|v| v.clone())
+                .unwrap_or_else(|| "mic".to_string()))
+            .collect::<Vec<_>>());
         // V59 P5: the display name comes from rooms.yaml (`name:` on the managed
         // room). Absent = null, and the board falls back to the room id.
         v["name"] = state

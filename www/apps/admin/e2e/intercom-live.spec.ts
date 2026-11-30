@@ -635,3 +635,32 @@ test('M17 the tone and the microphone are mutually exclusive', async ({ page, re
     .toEqual([]);
   await expect(page.getByRole('button', { name: '3s', exact: true })).toBeEnabled();
 });
+
+test('M18 the room can see the tone is synthetic, not a voice', async ({ page, request, browser }) => {
+  // A plays first; B then joins. That order matters: the roster snapshot is sent
+  // at join time, and a peer that joins AFTER you is presence-only (no identity),
+  // so the participant row (and its SYNTH badge) only exists if A is in the
+  // snapshot B receives.
+  await openChannel(page);
+  await page.getByRole('button', { name: '5s', exact: true }).click();
+  await expect
+    .poll(async () => (await floor(request, page)).grant_sources, { timeout: 10_000 })
+    .toEqual(['synthetic']);
+
+  const ctxB = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
+  try {
+    const b = await ctxB.newPage();
+    await b.goto('http://127.0.0.1:8080/intercom/talk-alpha');
+    await expect(b.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 20_000 });
+    // The other side reads "not a voice" instead of a person transmitting.
+    await expect
+      .poll(async () => b.locator('.msr-chan-name').innerText(), { timeout: 10_000 })
+      .toBe('Synthetic audio');
+    await expect
+      .poll(async () => b.locator('.msr-chan-stage-sub').innerText(), { timeout: 10_000 })
+      .toContain('synthetic audio');
+    await expect.poll(async () => b.locator('.msr-synth-tag').count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  } finally {
+    await ctxB.close().catch(() => undefined);
+  }
+});

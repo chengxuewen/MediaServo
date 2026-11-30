@@ -29,6 +29,8 @@ export interface FloorSnapshot {
   room_id: string;
   mode: string;
   grants: string[];
+  /** V60: parallel to `grants` (`mic` | `synthetic`). */
+  grant_sources?: string[];
   muted: string[];
   queue: FloorQueueEntry[];
   generation: number;

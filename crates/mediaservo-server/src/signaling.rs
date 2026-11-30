@@ -66,6 +66,10 @@ pub struct SignalingServer {
     /// is pub(crate) — a pub field would leak a private type (private_interfaces).
     pub(crate) roster:
         std::sync::Arc<dashmap::DashMap<String, dashmap::DashMap<String, RosterEntry>>>,
+    /// V60: where a granted peer's audio comes from (`synthetic` for the in-room
+    /// tone). Server-side metadata only: the reducer never sees it, and entries
+    /// whose peer is no longer granted are simply not emitted.
+    pub(crate) grant_sources: std::sync::Arc<dashmap::DashMap<(String, String), String>>,
     /// a1 companion: the wait cap when authenticated but not yet joined (default 30s).
     pub ws_join_wait_secs: u64,
     /// a2 (S0.5): the session-retention ticket table, key = (identity_key, room). Attached at the Joined-ack
@@ -199,6 +203,7 @@ impl SignalingServer {
             floor_global: crate::floor::policy::GlobalFloorConfig::from_env(),
             floor_room_store: None,
             roster: std::sync::Arc::new(dashmap::DashMap::new()),
+            grant_sources: std::sync::Arc::new(dashmap::DashMap::new()),
             ws_join_wait_secs: hb_env("MEDIASERVO_WS_JOIN_WAIT_SECS", 30),
             resume_table: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -243,6 +248,7 @@ impl SignalingServer {
             floor_global: crate::floor::policy::GlobalFloorConfig::from_env(),
             floor_room_store: None,
             roster: std::sync::Arc::new(dashmap::DashMap::new()),
+            grant_sources: std::sync::Arc::new(dashmap::DashMap::new()),
             ws_join_wait_secs: hb_env("MEDIASERVO_WS_JOIN_WAIT_SECS", 30),
             resume_table: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             resume_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1812,7 +1818,16 @@ async fn handle_socket(
                         continue;
                     }
                     match sig {
-                        SignalingMessage::FloorRequest { priority, preempt } => {
+                        SignalingMessage::FloorRequest { priority, preempt, source } => {
+                            // V60: remember where this peer's audio comes from. It is
+                            // server metadata (the reducer never sees it); entries for
+                            // peers that are not granted are simply not emitted.
+                            if let Some(src) = source.as_deref() {
+                                server.grant_sources.insert(
+                                    (relay_room.clone(), relay_peer_id.clone()),
+                                    src.to_string(),
+                                );
+                            }
                             if let Some(conn_id) = floor_conn_id.as_deref() {
                                 // §3.2 rate guard + room-level ceiling (the Arc is cloned out
                                 // before the await — no DashMap entry guard across locks)
@@ -2573,10 +2588,24 @@ async fn floor_snapshot_msg(
     let (snapshot, generation) = {
         let g = room.lock().await;
         let st = g.state();
+        // V60: one source per grant, in the same order as `grants` (`mic` when
+        // the client did not say otherwise).
+        let grant_sources: Vec<String> = st
+            .grants()
+            .iter()
+            .map(|p| {
+                server
+                    .grant_sources
+                    .get(&(room_id.to_string(), p.clone()))
+                    .map(|v| v.clone())
+                    .unwrap_or_else(|| "mic".to_string())
+            })
+            .collect();
         let base = serde_json::json!({
             "mode": st.mode(),
             "grants": st.grants(),
             "muted": st.muted(),
+            "grant_sources": grant_sources,
         });
         let mut base = base;
         base["priority_policy"] = serde_json::json!(st.priority_policy());
@@ -2713,7 +2742,19 @@ pub(crate) async fn apply_floor_event(
         FloorEvent::QueueClear { actor } => ("queue_clear", actor.clone()),
         FloorEvent::PriorityPolicySet { actor, .. } => ("priority_policy", actor.clone()),
     };
-    let floor_detail = format!("{event:?}");
+    let floor_detail = match &event {
+        FloorEvent::Request { peer, .. } => {
+            match server
+                .grant_sources
+                .get(&(room_id.to_string(), peer.clone()))
+                .map(|v| v.clone())
+            {
+                Some(source) => format!("{event:?} source={source}"),
+                None => format!("{event:?}"),
+            }
+        }
+        _ => format!("{event:?}"),
+    };
     audit::log_event(AuditEvent::FloorAction {
         action: floor_action.to_string(),
         actor: floor_actor,
@@ -2731,11 +2772,10 @@ pub(crate) async fn apply_floor_event(
     let mut pending: Vec<FloorEvent> = vec![event];
     // SB-4 (spike ③, §0 exception): floor_mode_set used to reply to the sender
     // only — every other member kept a stale mode until they re-joined.
-    let original_was_mode_change = matches!(pending[0], FloorEvent::ModeChange { .. });
+
     // Queue contents never ride the broadcast wire, so a queue mutation must
     // announce the base state (grants/mode) instead of relying on signals.
-    let original_was_queue_clear = matches!(pending[0], FloorEvent::QueueClear { .. });
-    let original_was_policy = matches!(pending[0], FloorEvent::PriorityPolicySet { .. });
+
     let mut out_signals: Vec<FloorSignal> = Vec::new();
     let mut no_media_peers: Vec<String> = Vec::new();
     let mut superseded = false;
@@ -2902,7 +2942,11 @@ pub(crate) async fn apply_floor_event(
     // on the broadcast wire — field scopes never see it; dispatchers refresh
     // their scoped view via resync/join). Granted/Taken/Idle already broadcast
     // above; mute/queue-priority staleness is a registered follow-up.
-    if original_was_mode_change || original_was_queue_clear || original_was_policy {
+    // V60: announce the authoritative base state after EVERY mutation. The
+    // granted/taken signals carry peer ids only, while `grant_sources` (mic vs
+    // synthetic) lives in the base snapshot — without this, the room would see a
+    // synthetic holder as "someone transmitting". One extra frame per mutation.
+    {
         let msg = floor_snapshot_msg(server, room_id, None).await;
         let _ = server.floor_registry.broadcast_room(room_id, &msg);
     }

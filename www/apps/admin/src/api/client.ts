@@ -197,6 +197,7 @@ export interface FloorIndexRow {
   roster_count?: number;
   queue?: unknown[];
   grants?: string[];
+  grant_sources?: string[];
   generation?: number;
 }
 

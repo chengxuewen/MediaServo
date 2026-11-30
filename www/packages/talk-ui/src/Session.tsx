@@ -111,6 +111,8 @@ export function ChannelSession({
   const [mutedPeers, setMutedPeers] = useState<string[]>([]);
   /** V60: synthetic tone playback (null = silent). */
   const [synth, setSynth] = useState<null | { kind: 'hold' | 'timed'; endsAt?: number }>(null);
+  /** V60: grant peer id -> audio source, from the floor snapshot. */
+  const [grantSources, setGrantSources] = useState<Record<string, string>>({});
   const [dispatchScope, setDispatchScope] = useState(false);
   /** V58: queue depth (only present in dispatch-scoped snapshots). */
   const [queueLen, setQueueLen] = useState(0);
@@ -232,11 +234,22 @@ export function ChannelSession({
         if (ev.type === 'floor_granted') applyGrants(ev.grants);
         else if (ev.type === 'floor_state') {
           applyGrants(ev.snapshot.grants);
+          const sources: Record<string, string> = {};
+          ev.snapshot.grants.forEach((id, i) => {
+            const src = ev.snapshot.grant_sources?.[i];
+            if (src) sources[id] = src;
+          });
+          setGrantSources(sources);
           setMode(ev.snapshot.mode);
           setMutedPeers(ev.snapshot.muted);
-          // the queue rides only in dispatch-scoped snapshots (server pruning)
-          setDispatchScope(ev.snapshot.queue !== undefined);
-          setQueueLen(ev.snapshot.queue?.length ?? 0);
+          // The queue rides only in dispatch-scoped snapshots (server pruning).
+          // A base-state broadcast (V60) legitimately omits it, so scope may only
+          // be granted here, never revoked — otherwise one broadcast would disable
+          // dispatch-only controls (Emergency insert) mid-session.
+          if (ev.snapshot.queue !== undefined) {
+            setDispatchScope(true);
+            setQueueLen(ev.snapshot.queue.length);
+          }
         } else if (ev.type === 'floor_idle') applyGrants([]);
         if (ev.type === 'floor_denied') {
           setDenied(ev.reason);
@@ -445,7 +458,9 @@ export function ChannelSession({
   const youHold = holding;
   const otherHolder = grants.find((g) => g !== (floorPeer ?? selfPeer)) ?? null;
   const synthLeft = synth?.endsAt ? Math.max(0, Math.ceil((synth.endsAt - now) / 1000)) : null;
-  const holderName = synth
+  /** The other holder's audio source (V60 marker from the snapshot). */
+  const otherIsSynthetic = otherHolder ? grantSources[otherHolder] === 'synthetic' : false;
+  const holderName = synth || otherIsSynthetic
     ? 'Synthetic audio'
     : youHold
     ? 'You · transmitting'
@@ -551,7 +566,8 @@ export function ChannelSession({
       return;
     }
     pendingSynth.current = { kind, secs };
-    floorRef.current?.request();
+    // The marker travels with the request so the room can see it is not a voice.
+    floorRef.current?.request(undefined, undefined, 'synthetic');
   };
   // Grant arrived after a synthetic press -> play now. Floor lost -> silence.
   useEffect(() => {
@@ -647,7 +663,9 @@ export function ChannelSession({
           <div className="msr-chan-stage-sub">
             {synth
               ? `${synthLeft !== null ? `${synthLeft}s · ` : ''}not your microphone`
-              : subText}{' '}
+              : otherIsSynthetic
+                ? `${peerLabel(otherHolder ?? '')} · synthetic audio`
+                : subText}{' '}
             · {listening} in room
           </div>
         </div>
@@ -746,7 +764,14 @@ export function ChannelSession({
                 <span className="msr-p-ini">{isSelf ? 'ME' : initials(m.peer_id)}</span>
                 <span className="msr-p-name">
                   <b>{isSelf ? 'you' : (m.username ?? m.device_id ?? m.peer_id)}</b>
-                  <span className="msr-p-role">{isSelf ? 'you · this console' : (m.role ?? m.device_id ?? 'device')}</span>
+                  <span className="msr-p-role">
+                    {isSelf ? 'you · this console' : (m.role ?? m.device_id ?? 'device')}
+                    {m.ids.some((id) => grantSources[id] === 'synthetic') && (
+                      <span className="msr-synth-tag" title="Synthetic audio, not a voice">
+                        SYNTH
+                      </span>
+                    )}
+                  </span>
                 </span>
                 <StatusGlyph tone={isHeld ? 'ok' : 'off'} shape={isHeld ? 'dot' : 'ring'} label={isHeld ? 'speaking' : 'idle'} />
                 {!isSelf && (

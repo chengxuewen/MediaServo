@@ -409,6 +409,13 @@ test.describe('action slots match server capability', () => {
     );
   });
 
+  test('a synthetic holder is labelled Synthetic, not a peer id', async ({ page }) => {
+    await gotoBoard(page, [
+      { room_id: 'talk-alpha', name: 'Alpha', mode: 'exclusive', state: 'held', grants: ['p1'], grant_sources: ['synthetic'], queue: [], roster_count: 1 },
+    ]);
+    await expect(page.locator('.msr-board-row').first().locator('.msr-holder')).toHaveText('Synthetic');
+  });
+
   test('priority toggle reflects the aggregate policy flag', async ({ page }) => {
     await gotoBoard(page, [
       { room_id: 'talk-alpha', name: 'Alpha', mode: 'exclusive', state: 'idle', grants: [], queue: [], roster_count: 0, priority_policy: true },

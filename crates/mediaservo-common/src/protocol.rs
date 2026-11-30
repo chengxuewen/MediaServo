@@ -451,6 +451,11 @@ pub enum SignalingMessage {    /// Request to join a room. Sent by Host or Remot
         priority: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preempt: Option<bool>,
+        /// V60: where the audio comes from (`mic` default, `synthetic` for the
+        /// in-room tone). Additive; an old server ignores the unknown field and
+        /// an old client omits it (treated as `mic`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// C→S: release the floor (identity server-derived).
     FloorRelease,
@@ -1912,7 +1917,7 @@ mod tests {
         assert_eq!(PROTOCOL_MIN_FLOOR, 4);
 
         let variants = vec![
-            SignalingMessage::FloorRequest { priority: Some(5), preempt: Some(true) },
+            SignalingMessage::FloorRequest { priority: Some(5), preempt: Some(true), source: None },
             SignalingMessage::FloorRelease,
             SignalingMessage::FloorModeSet { mode: FloorMode::Exclusive },
             SignalingMessage::FloorMuteSet { target_peer_id: "p2".into(), muted: true },
@@ -1970,13 +1975,13 @@ mod tests {
     #[test]
     fn floor_request_omits_optional_keys_when_none() {
         let json =
-            serde_json::to_value(SignalingMessage::FloorRequest { priority: None, preempt: None })
+            serde_json::to_value(SignalingMessage::FloorRequest { priority: None, preempt: None, source: None })
                 .unwrap();
         assert_eq!(json["type"], "floor_request");
         assert!(json.get("priority").is_none(), "None must omit the key: {json}");
         assert!(json.get("preempt").is_none(), "None must omit the key: {json}");
         let parsed: SignalingMessage = serde_json::from_value(json).unwrap();
-        assert!(matches!(parsed, SignalingMessage::FloorRequest { priority: None, preempt: None }));
+        assert!(matches!(parsed, SignalingMessage::FloorRequest { priority: None, preempt: None, source: None }));
     }
 
     #[test]
@@ -1991,7 +1996,7 @@ mod tests {
         let parsed: SignalingMessage = serde_json::from_value(json).unwrap();
         assert!(matches!(
             parsed,
-            SignalingMessage::FloorRequest { priority: Some(7), preempt: Some(true) }
+            SignalingMessage::FloorRequest { priority: Some(7), preempt: Some(true), source: None }
         ));
     }
 

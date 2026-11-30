@@ -61,6 +61,8 @@ export interface FloorStateMsg {
   snapshot: {
     mode: string;
     grants: string[];
+    /** V60: parallel to `grants` (`mic` | `synthetic`). */
+    grant_sources?: string[];
     muted: string[];
     queue?: FloorQueueEntry[];
   };
@@ -76,7 +78,7 @@ export type FloorServerEvent =
   | FloorStateMsg;
 
 export type FloorCommand =
-  | { type: 'floor_request'; priority?: number; preempt?: boolean }
+  | { type: 'floor_request'; priority?: number; preempt?: boolean; source?: 'mic' | 'synthetic' }
   | { type: 'floor_release' }
   | { type: 'floor_mode_set'; mode: string }
   | { type: 'floor_mute_set'; target_peer_id: string; muted: boolean }
@@ -119,10 +121,11 @@ export class FloorClient {
     return [...this.grantPeers];
   }
 
-  request(priority?: number, preempt?: boolean): void {
+  request(priority?: number, preempt?: boolean, source?: 'mic' | 'synthetic'): void {
     const cmd: FloorCommand = { type: 'floor_request' };
     if (priority !== undefined) (cmd as { priority?: number }).priority = priority;
     if (preempt !== undefined) (cmd as { preempt?: boolean }).preempt = preempt;
+    if (source !== undefined) (cmd as { source?: 'mic' | 'synthetic' }).source = source;
     this.opts.send(cmd);
   }
 

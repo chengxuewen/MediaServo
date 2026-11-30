@@ -65,6 +65,7 @@ export interface FloorBoardProps {
       grants?: string[];
       queue?: unknown[];
       priority_policy?: boolean;
+      grant_sources?: string[];
     }
   >;
   /** Open the level-2 session view for a room (board row click). */
@@ -249,6 +250,7 @@ function FloorRow({
     grants?: string[];
     queue?: unknown[];
     priority_policy?: boolean;
+    grant_sources?: string[];
   };
   send: (roomId: string, cmd: FloorCommand) => void;
   onOpen?: (roomId: string) => void;
@@ -264,9 +266,19 @@ function FloorRow({
   // known (device sessions have no username -> device id; unknown -> the id).
   const nameOf = (peerId: string): string =>
     roster?.[peerId]?.username ?? roster?.[peerId]?.device_id ?? peerId;
-  const holderText = holders
-    ? holders.split(' + ').map((id) => nameOf(id)).join(' + ')
-    : phase.holder;
+  /** V60: is any current grant a synthetic source? Then say so, not a name. */
+  const sourceOf = (peerId: string): string | undefined => {
+    const i = srv?.grants?.indexOf(peerId) ?? -1;
+    return i >= 0 ? srv?.grant_sources?.[i] : undefined;
+  };
+  const syntheticHolder = holders
+    ? holders.split(' + ').some((id) => sourceOf(id) === 'synthetic')
+    : false;
+  const holderText = syntheticHolder
+    ? 'Synthetic'
+    : holders
+      ? holders.split(' + ').map((id) => nameOf(id)).join(' + ')
+      : phase.holder;
   // Destructive actions arm on the first click (prototype shows a confirm dialog;
   // a two-click arm is the same guarantee without a modal).
   const [clearArmed, setClearArmed] = useState(false);

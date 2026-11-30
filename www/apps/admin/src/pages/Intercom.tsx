@@ -56,6 +56,7 @@ export default function Intercom() {
               grants: r.grants ?? [],
               queue: r.queue ?? [],
               priority_policy: (r as { priority_policy?: boolean }).priority_policy === true,
+              grant_sources: (r as { grant_sources?: string[] }).grant_sources ?? [],
             },
           ]),
         ),
