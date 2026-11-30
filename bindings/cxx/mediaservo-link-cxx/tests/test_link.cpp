@@ -91,6 +91,7 @@ static void test_closed_stream_error_path() {
     assert(!f.has_value());
     assert(f.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
     assert(f.error().message == "closed");
+    assert(st.callback_errors() == 0); // ruling 12 counter, visible for logging
 
     assert(st.close().has_value());
     assert(st.close().has_value());

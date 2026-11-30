@@ -1,0 +1,400 @@
+//! v1 frame extension (wire major 1).
+//!
+//! Layout (little-endian):
+//! ```text
+//! [0..36)   FrameMeta (version = wire major = 1)
+//! [36..40)  magic "MSF1"
+//! [40..44)  ext_len (bytes from [36] to payload start)
+//! [44..48)  flags
+//! [48..52)  payload_len
+//! [52]      plane_count (<= 3)
+//! [53]      wire_minor
+//! [54..56)  reserved (must be 0)
+//! [56..)    PlaneDesc[plane_count] (16B each: offset, stride, width, height)
+//!           TLV[] (tag u16, len u16, value, 4-byte aligned)
+//! payload at 36 + ext_len
+//! ```
+//!
+//! The parser validates every length/offset before slicing. Invalid frames are rejected as a whole
+//! (PLAN §1.9.7, ruling 8): never partially parse, never read out of bounds.
+
+use crate::error::LinkError;
+use crate::frame::FrameMeta;
+
+/// v1 magic.
+pub const MAGIC: [u8; 4] = *b"MSF1";
+/// Fixed extension header length after the 36B meta.
+pub const EXT_FIXED_LEN: usize = 20;
+/// One plane descriptor.
+pub const PLANE_DESC_LEN: usize = 16;
+/// I420/NV12/RGBA use at most 3 planes.
+pub const MAX_PLANES: usize = 3;
+/// TLV header (tag u16 + len u16).
+pub const TLV_HEADER_LEN: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaneDesc {
+    pub offset: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tlv<'a> {
+    pub tag: u16,
+    pub value: &'a [u8],
+}
+
+#[derive(Debug)]
+pub struct FrameExtV1<'a> {
+    pub meta: FrameMeta,
+    pub wire_minor: u8,
+    pub flags: u32,
+    pub planes: Vec<PlaneDesc>,
+    pub tlvs: Vec<Tlv<'a>>,
+    pub payload: &'a [u8],
+}
+
+/// Topic-as-dialect name (PLAN §1.9.5): `camera/<id>` + major 1 -> `camera/v1/<id>`.
+/// Major 0 keeps the frozen base name; a topic without a `/` has no dialect form.
+pub fn dialect_topic(base: &str, major: u8) -> Option<String> {
+    if major == 0 {
+        return Some(base.to_string());
+    }
+    let (head, rest) = base.split_once('/')?;
+    Some(format!("{head}/v{major}/{rest}"))
+}
+
+/// v1 extension header + 3 plane descriptors for a packed I420 payload
+/// (Y stride = width, U/V stride = width/2, contiguous). `None` = odd dimensions or a
+/// payload length that is not exactly `w*h*3/2`; the caller must not publish v1 then.
+pub fn ext_for_packed_i420(width: u32, height: u32, payload_len: usize) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return None;
+    }
+    let y = (width as usize).checked_mul(height as usize)?;
+    let c = (width as usize / 2).checked_mul(height as usize / 2)?;
+    if payload_len != y + 2 * c {
+        return None;
+    }
+    let ext_len = EXT_FIXED_LEN + 3 * PLANE_DESC_LEN;
+    let mut out = Vec::with_capacity(ext_len);
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&(ext_len as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // flags
+    out.extend_from_slice(&(payload_len as u32).to_le_bytes());
+    out.push(3); // plane_count
+    out.push(1); // wire_minor
+    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    let planes = [
+        (0usize, width, width, height),
+        (y, width / 2, width / 2, height / 2),
+        (y + c, width / 2, width / 2, height / 2),
+    ];
+    for (offset, stride, w, h) in planes {
+        out.extend_from_slice(&(offset as u32).to_le_bytes());
+        out.extend_from_slice(&stride.to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
+    }
+    Some(out)
+}
+
+impl<'a> FrameExtV1<'a> {
+    pub fn parse(data: &'a [u8]) -> Result<Self, LinkError> {
+        let err = |m: String| LinkError::Bus(format!("frame v1: {m}"));
+
+        if data.len() < FrameMeta::WIRE_LEN + EXT_FIXED_LEN {
+            return Err(err(format!(
+                "too short: {} < {}",
+                data.len(),
+                FrameMeta::WIRE_LEN + EXT_FIXED_LEN
+            )));
+        }
+        let meta = FrameMeta::decode(&data[..FrameMeta::WIRE_LEN])?;
+        if meta.version != 1 {
+            return Err(err(format!("wire major {} is not v1", meta.version)));
+        }
+
+        let ext = &data[FrameMeta::WIRE_LEN..];
+        if ext[0..4] != MAGIC {
+            return Err(err("bad magic".into()));
+        }
+        let ext_len = u32::from_le_bytes(ext[4..8].try_into().expect("4 bytes")) as usize;
+        let flags = u32::from_le_bytes(ext[8..12].try_into().expect("4 bytes"));
+        let payload_len = u32::from_le_bytes(ext[12..16].try_into().expect("4 bytes")) as usize;
+        let plane_count = ext[16] as usize;
+        let wire_minor = ext[17];
+        let reserved = u16::from_le_bytes(ext[18..20].try_into().expect("2 bytes"));
+
+        if reserved != 0 {
+            return Err(err(format!("reserved must be 0, got {reserved}")));
+        }
+        if plane_count > MAX_PLANES {
+            return Err(err(format!("plane_count {plane_count} > {MAX_PLANES}")));
+        }
+        if ext_len < EXT_FIXED_LEN || !ext_len.is_multiple_of(4) {
+            return Err(err(format!("bad ext_len {ext_len}")));
+        }
+        if ext_len > ext.len() {
+            return Err(err(format!("ext_len {ext_len} > ext bytes {}", ext.len())));
+        }
+        if payload_len != ext.len() - ext_len {
+            return Err(err(format!(
+                "payload_len {payload_len} != actual {}",
+                ext.len() - ext_len
+            )));
+        }
+
+        let planes_end = EXT_FIXED_LEN + plane_count * PLANE_DESC_LEN;
+        if planes_end > ext_len {
+            return Err(err(format!("planes end {planes_end} > ext_len {ext_len}")));
+        }
+        let mut planes = Vec::with_capacity(plane_count);
+        for i in 0..plane_count {
+            let p = EXT_FIXED_LEN + i * PLANE_DESC_LEN;
+            let plane = PlaneDesc {
+                offset: u32::from_le_bytes(ext[p..p + 4].try_into().expect("4 bytes")),
+                stride: u32::from_le_bytes(ext[p + 4..p + 8].try_into().expect("4 bytes")),
+                width: u32::from_le_bytes(ext[p + 8..p + 12].try_into().expect("4 bytes")),
+                height: u32::from_le_bytes(ext[p + 12..p + 16].try_into().expect("4 bytes")),
+            };
+            if plane.stride < plane.width {
+                return Err(err(format!(
+                    "plane {i}: stride {} < width {}",
+                    plane.stride, plane.width
+                )));
+            }
+            let end = (plane.offset as usize)
+                .checked_add(
+                    (plane.stride as usize)
+                        .checked_mul(plane.height as usize)
+                        .ok_or_else(|| err(format!("plane {i}: stride*height overflow")))?,
+                )
+                .ok_or_else(|| err(format!("plane {i}: offset+size overflow")))?;
+            if end > payload_len {
+                return Err(err(format!("plane {i}: end {end} > payload_len {payload_len}")));
+            }
+            planes.push(plane);
+        }
+
+        let mut tlvs = Vec::new();
+        let mut pos = planes_end;
+        while pos < ext_len {
+            if pos + TLV_HEADER_LEN > ext_len {
+                return Err(err(format!("truncated TLV header at {pos}")));
+            }
+            let tag = u16::from_le_bytes(ext[pos..pos + 2].try_into().expect("2 bytes"));
+            let len =
+                u16::from_le_bytes(ext[pos + 2..pos + 4].try_into().expect("2 bytes")) as usize;
+            pos += TLV_HEADER_LEN;
+            if pos + len > ext_len {
+                return Err(err(format!("TLV {tag} len {len} overflows ext_len {ext_len}")));
+            }
+            let value = &ext[pos..pos + len];
+            tlvs.push(Tlv { tag, value });
+            pos += len;
+            let pad = (4 - (len % 4)) % 4;
+            if pos + pad > ext_len {
+                return Err(err(format!("TLV {tag} padding overflows ext_len {ext_len}")));
+            }
+            pos += pad;
+        }
+
+        let payload = &ext[ext_len..];
+        debug_assert_eq!(payload.len(), payload_len);
+        Ok(Self { meta, wire_minor, flags, planes, tlvs, payload })
+    }
+
+    /// First TLV with the given tag (unknown tags are skipped by the parser and kept for inspection).
+    pub fn tlv(&self, tag: u16) -> Option<&'a [u8]> {
+        self.tlvs.iter().find(|t| t.tag == tag).map(|t| t.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_u32(v: &mut Vec<u8>, x: u32) {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+
+    fn i420_payload() -> Vec<u8> {
+        // 4x2 I420: Y 8B, U 2B, V 2B.
+        vec![0x11; 8].into_iter().chain(vec![0x22; 2]).chain(vec![0x33; 2]).collect()
+    }
+
+    fn build_v1(planes: &[PlaneDesc], tlvs: &[(u16, &[u8])], minor: u8) -> Vec<u8> {
+        let mut ext = Vec::new();
+        ext.extend_from_slice(&MAGIC);
+        let mut tlv_bytes = Vec::new();
+        for (tag, value) in tlvs {
+            tlv_bytes.extend_from_slice(&tag.to_le_bytes());
+            tlv_bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
+            tlv_bytes.extend_from_slice(value);
+            while !tlv_bytes.len().is_multiple_of(4) {
+                tlv_bytes.push(0);
+            }
+        }
+        let ext_len = EXT_FIXED_LEN + planes.len() * PLANE_DESC_LEN + tlv_bytes.len();
+        push_u32(&mut ext, ext_len as u32);
+        push_u32(&mut ext, 0); // flags
+        let payload = i420_payload();
+        push_u32(&mut ext, payload.len() as u32);
+        ext.push(planes.len() as u8);
+        ext.push(minor);
+        ext.extend_from_slice(&0u16.to_le_bytes());
+        for p in planes {
+            push_u32(&mut ext, p.offset);
+            push_u32(&mut ext, p.stride);
+            push_u32(&mut ext, p.width);
+            push_u32(&mut ext, p.height);
+        }
+        ext.extend_from_slice(&tlv_bytes);
+        ext.extend_from_slice(&payload);
+
+        let mut data =
+            FrameMeta { seq: 7, width: 4, height: 2, format: 1, version: 1, ..Default::default() }
+                .encode()
+                .to_vec();
+        data.extend_from_slice(&ext);
+        data
+    }
+
+    fn i420_planes() -> Vec<PlaneDesc> {
+        vec![
+            PlaneDesc { offset: 0, stride: 4, width: 4, height: 2 },
+            PlaneDesc { offset: 8, stride: 2, width: 2, height: 1 },
+            PlaneDesc { offset: 10, stride: 2, width: 2, height: 1 },
+        ]
+    }
+
+    #[test]
+    fn parses_valid_i420() {
+        let data = build_v1(&i420_planes(), &[], 0);
+        let f = FrameExtV1::parse(&data).expect("valid v1");
+        assert_eq!(f.meta.version, 1);
+        assert_eq!(f.meta.seq, 7);
+        assert_eq!(f.planes.len(), 3);
+        assert_eq!(f.payload.len(), 12);
+        assert_eq!(f.payload[0], 0x11);
+        assert_eq!(f.wire_minor, 0);
+        assert!(f.tlvs.is_empty());
+    }
+
+    #[test]
+    fn parses_unknown_tlv_and_keeps_it() {
+        let data = build_v1(&i420_planes(), &[(0x0001, &[2])], 1);
+        let f = FrameExtV1::parse(&data).expect("valid v1");
+        assert_eq!(f.wire_minor, 1);
+        assert_eq!(f.tlv(0x0001), Some(&[2u8][..]));
+        assert_eq!(f.tlv(0xFFFF), None);
+    }
+
+    #[test]
+    fn rejects_bad_magic() {
+        let mut data = build_v1(&i420_planes(), &[], 0);
+        data[36] = b'X';
+        assert!(FrameExtV1::parse(&data).is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_major() {
+        let mut data = build_v1(&i420_planes(), &[], 0);
+        data[17] = 2;
+        assert!(FrameExtV1::parse(&data).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_ext_len() {
+        let mut data = build_v1(&i420_planes(), &[], 0);
+        data[40..44].copy_from_slice(&3u32.to_le_bytes());
+        assert!(FrameExtV1::parse(&data).is_err());
+    }
+
+    #[test]
+    fn rejects_payload_len_mismatch() {
+        let mut data = build_v1(&i420_planes(), &[], 0);
+        let bad = (data.len() - 36 - 68 + 1) as u32;
+        data[48..52].copy_from_slice(&bad.to_le_bytes());
+        assert!(FrameExtV1::parse(&data).is_err());
+    }
+
+    #[test]
+    fn rejects_plane_out_of_bounds() {
+        let mut planes = i420_planes();
+        planes[2].offset = 11; // 11 + 2*1 = 13 > payload_len 12
+        let data = build_v1(&planes, &[], 0);
+        assert!(FrameExtV1::parse(&data).is_err());
+    }
+
+    #[test]
+    fn rejects_too_many_planes() {
+        let mut data = build_v1(&i420_planes(), &[], 0);
+        data[52] = 4;
+        assert!(FrameExtV1::parse(&data).is_err());
+    }
+
+    #[test]
+    fn rejects_tlv_overflow() {
+        let mut data = build_v1(&i420_planes(), &[(1, &[2, 3])], 0);
+        // TLV starts at 36 + 20 + 3*16 = 104; set len to 0xFFFF.
+        let tlv = 36 + EXT_FIXED_LEN + 3 * PLANE_DESC_LEN;
+        data[tlv + 2..tlv + 4].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        assert!(FrameExtV1::parse(&data).is_err());
+    }
+
+    #[test]
+    fn fuzz_parser_never_panics() {
+        // Deterministic coverage of truncation/length mutations; a panic fails the test.
+        let valid = build_v1(&i420_planes(), &[(1, &[2])], 1);
+        let mut state = 0x1234_5678u32;
+        for _ in 0..2000 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let len = (state as usize) % 256;
+            let mut data = vec![0u8; len];
+            for b in &mut data {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                *b = (state >> 24) as u8;
+            }
+            let _ = FrameExtV1::parse(&data);
+        }
+        for cut in 0..valid.len() {
+            let _ = FrameExtV1::parse(&valid[..cut]);
+        }
+    }
+
+    #[test]
+    fn packed_i420_ext_roundtrips_through_parser() {
+        let payload = i420_payload();
+        let ext = ext_for_packed_i420(4, 2, payload.len()).expect("packed ext");
+        assert_eq!(ext.len(), EXT_FIXED_LEN + 3 * PLANE_DESC_LEN);
+        let mut data =
+            FrameMeta { width: 4, height: 2, format: 1, version: 1, ..Default::default() }
+                .encode()
+                .to_vec();
+        data.extend_from_slice(&ext);
+        data.extend_from_slice(&payload);
+        let parsed = FrameExtV1::parse(&data).expect("parse");
+        assert_eq!(parsed.planes.len(), 3);
+        assert_eq!(parsed.planes[0].stride, 4);
+        assert_eq!(parsed.planes[1].offset, 8);
+        assert_eq!(parsed.payload, &payload[..]);
+    }
+
+    #[test]
+    fn packed_ext_rejects_odd_or_truncated_shapes() {
+        assert!(ext_for_packed_i420(3, 2, 9).is_none(), "odd width");
+        assert!(ext_for_packed_i420(4, 2, 11).is_none(), "payload != w*h*3/2");
+        assert!(ext_for_packed_i420(0, 2, 0).is_none(), "zero width");
+    }
+
+    #[test]
+    fn dialect_topic_names() {
+        assert_eq!(dialect_topic("camera/cam0", 0).as_deref(), Some("camera/cam0"));
+        assert_eq!(dialect_topic("camera/cam0", 1).as_deref(), Some("camera/v1/cam0"));
+        assert_eq!(dialect_topic("nodialect", 1), None);
+    }
+}

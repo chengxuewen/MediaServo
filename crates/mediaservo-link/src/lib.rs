@@ -11,18 +11,24 @@
 pub mod acl;
 pub mod bridge;
 pub mod bus;
+pub mod caps;
 pub mod error;
 pub mod frame;
+pub mod frame_v1;
 pub mod id;
+pub mod local_auth;
 pub mod registry;
 pub mod signal;
 pub mod token;
 
 pub use acl::{NodeAcl, Role};
 pub use bus::framebus::FrameBus;
+pub use caps::Caps;
 pub use error::LinkError;
 pub use frame::{FrameMeta, FrameRef, FrameStream};
 pub use id::{FrameTopic, NodeId};
+#[cfg(target_os = "linux")]
+pub use local_auth::{ConsumerPolicy, LocalAuthPolicy, LocalAuthServer, attach_auth};
 pub use registry::{NodeInfo, Registry, TopicInfo};
 pub use signal::{
     DeviceCredential, DeviceIdentity, LocalEnvelope, RetryConfig, SignalClient, SignalEvent,

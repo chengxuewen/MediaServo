@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -171,6 +173,38 @@ public:
         return Result<Bus>(Bus(b));
     }
 
+    /// Attach from a self-describing MSTK token file (verifying key embedded).
+    static Result<Bus> attach_file(const std::string& token_path) {
+        mediaservo_link_bus_t* b = nullptr;
+        int rc = mediaservo_link_bus_attach_file(token_path.c_str(), &b);
+        if (rc != MEDIASERVO_OK) {
+            return Result<Bus>(tl::unexpect, detail::make_error(rc));
+        }
+        return Result<Bus>(Bus(b));
+    }
+
+    /// Local read-only observer from caps.json (open_subscribe + wire_versions; no token, no publish).
+    static Result<Bus> attach_local(const std::string& caps_path) {
+        mediaservo_link_bus_t* b = nullptr;
+        int rc = mediaservo_link_bus_attach_local(caps_path.c_str(), &b);
+        if (rc != MEDIASERVO_OK) {
+            return Result<Bus>(tl::unexpect, detail::make_error(rc));
+        }
+        return Result<Bus>(Bus(b));
+    }
+
+    /// Local auth endpoint: request a short-lived token, verify with the pinned trusted_vk_path, attach.
+    static Result<Bus> attach_auth(const std::string& endpoint, const std::string& role,
+                                   const std::string& trusted_vk_path) {
+        mediaservo_link_bus_t* b = nullptr;
+        int rc = mediaservo_link_bus_attach_auth(endpoint.c_str(), role.c_str(),
+                                                 trusted_vk_path.c_str(), &b);
+        if (rc != MEDIASERVO_OK) {
+            return Result<Bus>(tl::unexpect, detail::make_error(rc));
+        }
+        return Result<Bus>(Bus(b));
+    }
+
     /// Default construction = closed bus.
     Bus() noexcept = default;
     ~Bus() { (void)close(); }
@@ -188,6 +222,13 @@ public:
 
     /// Whether a valid bus is held.
     explicit operator bool() const noexcept { return h_ != nullptr; }
+
+    /// Negotiated wire major (0 = v0, 1 = v1; missing token claim = 0).
+    uint8_t wire_major() const noexcept {
+        if (!h_) return 0;
+        uint8_t v = 0;
+        return mediaservo_link_bus_wire_major(h_, &v) == MEDIASERVO_OK ? v : 0;
+    }
 
     /// Publish one frame (ACL check + SHM loan + send, blocking).
     Result<void> publish(const std::string& topic, const std::vector<uint8_t>& payload, const mediaservo_frame_meta_t& meta) {
@@ -224,10 +265,40 @@ private:
     mediaservo_link_bus_t* h_ = nullptr;
 };
 
+/// One topic discovered on the frame bus (alive_nodes counts all connected nodes in iceoryx2 0.9.3).
+struct TopicInfo {
+    std::string topic;
+    uint32_t alive_nodes;
+};
+
+namespace detail {
+inline void topic_trampoline(const char* topic, uint32_t alive_nodes, void* user) {
+    auto* out = static_cast<std::vector<TopicInfo>*>(user);
+    out->push_back(TopicInfo{std::string(topic), alive_nodes});
+}
+} // namespace detail
+
+/// Enumerate PublishSubscribe services (no attach/token required).
+inline Result<std::vector<TopicInfo>> list_topics() {
+    std::vector<TopicInfo> out;
+    int rc = mediaservo_link_list_topics(&detail::topic_trampoline, &out);
+    if (rc != MEDIASERVO_OK) {
+        return Result<std::vector<TopicInfo>>(tl::unexpect, detail::make_error(rc));
+    }
+    return Result<std::vector<TopicInfo>>(std::move(out));
+}
+
 /// One frame (metadata + payload copy).
 struct Frame {
     mediaservo_frame_meta_t meta{};
     std::vector<uint8_t> data;
+};
+
+/// Borrowed frame view for callbacks: data is valid only inside the callback.
+struct FrameView {
+    mediaservo_frame_meta_t meta;
+    const uint8_t* data;
+    size_t len;
 };
 
 /// Frame stream (move-only RAII; the destructor closes automatically).
@@ -239,11 +310,13 @@ public:
 
     Stream(const Stream&) = delete;
     Stream& operator=(const Stream&) = delete;
-    Stream(Stream&& other) noexcept : h_(other.release_()) {}
+    Stream(Stream&& other) noexcept : h_(other.release_()), buf_(std::move(other.buf_)), cbs_(std::move(other.cbs_)) {}
     Stream& operator=(Stream&& other) noexcept {
         if (this != &other) {
             (void)close();
             h_ = other.release_();
+            buf_ = std::move(other.buf_);
+            cbs_ = std::move(other.cbs_);
         }
         return *this;
     }
@@ -251,21 +324,43 @@ public:
     /// Whether a valid stream is held.
     explicit operator bool() const noexcept { return h_ != nullptr; }
 
-    /// Blocking frame fetch (metadata + payload copy).
+    /// Blocking frame fetch (metadata + payload copy; buffer reused across frames).
     Result<Frame> recv() {
         if (!h_) return Result<Frame>(tl::unexpect, Error{MEDIASERVO_LINK_ERR_INVALID_ARG, "closed"});
+        // 4 MiB = current MAX_FRAME_BYTES; reused, no per-frame allocation. If the cap grows, grow here with it.
+        if (buf_.size() < 4 * 1024 * 1024) buf_.resize(4 * 1024 * 1024);
         Frame frame;
-        // ponytail: a single 16MiB buffer covers 4K I420 (12.4MiB); the C ABI cannot detect truncation
-        // (meta is known only after fetching the frame); larger frames need a bigger buffer — upgrade path: cache the previous
-        // frame size from meta and grow adaptively.
-        frame.data.resize(16 * 1024 * 1024);
         size_t len = 0;
-        int rc = mediaservo_link_bus_recv(h_, &frame.meta, frame.data.data(), frame.data.size(), &len);
+        int rc = mediaservo_link_bus_recv(h_, &frame.meta, buf_.data(), buf_.size(), &len);
         if (rc != MEDIASERVO_OK) {
             return Result<Frame>(tl::unexpect, detail::make_error(rc));
         }
-        frame.data.resize(len);
+        frame.data.assign(buf_.begin(), buf_.begin() + len);
         return Result<Frame>(std::move(frame));
+    }
+
+    /// Register a frame callback (pump thread; data borrowed, valid only inside the callback).
+    /// Re-registration replaces the callback; old callback objects are freed on close.
+    /// Callback exceptions never cross the C ABI; three consecutive exceptions stop the stream (ruling 12).
+    Result<void> on_frame(std::function<void(const FrameView&)> fn) {
+        if (!h_) return Result<void>(tl::unexpect, Error{MEDIASERVO_LINK_ERR_INVALID_ARG, "closed"});
+        auto* f = new FrameCb();
+        f->fn = std::move(fn);
+        cbs_.push_back(f);
+        int rc = mediaservo_link_stream_on_frame(h_, &Stream::trampoline, f);
+        if (rc != MEDIASERVO_OK) {
+            cbs_.pop_back();
+            delete f;
+            return Result<void>(tl::unexpect, detail::make_error(rc));
+        }
+        return Result<void>();
+    }
+
+    /// Total callback exceptions swallowed so far (visible for logging; ruling 12).
+    unsigned callback_errors() const noexcept {
+        unsigned n = 0;
+        for (auto* cb : cbs_) n += cb->errors.load();
+        return n;
     }
 
     /// Close the frame stream and release the handle (idempotent; wakes a blocked recv so it returns CLOSED).
@@ -273,6 +368,8 @@ public:
         if (!h_) return Result<void>();
         int rc = mediaservo_link_stream_close(h_);
         h_ = nullptr;
+        for (auto* cb : cbs_) delete cb;
+        cbs_.clear();
         if (rc != MEDIASERVO_OK) {
             return Result<void>(tl::unexpect, detail::make_error(rc));
         }
@@ -287,7 +384,32 @@ private:
         h_ = nullptr;
         return p;
     }
+    static void trampoline(mediaservo_link_stream_t* st, const mediaservo_frame_meta_t* meta,
+                           const uint8_t* data, size_t len, void* user) {
+        auto* cb = static_cast<FrameCb*>(user);
+        try {
+            FrameView view{*meta, data, len};
+            cb->fn(view);
+            cb->consecutive.store(0);
+        } catch (...) {
+            // Never let an exception cross the FFI boundary. Three consecutive callback errors stop the
+            // stream (ruling 12); the C ABI permits this one self-stop call from the pump thread.
+            cb->errors.fetch_add(1);
+            if (cb->consecutive.fetch_add(1) + 1 >= 3) {
+                (void)mediaservo_link_stream_on_frame(st, nullptr, nullptr);
+            }
+        }
+    }
+    struct FrameCb {
+        std::function<void(const FrameView&)> fn;
+        std::atomic<unsigned> consecutive{0};
+        std::atomic<unsigned> errors{0};
+    };
     mediaservo_link_stream_t* h_ = nullptr;
+    /// Reused recv buffer (4 MiB = current MAX_FRAME_BYTES); no per-frame allocation.
+    std::vector<uint8_t> buf_;
+    /// Callback state lives until close (the pump thread may still be executing one).
+    std::vector<FrameCb*> cbs_;
 };
 
 inline Result<class Stream> Bus::subscribe(const std::string& topic) {

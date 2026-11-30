@@ -13,7 +13,8 @@ use iceoryx2::prelude::*;
 /// ponytail: fixed constant; 32 suffices - no known edge-box scenario shares one source across >32 streams. Upgrade path: host.yaml config key.
 const MAX_SUBSCRIBERS_PER_TOPIC: usize = 32;
 
-use crate::acl::NodeAcl;
+use crate::acl::{NodeAcl, Role};
+use crate::caps::Caps;
 use crate::error::LinkError;
 use crate::frame::{FrameMeta, FrameRef, FrameStream, StreamInner};
 use crate::id::{FrameTopic, NodeId};
@@ -38,6 +39,8 @@ pub struct FrameBus {
     node: Node<ipc_threadsafe::Service>,
     acl: NodeAcl,
     node_id: NodeId,
+    /// Negotiated wire major: min(token.wire_versions.max, SDK max). Missing claim = 0 (old host).
+    wire_major: u8,
     /// Inner state of created streams (shutdown on close).
     streams: Mutex<Vec<Arc<StreamInner>>>,
     /// Cached publishers (held to keep the max_publishers(1) single-publisher lock + delivery reliability).
@@ -93,6 +96,8 @@ impl FrameBus {
         let claims = token.verify(verifying_key).map_err(|e| LinkError::Attach(e.to_string()))?;
         let acl = claims.acl.clone();
         let node_id = NodeId::new(claims.node_id.clone());
+        let wire_major =
+            claims.wire_versions.iter().copied().max().unwrap_or(0).min(FrameMeta::WIRE_MAJOR_MAX);
         let node = NodeBuilder::new()
             .create::<ipc_threadsafe::Service>()
             .map_err(|e| LinkError::Attach(format!("create iceoryx2 node: {e:?}")))?;
@@ -102,6 +107,39 @@ impl FrameBus {
             node,
             acl,
             node_id,
+            wire_major,
+            streams: Mutex::new(Vec::new()),
+            publishers: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Local no-token read-only attach (PLAN §1.9.11): read `caps.json`, subscribe only to `open_subscribe`,
+    /// never publish. The file is a policy input, not a hard ACL (a direct iceoryx2 process can bypass it).
+    pub fn attach_local(caps_path: &str) -> Result<Self, LinkError> {
+        let caps = Caps::from_file(caps_path)?;
+        let wire_major = caps.wire_major();
+        let node_id = NodeId::new("local-observer");
+        let acl = NodeAcl {
+            node_id: node_id.clone(),
+            role: Role::Monitor,
+            publish_allow: Vec::new(),
+            subscribe_allow: caps.open_subscribe,
+        };
+        let node = NodeBuilder::new()
+            .create::<ipc_threadsafe::Service>()
+            .map_err(|e| LinkError::Attach(format!("create iceoryx2 node: {e:?}")))?;
+        Registry::register(&NodeInfo {
+            id: node_id.clone(),
+            role: acl.role,
+            publishes: Vec::new(),
+            subscribes: acl.subscribe_allow.clone(),
+        })
+        .map_err(|e| LinkError::Attach(e.to_string()))?;
+        Ok(Self {
+            node,
+            acl,
+            node_id,
+            wire_major,
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
         })
@@ -151,6 +189,11 @@ impl FrameBus {
             }
         }
         Err(LinkError::Bus(format!("open topic service failed after retries: {:?}", last_err)))
+    }
+
+    /// Negotiated wire major (PLAN §1.9.6): min(token `wire_versions` max, SDK max); missing = 0.
+    pub fn wire_major(&self) -> u8 {
+        self.wire_major
     }
 
     /// Publish one frame: ACL check -> single-publisher check -> cached publisher -> loan into SHM -> send -> record active publisher.

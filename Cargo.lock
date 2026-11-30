@@ -4494,6 +4494,7 @@ dependencies = [
  "futures-util",
  "iceoryx2",
  "jsonwebtoken",
+ "libc",
  "mediaservo-common",
  "pkcs8",
  "serde",

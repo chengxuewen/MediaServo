@@ -18,6 +18,7 @@ tokio-tungstenite = { version = "0.24", features = ["connect"] }
 futures-util = "0.3"
 ed25519-dalek = { version = "2", features = ["pem", "rand_core", "alloc"] }  # pem implies pkcs8 + ed25519/pem; from_pkcs8_pem needs pkcs8/pem (link dep graph has no direct pkcs8 like host)
 base64 = "0.22"
+libc = "0.2"
 
 [dev-dependencies]
 pkcs8 = { version = "0.10", features = ["pem"] }  # test-side to_pkcs8_pem/LineEnding (loader itself only needs dalek pem)

@@ -37,8 +37,8 @@ typedef struct mediaservo_frame_meta_t {
     uint64_t seq;
     uint32_t width;
     uint32_t height;
-    uint8_t  format;        /* 0=unknown, 1=I420, 2=NV12, 3=RGBA */
-    uint8_t  version;       /* metadata version (for evolution, D243) */
+    uint8_t  format;        /* 0=unknown, 1=I420, 2=NV12, 3=RGBA, 4=JSON payload */
+    uint8_t  version;       /* wire major (v0=0, v1=1); the 36B prefix is frozen for all majors */
     uint8_t  is_keyframe;   /* 0/1 */
     uint8_t  reserved;      /* must be 0 */
     uint64_t ts_mono_ns;    /* monotonic clock ns */
@@ -46,8 +46,21 @@ typedef struct mediaservo_frame_meta_t {
 } mediaservo_frame_meta_t;
 #pragma pack(pop)
 
-/* Compile-time size assertions (C/C++ portable; avoids the C11 _Static_assert dependency) */
+/* Compile-time layout assertions (C/C++ portable; avoids the C11 _Static_assert dependency).
+ * The 36B prefix is frozen for every wire major (PLAN §1.9.4); a field move/rename must update this block intentionally. */
+#define MEDIASERVO_FRAME_META_OFFSET_CHECK(name, field, expected) \
+    typedef char mediaservo_frame_meta_offset_##name[(offsetof(mediaservo_frame_meta_t, field) == (expected)) ? 1 : -1]
 typedef char mediaservo_frame_meta_size_check[(sizeof(mediaservo_frame_meta_t) == 36) ? 1 : -1];
+MEDIASERVO_FRAME_META_OFFSET_CHECK(seq, seq, 0);
+MEDIASERVO_FRAME_META_OFFSET_CHECK(width, width, 8);
+MEDIASERVO_FRAME_META_OFFSET_CHECK(height, height, 12);
+MEDIASERVO_FRAME_META_OFFSET_CHECK(format, format, 16);
+MEDIASERVO_FRAME_META_OFFSET_CHECK(version, version, 17);
+MEDIASERVO_FRAME_META_OFFSET_CHECK(is_keyframe, is_keyframe, 18);
+MEDIASERVO_FRAME_META_OFFSET_CHECK(reserved, reserved, 19);
+MEDIASERVO_FRAME_META_OFFSET_CHECK(ts_mono_ns, ts_mono_ns, 20);
+MEDIASERVO_FRAME_META_OFFSET_CHECK(ts_epoch_ns, ts_epoch_ns, 28);
+#undef MEDIASERVO_FRAME_META_OFFSET_CHECK
 
 /* -- In-memory frame description (deck capture/playback callbacks, I420 three planes) --------
  * data_* pointers are valid only inside the callback — copy if you need to keep them (documented contract).

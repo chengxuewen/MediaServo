@@ -12,8 +12,9 @@ pub struct FrameMeta {
     /// Pixel format (0=unknown, 1=I420, 2=NV12, 3=RGBA, 4=JSON payload - not pixels,
     /// e.g. E2 streamer push-status on stats/* topics).
     pub format: u8,
-    /// Metadata version (for evolution, D243). encode always writes [`Self::WIRE_VERSION`];
-    /// decode **rejects frames** of other versions (N4: silently mis-parsing 36 bytes is worse than dropping).
+    /// Metadata version (for evolution, D243): wire major. encode writes [`Self::WIRE_VERSION`] for v0.
+    /// decode parses the 36B common prefix for any version; unknown majors are delivered to the consumer
+    /// (which must reject them explicitly, never silently mis-parse the extension).
     pub version: u8,
     pub is_keyframe: bool,
     pub ts_mono_ns: u64,
@@ -27,6 +28,11 @@ impl FrameMeta {
     /// Current wire-format version. 0 = the historical value (all deployed bytes are v0) - **zero breakage on rollout**;
     /// future evolution bumps this constant and adds a compat window in decode.
     pub const WIRE_VERSION: u8 = 0;
+    /// Wire major range accepted by this SDK: v0 (frozen) and v1 (extension).
+    pub const WIRE_MAJOR_MIN: u8 = 0;
+    pub const WIRE_MAJOR_MAX: u8 = 1;
+    /// Highest wire minor this SDK understands within a major; unknown minor is handled by TLV skipping.
+    pub const WIRE_MINOR_MAX: u8 = 1;
 
     /// Fixed encoded byte count:
     /// seq(8) + width(4) + height(4) + format(1) + version(1) + keyframe(1) + reserved(1)
@@ -55,14 +61,9 @@ impl FrameMeta {
                 Self::WIRE_LEN
             )));
         }
-        // N4 version gate: reject unknown versions (all fields misaligned after parse = silent corruption, worse than a drop).
-        if b[17] != Self::WIRE_VERSION {
-            return Err(crate::LinkError::Bus(format!(
-                "frame meta wire version {} unsupported (expected {})",
-                b[17],
-                Self::WIRE_VERSION
-            )));
-        }
+        // The 36B common prefix is frozen for every wire major (PLAN §1.9.4): parse it for any version.
+        // The consumer gates on `version` and parses the extension; unknown versions are not dropped here
+        // (that would turn a version mismatch into a silent 0-fps stream).
         Ok(Self {
             seq: u64::from_le_bytes(b[0..8].try_into().expect("8 bytes")),
             width: u32::from_le_bytes(b[8..12].try_into().expect("4 bytes")),
@@ -207,12 +208,14 @@ mod tests {
     }
 
     #[test]
-    fn decode_rejects_unknown_wire_version() {
-        // N4: nonzero version bit = reject and report the version (36 misaligned bytes are worse than a drop)
+    fn decode_accepts_any_major_and_preserves_version() {
+        // The 36B prefix is frozen for all majors; unknown versions are delivered, not dropped.
         let mut b = FrameMeta { seq: 7, width: 4, ..Default::default() }.encode();
         assert_eq!(FrameMeta::decode(&b).unwrap().version, FrameMeta::WIRE_VERSION);
         b[17] = 9;
-        let e = FrameMeta::decode(&b).expect_err("v9 must be rejected");
-        assert!(e.to_string().contains("version 9"), "{e}");
+        let m = FrameMeta::decode(&b).expect("v9 common prefix must parse");
+        assert_eq!(m.version, 9);
+        assert_eq!(m.seq, 7);
+        assert_eq!(m.width, 4);
     }
 }

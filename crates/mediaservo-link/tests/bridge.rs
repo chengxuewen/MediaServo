@@ -13,6 +13,7 @@ fn output_contains_all_camera_vision_stream_topics_and_token_path() {
     {
         assert!(yaml.contains(topic), "missing topic {topic}:\n{yaml}");
     }
+    assert!(yaml.contains("camera/v1/cam0"), "v1 dialect topic missing:\n{yaml}");
     assert!(
         yaml.contains("token_path: /opt/mediaservo-host/etc/link/ros-vision.token"),
         "missing token_path:\n{yaml}"

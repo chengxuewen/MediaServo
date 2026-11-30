@@ -55,7 +55,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
 use mediaservo_link::{
     CapabilityToken, Ed25519VerifyingKey, FrameBus, FrameMeta, FrameRef, FrameStream, FrameTopic,
-    SignalClient, SignalEvent, SignalSession,
+    SignalClient, SignalEvent, SignalSession, TokenFile,
 };
 use tokio::sync::{Notify, broadcast};
 
@@ -481,11 +481,33 @@ pub extern "C" fn mediaservo_link_signal_close(s: *mut mediaservo_link_signal_t)
 pub struct mediaservo_link_bus_t {
     bus: std::sync::Mutex<Option<FrameBus>>,
     closed: AtomicBool,
+    /// Stream pumps owned by this bus (bus_close stops/joins them; stream handles still free themselves).
+    streams: std::sync::Mutex<Vec<Arc<StreamControl>>>,
 }
 
 // SAFETY: the inner is Mutex<Option<FrameBus>> (iceoryx2 ipc_threadsafe is thread-safe).
 unsafe impl Send for mediaservo_link_bus_t {}
 unsafe impl Sync for mediaservo_link_bus_t {}
+
+/// Per-stream pump control shared by the bus and the stream handle.
+struct StreamControl {
+    shutdown: Arc<Notify>,
+    closed: Arc<AtomicBool>,
+    pump: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// Registered frame callback; user is stored as usize so the state is Send/Sync.
+#[derive(Clone, Copy)]
+struct FrameCbState {
+    cb: unsafe extern "C" fn(
+        st: *mut mediaservo_link_stream_t,
+        meta: *const mediaservo_frame_meta_t,
+        data: *const u8,
+        len: usize,
+        user: *mut c_void,
+    ),
+    user: usize,
+}
 
 /// Frame stream opaque handle.
 #[allow(non_camel_case_types)] // C ABI naming (C6 exception: mediaservo_* prefix)
@@ -493,9 +515,8 @@ pub struct mediaservo_link_stream_t {
     stream: FrameStream,
     /// One runtime per stream (recv uses it to block for frames; the frame state lives in the shared inner, not on this runtime).
     rt: tokio::runtime::Runtime,
-    /// Shutdown signal: stream_close wakes a blocked recv → None → CLOSED.
-    shutdown: Arc<Notify>,
-    closed: AtomicBool,
+    control: Arc<StreamControl>,
+    cb: Arc<std::sync::Mutex<Option<FrameCbState>>>,
 }
 
 // SAFETY: the stream holds Arc<StreamInner> (Mutex + Notify) + a Send runtime.
@@ -508,6 +529,15 @@ async fn stream_recv_impl(stream: &FrameStream, shutdown: &Notify) -> Option<Fra
         f = stream.recv() => f,
         _ = shutdown.notified() => None,
     }
+}
+
+/// Wrap an attached FrameBus into the opaque C handle.
+fn new_bus_handle(bus: FrameBus) -> *mut mediaservo_link_bus_t {
+    Box::into_raw(Box::new(mediaservo_link_bus_t {
+        bus: std::sync::Mutex::new(Some(bus)),
+        closed: AtomicBool::new(false),
+        streams: std::sync::Mutex::new(Vec::new()),
+    }))
 }
 
 /// Attach the frame bus (signature verification + ACL + iceoryx2 node, blocking).
@@ -551,11 +581,7 @@ pub extern "C" fn mediaservo_link_bus_attach(
         let vk = Ed25519VerifyingKey::from_pem(vk_pem.as_bytes());
         match FrameBus::attach(&endpoint, &token, &vk) {
             Ok(bus) => {
-                let handle = Box::new(mediaservo_link_bus_t {
-                    bus: std::sync::Mutex::new(Some(bus)),
-                    closed: AtomicBool::new(false),
-                });
-                unsafe { *out = Box::into_raw(handle) };
+                unsafe { *out = new_bus_handle(bus) };
                 MEDIASERVO_OK
             }
             Err(e) => {
@@ -566,6 +592,245 @@ pub extern "C" fn mediaservo_link_bus_attach(
     }))
     .unwrap_or_else(|_| {
         set_last_error("mediaservo_link_bus_attach: panic");
+        MEDIASERVO_LINK_ERR_INTERNAL
+    })
+}
+
+/// Attach from a self-describing MSTK token file (verifying key embedded).
+#[unsafe(no_mangle)]
+pub extern "C" fn mediaservo_link_bus_attach_file(
+    token_path: *const c_char,
+    out: *mut *mut mediaservo_link_bus_t,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if token_path.is_null() || out.is_null() {
+            set_last_error("mediaservo_link_bus_attach_file: null args");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        }
+        let path = match cstr(token_path) {
+            Ok(Some(p)) => p.to_string(),
+            _ => {
+                set_last_error("mediaservo_link_bus_attach_file: token path required");
+                return MEDIASERVO_LINK_ERR_INVALID_ARG;
+            }
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                set_last_error(format!("mediaservo_link_bus_attach_file: read {path}: {e}"));
+                return MEDIASERVO_LINK_ERR_BUS;
+            }
+        };
+        let (vk, token) = match TokenFile::decode(&bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                set_last_error(format!("mediaservo_link_bus_attach_file: {e}"));
+                return MEDIASERVO_LINK_ERR_BUS;
+            }
+        };
+        match FrameBus::attach("", &token, &vk) {
+            Ok(bus) => {
+                unsafe { *out = new_bus_handle(bus) };
+                MEDIASERVO_OK
+            }
+            Err(e) => {
+                set_last_error(format!("mediaservo_link_bus_attach_file: {e}"));
+                MEDIASERVO_LINK_ERR_BUS
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("mediaservo_link_bus_attach_file: panic");
+        MEDIASERVO_LINK_ERR_INTERNAL
+    })
+}
+
+/// Attach a local read-only observer from `caps.json` (open_subscribe + wire_versions; no token, no publish).
+#[unsafe(no_mangle)]
+pub extern "C" fn mediaservo_link_bus_attach_local(
+    caps_path: *const c_char,
+    out: *mut *mut mediaservo_link_bus_t,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if caps_path.is_null() || out.is_null() {
+            set_last_error("mediaservo_link_bus_attach_local: null args");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        }
+        let path = match cstr(caps_path) {
+            Ok(Some(p)) => p.to_string(),
+            _ => {
+                set_last_error("mediaservo_link_bus_attach_local: caps path required");
+                return MEDIASERVO_LINK_ERR_INVALID_ARG;
+            }
+        };
+        match FrameBus::attach_local(&path) {
+            Ok(bus) => {
+                unsafe { *out = new_bus_handle(bus) };
+                MEDIASERVO_OK
+            }
+            Err(e) => {
+                set_last_error(format!("mediaservo_link_bus_attach_local: {e}"));
+                MEDIASERVO_LINK_ERR_BUS
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("mediaservo_link_bus_attach_local: panic");
+        MEDIASERVO_LINK_ERR_INTERNAL
+    })
+}
+
+/// Parse a link Role from the C string form used by `attach_auth` (case-insensitive).
+fn parse_link_role(s: &str) -> Result<mediaservo_link::Role, ()> {
+    match s.to_ascii_lowercase().as_str() {
+        "capture" => Ok(mediaservo_link::Role::Capture),
+        "processor" => Ok(mediaservo_link::Role::Processor),
+        "pusher" => Ok(mediaservo_link::Role::Pusher),
+        "puller" => Ok(mediaservo_link::Role::Puller),
+        "recorder" => Ok(mediaservo_link::Role::Recorder),
+        "control" => Ok(mediaservo_link::Role::Control),
+        "perception" => Ok(mediaservo_link::Role::Perception),
+        "monitor" => Ok(mediaservo_link::Role::Monitor),
+        _ => Err(()),
+    }
+}
+
+/// Attach a local auth endpoint: request a short-lived token, pin `trusted_vk_path`, check role, attach.
+#[unsafe(no_mangle)]
+pub extern "C" fn mediaservo_link_bus_attach_auth(
+    endpoint: *const c_char,
+    role: *const c_char,
+    trusted_vk_path: *const c_char,
+    out: *mut *mut mediaservo_link_bus_t,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if endpoint.is_null() || role.is_null() || trusted_vk_path.is_null() || out.is_null() {
+            set_last_error("mediaservo_link_bus_attach_auth: null args");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        }
+        let endpoint = match cstr(endpoint) {
+            Ok(Some(s)) => s.to_string(),
+            _ => {
+                set_last_error("mediaservo_link_bus_attach_auth: endpoint required");
+                return MEDIASERVO_LINK_ERR_INVALID_ARG;
+            }
+        };
+        let role = match cstr(role) {
+            Ok(Some(s)) => match parse_link_role(s) {
+                Ok(r) => r,
+                Err(()) => {
+                    set_last_error(format!("mediaservo_link_bus_attach_auth: bad role {s}"));
+                    return MEDIASERVO_LINK_ERR_INVALID_ARG;
+                }
+            },
+            _ => {
+                set_last_error("mediaservo_link_bus_attach_auth: role required");
+                return MEDIASERVO_LINK_ERR_INVALID_ARG;
+            }
+        };
+        let vk_path = match cstr(trusted_vk_path) {
+            Ok(Some(s)) => s.to_string(),
+            _ => {
+                set_last_error("mediaservo_link_bus_attach_auth: trusted vk path required");
+                return MEDIASERVO_LINK_ERR_INVALID_ARG;
+            }
+        };
+        #[cfg(target_os = "linux")]
+        {
+            match mediaservo_link::attach_auth(&endpoint, role, &vk_path) {
+                Ok(bus) => {
+                    unsafe { *out = new_bus_handle(bus) };
+                    MEDIASERVO_OK
+                }
+                Err(e) => {
+                    set_last_error(format!("mediaservo_link_bus_attach_auth: {e}"));
+                    MEDIASERVO_LINK_ERR_BUS
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (endpoint, role, vk_path);
+            set_last_error(
+                "mediaservo_link_bus_attach_auth: local auth unsupported on this platform",
+            );
+            MEDIASERVO_LINK_ERR_BUS
+        }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("mediaservo_link_bus_attach_auth: panic");
+        MEDIASERVO_LINK_ERR_INTERNAL
+    })
+}
+
+/// Negotiated wire major for an attached bus (0 = v0; 1 = v1; missing token claim = 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn mediaservo_link_bus_wire_major(
+    b: *mut mediaservo_link_bus_t,
+    out: *mut u8,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if b.is_null() || out.is_null() {
+            set_last_error("mediaservo_link_bus_wire_major: null args");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        }
+        let handle = unsafe { &*b };
+        if handle.closed.load(Ordering::SeqCst) {
+            set_last_error("mediaservo_link_bus_wire_major: bus closed");
+            return MEDIASERVO_LINK_ERR_STATE;
+        }
+        let guard = match handle.bus.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                set_last_error("mediaservo_link_bus_wire_major: lock poisoned");
+                return MEDIASERVO_LINK_ERR_INTERNAL;
+            }
+        };
+        let Some(bus) = guard.as_ref() else {
+            set_last_error("mediaservo_link_bus_wire_major: bus closed");
+            return MEDIASERVO_LINK_ERR_STATE;
+        };
+        unsafe { *out = bus.wire_major() };
+        MEDIASERVO_OK
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("mediaservo_link_bus_wire_major: panic");
+        MEDIASERVO_LINK_ERR_INTERNAL
+    })
+}
+
+/// Topic enumeration callback: `topic` is valid only inside the callback; `alive_nodes` counts all connected nodes
+/// (0.9.3 does not distinguish publisher/subscriber).
+#[allow(non_camel_case_types)]
+pub type mediaservo_topic_cb =
+    Option<unsafe extern "C" fn(topic: *const c_char, alive_nodes: u32, user: *mut c_void)>;
+
+/// Enumerate PublishSubscribe services. No attach/token required (topology/debug view).
+#[unsafe(no_mangle)]
+pub extern "C" fn mediaservo_link_list_topics(cb: mediaservo_topic_cb, user: *mut c_void) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(cb) = cb else {
+            set_last_error("mediaservo_link_list_topics: callback required");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        };
+        match FrameBus::list_topics() {
+            Ok(topics) => {
+                for t in topics {
+                    let Ok(name) = CString::new(t.topic.as_str()) else {
+                        continue;
+                    };
+                    unsafe { cb(name.as_ptr(), t.alive_nodes as u32, user) };
+                }
+                MEDIASERVO_OK
+            }
+            Err(e) => {
+                set_last_error(format!("mediaservo_link_list_topics: {e}"));
+                MEDIASERVO_LINK_ERR_BUS
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("mediaservo_link_list_topics: panic");
         MEDIASERVO_LINK_ERR_INTERNAL
     })
 }
@@ -676,11 +941,19 @@ pub extern "C" fn mediaservo_link_bus_subscribe(
         };
         match bus.subscribe(&FrameTopic::new(topic_str)) {
             Ok(stream) => {
+                let control = Arc::new(StreamControl {
+                    shutdown: Arc::new(Notify::new()),
+                    closed: Arc::new(AtomicBool::new(false)),
+                    pump: std::sync::Mutex::new(None),
+                });
+                if let Ok(mut streams) = handle.streams.lock() {
+                    streams.push(Arc::clone(&control));
+                }
                 let stream_handle = Box::new(mediaservo_link_stream_t {
                     stream,
                     rt: new_runtime(),
-                    shutdown: Arc::new(Notify::new()),
-                    closed: AtomicBool::new(false),
+                    control,
+                    cb: Arc::new(std::sync::Mutex::new(None)),
                 });
                 unsafe { *out = Box::into_raw(stream_handle) };
                 MEDIASERVO_OK
@@ -719,11 +992,15 @@ pub extern "C" fn mediaservo_link_bus_recv(
             return MEDIASERVO_LINK_ERR_INVALID_ARG;
         }
         let handle = unsafe { &*st };
-        if handle.closed.load(Ordering::SeqCst) {
+        if handle.control.closed.load(Ordering::SeqCst) {
             set_last_error("mediaservo_link_bus_recv: stream closed");
             return MEDIASERVO_LINK_ERR_CLOSED;
         }
-        match handle.rt.block_on(stream_recv_impl(&handle.stream, &handle.shutdown)) {
+        if handle.cb.lock().ok().is_some_and(|g| g.is_some()) {
+            set_last_error("mediaservo_link_bus_recv: stream is in callback mode");
+            return MEDIASERVO_LINK_ERR_STATE;
+        }
+        match handle.rt.block_on(stream_recv_impl(&handle.stream, &handle.control.shutdown)) {
             Some(frame) => {
                 meta_to_c(frame.meta(), out_meta);
                 let payload = frame.payload();
@@ -746,6 +1023,107 @@ pub extern "C" fn mediaservo_link_bus_recv(
     })
 }
 
+/// Frame callback: meta/data are valid only inside the callback; the callback fires on an internal pump thread.
+#[allow(non_camel_case_types)]
+pub type mediaservo_frame_cb = Option<
+    unsafe extern "C" fn(
+        st: *mut mediaservo_link_stream_t,
+        meta: *const mediaservo_frame_meta_t,
+        data: *const u8,
+        len: usize,
+        user: *mut c_void,
+    ),
+>;
+
+/// Register a frame callback (starts the pump on first registration; replaces on re-registration).
+/// `cb == NULL` stops the pump and joins it — except when called on the same stream from the pump
+/// thread itself (self-stop, used by the C++ 3-strike guard): then the join is deferred to close.
+/// Callback data is borrowed; copy if retained.
+#[unsafe(no_mangle)]
+pub extern "C" fn mediaservo_link_stream_on_frame(
+    st: *mut mediaservo_link_stream_t,
+    cb: mediaservo_frame_cb,
+    user: *mut c_void,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if st.is_null() {
+            set_last_error("mediaservo_link_stream_on_frame: null stream");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        }
+        let handle = unsafe { &*st };
+        if handle.control.closed.load(Ordering::SeqCst) {
+            set_last_error("mediaservo_link_stream_on_frame: stream closed");
+            return MEDIASERVO_LINK_ERR_STATE;
+        }
+        let cb_cell = Arc::clone(&handle.cb);
+        let control = Arc::clone(&handle.control);
+        if cb.is_none() {
+            if let Ok(mut slot) = cb_cell.lock() {
+                *slot = None;
+            }
+            control.shutdown.notify_waiters();
+            if let Ok(mut pump) = control.pump.lock() {
+                // Self-stop (C++ 3-strike calls this from the pump thread): joining ourselves deadlocks,
+                // and taking the handle here would race the still-running trampoline, so leave it for
+                // stream_close to join.
+                let self_stop =
+                    pump.as_ref().is_some_and(|t| t.thread().id() == std::thread::current().id());
+                if !self_stop && let Some(thread) = pump.take() {
+                    let _ = thread.join();
+                }
+            }
+            return MEDIASERVO_OK;
+        }
+        let state = FrameCbState { cb: cb.expect("checked"), user: user as usize };
+        if let Ok(mut slot) = cb_cell.lock() {
+            *slot = Some(state);
+        }
+        let mut pump = match control.pump.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                set_last_error("mediaservo_link_stream_on_frame: pump lock poisoned");
+                return MEDIASERVO_LINK_ERR_INTERNAL;
+            }
+        };
+        if pump.is_some() {
+            return MEDIASERVO_OK; // re-registration replaced the callback; pump already runs
+        }
+        let stream = handle.stream.clone();
+        let st_usize = st as usize;
+        let control_thread = Arc::clone(&control);
+        let thread = std::thread::spawn(move || {
+            let rt = new_runtime();
+            while !control_thread.closed.load(Ordering::SeqCst) {
+                let state = cb_cell.lock().ok().and_then(|g| *g);
+                let Some(state) = state else { break };
+                match rt.block_on(stream_recv_impl(&stream, &control_thread.shutdown)) {
+                    Some(frame) => {
+                        let mut meta: mediaservo_frame_meta_t = unsafe { std::mem::zeroed() };
+                        meta_to_c(frame.meta(), &mut meta);
+                        let payload = frame.payload();
+                        unsafe {
+                            (state.cb)(
+                                st_usize as *mut mediaservo_link_stream_t,
+                                &meta,
+                                payload.as_ptr(),
+                                payload.len(),
+                                state.user as *mut c_void,
+                            );
+                        }
+                    }
+                    None => break,
+                }
+            }
+        });
+        *pump = Some(thread);
+        MEDIASERVO_OK
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("mediaservo_link_stream_on_frame: panic");
+        MEDIASERVO_LINK_ERR_INTERNAL
+    })
+}
+
 /// Close the frame-stream handle (idempotent; wakes a blocked recv so it returns CLOSED).
 #[unsafe(no_mangle)]
 pub extern "C" fn mediaservo_link_stream_close(st: *mut mediaservo_link_stream_t) -> c_int {
@@ -754,10 +1132,16 @@ pub extern "C" fn mediaservo_link_stream_close(st: *mut mediaservo_link_stream_t
             return MEDIASERVO_OK;
         }
         let handle = unsafe { Box::from_raw(st) };
-        if handle.closed.swap(true, Ordering::SeqCst) {
-            return MEDIASERVO_OK; // idempotent: already closed
+        let already = handle.control.closed.swap(true, Ordering::SeqCst);
+        handle.control.shutdown.notify_waiters();
+        if let Ok(mut pump) = handle.control.pump.lock()
+            && let Some(thread) = pump.take()
+        {
+            let _ = thread.join();
         }
-        handle.shutdown.notify_waiters();
+        if already {
+            return MEDIASERVO_OK; // idempotent flag (the pointer itself must still be closed once)
+        }
         MEDIASERVO_OK
     }))
     .unwrap_or_else(|_| {
@@ -776,6 +1160,18 @@ pub extern "C" fn mediaservo_link_bus_close(b: *mut mediaservo_link_bus_t) -> c_
         let handle = unsafe { Box::from_raw(b) };
         if handle.closed.swap(true, Ordering::SeqCst) {
             return MEDIASERVO_OK; // idempotent: already closed
+        }
+        // Stop/join every stream pump before releasing the bus (ruling 9=B: bus owns thread shutdown).
+        if let Ok(mut streams) = handle.streams.lock() {
+            for control in streams.drain(..) {
+                control.closed.store(true, Ordering::SeqCst);
+                control.shutdown.notify_waiters();
+                if let Ok(mut pump) = control.pump.lock()
+                    && let Some(thread) = pump.take()
+                {
+                    let _ = thread.join();
+                }
+            }
         }
         let bus = handle.bus.lock().ok().and_then(|mut g| g.take());
         match bus {
@@ -887,6 +1283,7 @@ mod tests {
         Box::into_raw(Box::new(mediaservo_link_bus_t {
             bus: std::sync::Mutex::new(None),
             closed: AtomicBool::new(closed),
+            streams: std::sync::Mutex::new(Vec::new()),
         }))
     }
 
@@ -896,6 +1293,7 @@ mod tests {
         Box::into_raw(Box::new(mediaservo_link_bus_t {
             bus: std::sync::Mutex::new(None),
             closed: AtomicBool::new(false),
+            streams: std::sync::Mutex::new(Vec::new()),
         }))
     }
 
@@ -1031,6 +1429,81 @@ mod tests {
             mediaservo_link_bus_attach(ptr::null(), c"token".as_ptr(), c"vk".as_ptr(), &mut out);
         assert_eq!(rc, MEDIASERVO_LINK_ERR_INVALID_ARG);
         assert!(out.is_null());
+    }
+
+    #[test]
+    fn bus_wire_major_and_attach_file_roundtrip() {
+        let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use mediaservo_link::{Ed25519SigningKey, NodeAcl, NodeId, Role};
+        const PRIV_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b+Le6kKOI/+pE+4+YhXUlr6X6h7q8p/MjvHmXT\n-----END PRIVATE KEY-----\n";
+        const PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgXprEbnahCZoZtLpiUqR0ruqtzEfRXk/Gl/6F6PEm4o=\n-----END PUBLIC KEY-----\n";
+        let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
+        let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
+        let acl = NodeAcl::for_role(NodeId::new("ct-file"), Role::Processor);
+        let token =
+            CapabilityToken::sign_with_wire_versions(&acl, 3600, &sk, vec![0, 1]).expect("sign");
+        let path = std::env::temp_dir().join(format!("ms-link-c-{}.token", std::process::id()));
+        std::fs::write(&path, TokenFile::encode(&token, &vk)).expect("write token");
+        let cpath = CString::new(path.to_str().unwrap()).unwrap();
+
+        let mut bus: *mut mediaservo_link_bus_t = ptr::null_mut();
+        let rc = mediaservo_link_bus_attach_file(cpath.as_ptr(), &mut bus);
+        assert_eq!(rc, MEDIASERVO_OK, "attach_file");
+        assert!(!bus.is_null());
+
+        let mut major = 0u8;
+        let rc = mediaservo_link_bus_wire_major(bus, &mut major);
+        assert_eq!(rc, MEDIASERVO_OK);
+        assert_eq!(major, 1, "token [0,1] must negotiate v1");
+
+        assert_eq!(mediaservo_link_bus_close(bus), MEDIASERVO_OK);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn list_topics_null_callback_fails() {
+        let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let rc = mediaservo_link_list_topics(None, ptr::null_mut());
+        assert_eq!(rc, MEDIASERVO_LINK_ERR_INVALID_ARG);
+    }
+
+    #[test]
+    fn bus_attach_file_missing_fails() {
+        let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut bus: *mut mediaservo_link_bus_t = ptr::null_mut();
+        let rc = mediaservo_link_bus_attach_file(c"/definitely/missing/token".as_ptr(), &mut bus);
+        assert_eq!(rc, MEDIASERVO_LINK_ERR_BUS);
+        assert!(bus.is_null());
+    }
+
+    #[test]
+    fn bus_attach_local_caps_and_publish_denied() {
+        let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::env::temp_dir().join(format!("ms-link-caps-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"wire_versions":[0,1],"open_subscribe":["camera/*"]}"#)
+            .expect("write caps");
+        let cpath = CString::new(path.to_str().unwrap()).unwrap();
+        let mut bus: *mut mediaservo_link_bus_t = ptr::null_mut();
+        assert_eq!(mediaservo_link_bus_attach_local(cpath.as_ptr(), &mut bus), MEDIASERVO_OK);
+        let mut major = 0u8;
+        assert_eq!(mediaservo_link_bus_wire_major(bus, &mut major), MEDIASERVO_OK);
+        assert_eq!(major, 1);
+        let meta = mediaservo_frame_meta_t {
+            seq: 1,
+            width: 4,
+            height: 2,
+            format: 1,
+            version: 0,
+            is_keyframe: 0,
+            reserved: 0,
+            ts_mono_ns: 0,
+            ts_epoch_ns: 0,
+        };
+        // Local observer must never publish (empty publish_allow).
+        let rc = mediaservo_link_bus_publish(bus, c"camera/x".as_ptr(), ptr::null(), 0, &meta);
+        assert_ne!(rc, MEDIASERVO_OK, "local observer must not publish");
+        assert_eq!(mediaservo_link_bus_close(bus), MEDIASERVO_OK);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]
@@ -1292,6 +1765,207 @@ mod tests {
         // 6. Close
         assert_eq!(mediaservo_link_stream_close(stream), MEDIASERVO_OK);
         assert_eq!(mediaservo_link_bus_close(proc_bus), MEDIASERVO_OK);
+        assert_eq!(mediaservo_link_bus_close(bus), MEDIASERVO_OK);
+    }
+
+    #[test]
+    fn stream_on_frame_callback_fires_and_close_joins() {
+        let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::AtomicUsize;
+        const PRIV_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b+Le6kKOI/+pE+4+YhXUlr6X6h7q8p/MjvHmXT\n-----END PRIVATE KEY-----\n";
+        const PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgXprEbnahCZoZtLpiUqR0ruqtzEfRXk/Gl/6F6PEm4o=\n-----END PUBLIC KEY-----\n";
+        use mediaservo_link::{Ed25519SigningKey, Ed25519VerifyingKey, NodeAcl, NodeId, Role};
+        unsafe extern "C" fn on_frame(
+            _st: *mut mediaservo_link_stream_t,
+            _meta: *const mediaservo_frame_meta_t,
+            data: *const u8,
+            len: usize,
+            user: *mut c_void,
+        ) {
+            if !data.is_null() && len > 0 {
+                let hits = unsafe { &*(user as *const AtomicUsize) };
+                hits.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
+        let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
+        let endpoint = CString::new("").unwrap();
+        let suffix = std::process::id();
+        let topic = CString::new(format!("camera/cb/{suffix}/front/raw")).unwrap();
+        let vk_s = CString::new(vk.pem()).unwrap();
+        let token_for = |node: &str, role: Role| {
+            let acl = NodeAcl::for_role(NodeId::new(node), role);
+            CString::new(CapabilityToken::sign(&acl, 3600, &sk).expect("sign").as_str()).unwrap()
+        };
+        let mut bus: *mut mediaservo_link_bus_t = ptr::null_mut();
+        assert_eq!(
+            mediaservo_link_bus_attach(
+                endpoint.as_ptr(),
+                token_for("cb-capture", Role::Capture).as_ptr(),
+                vk_s.as_ptr(),
+                &mut bus
+            ),
+            MEDIASERVO_OK
+        );
+        let mut proc_bus: *mut mediaservo_link_bus_t = ptr::null_mut();
+        assert_eq!(
+            mediaservo_link_bus_attach(
+                endpoint.as_ptr(),
+                token_for("cb-proc", Role::Processor).as_ptr(),
+                vk_s.as_ptr(),
+                &mut proc_bus
+            ),
+            MEDIASERVO_OK
+        );
+        let mut stream: *mut mediaservo_link_stream_t = ptr::null_mut();
+        assert_eq!(
+            mediaservo_link_bus_subscribe(proc_bus, topic.as_ptr(), &mut stream),
+            MEDIASERVO_OK
+        );
+        let hits = AtomicUsize::new(0);
+        assert_eq!(
+            mediaservo_link_stream_on_frame(
+                stream,
+                Some(on_frame),
+                &hits as *const _ as *mut c_void
+            ),
+            MEDIASERVO_OK
+        );
+        let meta = mediaservo_frame_meta_t {
+            seq: 1,
+            width: 64,
+            height: 32,
+            format: 1,
+            version: 0,
+            is_keyframe: 1,
+            reserved: 0,
+            ts_mono_ns: 0,
+            ts_epoch_ns: 0,
+        };
+        let payload = [0x55u8; 32];
+        assert_eq!(
+            mediaservo_link_bus_publish(
+                bus,
+                topic.as_ptr(),
+                payload.as_ptr(),
+                payload.len(),
+                &meta
+            ),
+            MEDIASERVO_OK
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while hits.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(hits.load(Ordering::SeqCst) > 0, "callback must fire");
+        // Stop + join, then close bus first and stream second (both orders are safe).
+        assert_eq!(mediaservo_link_stream_on_frame(stream, None, ptr::null_mut()), MEDIASERVO_OK);
+        assert_eq!(mediaservo_link_bus_close(proc_bus), MEDIASERVO_OK);
+        assert_eq!(mediaservo_link_stream_close(stream), MEDIASERVO_OK);
+        assert_eq!(mediaservo_link_bus_close(bus), MEDIASERVO_OK);
+    }
+
+    /// The C++ 3-strike guard stops its own stream from inside the callback; that self-stop must not
+    /// deadlock on `thread.join()` and must stop delivery before the next frame.
+    #[test]
+    fn stream_self_stop_from_callback_does_not_deadlock() {
+        let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::AtomicUsize;
+        const PRIV_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b+Le6kKOI/+pE+4+YhXUlr6X6h7q8p/MjvHmXT\n-----END PRIVATE KEY-----\n";
+        const PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgXprEbnahCZoZtLpiUqR0ruqtzEfRXk/Gl/6F6PEm4o=\n-----END PUBLIC KEY-----\n";
+        use mediaservo_link::{Ed25519SigningKey, Ed25519VerifyingKey, NodeAcl, NodeId, Role};
+        unsafe extern "C" fn on_frame(
+            st: *mut mediaservo_link_stream_t,
+            _meta: *const mediaservo_frame_meta_t,
+            _data: *const u8,
+            _len: usize,
+            user: *mut c_void,
+        ) {
+            let hits = unsafe { &*(user as *const AtomicUsize) };
+            hits.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(
+                mediaservo_link_stream_on_frame(st, None, ptr::null_mut()),
+                MEDIASERVO_OK,
+                "self-stop must succeed"
+            );
+        }
+
+        let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
+        let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
+        let endpoint = CString::new("").unwrap();
+        let suffix = std::process::id();
+        let topic = CString::new(format!("camera/selfstop/{suffix}/front/raw")).unwrap();
+        let vk_s = CString::new(vk.pem()).unwrap();
+        let token_for = |node: &str, role: Role| {
+            let acl = NodeAcl::for_role(NodeId::new(node), role);
+            CString::new(CapabilityToken::sign(&acl, 3600, &sk).expect("sign").as_str()).unwrap()
+        };
+        let mut bus: *mut mediaservo_link_bus_t = ptr::null_mut();
+        assert_eq!(
+            mediaservo_link_bus_attach(
+                endpoint.as_ptr(),
+                token_for("selfstop-capture", Role::Capture).as_ptr(),
+                vk_s.as_ptr(),
+                &mut bus
+            ),
+            MEDIASERVO_OK
+        );
+        let mut proc_bus: *mut mediaservo_link_bus_t = ptr::null_mut();
+        assert_eq!(
+            mediaservo_link_bus_attach(
+                endpoint.as_ptr(),
+                token_for("selfstop-proc", Role::Processor).as_ptr(),
+                vk_s.as_ptr(),
+                &mut proc_bus
+            ),
+            MEDIASERVO_OK
+        );
+        let mut stream: *mut mediaservo_link_stream_t = ptr::null_mut();
+        assert_eq!(
+            mediaservo_link_bus_subscribe(proc_bus, topic.as_ptr(), &mut stream),
+            MEDIASERVO_OK
+        );
+        let hits = AtomicUsize::new(0);
+        assert_eq!(
+            mediaservo_link_stream_on_frame(
+                stream,
+                Some(on_frame),
+                &hits as *const _ as *mut c_void
+            ),
+            MEDIASERVO_OK
+        );
+        let meta = mediaservo_frame_meta_t {
+            seq: 1,
+            width: 64,
+            height: 32,
+            format: 1,
+            version: 0,
+            is_keyframe: 1,
+            reserved: 0,
+            ts_mono_ns: 0,
+            ts_epoch_ns: 0,
+        };
+        let payload = [0x55u8; 32];
+        for _ in 0..3 {
+            assert_eq!(
+                mediaservo_link_bus_publish(
+                    bus,
+                    topic.as_ptr(),
+                    payload.as_ptr(),
+                    payload.len(),
+                    &meta
+                ),
+                MEDIASERVO_OK
+            );
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while hits.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "self-stop must stop after the first callback");
+        assert_eq!(mediaservo_link_bus_close(proc_bus), MEDIASERVO_OK);
+        assert_eq!(mediaservo_link_stream_close(stream), MEDIASERVO_OK);
         assert_eq!(mediaservo_link_bus_close(bus), MEDIASERVO_OK);
     }
 }

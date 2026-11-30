@@ -93,6 +93,28 @@ mediaservo_err_t mediaservo_link_signal_close(mediaservo_link_signal_t* s);
 mediaservo_err_t mediaservo_link_bus_attach(const char* endpoint, const char* token_pem,
                             const char* vk_pem, mediaservo_link_bus_t** out);
 
+/* Attach from a self-describing MSTK token file (verifying key embedded). */
+mediaservo_err_t mediaservo_link_bus_attach_file(const char* token_path,
+                             mediaservo_link_bus_t** out);
+
+/* Local read-only observer from caps.json (open_subscribe + wire_versions; no token, no publish). */
+mediaservo_err_t mediaservo_link_bus_attach_local(const char* caps_path,
+                             mediaservo_link_bus_t** out);
+
+/* Local auth endpoint: request a short-lived token, verify with the pinned trusted_vk_path, attach. */
+mediaservo_err_t mediaservo_link_bus_attach_auth(const char* endpoint, const char* role,
+                             const char* trusted_vk_path, mediaservo_link_bus_t** out);
+
+/* Negotiated wire major for an attached bus: 0 = v0, 1 = v1; missing token claim = 0. */
+mediaservo_err_t mediaservo_link_bus_wire_major(mediaservo_link_bus_t* b, uint8_t* out);
+
+/* Topic enumeration callback: topic is valid only inside the callback; alive_nodes counts all connected nodes
+ * (0.9.3 does not distinguish publisher/subscriber). */
+typedef void (*mediaservo_topic_cb)(const char* topic, uint32_t alive_nodes, void* user);
+
+/* Enumerate PublishSubscribe services. No attach/token required. */
+mediaservo_err_t mediaservo_link_list_topics(mediaservo_topic_cb cb, void* user);
+
 /* Publish one frame (ACL check + SHM loan + send, blocking). meta is a 36B field bag
  * (read field-by-field); payload may be NULL if and only if len == 0 (metadata-only frame). */
 mediaservo_err_t mediaservo_link_bus_publish(mediaservo_link_bus_t* b, const char* topic,
@@ -108,6 +130,16 @@ mediaservo_err_t mediaservo_link_bus_subscribe(mediaservo_link_bus_t* b, const c
  * Shutdown (stream_close / bus_close) → MEDIASERVO_LINK_ERR_CLOSED. */
 mediaservo_err_t mediaservo_link_bus_recv(mediaservo_link_stream_t* st, mediaservo_frame_meta_t* out_meta,
                           uint8_t* out_data, size_t cap, size_t* out_len);
+
+/* Frame callback: meta/data valid only inside the callback; fires on an internal pump thread.
+ * cb == NULL stops the pump (joins it unless called from the pump thread itself), and is the ONE
+ * stream API a callback may call on its own stream; callback data is borrowed (copy if retained). */
+typedef void (*mediaservo_frame_cb)(mediaservo_link_stream_t* st,
+                                    const mediaservo_frame_meta_t* meta,
+                                    const uint8_t* data, size_t len, void* user);
+
+mediaservo_err_t mediaservo_link_stream_on_frame(mediaservo_link_stream_t* st,
+                             mediaservo_frame_cb cb, void* user);
 
 /* Close the frame-stream handle (idempotent; wakes a blocked recv so it returns CLOSED). */
 mediaservo_err_t mediaservo_link_stream_close(mediaservo_link_stream_t* st);

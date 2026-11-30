@@ -37,6 +37,9 @@ pub struct Claims {
     /// ACL embedded in the token (D238).
     pub acl: NodeAcl,
     pub exp: u64,
+    /// Wire majors the issuer supports (PLAN §1.9.6). Missing = `[0]` (old host/token).
+    #[serde(default)]
+    pub wire_versions: Vec<u8>,
 }
 
 /// Capability token (JWT string).
@@ -50,6 +53,16 @@ impl CapabilityToken {
         ttl_secs: u64,
         signing_key: &Ed25519SigningKey,
     ) -> Result<Self, crate::LinkError> {
+        Self::sign_with_wire_versions(acl, ttl_secs, signing_key, vec![0])
+    }
+
+    /// Sign with an explicit wire-major capability set (host token issue uses `[0,1]` during migration).
+    pub fn sign_with_wire_versions(
+        acl: &NodeAcl,
+        ttl_secs: u64,
+        signing_key: &Ed25519SigningKey,
+        wire_versions: Vec<u8>,
+    ) -> Result<Self, crate::LinkError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| crate::LinkError::Token(e.to_string()))?
@@ -59,6 +72,7 @@ impl CapabilityToken {
             role: acl.role,
             acl: acl.clone(),
             exp: now + ttl_secs,
+            wire_versions,
         };
         let key = EncodingKey::from_ed_pem(signing_key.pem())
             .map_err(|e| crate::LinkError::Token(e.to_string()))?;
@@ -166,5 +180,37 @@ impl TokenFile {
         let token = CapabilityToken::from_raw(token_str);
         token.verify(&key)?; // embedded verification covers the whole file (any key/claims/sig tamper fails) + exp
         Ok((key, token))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::NodeId;
+
+    /// PLAN §1.10 row #11: an old host token has no `wire_versions` claim; decoding defaults to
+    /// an empty set and negotiation therefore picks major 0 (frozen prefix).
+    #[test]
+    fn missing_wire_versions_claim_means_v0() {
+        let json = r#"{"node_id":"old-host","role":"Capture","acl":{"node_id":"old-host","role":"Capture","publish_allow":["camera/*"],"subscribe_allow":[]},"exp":9999999999}"#;
+        let claims: Claims = serde_json::from_str(json).expect("old token claims decode");
+        assert!(claims.wire_versions.is_empty(), "missing claim = empty set");
+        assert_eq!(claims.wire_versions.iter().copied().max().unwrap_or(0), 0);
+    }
+
+    /// The explicit signer still writes `[0]` (old-host shape) so an old consumer attaches as v0.
+    #[test]
+    fn sign_without_window_claims_negotiates_v0() {
+        let sk = Ed25519SigningKey::from_pem(
+            b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b+Le6kKOI/+pE+4+YhXUlr6X6h7q8p/MjvHmXT\n-----END PRIVATE KEY-----\n",
+        );
+        let acl = NodeAcl::for_role(NodeId::new("legacy"), Role::Capture);
+        let token = CapabilityToken::sign(&acl, 3600, &sk).expect("sign");
+        let claims = token
+            .verify(&Ed25519VerifyingKey::from_pem(
+                b"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgXprEbnahCZoZtLpiUqR0ruqtzEfRXk/Gl/6F6PEm4o=\n-----END PUBLIC KEY-----\n",
+            ))
+            .expect("verify");
+        assert_eq!(claims.wire_versions, vec![0]);
     }
 }

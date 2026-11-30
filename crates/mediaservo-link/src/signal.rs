@@ -937,10 +937,8 @@ mod tests {
 
     #[test]
     fn unknown_variant_in_gateway_envelope_is_ignored() {
-        let parsed = parse_incoming(
-            r#"{"src":"server","msg":{"type":"future_floor_variant"}}"#,
-            true,
-        );
+        let parsed =
+            parse_incoming(r#"{"src":"server","msg":{"type":"future_floor_variant"}}"#, true);
         assert!(matches!(parsed, Ok(None)));
     }
 
