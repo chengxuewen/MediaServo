@@ -213,6 +213,11 @@ test('M6 force-release: the board drops the holder, end to end', async ({ page, 
     await board.goto('http://127.0.0.1:8080/intercom');
     const row = board.locator('.msr-board-row', { hasText: ROOM });
     await expect(row).toHaveAttribute('data-state', 'held');
+    // V60 (O2=A): the holder column resolves the peer id through the roster the
+    // board already receives (the holder here is the admin account).
+    await expect
+      .poll(async () => row.locator('.msr-holder').innerText(), { timeout: 10_000 })
+      .toBe('admin');
 
     await row.getByRole('button', { name: 'Revoke current holder' }).click();
 

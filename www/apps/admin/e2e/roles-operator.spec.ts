@@ -23,3 +23,11 @@ test.describe('I1 operator admission alignment', () => {
     expect(statusStatus).toBe(401);
   });
 });
+
+// V60 (O1=B): the nav hides Intercom from operators, so the route must not be a
+// hidden entrance either. Typing the URL sends them home with a notice.
+test('operator cannot reach the intercom route by URL', async ({ page }) => {
+  await page.goto('/intercom/talk-alpha');
+  await expect(page).not.toHaveURL(/\/intercom/);
+  await expect(page.locator('body')).toContainText('Dispatch access required');
+});

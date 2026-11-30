@@ -238,6 +238,7 @@ function FloorRow({
   onForceRelease,
   canDispatch,
   onMutation,
+  roster,
 }: {
   s: BoardRoomSnapshot;
   inRoom?: number;
@@ -254,8 +255,18 @@ function FloorRow({
   onForceRelease?: (roomId: string) => void;
   canDispatch?: boolean;
   onMutation?: () => void;
+  /** Presence for this room (BoardStore parses room_peers): ids -> names. */
+  roster?: Record<string, { username?: string; device_id?: string }>;
 }) {
   const { phase, holders, queue, mode } = derive(s, srv);
+  // V60 (O2=A): the aggregate only carries peer ids. The board already receives
+  // the roster over its own connection, so holder ids are shown as names when
+  // known (device sessions have no username -> device id; unknown -> the id).
+  const nameOf = (peerId: string): string =>
+    roster?.[peerId]?.username ?? roster?.[peerId]?.device_id ?? peerId;
+  const holderText = holders
+    ? holders.split(' + ').map((id) => nameOf(id)).join(' + ')
+    : phase.holder;
   // Destructive actions arm on the first click (prototype shows a confirm dialog;
   // a two-click arm is the same guarantee without a modal).
   const [clearArmed, setClearArmed] = useState(false);
@@ -358,7 +369,7 @@ function FloorRow({
       <div className="msr-col-state">
         <StatusGlyph tone={phase.tone} shape={phase.shape} label={phase.label} />
         <div className="msr-state-text">
-          <span className="msr-holder">{phase.holder}</span>
+          <span className="msr-holder">{holderText}</span>
           <span className="msr-sub">
             {phase.sub}
             {typeof inRoom === 'number' && inRoom > 0 && (
@@ -439,6 +450,7 @@ export function FloorBoard({
               onForceRelease={onForceRelease}
               canDispatch={canDispatch}
               onMutation={onMutation}
+              roster={snap.roster[id]}
             />
           ) : (
             <FloorRow
@@ -452,6 +464,7 @@ export function FloorBoard({
               onForceRelease={onForceRelease}
               canDispatch={canDispatch}
               onMutation={onMutation}
+              roster={snap.roster[id]}
             />
           );
         })}

@@ -32,6 +32,16 @@ function RequireAdmin({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+/**
+ * V60 (O1=B): the nav hides Intercom from operators (canMonitor), so the route
+ * must not be a hidden entrance — typing the URL sends them home with a notice.
+ */
+function RequireDispatch({ children }: { children: ReactNode }) {
+  const { canMonitor } = useAuth();
+  if (!canMonitor) return <Navigate to="/" replace state={{ notice: 'Dispatch access required' }} />;
+  return <>{children}</>;
+}
+
 export default function App() {
   return (
     <FloorNotifProvider>
@@ -44,8 +54,8 @@ export default function App() {
         <Route path="/apikeys" element={<RequireAdmin><ApiKeys /></RequireAdmin>} />
         <Route path="/audio" element={<Navigate to="/intercom" replace />} />
         <Route path="/monitor" element={<MonitorPage />} />
-        <Route path="/intercom" element={<Intercom />} />
-        <Route path="/intercom/:roomId" element={<IntercomSession />} />
+        <Route path="/intercom" element={<RequireDispatch><Intercom /></RequireDispatch>} />
+        <Route path="/intercom/:roomId" element={<RequireDispatch><IntercomSession /></RequireDispatch>} />
         <Route path="/rooms" element={<Rooms />} />
         <Route path="/admin" element={<AdminHub />} />
         <Route path="/evidence" element={<Evidence />} />
