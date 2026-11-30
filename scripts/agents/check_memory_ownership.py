@@ -6,7 +6,7 @@ Runs from the submodule (H5) against a parent root:
     python3 scripts/agents/check_memory_ownership.py --parent-root <parent>
 
 Checks:
-  - parent active ledger (status/decisions/pitfalls/conventions/child-refs) <= 58 KiB;
+  - parent active ledger (status/decisions/pitfalls/conventions/child-refs) <= 96 KiB;
   - child-refs.md exists and its D/PIT/C high-water matches the child memorys;
   - every `child:D..` / `child:PIT-..` / `child:C..` citation resolves;
   - archive files exist (nothing was silently deleted);
@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 CHILD_MEM = os.path.join(ROOT, ".agents", "memorys")
 ACTIVE = ("status.md", "decisions.md", "pitfalls.md", "conventions.md", "child-refs.md")
 ARCHIVES = ("status-archived.md", "decisions-archived.md", "pitfalls-archived.md", "conventions-archived.md")
-LIMIT = 58 * 1024
+LIMIT = 96 * 1024  # raised from 58 KiB by the 2026-11-30 ruling: 86 KiB of current material after the archive pass
 SECTION = re.compile(r"(?m)^## (D\d+|PIT-\d+|C\d+):\s*(.+)$")
 CITATION = re.compile(r"child:(D\d+|PIT-\d+|C\d+)")
 REF_ROW = re.compile(r"\|\s*(decisions|pitfalls|conventions)\.md\s*\|\s*(D\d+|PIT-\d+|C\d+)\s*\|")
