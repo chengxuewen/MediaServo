@@ -247,11 +247,16 @@ assert(b.error().code == MEDIASERVO_LINK_ERR_BUS);
 > prefix `"0.1."`, that Result misuse throws `tl::bad_expected_access<Error>`, and the move
 > semantics of all three handle types).
 
-### 5.3 Frame bus publish/subscribe (hypothetical cxx code — no cxx bus example exists in the repo; rewritten from the C unit test per the same §5.2 API, not compile-verified)
+### 5.3 Frame bus publish/subscribe (compile-verified example ships with the SDK)
+
+A complete, CI-built consumer lives in `examples/sdk/cxx/framebus_stats.cpp` (C++11, `Bus::attach_file` /
+`attach_local`, `Stream::on_frame`, v0/v1 stats). It is compiled and run by
+`scripts/e2e-sdk-examples.sh` against a live publisher for both wire majors. The sketch below stays
+as a small API-shape reference:
 
 ```cpp
-// Hypothetical (not compile-verified); semantic anchors = bindings/c/mediaservo-link-c/src/lib.rs
-// unit test bus_attach_publish_subscribe_recv_roundtrip (two nodes with tokens/ACL, subscribe before publish).
+// Semantic anchors = bindings/c/mediaservo-link-c/src/lib.rs unit test
+// bus_attach_publish_subscribe_recv_roundtrip (two nodes with tokens/ACL, subscribe before publish).
 Bus publisher = Bus::attach("", token_pem_capture, vk_pem).value();
 Bus subscriber = Bus::attach("", token_pem_processor, vk_pem).value();
 

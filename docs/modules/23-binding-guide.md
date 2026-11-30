@@ -137,17 +137,23 @@ Run: `export MEDIASERVO_LIB_DIR=$PWD/target/debug && python3 app.py`
 | last_error (+deprecated alias) | ✓ roundtrip ×2 | ✓ parity |
 | version | ✓ roundtrip | ✓ parity (consistent across all three) |
 
-### link (12 functions)
+### link (18 functions)
 | Function | Unit test | Positive e2e |
 |----------|-----------|--------------|
 | signal_connect | ✓ (null/small-size/missing-required/bad-role) | ✓ vehicle_signal |
 | signal_send | ✓ (null/empty/disconnected/closed) | ✓ vehicle_signal (encoder_status echo) |
 | signal_on_event | ✓ (null noop) | ✓ vehicle_signal (event pump) |
 | signal_close | ✓ (null) | ✓ vehicle_signal |
-| bus_attach | ✓ (null) + positive (two-node signature verify) | ⚠️ no e2e (unit tests cover the SHM roundtrip) |
-| bus_publish | ✓ (null/disconnected/closed) + positive | ⚠️ no e2e (unit-test covered) |
-| bus_subscribe | ✓ (null) + positive | ⚠️ no e2e (unit-test covered) |
-| bus_recv | ✓ (null) + positive (meta/payload assertions) | ⚠️ no e2e (unit-test covered) |
+| bus_attach | ✓ (null) + positive (two-node signature verify) | ✓ `e2e-link-compat.sh` + `e2e-sdk-examples.sh` (v0/v1 C/C++) |
+| bus_attach_file | ✓ (`attach_file` normal/bad file/expired token) | ✓ `e2e-sdk-examples.sh` (token file path) |
+| bus_attach_local | ✓ (caps whitelist + missing/bad caps) | ✓ viewer `--caps` path (source-level smoke) |
+| bus_attach_auth | ✓ (Linux local auth allow/deny/role) | ✓ `cargo test -p mediaservo-link` local_auth tests |
+| bus_wire_major | ✓ (claim `[0]`/`[0,1]`/`[1]`) | ✓ examples/viewer print `[bus] wire=` |
+| list_topics | ✓ (callback enumeration) | ✓ examples/viewer auto-discover |
+| stream_on_frame | ✓ (fires, close joins, self-stop, mutual exclusion) | ✓ `e2e-sdk-examples.sh` (C/C++ stats) |
+| bus_publish | ✓ (null/disconnected/closed) + positive | ✓ `e2e-sdk-examples.sh` (1080p v0+v1 producer fixtures) |
+| bus_subscribe | ✓ (null) + positive | ✓ `e2e-link-compat.sh` (topic-as-dialect v0/v1) |
+| bus_recv | ✓ (null) + positive (meta/payload assertions) | ✓ `e2e-link-compat.sh` (`compat/consumer_v0.c` recv loop) |
 | stream_close | ✓ (null) | — |
 | bus_close | ✓ (null) | — |
 | last_error | ✓ roundtrip | ✓ parity |

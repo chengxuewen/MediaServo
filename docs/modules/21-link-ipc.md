@@ -1,6 +1,6 @@
 # link IPC Design (bus / registry / permissions / tokens)
 
-> **Status**: design finalized (not implemented) | **Date**: 2026-08-14
+> **Status**: implemented (Phase 1, 2026-11) | **Date**: 2026-08-14 (design), 2026-11-30 (implementation note)
 > **Related decisions**: D235 (registry), D236 (ROS integration), D237 (permission carrier), D238 (token mechanism), D239 (derived topics)
 > **Upstream**: 20-sdk-api-contract.md §3 (link), 04-sdk-layers.md, D222-D232 (four-SDK architecture)
 > **Scope**: link's **device-side multiprocess IPC** — the FrameBus frame bus, Registry registration/discovery, ACL permissions, capability tokens. For link's signaling (SignalClient, WS toward the server) see 20-sdk-api-contract.md §3; not repeated here.
@@ -198,6 +198,9 @@ ms_err_t ms_last_error(char* buf, size_t len);
 ```
 - Frames cross FFI: pointer + a metadata struct (zero-copy preferred)
 - py loads the cdylib via ctypes; C++ uses header-only RAII
+
+**Shipped surface (2026-11, `mediaservo_link_*` naming; the `ms_` sketch above is the design-era form).** Beyond the original five entry points, the implementation extends additively:
+`mediaservo_link_bus_attach_file` (MSTK token file with embedded vk), `mediaservo_link_bus_attach_local` (`caps.json` read-only observer), `mediaservo_link_bus_attach_auth` (local auth endpoint → short-lived token), `mediaservo_link_bus_wire_major` (negotiated wire major), `mediaservo_link_list_topics` (topic enumeration), `mediaservo_link_stream_on_frame` (frame callback + 3-strike self-stop guard), `mediaservo_link_bus_recv` (blocking fetch). C++ wrappers: `Bus::attach_file/attach_local/attach_auth/wire_major`, `list_topics`, `Stream::on_frame/callback_errors`. Wire compatibility = v0 frozen prefix + v1 `MSF1` extension + topic-as-dialect + window multi-publish (see `docs/plans/framebus-sdk-examples/PLAN.md` §1.9).
 
 ## 11. Full-Chain Scenario Walkthrough (stitched video)
 
