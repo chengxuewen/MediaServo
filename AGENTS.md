@@ -279,6 +279,7 @@ Paths are relative to this file's directory.
 | `.agents/rules/common/constraints.md` | common work |
 | `.agents/rules/common/development-workflow.md` | common work |
 | `.agents/rules/common/docker.md` | common work |
+| `.agents/rules/common/edit-safety-cases.md` | common work |
 | `.agents/rules/common/edit-safety.md` | common work |
 | `.agents/rules/common/hooks.md` | common work |
 | `.agents/rules/common/lesson-memory.md` | common work |

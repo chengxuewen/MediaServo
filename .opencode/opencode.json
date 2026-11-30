@@ -121,8 +121,12 @@
   ],
   "references": {
     "memorys": {
-      "path": ".agents/memorys",
+      "path": "../.agents/memorys",
       "description": "Project memory chronicle (status/conventions/decisions/pitfalls) -- read on demand, not every turn"
+    },
+    "rules": {
+      "path": "../.agents/rules",
+      "description": "Product rules; includes the on-demand edit-safety case archive"
     }
   },
   "commands": {
