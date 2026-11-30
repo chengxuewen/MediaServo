@@ -49,7 +49,6 @@ Skills are auto-activated by AI agents based on task context. No manual invocati
 | `lsp-code-analysis` | Semantic pre-change impact analysis for MediaServo: find definitions, implementors, references, and call paths across Rust crates, C ABI/FFI |
 | `mechanism-porting` | Execute a USER-RULED adoption of an external mechanism (agent-subagent-layer B11, N31). |
 | `observability-and-instrumentation` | Instrument MediaServo with useful logs, metrics, and traces: structured fields, RED metrics, spans across signaling/media, symptom-based ale |
-| `openspec-apply-change` | [inoperative] Implement tasks from an OpenSpec change. |
 | `openspec-explore` | > |
 | `openspec-propose` | > |
 | `parallel-subagent-delivery` | Dispatch work to subagents inside one session: one fresh implementer per task, a spec-and-quality review after each, a bounded fix loop, and |

@@ -31,7 +31,6 @@
 | Compress a plan into a browsable brief | `plan-brief` | Auditing the plan -> `doc-audit`; scanning the repo -> `repo-audit`; bare "说人话" over open options -> `adjudication-walkthrough` |
 
 | Batch-review a session and bank the lessons | `lesson-review` | One concrete failure -> `debugging-and-error-recovery`; durable decision -> `documentation-and-adrs` |
-| Implement tasks from an OpenSpec change | `openspec-apply-change` | **INOPERATIVE** -- requires the missing `openspec` CLI (status: inoperative); until it lands use `openspec-explore` + manual planning |
 | Quick hardcoded secrets/ports/URLs scan | `security-hardening` | Phase 1 covers the quick scan (absorbed `review-hardcode`, B11); the full audit is the same skill |
 | Reproduce/measure under network impairment | `weaknet-testing` | Latency/bitrate tracing -> `performance-optimization`; reproduce-first discipline -> `debugging-and-error-recovery` |
 
@@ -53,7 +52,7 @@
 - `context-engineering` owns task-context routing; `repo-triage` owns the layer/file map.
 - `repo-audit` owns the external community scan; `doc-audit` owns internal consistency.
 - `lesson-review` owns batch lesson extraction; `documentation-and-adrs` owns the durable decision record.
-- `openspec-apply-change` is inoperative until the `openspec` CLI exists (frontmatter `status: inoperative`, B4-4) and is kept deliberately as the family's landing path (ruling 15 -- the sibling archive/sync skills were retired to `docs/archive/skills/`); `openspec-propose` / `openspec-explore` remain usable (file-surface only, no CLI).
+- `openspec-apply-change` was retired to `docs/archive/skills/` on 2026-11-30 (it required the missing `openspec` CLI and was kept only as a family skeleton; the slot went to `plan-brief` under the quarterly net +2 cap); `openspec-propose` / `openspec-explore` remain usable (file-surface only, no CLI).
 - The quick hardcoded-values scan lives in `security-hardening` Phase 1 (absorbed `review-hardcode`, retired B11); the deep security pass is the same skill.
 
 ## Naming Rule
