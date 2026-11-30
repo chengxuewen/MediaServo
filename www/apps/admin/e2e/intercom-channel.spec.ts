@@ -93,12 +93,12 @@ test.describe('channel view (prototype renderChannel)', () => {
   });
 
   test('unavailable capabilities are visible but disabled with a reason', async ({ page }) => {
-    // ruling 1: keep them, disable them, say why.
-    for (const [sel, needle] of [
-      ['.msr-enc-tag', 'encryption'],
-      ['.msr-chip-btn', 'recording'],
+    // ruling 1: keep them, disable them, say why. Addressed by name: V60 added
+    // more `.msr-chip-btn`s (the synthetic row), so a class selector is ambiguous.
+    for (const [el, needle] of [
+      [page.locator('.msr-enc-tag'), 'encryption'],
+      [page.getByRole('button', { name: 'Enable replay buffer' }), 'recording'],
     ] as const) {
-      const el = page.locator(sel);
       await expect(el).toBeVisible();
       await expect(el).toBeDisabled();
       await expect(el).toHaveAttribute('title', new RegExp(needle, 'i'));

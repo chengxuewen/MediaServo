@@ -109,6 +109,8 @@ export function ChannelSession({
   const [soundOn, setSoundOn] = useState(true);
   const [volume, setVolume] = useState(0.9);
   const [mutedPeers, setMutedPeers] = useState<string[]>([]);
+  /** V60: synthetic tone playback (null = silent). */
+  const [synth, setSynth] = useState<null | { kind: 'hold' | 'timed'; endsAt?: number }>(null);
   const [dispatchScope, setDispatchScope] = useState(false);
   /** V58: queue depth (only present in dispatch-scoped snapshots). */
   const [queueLen, setQueueLen] = useState(0);
@@ -140,6 +142,11 @@ export function ChannelSession({
   const soundOnRef = useRef(true);
   const selfPeerRef = useRef<string | undefined>(undefined);
   const floorPeerRef = useRef<string | undefined>(undefined);
+  /** V60 mix bus: produced track = mic + this oscillator (gain 0 until a tone). */
+  const toneRef = useRef<{ ctx: AudioContext; gain: GainNode } | null>(null);
+  const synthTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** A duration/hold pressed before the grant arrived; starts on `holding`. */
+  const pendingSynth = useRef<null | { kind: 'hold' | 'timed'; secs?: number }>(null);
   const wasHoldingRef = useRef(false);
   const grantsLatest = useRef<string[]>([]);
   const replayRef = useRef<ReplayBuffer | null>(null);
@@ -265,12 +272,33 @@ export function ChannelSession({
       handleWire(data);
     };
     void (async () => {
+      // V60: the microphone is OPTIONAL. One mixed bus (mic, when present + the
+      // tone oscillator) is the only track we produce, so a machine with no mic
+      // can still put a synthetic tone in the room — the whole point of the
+      // feature — and a real mic behaves exactly as before.
+      let micStream: MediaStream | null = null;
       try {
-        const stream = await requestMic();
+        micStream = await requestMic();
+      } catch (e) {
         if (disposed) return;
-        await mic.produceAudio(stream.getAudioTracks()[0]);
+        setDenied(describeMicFailure(e));
+      }
+      if (disposed) return;
+      try {
+        const busCtx = new AudioContext();
+        const busDest = busCtx.createMediaStreamDestination();
+        if (micStream) busCtx.createMediaStreamSource(micStream).connect(busDest);
+        const osc = busCtx.createOscillator();
+        const toneGain = busCtx.createGain();
+        osc.frequency.value = 440;
+        toneGain.gain.value = 0;
+        osc.connect(toneGain).connect(busDest);
+        osc.start();
+        await busCtx.resume().catch(() => undefined);
+        toneRef.current = { ctx: busCtx, gain: toneGain };
+        await mic.produceAudio(busDest.stream.getAudioTracks()[0]);
         floor.resync();
-        mixRef.current?.add(stream);
+        if (micStream) mixRef.current?.add(micStream);
         // The floor identity is the MIC connection (it sends floor_request), and
         // it is a different peer id than the consumer connection that joins
         // first. Keeping only the first id made the page render "someone else is
@@ -285,9 +313,8 @@ export function ChannelSession({
         }
         setLive(true);
       } catch (e) {
-        // honest gate: mic unavailable -- floor CONTROL still works (the
-        // server grants, then its no-producer grace auto-revokes shortly after;
-        // the cue explains why audio never flows). Keep the session live.
+        // Producer itself failed: floor control still works (the server grants,
+        // then its no-producer grace revokes). Keep the session live and honest.
         setDenied(describeMicFailure(e));
         setLive(true);
       }
@@ -369,6 +396,7 @@ export function ChannelSession({
   }, [roomId, wsUrl]);
 
   const press = () => {
+    if (synth) return; // synthetic and PTT are mutually exclusive
     heldAtRef.current = Date.now();
     setDenied(null);
     floorRef.current?.request();
@@ -416,7 +444,10 @@ export function ChannelSession({
   // --- V58 derived view state (prototype channel screen) -------------------
   const youHold = holding;
   const otherHolder = grants.find((g) => g !== (floorPeer ?? selfPeer)) ?? null;
-  const holderName = youHold
+  const synthLeft = synth?.endsAt ? Math.max(0, Math.ceil((synth.endsAt - now) / 1000)) : null;
+  const holderName = synth
+    ? 'Synthetic audio'
+    : youHold
     ? 'You · transmitting'
     : otherHolder
       ? `${peerLabel(otherHolder)} · transmitting`
@@ -483,6 +514,63 @@ export function ChannelSession({
       if (peerOfProducer.current.get(key) === peerId) el.volume = v;
     }
   };
+
+  // ── V60 synthetic audio (tone) ───────────────────────────────────────────
+  const toneOn = (on: boolean) => {
+    const t = toneRef.current;
+    if (t) t.gain.gain.setTargetAtTime(on ? 0.05 : 0, t.ctx.currentTime, 0.01);
+  };
+  const stopSynth = (release: boolean) => {
+    if (synthTimer.current) {
+      clearTimeout(synthTimer.current);
+      synthTimer.current = null;
+    }
+    toneOn(false);
+    setSynth(null);
+    if (release) floorRef.current?.release();
+  };
+  const startSynth = (kind: 'hold' | 'timed', secs?: number) => {
+    toneOn(true);
+    if (kind === 'timed' && secs) {
+      setSynth({ kind: 'timed', endsAt: Date.now() + secs * 1000 });
+      synthTimer.current = setTimeout(() => stopSynth(true), secs * 1000);
+    } else {
+      // Hold is capped so a stuck pointer cannot occupy the floor forever.
+      setSynth({ kind: 'hold' });
+      synthTimer.current = setTimeout(() => stopSynth(true), 10_000);
+    }
+  };
+  /**
+   * Press a synthetic control. The countdown starts on GRANT (not on the click):
+   * if the floor is busy we queue and play only when the server promotes us.
+   */
+  const beginSynth = (kind: 'hold' | 'timed', secs?: number) => {
+    if (!live) return;
+    if (holding) {
+      startSynth(kind, secs);
+      return;
+    }
+    pendingSynth.current = { kind, secs };
+    floorRef.current?.request();
+  };
+  // Grant arrived after a synthetic press -> play now. Floor lost -> silence.
+  useEffect(() => {
+    if (holding && pendingSynth.current) {
+      const p = pendingSynth.current;
+      pendingSynth.current = null;
+      startSynth(p.kind, p.secs);
+    }
+    if (!holding && synth) stopSynth(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refs + synth are read once per transition
+  }, [holding]);
+  // A hold ends on pointerup anywhere (the button itself may already be disabled).
+  useEffect(() => {
+    if (synth?.kind !== 'hold') return;
+    const up = () => stopSynth(true);
+    window.addEventListener('pointerup', up);
+    return () => window.removeEventListener('pointerup', up);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [synth]);
 
   /** V58: two-click emergency insert, with a 150ms floor between clicks so a
    *  double-click cannot fire it (user ruling 2026-11-27). */
@@ -557,10 +645,13 @@ export function ChannelSession({
         <div className="msr-chan-stage-text">
           <div className="msr-chan-name">{holderName}</div>
           <div className="msr-chan-stage-sub">
-            {subText} · {listening} in room
+            {synth
+              ? `${synthLeft !== null ? `${synthLeft}s · ` : ''}not your microphone`
+              : subText}{' '}
+            · {listening} in room
           </div>
         </div>
-        <div className={`msr-chan-wave${youHold ? ' is-live' : ''}`} aria-hidden="true">
+        <div className={`msr-chan-wave${youHold || synth ? ' is-live' : ''}`} aria-hidden="true">
           {Array.from({ length: 12 }).map((_, k) => <i key={k} />)}
         </div>
         <span className="msr-chan-spacer" />
@@ -571,9 +662,15 @@ export function ChannelSession({
           onPointerDown={press}
           onPointerUp={releasePress}
           onPointerLeave={youHold ? releasePress : undefined}
-          disabled={!live}
-          aria-disabled={!live}
-          title={live ? undefined : 'connecting — mic and floor are being set up'}
+          disabled={!live || Boolean(synth)}
+          aria-disabled={!live || Boolean(synth)}
+          title={
+            synth
+              ? 'synthetic audio is playing — it ends on its own'
+              : live
+                ? undefined
+                : 'connecting — mic and floor are being set up'
+          }
         >
           <svg className="msr-ic" viewBox="0 0 24 24" aria-hidden="true">
             <rect x="9" y="3" width="6" height="11" rx="3" />
@@ -585,6 +682,46 @@ export function ChannelSession({
           Hold the button or Space to talk · release to yield · Esc back to board
           {otherHolder && mode === 'exclusive' ? ` · floor held by ${peerLabel(otherHolder)}` : ''}
         </div>
+      </div>
+
+      {/* V60: synthetic source row (Tone only in v1; the slot stays for Clip). */}
+      <div className="msr-synth" role="group" aria-label="synthetic audio">
+        <span className="msr-synth-src" title="Only Tone in v1; Clip (TTS / WAV) is the next source">
+          Tone
+        </span>
+        {[1, 3, 5].map((secs) => (
+          <button
+            key={secs}
+            type="button"
+            className="msr-chip-btn"
+            disabled={!live || holding}
+            title={
+              !live ? 'connecting' : holding ? 'release the microphone first' : `Play a ${secs}s tone`
+            }
+            onClick={() => beginSynth('timed', secs)}
+          >
+            {secs}s
+          </button>
+        ))}
+        <button
+          type="button"
+          className={`msr-chip-btn${synth?.kind === 'hold' ? ' on' : ''}`}
+          aria-pressed={synth?.kind === 'hold'}
+          disabled={!live || (holding && synth?.kind !== 'hold')}
+          title={
+            !live
+              ? 'connecting'
+              : holding && synth?.kind !== 'hold'
+                ? 'release the microphone first'
+                : 'Press and hold to play a tone (max 10s)'
+          }
+          onPointerDown={() => beginSynth('hold')}
+        >
+          Hold
+        </button>
+        <span className="msr-synth-hint">
+          {synth ? (synthLeft !== null ? `playing · ${synthLeft}s` : 'playing…') : 'no microphone needed'}
+        </span>
       </div>
 
       {/* V58 ruling 5: the mic problem is one non-blocking line, not a banner. */}

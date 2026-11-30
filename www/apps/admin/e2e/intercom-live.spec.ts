@@ -541,3 +541,97 @@ test('M14 the group priority policy toggles and is persisted by the server', asy
     await ctx.close().catch(() => undefined);
   }
 });
+
+// ── V60 synthetic audio ──────────────────────────────────────────────────────
+
+test('M15 a 3s tone holds the floor and releases itself', async ({ page, request }) => {
+  await openChannel(page);
+  const tone = page.getByRole('button', { name: '3s', exact: true });
+  await expect(tone).toBeEnabled();
+  await tone.click();
+
+  // The countdown starts on GRANT; the stage says this is not a person talking.
+  await expect.poll(async () => (await floor(request, page)).grants.length, { timeout: 10_000 }).toBe(1);
+  await expect(page.locator('.msr-chan-name')).toHaveText('Synthetic audio');
+  await expect(page.locator('.msr-chan-ptt')).toBeDisabled();
+
+  // …and it yields by itself.
+  await expect
+    .poll(async () => (await floor(request, page)).grants, { timeout: 15_000 })
+    .toEqual([]);
+  await expect(page.locator('.msr-chan-name')).not.toHaveText('Synthetic audio');
+});
+
+test('M15b a machine WITHOUT a microphone can still put a tone in the room', async ({
+  browser,
+  request,
+  page,
+}) => {
+  // The feature's headline case: getUserMedia is refused, so only the bus tone
+  // can produce. If this passes, "no microphone needed" is true.
+  const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
+  await ctx.addInitScript(() => {
+    const md = navigator.mediaDevices;
+    if (md) {
+      Object.defineProperty(md, 'getUserMedia', {
+        value: () => Promise.reject(new DOMException('denied', 'NotAllowedError')),
+      });
+    }
+  });
+  try {
+    const member = await ctx.newPage();
+    await member.goto('http://127.0.0.1:8080/intercom/talk-alpha');
+    // 5s is longer than grace+1, so "still held" can only mean the tone track
+    // really produced (a silent/no track is revoked after the grace window).
+    const five = member.getByRole('button', { name: '5s', exact: true });
+    await expect(five).toBeEnabled({ timeout: 20_000 });
+    await five.click();
+
+    await expect
+      .poll(async () => (await floor(request, page)).grants.length, { timeout: 10_000 })
+      .toBe(1);
+    const grace = (await floor(request, page)).limits?.media_grace_secs ?? 2;
+    await member.waitForTimeout((grace + 1) * 1000);
+    expect((await floor(request, page)).grants.length, 'tone did not produce').toBe(1);
+    await expect
+      .poll(async () => (await floor(request, page)).grants, { timeout: 15_000 })
+      .toEqual([]);
+  } finally {
+    await ctx.close().catch(() => undefined);
+  }
+});
+
+test('M16 Hold plays while held and stops on release', async ({ page, request }) => {
+  await openChannel(page);
+  const hold = page.getByRole('button', { name: 'Hold', exact: true });
+  const box = (await hold.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => (await floor(request, page)).grants.length, { timeout: 10_000 }).toBe(1);
+  await page.waitForTimeout(1500);
+  expect((await floor(request, page)).grants.length, 'hold ended early').toBe(1);
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await floor(request, page)).grants, { timeout: 10_000 })
+    .toEqual([]);
+});
+
+test('M17 the tone and the microphone are mutually exclusive', async ({ page, request }) => {
+  await openChannel(page);
+  const ptt = page.locator('.msr-chan-ptt');
+  const box = (await ptt.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
+  // Mic held -> the tone controls explain why they cannot act.
+  await expect(page.getByRole('button', { name: '3s', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '3s', exact: true })).toHaveAttribute(
+    'title',
+    /release the microphone first/,
+  );
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await floor(request, page)).grants, { timeout: 10_000 })
+    .toEqual([]);
+  await expect(page.getByRole('button', { name: '3s', exact: true })).toBeEnabled();
+});
