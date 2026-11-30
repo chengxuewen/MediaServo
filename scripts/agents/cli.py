@@ -561,10 +561,11 @@ def _agents_arts(source, target_root, cfg, host):
 def _skills_arts(source, target_root, cfg, host):
     """Build the skills-face artifacts for one host (B7).
 
-    Only CodeBuddy needs projection (it does not read .agents/skills, B0 7.3);
-    Qoder/opencode read .agents/skills natively (O-31 / N34) and declare no
-    skills face. SKILL.md is a universal dialect, so each skill is a SYMLINK
-    to the true-source skill directory -- zero copy (N29, O-27 proven).
+    Projection is declared per host, not per kind: CodeBuddy must declare it (it
+    does not read .agents/skills, B0 7.3); Qoder reads natively (O-31 / N34) and
+    also declares the explicit face as belt-and-braces (2026-11-30); opencode
+    reads natively and declares none. SKILL.md is a universal dialect, so each
+    skill is a SYMLINK to the true-source skill dir -- zero copy (N29, O-27).
     """
     skills_target = host.get("skills_target")
     target_dir = os.path.join(target_root, skills_target)
@@ -732,8 +733,8 @@ def build_artifacts(source, target_root, cfg):
         # never run for them. Runs for any host kind declaring the agents face.
         if "agents" in surfaces:
             arts.extend(_agents_arts(source, target_root, cfg, host))
-        # Independent skills branch (B7): only hosts that cannot read
-        # .agents/skills natively declare it (CodeBuddy). Same non-elif rule.
+        # Independent skills branch (B7): declared per host, not per kind --
+        # CodeBuddy cannot read natively; Qoder opts in explicitly. Non-elif.
         if "skills" in surfaces:
             arts.extend(_skills_arts(source, target_root, cfg, host))
         # Independent constraints branch (B10): three-tier projection for

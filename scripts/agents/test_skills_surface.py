@@ -1,7 +1,8 @@
 """Tests for the skills surface (agent-subagent-layer B7).
 
-Only CodeBuddy needs projection (symlinks to true-source skill dirs); Qoder /
-opencode read .agents/skills natively (O-31 / N34). All fixtures temporary.
+The face is declared per host. CodeBuddy cannot read .agents/skills natively
+(B0 7.3); Qoder reads natively (O-31 / N34) and also declares the explicit face
+(2026-11-30); opencode declares none. All fixtures temporary.
 """
 import contextlib
 import io
@@ -32,6 +33,11 @@ def cb_skills_host():
             "skills_source": ".agents/skills", "skills_target": ".codebuddy/skills"}
 
 
+def qoder_skills_host():
+    return {"label": "qoder", "kind": "qoder", "surfaces": ["skills"],
+            "skills_source": ".agents/skills", "skills_target": ".qoder/skills"}
+
+
 class SkillsSurfaceTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -59,6 +65,21 @@ class SkillsSurfaceTests(unittest.TestCase):
             "source": self.child_source, "repo_artifacts": False,
             "hosts": [cb_skills_host()]}))
         return path
+
+    def test_any_kind_with_skills_surface_projects(self):
+        """The face is host-agnostic: a non-CodeBuddy host that declares it gets
+        the same symlink projection (2026-11-30, Qoder opt-in)."""
+        targets = os.path.join(self.child_source, "targets.json")
+        write(targets, json.dumps({
+            "source": ".agents", "repo_artifacts": False,
+            "hosts": [qoder_skills_host()]}))
+        rc, _ = capture("sync", self.child_source, self.child, targets)
+        self.assertEqual(rc, 0)
+        proj = os.path.join(self.child, ".qoder", "skills")
+        self.assertEqual(sorted(os.listdir(proj)), ["alpha", "beta"])
+        self.assertTrue(os.path.islink(os.path.join(proj, "alpha")))
+        rc, out = capture("sync", self.child_source, self.child, targets)
+        self.assertIn("already in sync (0 writes)", out)
 
     def test_s_mode_projects_symlinks(self):
         rc, _ = capture("sync", self.child_source, self.child, self.child_targets)
