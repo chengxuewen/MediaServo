@@ -1,5 +1,67 @@
 # AUDEMSP 约定与约束
 
+<!-- BEGIN:memory-index (generated; row count must equal the section count) -->
+| ID | Section |
+|---|---|
+| C1 | 架构决策对比格式 |
+| C2 | 三层抽象模型 |
+| C3 | 术语"三层"消歧 |
+| C4 | crate 命名: host/client 对称 |
+| C5 | GStreamer → WebRTC 数据流边界 |
+| C6 | mediaservo-webrtc 命名规范 |
+| C7 | OpenCode Instructions 内容策略 |
+| C8 | 质量门禁 Agent 模型分配 |
+| C9 | 经验教训自动沉淀 |
+| C10 | OMO 插件版本监控（已停止适用） |
+| C11 | 调试前必须查阅官方资料 |
+| C12 | 仅通过 mediaservo-webrtc 使用 WebRTC |
+| C13 | Server 构建双轨化（原生主 + Docker 兜底）(2026-08-26 修订) |
+| C14 | 子代理产物必须验证（编排者铁律） |
+| C15 | 错误响应分支必须打日志 — 禁止静默失败 |
+| C16 | 客户端 SFU 请求必须处理响应 |
+| C17 | 帧时间戳与帧率约束 — WebRTC 编码链路硬性要求 |
+| C18 | 官方用法优先 — 禁止自定义推测/最小用法 |
+| C19 | docs/reference 组织 — Diátaxis 活参考/调研存档分离 |
+| C20 | 禁止硬编码路径规避 — 第三方硬编码须用户同意后正规修复 (2026-08-07) |
+| C21 | mediasoup 仅限 mediaservo-server 使用 — 禁止反向依赖 (2026-08-07) |
+| C22 | Host 禁止在 Docker 中运行 — 含测试 (2026-08-10) |
+| C23 | Jetson(linux-aarch64) 构建统一用系统工具链 — 弃 conda 交叉编译器 (2026-08-12) |
+| C24 | admin dist 编译期嵌入 — 改 TS 源码后必须 rebuild 才生效 (2026-08-13) |
+| C25 | iceoryx2 测试残留清理 — 跑 link/涉及 FrameBus 的测试前必须清运行时目录 (2026-08-14, 修订 2026-08-19) |
+| C26 | reasoning 分层 — thinking 不摊进 content，按模型级裁剪 (2026-08-17) |
+| C27 | OMO 配置字段必须对照官方 schema — z.$strip 静默丢弃未知 key (2026-08-18) |
+| C28 | napi-rs 绑定 API 要点 — napi 3.12 实证 (2026-08-18) |
+| C29 | 音频会议房间约定 — audio-<vehicle-id> 前缀 + 复用 SFU 机制 (2026-08-19, H2) |
+| C30 | libwebrtc 内嵌 FFmpeg 符号抢先满足 — host 二进制内 FFmpeg 调用必须进程内验证 (2026-08-20) |
+| C31 | 任务执行分级 — 父会话直做 vs 派发 subagent（2026-08-20） |
+| C32 | host 实例隔离三原则 — OXMGR_DATA_DIR/端口/房间（2026-08-20） |
+| C33 | 应用层品牌化（Brand）边界 — bindings/wire 固化 vs host/client/server 可定制（2026-08-21） |
+| C34 | WebRTC 黑帧排查链 — announced → 订阅 → 房间 → producer (2026-08-25) |
+| C35 | 全 SFU 架构 — 禁止 P2P 直连路径（2026-08-25） |
+| C43 | crate 版本单一源——workspace.package 统一（2026-09-10, 用户裁决方案 A） |
+| C44 | 设备准入公钥指纹语义（2026-09-11, D283；修订 C33/C35 设备凭证面） |
+| C45 | C45 镜像（2026-09-14，全文见主仓 conventions.md C45 与主仓 .agents/rules/common/docs-convention.md）: docs 树规范——计划=交付记录单源 P |
+| C46 | C46 镜像（2026-09-18，全文见主仓 conventions.md 同名条）: CI 门的真实执行形 = 本仓 scripts/all-gates.sh |
+| C47 | 架构聚合前必须审计"靠分散隐式保证"的假设 (2026-10-09, PIT-212 教训结构化) |
+| C48 | TPHMI sanitizer 构建走 CMake 原生开关 |
+| C49 | English-only artifacts — 中文仅限 AI 对话 (2026-10-14, 用户裁决) |
+| C50 | Cross-end signaling & media-negotiation compatibility governance — four-plane model (2026-10-14, user-ratified |
+| C51 | commit message shape — subject <=50 chars, one fact per body line (2026-10-19 user ruling; mirror of main-repo |
+| C52 | 跨仓记忆归属与引用 (2026-10-30, mirror of parent C56-C59) |
+| C53 | 跨仓 callsite 挂共享面先读函数头注记；共享面对枚举参数入口校验（2026-11-05, bindings 出生病） |
+| C54 | 单文件原型 UI 控件纪律——单一 --ctl-h 尺寸 token + 统一 data-tip 悬浮提示 + icon-only 必 aria-label（2026-11-16, v1.33 出生病） |
+| C55 | 原型列表行统一卡片行语言（2026-11-16, v1.38 出生病） |
+| C56 | 导航/全局图标一律 monochrome SVG sprite、语义唯一（2026-11-16, v1.45 出生病） |
+| C57 | 镜像品牌解析链——禁止新增 `:-msrtc` 硬编码回退(2026-11-19) |
+| C58 | docker/ = 每镜像目录；builder tag v1 三点契约；产物一根一规(2026-11-19) |
+| C59 | 子仓品牌中立——禁客户品牌 msrtc 字段，门 gate-brand-neutrality 强制(2026-11-19) |
+| C60 | dev 开关纪律——告警对称/命名带前缀/生产 compose 禁 ALLOW_DEV(2026-11-19) |
+| C61 | 交付三面同步纪律——源码/镜像/产物集缺一即 stale(2026-11-19) |
+| C62 | 原型改动验证分层触发——定向 case 单跑，全量+NEG 只在收口/提交前 (2026-11-26，用户裁) |
+| C63 | 改名/换默认值改动＝grep 归零＋计数一致＋合计=分项（三件套） (2026-11-26) |
+| C64 | MCP 活体预览＝复制到 `.cache/tmp/ba/live.html` 并带 `?v=N` 破缓存 (2026-11-26) |
+<!-- END:memory-index -->
+
 ## C1: 架构决策对比格式
 
 **约束**：任何涉及方案选择的架构讨论，必须逐项列出：

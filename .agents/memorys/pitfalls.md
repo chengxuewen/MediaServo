@@ -1,5 +1,280 @@
 # AUDEMSP Pitfalls & Gotchas
 
+<!-- BEGIN:memory-index (generated; row count must equal the section count) -->
+| ID | Section |
+|---|---|
+| PIT-01 | macOS -ObjC linker flag (2026-07-20) |
+| PIT-02 | webrtc-sys build hangs on macOS without explicit target (2026-07-20) |
+| PIT-03 | cxx::SharedPtr borrow checker constraints (2026-07-20) |
+| PIT-04 | webrtc-rs + webrtc-sys mutual exclusion must be compile_error! (2026-07-20) |
+| PIT-05 | egui example compilation requires full dependency tree (2026-07-20) |
+| PIT-06 | SFU 消息字段名必须 snake_case (2026-07-28) |
+| PIT-07 | SFU ConnectWebRtcTransport 必须实际调用 mediasoup API (2026-07-28) |
+| PIT-08 | SFU 消息必须包含 peer_id 字段 (2026-07-28) |
+| PIT-09 | 不允许未经用户同意的架构回退 (2026-07-28) |
+| PIT-10 | 全局配置中的硬编码 API Key 存在泄露风险 (2026-07-28) |
+| PIT-11 | mediasoup-sys 0.13.0 与 meson >=0.64 buildtype 参数冲突 (2026-07-28) |
+| PIT-12 | MESON 环境变量必须指定绝对路径 (2026-07-28) |
+| PIT-13 | cargo clean -p 不清除构建脚本的 OUT_DIR (2026-07-28) |
+| PIT-14 | GitHub 在国内网络下 HTTP/2 被干扰 + 直连超时 (2026-07-28) |
+| PIT-15 | pixi 版本不应硬编码，Gitee 私人镜像不可靠 (2026-07-28) |
+| PIT-16 | pixi tasks 不认 `bash scripts/...` 或 `./scripts/...` 语法 (2026-07-29) |
+| PIT-17 | conda-forge `clang` 包不提供 `libclang.so` (2026-07-29) |
+| PIT-18 | mediasoup tasks.py 覆盖 NINJA 环境变量 (2026-07-29) |
+| PIT-19 | sandbox 网络限制 — GitHub/OpenSSL 不可达 (2026-07-29) |
+| PIT-20 | 代理配置不应硬编码 (2026-07-29) |
+| PIT-21 | 不应修改依赖库源码 (2026-07-29) |
+| PIT-22 | pixi 不在 PATH 中，必须用绝对路径 (2026-07-29) |
+| PIT-23 | Admin Dashboard 必须先构建再编译 server (2026-07-30) |
+| PIT-24 | TypeScript 编辑后必须立即 typecheck (2026-07-30) |
+| PIT-25 | mediasoup RouterOptions::default() 创建空 codec 列表 (2026-07-30) |
+| PIT-26 | signaling.rs SFU 消息中 peer_id 不一致导致 "Peer not found" (2026-07-30) |
+| PIT-27 | sfu-mediasoup feature 改变 test helper 函数签名 (2026-07-30) |
+| PIT-28 | mediasoup RtpCodecParameters 是 untagged enum (2026-07-30) |
+| PIT-29 | SDP BUNDLE MID 必须与 a=mid 匹配 (2026-07-30) |
+| PIT-30 | Consumer 可能错过 NewProducer 广播（late-joiner）(2026-07-30) |
+| 参见 | 参见 |
+| PIT-31 | Docker Hub 不可达 — daemon 需独立代理配置 (2026-07-31) |
+| PIT-32 | docker compose `image:` + `build:` 同存反模式 (2026-07-31) |
+| PIT-33 | mediasoup-sys flatbuffers subproject 构建失败 (2026-07-31) |
+| PIT-34 | 子代理完成声明不可信 — 必须验证产物 (2026-07-31) |
+| PIT-35 | 参考文档子代理幻觉 — 事实核查必要 (2026-07-31) |
+| PIT-36 | Docker builder dummy→COPY 层 mtime 坑 — cargo fingerprint 误判源码未变 (2026-08-03) |
+| PIT-37 | cargo fetch 要求全部 workspace member 有 targets + [[example]] 文件 (2026-08-03) |
+| PIT-38 | 容器内进程代理不继承 daemon 代理 — mediasoup wrapdb 超时 (2026-08-03) |
+| PIT-39 | audemsp-server 从未被真实编译 — Docker dev 链路历史故障 (2026-08-03) |
+| PIT-40 | team-mode 成员模型配额耗尽后回退 session 挂起 — 需 kill + 独立任务重试 (2026-08-03) |
+| PIT-41 | 批量 edit 多个 replace 操作覆盖相邻结构 — 提交后必须立即跑配置验证 (2026-08-03) |
+| PIT-42 | （占位）原条目从未写入、无代码引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，audit r42 H2） |
+| PIT-45 | ~~webrtc-sys (livekit) Linux gathering 失效~~ — 已推翻 (2026-08-04) |
+| PIT-44 | mediasoup WebRtcServer listen 0.0.0.0 必须设 announced_address (2026-08-04) |
+| PIT-43 | webrtc-sys on_ice_candidate 回调空桩 (2026-08-04) |
+| PIT-46 | SDP a=candidate 行必须在 m= 行之后（media section 内）— webrtc-sys "Linux gathering 失效"真根因 (2026-08-04) |
+| PIT-47 | WebSocket 子协议认证 — RFC 6455 token 禁止空格，JWT 必须纯子协议 (2026-08-04) |
+| PIT-48 | React StrictMode 双挂载 — close() 必须设标志防 onclose 重连 (2026-08-04) |
+| PIT-49 | mediasoup Router codec preferred_payload_type 必须显式 — 自动分配与 produce 参数冲突 (2026-08-04) |
+| PIT-50 | WebRTC 调试归因顺序 — 先验证协议层事实，勿过早归因库层 (2026-08-04) |
+| PIT-51 | pixi.toml 重复 key 与缺失 feature 定义 — pixi install 从未成功过 (2026-08-04) |
+| PIT-52 | trickle 候选双向转发——libwebrtc 候选回调在信令线程触发，不能 tokio::spawn；用 std::mpsc 通道交付、主任务泵 add_ice_candidate（2026-11-13 依据 cr |
+| PIT-53 | P2P 双 full ICE 不连接 — webrtc-sys trickle 候选激活失败 (2026-08-04) |
+| PIT-54 | produce 报 UnsupportedCodec 却表现"挂起" — Err 分支无日志 + Host 不处理响应 (2026-08-04) |
+| PIT-55 | 浏览器手拼 SDP 全 codec 字段拼接是债务——已被 mediasoup-client 正统实现取代（PIT-173/PIT-56 债务簇成员；2026-11-13 依据 www/packages/client/s |
+| PIT-56 | 浏览器 consume 链路 6 个问题 — rtp_capabilities/候选/DTLS/方向 (2026-08-04) |
+| PIT-57 | VideoFrame 时间戳固定 0 — libwebrtc 编码输出极小帧 (2026-08-04) |
+| PIT-58 | announced_address 容器内网 IP — 其他主机 ICE 不可达 Signal Lost (2026-08-04) |
+| PIT-59 | server 重启后 RoomLeave 广播误杀新 Host (2026-08-04) |
+| PIT-60 | 用户要求视频帧生成器动态多色矩形 — 非调试棋盘格 (2026-08-04) |
+| PIT-61 | wall-clock ts 实验曾回滚 — SquaresPattern 变量污染 (2026-08-04) |
+| PIT-62 | VideoFrameGenerator 架构与 libwebrtc 管线不兼容 — 多色矩形帧交付 (2026-08-04) |
+| PIT-63 | 假时钟是编码器停摆根因 — 锚定单调 wall-clock 时间戳修复 (2026-08-05) |
+| PIT-64 | SquaresPattern 渲染失败 — 帧率必须匹配 libwebrtc 编码器配置 (2026-08-05) |
+| PIT-65 | Squares 流 E2E 不稳定 — 帧率匹配是必须条件, 剩余竞态待查 (2026-08-05) |
+| PIT-66 | Consumer.connected_since 被 serde(skip) — 前端 undefined.slice 崩溃 (2026-08-05) |
+| PIT-67 | 文档链接验证脚本路径解析错误 — 假性 MISSING 误报 (2026-08-06) |
+| PIT-68 | git restore 批量恢复 staged 删除，部分目录工作区未实际写回 (2026-08-06) |
+| PIT-69 | 根分区磁盘满 — 编译产物撑爆 100%，隐藏历史 target (2026-08-06) |
+| PIT-70 | 符号链接规避第三方硬编码路径 — 被用户否决 (2026-08-07) |
+| PIT-71 | e2e_sfu.rs 进程内模式链接必挂 — webrtc-sys × mediasoup-sys OpenSSL 冲突 (2026-08-07) |
+| PIT-72 | 测试文件 build_remote_sdp 未同步 PIT-48 修复 — candidate 在会话级被忽略 (2026-08-07) |
+| PIT-73 | 协商顺序错误 → answer a=inactive → codecs=0 → produce 被拒 (2026-08-07) |
+| PIT-74 | 浏览器 E2E 黑屏 — 宿主残留 Firefox 僵尸进程劫持 ICE tuple (2026-08-07) |
+| PIT-75 | SDP 字符串注入必须 split/join '\n' — lines()+join('\r\n') 产生 \r\r\n 破坏 SDP (2026-08-07) |
+| PIT-76 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-77 | libwebrtc SetParameters 校验 codecs/transaction_id — 上层映射往返必炸 (2026-08-10) |
+| PIT-78 | libwebrtc 大文件下载 TLS 中断 — 缓存复制 + 重试 (2026-08-10) |
+| PIT-79 | CLI 启动 server 未注入 ANNOUNCED_IP — mediasoup 公告 0.0.0.0 拉流失败 (2026-08-10) |
+| PIT-80 | clean 删 target 后容器启动重建 root target — 权限污染复发 (2026-08-10) |
+| PIT-81 | 同步帧生成器绑定 if 分支作用域 — Drop 提前停线程 (2026-08-11) |
+| PIT-82 | 双数据源交替 setState 覆盖 — stats 面板闪烁 (2026-08-11) |
+| PIT-83 | mediasoup 动态 PT 池冲突 — 显式 PT 撞自动分配 (2026-08-11) |
+| PIT-84 | python 批量替换脚本 assert 失败 → 全盘无写盘 (2026-08-11) |
+| PIT-85 | Jetson(linux-aarch64) host/client 构建 — conda 工具链无法链接 JetPack 系统库，统一改系统工具链 (2026-08-12) |
+| PIT-86 | BWE 反馈闭环三段缺口 — produce rtcpFeedback 缺 transport-cc 导致 mediasoup TCCS 不启用 (2026-08-12) |
+| PIT-87 | host ICE Failed 无重连 — server 重启后 host 永久挂起 (2026-08-13) |
+| PIT-88 | cargo fmt 无路径过滤 — 误格式化整个 workspace 112 文件 (2026-08-12) |
+| PIT-89 | 外部无差别全局替换破坏保留面 (2026-08-13) |
+| PIT-90 | 重命名后旧名进程/容器残留占端口，新脚本管不到 (2026-08-14) |
+| PIT-91 | admin dist 在 build.rs 跑过后才构建 → 不嵌入，需 cargo clean；"optional" 是假象 (2026-08-14) |
+| PIT-92 | Recorder worker 残留代码段 — 重复编码首帧导致无 trailer (2026-08-17) |
+| PIT-93 | codecpar 手动填缺 extradata — codec_name=unknown (2026-08-17) |
+| PIT-94 | FFmpeg time_base 单位不匹配 — duration 假时长 (2026-08-17) |
+| PIT-95 | 磁盘满致 ld Bus error — workspace 回归假失败 (2026-08-17) |
+| PIT-96 | supportsReasoning 标注错误 → reasoning_content 被摊进 content 文本 (2026-08-17) |
+| PIT-97 | OMO 配置迁移把 `model`+`fallback_models` 写成 `models` — z.$strip 静默丢弃，模型回落默认值 (2026-08-18) |
+| PIT-98 | 仓级重命名与运行中子代理冲突 — 被 git checkout 整体冲掉 (2026-08-18) |
+| PIT-99 | ffmpeg-the-third 链接标志跨 crate 传播不完整 — .node 仅 libavdevice 致 Protocol not found (2026-08-18) |
+| PIT-100 | deck Recorder::record 阻塞至 stop — 直接 await 致 JS 死锁 (2026-08-18) |
+| PIT-101 | conda 工具链 libstdc++ 与系统 node ABI 不匹配 (2026-08-18) |
+| PIT-102 | "订阅端跨发布端崩溃 stale" 是测试断言工件 — latest-slot 吞掉重启归零帧 (2026-08-19) |
+| PIT-104 | mediasoup-rs 0.24.1 worker→app 通知通道整体失效 (2026-08-19, H1) |
+| PIT-105 | webrtc-sys 音频发送链路不产 RTP — AudioTrackSource 收 PCM 但 outbound 零包 (2026-08-19, H2) |
+| PIT-107 | host-recorder MP4 mux 失败 — libwebrtc 内嵌 demuxer-only 静态 FFmpeg 抢先满足 ffmpeg-the-third 符号 (2026-08-20) |
+| PIT-108 | 人工部署演练发现三集成缺口 — host-audio --room / Pusher stats 发布权 / devices 配发实操 (2026-08-20) |
+| PIT-103 | admin API 零认证 — check_auth 死代码（G2 顺带发现，2026-08-20） |
+| PIT-106 | rtc_ice_candidate 消息名错配 — serde snake_case vs 客户端字面（2026-08-20） |
+| PIT-109 | python 多块替换 assert 中途失败不写盘 — C10 规则 10 复发（2026-08-20） |
+| PIT-110 | 生产 compose 含 dev 凭证豁免 — I2 守卫部署语义削弱（2026-08-20） |
+| PIT-111 | server 重启后 host 媒体面不自动恢复 — B1 只覆盖信令（2026-08-20） |
+| PIT-112 | OxMgr [apps.logs] 路径 override 未接线 — daemon 忽略（upstream 缺陷）（2026-08-20） |
+| PIT-113 | 多 oxmgr daemon 分裂 — 全局数据目录共享 + 二进制路径不同（2026-08-20） |
+| PIT-114 | P2P 房间 SDP 全房间广播污染 web consume 协商（2026-08-20） |
+| PIT-115 | Text file busy 系列 — 运行中二进制被覆盖失败（2026-08-20） |
+| PIT-116 | C2 迁移丢失 EncoderStatus 上报 + oxmgr IPC 自动拉起 daemon（2026-08-20） |
+| PIT-117 | oxmgr daemon 互斥 = TCP 端口 + 全局 unit 隐藏复活源（2026-08-20） |
+| PIT-118 | translate namespace 占位符残留 {ns} → oxmgr 拒收 → apply 挂 30s×重试（2026-08-21） |
+| PIT-119 | package host 打包 1.2GB debug 二进制未 strip — tarfile w:gz 压缩超时/截断（2026-08-21） |
+| PIT-120 | pkill 无匹配 → exit 1 → set -e 脚本自杀 — 看似"卡死"实为秒退（2026-08-21） |
+| PIT-121 | cmd_oxmgr（ps/monit/logs）按 cwd 推断实例目录 — 不吃目录参数（2026-08-21） |
+| PIT-122 | D252 品牌化遗漏 — streamer/expected_process_names 硬编码 host-*（2026-08-21） |
+| PIT-123 | oxmgr 同目录查找存在未接线 — cmd_oxmgr 仍纯 PATH（2026-08-21） |
+| PIT-124 | 任意目录执行 msrtc-host 生成 .host 于 cwd — parse_dir 按 cwd 定位 (2026-08-21) |
+| PIT-125 | sync_host_logs 匹配 host-* 品牌遗漏 + OxMgr [apps.logs] 已接线 (2026-08-21) |
+| PIT-126 | token 签发 sources/streams 同名 — Capture 占位致 Pusher 永签不出 → FrameBus acl denied (2026-08-25) |
+| PIT-127 | streamer 硬编码房间 stream-<id> — 消费端按整车房间 Play 0 producers (2026-08-25) |
+| PIT-128 | compose ${VAR:-} 空默认注入空 env — announced IP 失效 → ICE 0.0.0.0 黑屏 (2026-08-25) |
+| PIT-129 | 默认构建二进制替换品牌实例 bin — oxfile 生成 host-* 名 spawn 失败 (2026-08-25) |
+| PIT-130 | Room.device_id/stream_id 恒 None — list_devices 的"设备+流"聚合是 pseudo（2026-08-25） |
+| PIT-131 | 网关 rewrite_room 吞 per-stream 房间 — 多流按流隔离失效（2026-08-25） |
+| PIT-132 | Host 首进 per-stream 房间创建为 P2P — list_devices 归一见伪设备（2026-08-25） |
+| PIT-133 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-134 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-135 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-136 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-137 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-138 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-139 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-140 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-141 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-142 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-143 | 多 announced 每 IP 一个 ListenInfo（listen 0.0.0.0 同端口）→ bind 冲突 panic（2026-08-25） |
+| PIT-144 | conda gcc 激活脚本注入 MESON_ARGS 与 mediasoup-sys tasks.py 冲突 (2026-08-27) |
+| PIT-145 | tasks.py NINJA env 覆盖指向不存在目录（meson_ninja skip）(2026-08-27) |
+| PIT-146 | build server --native --release 静默出 debug 产物 (2026-08-27) |
+| PIT-147 | build server 组装段被 `if not exists` 守卫跳过 (2026-08-27) |
+| PIT-148 | MSRTC_OUT_ROOT 双 out 位置（主仓 out vs 子模块 out）(2026-08-27) |
+| PIT-149 | 直接跑 server 二进制缺 dev 凭据豁免 (2026-08-27) |
+| PIT-150 | stop server 只做 compose stop 不杀裸机进程 (2026-08-27) |
+| PIT-151 | clean server --mode native 只删 pid 文件不杀进程 (2026-08-27) |
+| PIT-152 | e2e sfu 走 ws://127.0.0.1 loopback 与 announced 无关 (2026-08-27) |
+| PIT-153 | 原生 server 构建实为 Docker 实证 (2026-08-27) |
+| PIT-154 | build server 未组装 out/server/bin/（与 host/bindings 不对称）(2026-08-27) |
+| PIT-155 | find_other_instance_dir 品牌不感知 — 接管失效 → 双实例竞争 → web 黑屏 (2026-08-27) |
+| PIT-156 | Jetson encoder_backend auto/hardware → MMAPI AV1 编码器 — 协商不匹配黑屏 (2026-08-27) |
+| PIT-157 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-158 | first-writer-wins——re-stage 不覆盖运行时数据，devices.yaml 热写内容必须保留（2026-11-13 依据 cmake/MediaServoAppTree.cmake:11 引用上下 |
+| PIT-159 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-160 | PSK 编辑过的 server.yaml 在每次 re-stage 后必须保留——PSK 不因重新装配而重置（2026-11-13 依据 cmake/MediaServoAppTree.cmake:11 引用上下文补录， |
+| PIT-161 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-162 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-163 | psk 未配置时提交的 JWT 被整体跳过——账号退化 Legacy，produce/data 授权门旁路 (2026-08-31) |
+| PIT-164 | admin_router `.layer(auth)` 吞隐式 404——无 secret 时未匹配路径全 503 (2026-08-31) |
+| PIT-165 | integration_test 审计断言并行抖动（全局 audit ring 冲刷）(2026-08-31) |
+| PIT-166 | pkill -x 截断名误杀同名兄弟实例 (2026-08-31) |
+| PIT-167 | mediasoup 0.24 worker 是进程内线程（mediasoup-sys），非子进程 (2026-08-31) |
+| PIT-168 | H6 自愈仅覆盖优雅重启——SIGKILL 后 video streamer 不重建 produce (2026-08-31) |
+| PIT-169 | su-exec 在 Ubuntu 无包——e56650c 起 runtime 镜像从未构建成功 (2026-08-31) |
+| PIT-170 | oxmgr CLI 对闲置前缀的 stop 回落默认地址——连坐其他 daemon（deploy 演练事故实录）(2026-08-31) |
+| PIT-171 | 命令行内联凭证被脱敏为 *** 发送——50 分钟假"登录劣化" (2026-09-01) |
+| PIT-172 | cp -al 夹具把生产 pid 文件硬链进测试树——clean 反孤儿 kill -9 杀了生产 9800 (2026-09-01) |
+| PIT-173 | 浏览器端手拼 remote offer SDP——PIT-65 反模式的 web 镜像（2026-09-01 存量发现） |
+| PIT-174 | Playwright 拦不住 WebSocket——route abort/continue 对 WS 握手无效或崩浏览器（2026-09-01） |
+| PIT-175 | package tar flat layout 容易撒出包内容 (2026-09-02) |
+| PIT-176 | MEDIASERVO_BRAND=mediaservo 在 Python 与 Rust 映射不一致 (2026-09-02) |
+| PIT-177 | RoomJoin 4031 owner 冲突会伪装成 streamer 5001 推流失败 (2026-09-02) |
+| PIT-178 | 网关上报键禁用信封 src——必须捕获消息体实键 (2026-09-03) |
+| PIT-179 | ProducerClosed 取证检索式必须覆盖全部四种日志形态 (2026-09-03) |
+| PIT-180 | curl 不是 WS 升级探测器 + 多服务共本机先查端口归属 (2026-09-03) |
+| PIT-181 | 日志时间戳是 UTC——取证先换算，化石 err.log 误判当轮事故 (2026-09-03) |
+| PIT-182 | oxmgr 非交互拒启静默——启停脚本必须就绪硬判据断言 (2026-09-03) |
+| PIT-183 | 浏览器消费者全关 → RoomManager last-peer 连坐销毁 router（producer 存活黑洞）(2026-09-04) |
+| PIT-184 | ubuntu:22.04 基底无 iproute2——netem 弱网模拟静默 no-op（2026-09-04） |
+| PIT-185 | 浏览器异常断开的 consumer 滞留行——SfuPeer 清理链只覆盖 relay peer (2026-09-07) |
+| PIT-186 | 常驻子进程 spawn 继承 stdio——管道调用方阻塞至 duration 终点 (2026-09-08) |
+| PIT-187 | teardown「比 bash 更严」的 created_root 门控 = clear 留树 bug (2026-09-08) |
+| PIT-188 | 同 netns 的 veth 双端 local 短路——ingress qdisc 永远看不见自发自收 (2026-09-08) |
+| PIT-189 | 进程内 SIGTERM 自杀测试在 libtest 并发下 unsound——signal_hook 向全进程所有 listener 广播 (2026-09-08) |
+| PIT-189 | deploy host 重渲染可能由 bin 替换前的旧件执行——oxfile 静默出旧参数 (2026-09-10) |
+| PIT-190 | `host apply` = 受管动作（reconcile+拉起），不是纯渲染 (2026-09-10) |
+| PIT-191 | build server 装配落 legacy 名——集群静默跑旧二进制 (2026-09-11) |
+| PIT-192 | 夹具 msrtc-host start 的 C25 全局 SHM 清理连坐其他在跑实例 (2026-09-11) |
+| PIT-193 | mediasoup 姿态构建=干净 shell 跑 pixi——父 shell 环境残留换指纹触发 tasks.py 重建失败 (2026-09-14, S0) |
+| PIT-194 | `build web` 新鲜度只盯 apps/admin/src——workspace 包（packages/client）改动零感知 (2026-09-14, S0) |
+| PIT-195 | tokio interval 首拍立即就绪——心跳/定时器新建立即发帧污染握手窗 (2026-09-15, S0.5) |
+| PIT-196 | tokio select biased 放在多分支泵=低优分支饿死高吞吐分支——gateway 上行假死 (2026-09-15, S0.5) |
+| PIT-197 | webrtc-sys consume sink 交付在 ~1s(29帧) 后断流——S2c 重挂挂在重建前旧轨道，历轮"首帧判据"全在幸存窗内 (2026-09-16, p3 spike) |
+| PIT-198 | `rt.block_on(timeout(d, fut))` 外侧实参在无 context 线程构造 = reactor panic——C 层泵线程实锤 (2026-09-16, p3 spike) |
+| PIT-199 | sfu_surface 串跑第三案 SIGSEGV（webrtc 跨用例 teardown 泄漏，存量）(2026-09-16) |
+| PIT-200 | bin 顶层文件的 //! inner-doc 在任何位置都非法 (2026-09-18, all-gates 首日抓) |
+| PIT-201 | pip 三缓存面——「构建产物=源之真像」在 pip 生态是错的 (2026-09-17/18) |
+| PIT-202 | grep 判据自伤家族——过滤词/词边界/子串三式 (2026-09-17/18 四例) |
+| PIT-203 | cargo clippy --fix 不判 feature 姿态删 import——多姿态 crate 被"修"炸（2026-09-18） |
+| PIT-204 | Xlib 默认 error handler 在失败往返即 exit——NULL 守护救不了（2026-09-21） |
+| PIT-205 | 测试批插串行锁只认"无参 {"形状，连 helper 一起插 = 非重入锁自死锁（2026-09-20） |
+| PIT-206 | link WS 泵读错误支只发 Error 不发 Disconnected——RST 形断链下游永久失声（2026-09-21） |
+| PIT-207 | conda/系统双工具链在 examples 构建链互踩四连爆（2026-09-28，focal） |
+| PIT-208 | psk-discover 排障两课——远程机物理定位 + 拆簇残留毒化（2026-09-29） |
+| PIT-209 | 8 流共源 ACL 错位 + 非标准 PKCS#8 PEM（2026-09-29，out/host 推流链排障） |
+| PIT-140 | PIT-140 语义升级注记（2026-09-29，用户裁断）——"每流=一房"是底层实现非产品语义 |
+| PIT-210 | bindings 构建产物就地写源码树（2026-09-29，观感+卫生债清偿） |
+| PIT-211 | DashMap 同 shard 写锁内重入读锁 = 同任务自锁死 (2026-10-08) |
+| PIT-212 | 设备房多流同 peer_id="host" 互相顶替 → produce "Peer host not found" (2026-10-09) |
+| PIT-213 | announced=loopback 同机测试假阳性 — 远端浏览器黑屏而本机全绿 (2026-10-09) |
+| PIT-214 | mediasoup worker 丢失无健康探测 — server park 但 /health 全绿 (2026-10-09) |
+| PIT-215 | deploy 条件打包硬依赖 oxmgr = "PATH 有才打包"部署陷阱 (2026-10-09) |
+| PIT-216 | on_qoe 在非 runtime 线程注册 panic——Handle::current() 调用点陷阱 (2026-10-10) |
+| PIT-217 | ICE-lite 被动端 currentRoundTripTime 恒 0——RTT 口径陷阱 (2026-10-10) |
+| PIT-218 | QOE_Decd 语义撞车——"Decd" 字面义与历史契约冲突 (2026-10-10) |
+| PIT-219 | sanitizer 构建三连环——QML 插件 TLS 崩/模式切换陈旧产物/验证方法学 (2026-10-10) |
+| PIT-220 | QOE on_qoe 回调三层泄漏——FFI 闭包生命周期收口 (2026-10-10) |
+| PIT-221 | on_qoe 回调上下文 use-after-free——abort 不等于 join (2026-10-12) |
+| PIT-222 | 拉流初次失败重试才成——C++ 全家桶首调饿死 ws 心跳 (2026-10-12) |
+| PIT-223 | Raw-line text judges false-red on comment-stripping diffs (2026-10-14, G3 gate design) |
+| PIT-224 | i18n round dropped a CSS comment opener — parser ate the whole grid rule (2026-10-14) |
+| PIT-225 | K3 v1 explicit-dir gate deadbolt — monit/ps permanently unusable (2026-10-14) |
+| PIT-226 | grep -P Unicode class silently matches NOTHING under non-UTF-8 locale (2026-10-15) |
+| PIT-227 | conda-forge gcc's `-static-libstdc++` is a SILENT NO-OP for cdylib links (2026-10-15) |
+| PIT-228 | stop self-proof brand-needle vacuity — legacy name list matches NOTHING on branded trees (2026-10-16) |
+| PIT-229 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-230 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-231 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-232 | （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| PIT-233 | include_str! 模板变更不被增量编译拾取（PIT-189 家族新形态，2026-10-19 room 缺省轮） |
+| PIT-234 | 字符串 replace 锚不含行尾注释 → 残尾甩到新行（2026-10-19 init bake 排版 bug） |
+| PIT-235 | package 连坐停生产簇——品牌 glob 杀 unit + staging 生 daemon（2026-10-19 实车事故，k17 根治） |
+| PIT-236 | 冷启假时钟窗口内 daemon 清盘名册——开机自启"活了但不出流"（2026-10-19 device-day 首撞） |
+| PIT-237 | 裸 cargo build+手工 cp 交付 = 无品牌件——unit 名分裂 legacy `oxmgr-host-*`（2026-10-19，PIT-189 家族第 6 例） |
+| PIT-238 | deploy 备货柄三连坑——展示壳/单 bin 柄/无桥 cargo（2026-11-05 C+ 轮实测） |
+| PIT-239 | 专用树 cache 冻结崩溃现场的开关值——"不传"≠"清除"（PIT-189 家族，2026-11-05 bindings 轮） |
+| PIT-240 | install_manifest 不含 install(CODE) 产物——swap leg/entry link 无痕（2026-11-05 deploy-server 取证轮） |
+| PIT-241 | Dockerfile 全局 ARG 必须在首个 FROM 之前（FROM 插值盲区）(2026-11-19) |
+| PIT-242 | compose `${VAR:?}` fail-fast 同样拦截 `docker compose config`(2026-11-19) |
+| PIT-243 | 编辑工具"save failed: unknown"可能是幽灵写入——盲重试产重复(2026-11-19) |
+| PIT-244 | 本地基像缺失时 FROM 退走 registry 镜像加速器 → 403 误导读(2026-11-19) |
+| PIT-245 | COPY 入口脚本 ≠ 接线——builder entry 自 B2 起 COPY 未 ENTRYPOINT(2026-11-19) |
+| PIT-246 | 并行会话 git 礼仪——锁等待勿删、指针包含性验证(2026-11-19) |
+| PIT-247 | 管道尾命令吞退出码——cargo test \| tail 把失败报成 RC=0 (2026-11-19) |
+| PIT-248 | 既有 Rust 模块插入两连坑——fn 进 struct 体内 / test helper 重名 (2026-11-19) |
+| PIT-249 | slim 镜像内验证二进制字符串——`strings` 不在，空输出≠不存在 (2026-11-19) |
+| PIT-250 | compose 交付集演练三坑——项目名/-p、缺 .env、/tmp 只读 (2026-11-19) |
+| PIT-251 | 停原生实例遇 upgrade residue 时停“守护”而非“app” (2026-11-19) |
+| PIT-252 | 双品牌交付面各有一套镜像——smoke 金丝雀在 mediaservo 面 (2026-11-19/20) |
+| PIT-253 | 转述的"已验证事实"换机/换版本必须重测——命令名都会变 (2026-11-25) |
+| PIT-254 | 长任务（下载/安装）输出不得 pipe 到 head/tail——SIGPIPE 会杀进程 (2026-11-25) |
+| PIT-255 | `node --check` 只验语法——ESM 顶层调用早于 const 初始化（TDZ）是运行时错 (2026-11-25) |
+| PIT-256 | 浏览器二进制安装与系统依赖安装是两件事——unsupported host 走 platform override，不追 deps (2026-11-25) |
+| PIT-257 | 验收负证明用环境覆盖模拟缺失——不移动真实缓存，才可重复 (2026-11-25) |
+| PIT-258 | 经 shell heredoc 内嵌 Python 改文件，转义会写进字面量——改完必看首行 (2026-11-25) |
+| PIT-259 | 批量替换脚本必须 fail-loud——只 print miss 会把"部分失败"当成功 (2026-11-26) |
+| PIT-260 | re-render 后旧 DOM 引用失效——断言跨渲染持节点会读到陈旧属性 (2026-11-26) |
+| PIT-261 | 改名/换默认值类决策必须"反例词 grep 归零"，不是改正文就算完 (2026-11-26) |
+| PIT-262 | 计划的"合计人日"必须等于分项加总——手写区间会自相矛盾 (2026-11-26) |
+| PIT-263 | 筛选类断言不能用"非空"当通过条件——0 行是合法结果 (2026-11-26) |
+| PIT-264 | 内嵌 JS 的补丁脚本先过 py_compile——引号/反引号会连环炸 (2026-11-26) |
+| PIT-265 | 相对路径脚本必须绑定工作目录——从父仓根跑子仓脚本必 FileNotFoundError (2026-11-26) |
+| PIT-266 | 开新轮次前先取 N-编号全局最大值——N-32 已被占用，误用即撞号 (2026-11-26) |
+| PIT-267 | 端口被残留 harness 占用 / Firefox profile 锁 → ECONNREFUSED 或整跑挂起，先清场再跑 (2026-11-26) |
+<!-- END:memory-index -->
+
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
 
 **症状**: `cargo run --example webrtc_loopback_egui --features backend-webrtc-sys` 编译成功但运行崩溃:

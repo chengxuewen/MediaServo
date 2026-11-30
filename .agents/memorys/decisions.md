@@ -2,6 +2,118 @@
 
 > **说明**: 本文件包含活跃决策（D196+）。历史决策（D1-D190）已归档后于 2026-09-03 按裁决移出工作区；恢复命令 `git cat-file -p 16ce9bb1664d`（blob 永久留存于 git 对象库）。
 > 决策格式: `## D{N}: 标题` — 决策 + 日期 + 原因 + 影响
+<!-- BEGIN:memory-index (generated; row count must equal the section count) -->
+| ID | Section |
+|---|---|
+| D196 | Admin Dashboard Architecture |
+| D197 | D87 Scope Limitation — Client GUI Only |
+| D198 | SFU Video Playback — Server-Offer Architecture |
+| D199 | OpenCode Instructions 精简化 |
+| D200 | OMO Agent 模型分配优化 |
+| D201 | Pre-commit Hook — Rust 质量门禁 |
+| D202 | Global Provider Config — lite 上下文修复 + Reasoning 启用 |
+| D203 | Agent 模型层级最终确认 |
+| D204 | ecosystem-scan 技能体系 |
+| D205 | skill-router 技能创建 |
+| D206 | Docker 构建国内镜像加速 (A 方案) |
+| D207 | 预构建 dev 镜像推送 ghcr.io (B 方案) |
+| D208 | 构建优化策略实施 (2026-08-03) |
+| D209 | 项目重命名 OMSPBase → AUDEMSP (2026-08-03) |
+| D210 | 帧时间戳锚定单调真实时钟 (2026-08-05) |
+| D211 | 帧率必须匹配 libwebrtc 编码器配置 — 帧循环绝对时间轴 (2026-08-05) |
+| D212 | docs/reference Diátaxis 重组 + 计划体系清理 (2026-08-06) |
+| D213 | Agent 上下文爆炸治理 — instructions 瘦身 + 模型容量 + .agents 精简 (2026-08-06) |
+| D214 | audemsp-webrtc 补全 W3C API 面 + Host SFU 标准协商 (2026-08-06) |
+| D215 | client P2P 迁移到通用 W3C API — 修复 feature 不匹配 (2026-08-06) |
+| D216 | SFU E2E 统一 Docker + C21 架构回归 (2026-08-07) |
+| D217 | setCodecPreferences 实现与 answerer 无效性实证 (2026-08-11) |
+| D218 | 编码器软/硬后端 + codec 双轨配置 (2026-08-11) |
+| D219 | Web 端视频流编码状态展示（ToDesk 式诊断） (2026-08-11) |
+| D220 | Jetson(linux-aarch64) 构建统一用 JetPack 系统工具链 (2026-08-12) |
+| D221 | AUDEMSP → MediaServo 独立平台重命名 (2026-08-13) |
+| D222 | 四 SDK 主架构 — link/field/client/deck (2026-08-13) |
+| D223 | field 采集归属 — 纯会话面 + deck[source] 静态依赖 (2026-08-13) |
+| D224 | deck 双形态 — rlib 独立 + cdylib 插件 (2026-08-13) |
+| D225 | 本地录制双编码架构（Phase 2 落地）(2026-08-13) |
+| D226 | 控制面通道 — server relay 优先, DC 为 Phase 2 增强 (2026-08-13) |
+| D227 | 绑定体系 — c/cxx crate + py 双后端两步走 (2026-08-13) |
+| D228 | 项目目录布局 — crates/ + bindings/ 分区 (2026-08-13) |
+| D229 | deck 与 codec 的关系 — 依赖不合并 (2026-08-13) |
+| D230 | field 组合 SDK 定位（修订 D223「纯会话面」表述）(2026-08-13) |
+| D231 | field→deck 静态直连默认, dlopen 后移（修订 D224）(2026-08-13) |
+| D232 | client 消费端定位（修订 D222 client 定义）(2026-08-13) |
+| D233 | SDK API 形态 — 单层会话型（选项 B）(2026-08-14) |
+| D234 | SDK API 调用约定（事件/ID/错误/选项/帧）(2026-08-14) |
+| D235 | link IPC 注册中心 — 去中心化 SHM + attach 即注册（B+C 融合）(2026-08-14) |
+| D236 | link IPC ROS 集成 — 帧路径 ROS 节点直连 FrameBus（选项 1）(2026-08-14) |
+| D237 | link IPC 权限载体 — 静态 ACL（role 预置 + 节点覆盖）(2026-08-14) |
+| D238 | link IPC 令牌机制 — 能力令牌（ACL 签进 JWT）(2026-08-14) |
+| D239 | link IPC 派生 topic 治理 — 自由创建 + ACL 兜底 (2026-08-14) |
+| D240 | SDK 库交付形态 — 单动态库（.so/cdylib）为主 (2026-08-14) |
+| D241 | SDK .so 版本与 C ABI 稳定策略 (2026-08-14) |
+| D242 | link IPC 传输底座 — iceoryx2 + FrameBus 薄层 (2026-08-14) |
+| D243 | link 帧元数据 — 定长 LE + format/version，FlatBuffers 推迟 (2026-08-14) |
+| D244 | SignalClient 连接面 — connect(url, psk, room_id, role) + broadcast events (2026-08-14) |
+| D245 | deck Recorder — FFmpeg 直依赖 + copy_parameters_from_context + µs time_base (2026-08-17) |
+| D246 | reasoning_content 处理 — supportsReasoning 标注 + 分层推理控制 (2026-08-17) |
+| D247 | C ABI 符号前缀 — ms_ 改为 mediaservo_ 全名 (2026-08-18) |
+| D248 | C 头文件策略 — 手工维护 + nm 漂移门禁，cbindgen 押后 (2026-08-18) |
+| D249 | Node 绑定路线 — napi-rs 直绑 Rust（livekit 同构），非 FFI (2026-08-18) |
+| D250 | C++ 绑定完全迁移 tl::expected — C++11 硬约束裁决 (2026-08-18) |
+| D251 | G3 舱端分级授权 — 账号 JWT 复用 + 急停经信令强审计 (2026-08-19) |
+| D252 | 应用层品牌化机制（Brand）+ 固化边界（2026-08-21） |
+| D253 | oxmgr 同目录发现接线 — 安装即用，免 export PATH (2026-08-21) |
+| D254 | Server 构建双轨化（原生主 + Docker 兜底）(2026-08-26) |
+| D255 | C13 双轨化——原生主路径 + Docker 发布/CI 兜底 (2026-08-26) |
+| D256 | 默认 native 命令模式（不带模式=原生）(2026-08-27) |
+| D257 | install→deploy 重构（无状态 build vs 有状态 deploy 分离）(2026-08-27) |
+| D258 | server 默认配置路径改为 bin/../etc/server.yaml（相对二进形）(2026-08-27) |
+| D259 | accounts/devices.docker.yaml 重命名去掉 docker 后缀 (2026-08-27) |
+| D260 | streams 编码参数配置面补齐 — encoder_backend/bitrate_kbps/keyframe_interval (2026-08-27) |
+| D261 | host 接管品牌兼容 + 定位失败中止 (2026-08-27) |
+| D262 | frontend-process-split — 前端进程分离 + feature 翻转 + oxmgr 同构管理 (2026-08-31) |
+| D263 | （占位）原条目从未写入、无代码引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，audit r42 H1） |
+| D264 | （占位）原条目从未写入、无代码引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，audit r42 H1） |
+| D265 | （占位）原条目从未写入、无代码引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，audit r42 H1） |
+| D266 | 部署永不触发构建——部署是纯产物装配阶段，缺产物即前置失败并显式报错；装配走 BLOCKER-1 双源有序查找（target/ 新构建优先于已迁移树品牌产物）；host 实例归 oxmgr 接管，CLI host 包装命 |
+| D267 | （占位）原条目从未写入、无代码引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，audit r42 H1） |
+| D268 | （占位）frontend-split-deploy.md:3 将其列为 D262/D266 相关决策，但原条目从未写入、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，audit r42 H1） |
+| D269 | 品牌化统一收口——裸机物理二进制名 = 品牌名（2026-09-01，branding-completion） |
+| D270 | Web 端 SDK 化三阶段路线（Phase 2 正式化，2026-09-01） |
+| D271 | package tar 版本顶层目录契约 (2026-09-02) |
+| D272 | producer 生命周期流粒度清理 = 网关 DownstreamGone 事件（2026-09-03, F1） |
+| D273 | web play 三态契约 + 无限韧性（2026-09-03, W1-W5） |
+| D274 | 弱网 QoS = stream_mode 三档 preset + min 地板双轴模型 (2026-09-04) |
+| D275 | 房间生命周期两判据化（PIT-183 根修，router-destroy-guard）(2026-09-04) |
+| D276 | sfu/stats 观测面契约——列表模式 + ICE tuple 活性谓词（weaknet-harness T1/T2）(2026-09-07) |
+| D277 | weaknet-agent 形态决议——双端面单二进制 / 零 bash / 腿定义表 / 安全栈 / watchdog 协议（2026-09-08） |
+| D278 | weaknet server 集成形态——装配/并管/入口三合一（2026-09-09, weaknet-server-integration） |
+| D279 | CHANGES.md 自动生成随发布包——方案 B（2026-09-10） |
+| D280 | CHANGELOG.md 维护式人读日志（用户裁决，改判 D279 机械提取） |
+| D281 | （占位）原条目从未写入——status.md:830 曾引用本号；编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| D282 | host 流配置三层合并 + smooth fps 联动地板 + h264 默认根治（2026-09-10, host-stream-defaults） |
+| D283 | 设备公钥指纹准入——secret 分发退役（2026-09-11, device-enroll） |
+| D284 | 执行序重排——cxx SDK+遥控链前置（2026-09-14, client-dual-form F10） |
+| D285 | CHANGELOG 目标标记 + 发布机械切片（2026-09-14, F11, D280 增量非替代） |
+| D286 | SDK 交付成对——sdk-field / sdk-client（2026-09-14, F12） |
+| D287 | C4 修订——host/client 对称模型扩展至 SDK 语义（2026-09-11, F7 连带） |
+| D288 | e-stop 签名 R-B HMAC 中间态（2026-09-15 执行账, S4/a4+T3.5；D289 顺延） |
+| D289 | （占位）原条目顺延未写（本文件 859 行有解释）——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现） |
+| D291 | 免账号客户端凭证 = API-key 换短 JWT + 设备公钥链分层（accountless-client-auth，2026-09-28） |
+| D292 | wire-compat-governance — four-plane compatibility governance (2026-10-14, user-ratified; codified as C50) |
+| D293 | SDK artifact ABI compatibility baseline (doc 25; 2026-10-15, rulings #1-#11 user-ratified) |
+| D294 | ABI recipe + decode-sink contract shipped in-tree (2026-10-15, consumer-side session; commits 721f47c..9c6745a |
+| D295 | signaling room 缺省链改判——init 固化主机名（2026-10-19，用户裁 C 方案） |
+| D296 | startup 动词族纯登记语义（2026-10-19，用户逐项亲裁 R1-R3；Momus [OKAY]） |
+| D290 | Book 站点 —— English-only + VE 一致的 Python 构建 + H6 (2026-10-30, U1=C / U2=A / U3=B / U4=A) |
+| D297 | VE 对标差距 —— 8 项逐条裁决 (2026-10-30, 用户逐项 A/B) |
+| D298 | 平台态 auth 契约改判——废 D57 gRPC，立 provider-agnostic OIDC 契约（2026-11-23，用户逐项亲裁 1–6） |
+| D299 | 多风格范围定为 8 包（参考 7 + 自研 mediaservo），默认/权威=mediaservo（2026-11-26，用户逐项亲裁 D58/D77/K1–K3） |
+| D300 | 设备页 Fleet lens 退役，改 kind/status/health 筛选条（2026-11-26，D80=A） |
+| D301 | 原型验证策略改为分层触发（定向单跑 + 收口全量）（2026-11-26，用户裁） |
+| D302 | C49 双语面政策——门只管该管的面 (2026-11-27, user-adjudicated one by one, adjudication-walkthrough) |
+<!-- END:memory-index -->
+
 ## D196: Admin Dashboard Architecture
 
 **Decision**: React+TypeScript admin SPA embedded in server binary (rust-embed + build.rs). Phase 1 targets Remote Control scenario (DeviceStream). Room model refactored to per-stream rooms with N consumers. Zustand for frontend state. Admin JWT separate from signaling JWT.
