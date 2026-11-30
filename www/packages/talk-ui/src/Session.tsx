@@ -650,7 +650,13 @@ export function ChannelSession({
         >
           Enable replay buffer
         </button>
-        <span className="msr-chan-timer">{youHold ? `${fmtHold(holdLeft ?? 0)} · ${holdLeft ?? 0}s left` : '--:--'}</span>
+        <span className="msr-chan-timer">
+          {synth
+            ? `${fmtHold(synthLeft ?? 0)} · ${synthLeft ?? 0}s left`
+            : youHold
+              ? `${fmtHold(holdLeft ?? 0)} · ${holdLeft ?? 0}s left`
+              : '--:--'}
+        </span>
       </div>
 
       {/* ---- stage (prototype .chan-stage: avatar | name | wave | PTT | hint) ---- */}
@@ -664,7 +670,7 @@ export function ChannelSession({
             {synth
               ? `${synthLeft !== null ? `${synthLeft}s · ` : ''}not your microphone`
               : otherIsSynthetic
-                ? `${peerLabel(otherHolder ?? '')} · synthetic audio`
+                ? peerLabel(otherHolder ?? '')
                 : subText}{' '}
             · {listening} in room
           </div>

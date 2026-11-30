@@ -656,9 +656,10 @@ test('M18 the room can see the tone is synthetic, not a voice', async ({ page, r
     await expect
       .poll(async () => b.locator('.msr-chan-name').innerText(), { timeout: 10_000 })
       .toBe('Synthetic audio');
+    // The sub line names WHO (the stage title already says Synthetic audio).
     await expect
       .poll(async () => b.locator('.msr-chan-stage-sub').innerText(), { timeout: 10_000 })
-      .toContain('synthetic audio');
+      .toContain('admin');
     await expect.poll(async () => b.locator('.msr-synth-tag').count(), { timeout: 10_000 }).toBeGreaterThan(0);
   } finally {
     await ctxB.close().catch(() => undefined);
