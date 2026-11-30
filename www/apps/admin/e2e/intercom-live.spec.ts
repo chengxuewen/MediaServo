@@ -43,17 +43,17 @@ async function floor(request: APIRequestContext, page: Page, room = ROOM): Promi
   return row;
 }
 
-/** Open the lab on a room; waits until the channel page has mounted and is live. */
-async function openLab(page: Page, room = ROOM): Promise<void> {
-  await page.goto(`/talk-lab/?room=${room}&fake=1`);
+/** Open the SHIPPED channel page for a room (the lab is gone since V60). */
+async function openChannel(page: Page, room = ROOM): Promise<void> {
+  await page.goto(`/intercom/${room}`);
   const ptt = page.locator('.msr-chan-ptt');
   await expect(ptt).toBeVisible();
   await expect(ptt).toBeEnabled({ timeout: 20_000 });
 }
 
 test.beforeEach(async ({ request, page }) => {
-  // localStorage is per origin: navigate before reading the token.
-  await page.goto('/talk-lab/');
+  // The context carries the admin storageState; navigate so localStorage is readable.
+  await page.goto('/intercom');
   // Clean slate: grants and queue are server-held and outlive a page. force-release
   // returns 409 on an idle floor, which is exactly the "already clean" answer.
   const auth = { Authorization: `Bearer ${await token(page)}` };
@@ -87,7 +87,7 @@ test('M2 held: the hold survives past the server media grace (produce really wor
   page,
   request,
 }) => {
-  await openLab(page);
+  await openChannel(page);
   const grace = (await floor(request, page)).limits?.media_grace_secs ?? 2;
 
   const ptt = page.locator('.msr-chan-ptt');
@@ -116,7 +116,7 @@ test('M2 held: the hold survives past the server media grace (produce really wor
 });
 
 test('M3 queued: a second peer waits behind the holder', async ({ page, request, browser }) => {
-  await openLab(page);
+  await openChannel(page);
   const pttA = page.locator('.msr-chan-ptt');
   const box = (await pttA.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -132,7 +132,7 @@ test('M3 queued: a second peer waits behind the holder', async ({ page, request,
   const pageB = await ctxB.newPage();
   const board = await ctxBoard.newPage();
   try {
-    await openLab(pageB);
+    await openChannel(pageB);
     await pageB.locator('.msr-chan-ptt').click();
 
     await expect
@@ -178,13 +178,10 @@ test('M11b one member counts once, however many connections it opens', async ({
   // A different account, so identity dedup cannot hide a wrong count; the lab
   // opens two connections (listen + produce) and must still count as one person.
   // Empty storageState: a plain newContext can pick up the project's session.
-  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const member = await ctx.newPage();
-    await member.goto(`http://127.0.0.1:8080/talk-lab/?room=${ROOM_11}&fake=1`);
-    await member.fill('input[aria-label="Username"]', 'dispatcher');
-    await member.fill('input[aria-label="Password"]', 'dispatch123');
-    await member.click('button[type="submit"]');
+    await member.goto(`http://127.0.0.1:8080/intercom/${ROOM_11}`);
     await expect(member.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 25_000 });
 
     await expect
@@ -201,7 +198,7 @@ test('M11b one member counts once, however many connections it opens', async ({
   }
 });
 test('M6 force-release: the board drops the holder, end to end', async ({ page, request, browser }) => {
-  await openLab(page);
+  await openChannel(page);
   const ptt = page.locator('.msr-chan-ptt');
   const box = (await ptt.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -252,10 +249,8 @@ async function setMode(
  * microphone never works. The gate is the server's own roster count.
  */
 async function joinAs(page: Page, room = ROOM): Promise<void> {
-  await page.goto(`http://127.0.0.1:8080/talk-lab/?room=${room}&fake=1`);
-  await page.fill('input[aria-label="Username"]', 'dispatcher');
-  await page.fill('input[aria-label="Password"]', 'dispatch123');
-  await page.click('button[type="submit"]');
+  // The context was created with `.auth/live-dispatcher.json`: no form login here.
+  await page.goto(`http://127.0.0.1:8080/intercom/${room}`);
   await expect(page.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 20_000 });
   await expect
     .poll(
@@ -273,14 +268,14 @@ async function joinAs(page: Page, room = ROOM): Promise<void> {
 }
 
 test('M4 release promotes the head of the queue', async ({ page, request, browser }) => {
-  await openLab(page);
+  await openChannel(page);
   const ptt = page.locator('.msr-chan-ptt');
   const box = (await ptt.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
 
-  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const member = await ctx.newPage();
     await joinAs(member);
@@ -302,14 +297,14 @@ test('M5 emergency insert wins against an equal-rank holder', async ({ page, req
   // V59 A1: the emergency click sends the sender's DEFAULT priority, which for
   // admin and dispatcher is both the ceiling (100) and equal — so this scenario
   // only passes because the reducer now accepts `>=`. If it fails, A1 is gone.
-  await openLab(page);
+  await openChannel(page);
   const ptt = page.locator('.msr-chan-ptt');
   const box = (await ptt.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
 
-  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const member = await ctx.newPage();
     await joinAs(member);
@@ -335,11 +330,11 @@ test('M7 a muted peer is refused the floor', async ({ page, request, browser }) 
   // The member joins FIRST: `peer_joined` is presence-only on the wire and the
   // channel page only parses the `room_peers` snapshot, so a peer that arrives
   // after us is not listed until a rejoin (logged as an open item).
-  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const member = await ctx.newPage();
     await joinAs(member);
-    await openLab(page);
+    await openChannel(page);
     await expect(page.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 20_000 });
 
     // The admin (dispatch scope) mutes the dispatcher from the participants row.
@@ -377,14 +372,14 @@ test('M8 hybrid lets two peers hold at once (capacity from the endpoint)', async
   await setMode(request, page, 'hybrid');
   expect((await floor(request, page)).mode).toBe('hybrid');
 
-  await openLab(page);
+  await openChannel(page);
   const ptt = page.locator('.msr-chan-ptt');
   const box = (await ptt.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
 
-  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const member = await ctx.newPage();
     await joinAs(member);
@@ -405,7 +400,7 @@ test('M8 hybrid lets two peers hold at once (capacity from the endpoint)', async
 
 test('M9 the hold times out and releases itself', async ({ page, request }) => {
   test.slow(); // max_hold_secs is 30 by default — this one is deliberately slow
-  await openLab(page);
+  await openChannel(page);
   const maxHold = (await floor(request, page)).limits?.max_hold_secs ?? 30;
   const ptt = page.locator('.msr-chan-ptt');
   const box = (await ptt.boundingBox())!;
@@ -427,7 +422,7 @@ test('M12 audio actually flows: the receiver plays the sender', async ({ page, r
   // unless the peer holds the floor), and the browser captures the generated WAV
   // via --use-file-for-fake-audio-capture. "An audio element exists" would prove
   // nothing — the assertion is that its playback clock advances.
-  await openLab(page);
+  await openChannel(page);
   const ptt = page.locator('.msr-chan-ptt');
   const box = (await ptt.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -441,7 +436,7 @@ test('M12 audio actually flows: the receiver plays the sender', async ({ page, r
   await page.waitForTimeout((grace + 1) * 1000);
   expect((await floor(request, page)).grants.length, 'sender lost the floor').toBe(1);
 
-  const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const member = await ctx.newPage();
     await joinAs(member);
@@ -470,14 +465,14 @@ test('M12 audio actually flows: the receiver plays the sender', async ({ page, r
 });
 
 test('M13 queue clear empties the queue but keeps the holder', async ({ page, request, browser }) => {
-  await openLab(page);
+  await openChannel(page);
   const ptt = page.locator('.msr-chan-ptt');
   const box = (await ptt.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await expect.poll(async () => (await floor(request, page)).grants.length).toBe(1);
 
-  const ctxB = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const ctxB = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   const ctxBoard = await browser.newContext({ storageState: '.auth/live.json' });
   try {
     const member = await ctxB.newPage();

@@ -210,17 +210,6 @@ __WEB_ADDR__ {
 		encode zstd gzip
 		file_server
 	}
-	# talk lab disk SPA (intercom-board V59): same-origin /talk-lab serves the
-	# dist from <web root>/talk-lab. It is the cross-host intercom client used to
-	# drive real Held/Queued states; same posture as monitor (shared JWT).
-	@talklabroot path /talk-lab
-	redir @talklabroot "/talk-lab/?{query}" 308
-	handle_path /talk-lab/* {
-		root * __WEB_ROOT__/talk-lab
-		try_files {path} /index.html
-		encode zstd gzip
-		file_server
-	}
 	handle {
 		root * __WEB_ROOT__
 		try_files {path} /index.html
@@ -764,20 +753,6 @@ mod tests {
         assert!(line.contains("role: admin"));
         // the known value of sha256("admin:pw") (echo -n admin:pw | sha256sum)
         assert!(line.contains("8f1e1766352d1c014616beb9dab85f1facd44b87affa68275744274967bf9fec"));
-    }
-
-    #[test]
-    fn caddyfile_serves_talk_lab_subpath() {
-        // V59: the /talk-lab SPA must exist in the RENDERED template, not only in
-        // a hand-patched instance Caddyfile — otherwise a template bug stays green
-        // on the dev box and 404s on every fresh deploy.
-        let cf = render_caddyfile(8089, 9802, Path::new("/opt/ms/web"), "127.0.0.1:9810");
-        assert!(cf.contains("@talklabroot path /talk-lab"), "missing bare-path matcher:\n{cf}");
-        assert!(
-            cf.contains(r#"redir @talklabroot "/talk-lab/?{query}" 308"#),
-            "missing bare-path 308:\n{cf}"
-        );
-        assert!(cf.contains("/opt/ms/web/talk-lab"), "missing talk-lab root:\n{cf}");
     }
 
     #[test]

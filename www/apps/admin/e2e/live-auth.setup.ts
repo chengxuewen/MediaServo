@@ -1,29 +1,38 @@
 import { test as setup, expect } from '@playwright/test';
-import * as fs from 'fs';
-import * as path from 'path';
+import * as fs from 'node:fs';
 
 /**
- * V59 live suite authentication — ON THE DEPLOYED ENTRY (:8080).
+ * V60 live-suite authentication — ON THE DEPLOYED ENTRY (:8080).
  *
- * The default suite's `.auth/*.json` are captured at :5173 (the preview) and do
- * not carry over: localStorage is per origin. This setup logs in through the
- * lab's own form and writes `.auth/live.json` for the origin under test.
+ * One login per identity, saved as storageState: the lab is gone, so every
+ * context starts from the product's own /login and the suite never fills a form
+ * inside a test (fewer logins, no rate-limit flake).
  *
  * Deliberately no "skip when unreachable": if the deployed entry is not up, the
  * login fails and the live gate is red. A skipped live gate is a green gate with
  * zero assertions.
  */
-const AUTH_FILE = '.auth/live.json';
+const BASE = 'http://127.0.0.1:8080';
+const ACCOUNTS = [
+  { file: '.auth/live.json', user: process.env.LIVE_USER ?? 'admin', pass: process.env.LIVE_PASS ?? 'admin123' },
+  { file: '.auth/live-dispatcher.json', user: 'dispatcher', pass: 'dispatch123' },
+];
 
-setup('sign in on the deployed entry', async ({ page }) => {
-  fs.mkdirSync(path.dirname(AUTH_FILE), { recursive: true });
-
-  await page.goto('/talk-lab/');
-  await page.fill('input[aria-label="Username"]', process.env.LIVE_USER ?? 'admin');
-  await page.fill('input[aria-label="Password"]', process.env.LIVE_PASS ?? 'admin123');
-  await page.click('button[type="submit"]');
-
-  // The room table (not the login card) means the token was accepted.
-  await expect(page.getByRole('heading', { name: 'Talk lab' })).toBeVisible({ timeout: 15_000 });
-  await page.context().storageState({ path: AUTH_FILE });
+setup('sign in on the deployed entry (admin + dispatcher)', async ({ browser }) => {
+  fs.mkdirSync('.auth', { recursive: true });
+  for (const account of ACCOUNTS) {
+    const ctx = await browser.newContext();
+    try {
+      const page = await ctx.newPage();
+      await page.goto(`${BASE}/login`);
+      await page.fill('input[aria-label="Username"]', account.user);
+      await page.fill('input[aria-label="Password"]', account.pass);
+      await page.click('button[type="submit"]');
+      // Leaving /login means the token was accepted and stored.
+      await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
+      await ctx.storageState({ path: account.file });
+    } finally {
+      await ctx.close();
+    }
+  }
 });

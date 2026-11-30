@@ -41,7 +41,7 @@ function fakeAudioFile(): string {
  * V59 live suite — the intercom's real-state gate.
  *
  * It runs against the DEPLOYED entry (`http://127.0.0.1:8080`), not the dev
- * preview: one run then proves three things at once — the caddy /talk-lab route,
+ * preview: one run then proves three things at once — the shipped /intercom route,
  * that the built artifact is on disk, and that the floor states are real.
  *
  * A separate config on purpose: the default config's `globalSetup` logs in at

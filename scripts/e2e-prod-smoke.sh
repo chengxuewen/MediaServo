@@ -84,17 +84,15 @@ CID="$("${COMPOSE[@]}" ps -q server)"
 note "health via caddy 8080 entry"
 wait_health && ok "/health = 200 (8080)" || bad "/health not ready"
 
-note "content discrimination (/admin vs /voice vs /monitor vs /talk-lab through 8080)"
+note "content discrimination (/admin vs /voice vs /monitor through 8080)"
 AT=$("${CURL[@]}" "http://127.0.0.1:$WEB_PORT/admin" | grep -oE '<title>[^<]*</title>' | head -1)
 VT=$("${CURL[@]}" "http://127.0.0.1:$WEB_PORT/voice/" | grep -oE '<title>[^<]*</title>' | head -1)
 MT=$("${CURL[@]}" "http://127.0.0.1:$WEB_PORT/monitor/" | grep -oE '<title>[^<]*</title>' | head -1)
-LT=$("${CURL[@]}" "http://127.0.0.1:$WEB_PORT/talk-lab/" | grep -oE '<title>[^<]*</title>' | head -1)
 [ "$AT" = "<title>MediaServo Admin</title>" ] && ok "/admin = $AT" || bad "/admin = '$AT'"
 [ "$VT" = "<title>MediaServo Voice</title>" ] && ok "/voice = $VT" || bad "/voice = '$VT'"
 [ "$MT" = "<title>MediaServo Monitor</title>" ] && ok "/monitor = $MT" || bad "/monitor = '$MT'"
-[ "$LT" = "<title>MediaServo Talk Lab</title>" ] && ok "/talk-lab = $LT" || bad "/talk-lab = '$LT'"
-DISTINCT=$(printf '%s\n' "$AT" "$VT" "$MT" "$LT" | sort -u | grep -c .)
-[ "$DISTINCT" = 4 ] && ok "four apps discriminated" || bad "apps NOT discriminated ($DISTINCT distinct titles)"
+DISTINCT=$(printf '%s\n' "$AT" "$VT" "$MT" | sort -u | grep -c .)
+[ "$DISTINCT" = 3 ] && ok "three apps discriminated" || bad "apps NOT discriminated ($DISTINCT distinct titles)"
 
 note "host-agent direct face (9800)"
 N=$("${CURL[@]}" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$AGENT_PORT/health")
