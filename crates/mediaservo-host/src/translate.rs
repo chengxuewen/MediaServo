@@ -30,6 +30,12 @@ struct HostConfig {
     /// Remote-control execution domain (V5): estop signature key file and other controller process config.
     #[serde(default)]
     control: Option<ControlSection>,
+    /// Security block (PLAN §1.9.11): open read topics + local auth consumers.
+    #[serde(default)]
+    security: SecuritySection,
+    /// Wire window (PLAN §1.9.5): legacy v0 multi-publish switch.
+    #[serde(default)]
+    wire: Option<WireSection>,
 }
 
 /// [control] section (V5/F11 deployment-surface closure).
@@ -40,6 +46,153 @@ struct ControlSection {
     /// Default = dev migration form (controller passes through + WARN, S4 estop_verdict matrix).
     #[serde(default)]
     hmac_key_file: Option<String>,
+}
+
+/// [security] section (PLAN §1.9.11): read-only open topics + local consumer policy.
+#[derive(Debug, Default, Deserialize)]
+struct SecuritySection {
+    #[serde(default)]
+    open_subscribe: Vec<String>,
+    #[serde(default)]
+    consumers: Vec<ConsumerSection>,
+    /// Shared group for cross-user local auth (root chowns the socket to it, mode 0660).
+    #[serde(default)]
+    socket_group: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConsumerSection {
+    pub name: String,
+    pub user: String,
+    #[serde(default = "default_consumer_role")]
+    pub role: String,
+    #[serde(default = "default_wire_versions")]
+    pub wire_versions: Vec<u8>,
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+fn default_consumer_role() -> String {
+    "processor".into()
+}
+
+fn default_wire_versions() -> Vec<u8> {
+    vec![0, 1]
+}
+
+/// [wire] section (PLAN §1.9.5): window multi-publish switch for publishers.
+#[derive(Debug, Default, Deserialize)]
+struct WireSection {
+    /// v1 era default: publish camera/<id> (v0) alongside camera/v1/<id>. `false` = v1 only
+    /// (early v0 retirement / rollback).
+    #[serde(default = "default_legacy_v0")]
+    legacy_v0: bool,
+}
+
+fn default_legacy_v0() -> bool {
+    true
+}
+
+/// Public view of the wire window for host-capturer.
+#[derive(Debug, Clone)]
+pub struct WireConfig {
+    pub legacy_v0: bool,
+}
+
+impl Default for WireConfig {
+    fn default() -> Self {
+        Self { legacy_v0: true }
+    }
+}
+
+/// Parse the `[wire]` block (missing block = migration default: v0 + v1).
+pub fn wire_config(cfg: &str) -> Result<WireConfig, String> {
+    let hc: HostConfig =
+        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    Ok(WireConfig { legacy_v0: hc.wire.map(|w| w.legacy_v0).unwrap_or(true) })
+}
+
+/// Public view of the security block for host init/host-agent.
+#[derive(Debug, Clone, Default)]
+pub struct SecurityConfig {
+    pub open_subscribe: Vec<String>,
+    pub consumers: Vec<SecurityConsumer>,
+    pub socket_group: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SecurityConsumer {
+    pub name: String,
+    pub user: String,
+    pub role: mediaservo_link::Role,
+    pub wire_versions: Vec<u8>,
+    pub token: Option<String>,
+}
+
+/// Parse only the security block (strict role names; unknown role = error).
+/// `dir` (instance root) also loads `etc/link/consumers.d/*.yaml` drop-ins (O18); a name defined
+/// in both host.yaml and a drop-in is an error (no silent precedence).
+pub fn security_config(cfg: &str) -> Result<SecurityConfig, String> {
+    security_config_dir(cfg, None)
+}
+
+/// Same as [`security_config`], plus drop-in consumers from `<dir>/etc/link/consumers.d/`.
+pub fn security_config_dir(cfg: &str, dir: Option<&Path>) -> Result<SecurityConfig, String> {
+    let hc: HostConfig =
+        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let sec = hc.security;
+    let mut sections = sec.consumers;
+    if let Some(dir) = dir {
+        let drop = dir.join("etc").join("link").join("consumers.d");
+        if drop.is_dir() {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&drop)
+                .map_err(|e| format!("read {}: {e}", drop.display()))?
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|ext| ext == "yaml"))
+                .collect();
+            files.sort();
+            for path in files {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("read {}: {e}", path.display()))?;
+                let c: ConsumerSection = serde_yaml::from_str(&text)
+                    .map_err(|e| format!("parse {}: {e}", path.display()))?;
+                if sections.iter().any(|s| s.name == c.name) {
+                    return Err(format!(
+                        "consumer '{}' is defined both in host.yaml and {} (remove one)",
+                        c.name,
+                        path.display()
+                    ));
+                }
+                sections.push(c);
+            }
+        }
+    }
+    let mut consumers = Vec::with_capacity(sections.len());
+    for c in sections {
+        let role = match c.role.to_ascii_lowercase().as_str() {
+            "capture" => mediaservo_link::Role::Capture,
+            "processor" => mediaservo_link::Role::Processor,
+            "pusher" => mediaservo_link::Role::Pusher,
+            "puller" => mediaservo_link::Role::Puller,
+            "recorder" => mediaservo_link::Role::Recorder,
+            "control" => mediaservo_link::Role::Control,
+            "perception" => mediaservo_link::Role::Perception,
+            "monitor" => mediaservo_link::Role::Monitor,
+            other => return Err(format!("security.consumers[{}]: unknown role {other}", c.name)),
+        };
+        consumers.push(SecurityConsumer {
+            name: c.name,
+            user: c.user,
+            role,
+            wire_versions: c.wire_versions,
+            token: c.token,
+        });
+    }
+    Ok(SecurityConfig {
+        open_subscribe: sec.open_subscribe,
+        consumers,
+        socket_group: sec.socket_group,
+    })
 }
 /// Logical category of a video source (4 mode kinds; `backend`/`input` take effect per mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1043,6 +1196,70 @@ streams:
     }
 
     // ── parsing: new/old keys + field semantics ──
+
+    #[test]
+    fn security_config_parses_open_topics_consumers_and_group() {
+        let cfg = r#"
+security:
+  open_subscribe: ["camera/*", "video/*"]
+  socket_group: mediaservo
+  consumers:
+    - name: stitch
+      user: ros
+      role: processor
+      wire_versions: [0, 1]
+"#;
+        let sec = security_config(cfg).unwrap();
+        assert_eq!(sec.open_subscribe, vec!["camera/*", "video/*"]);
+        assert_eq!(sec.socket_group.as_deref(), Some("mediaservo"));
+        assert_eq!(sec.consumers.len(), 1);
+        assert_eq!(sec.consumers[0].role, mediaservo_link::Role::Processor);
+        assert_eq!(sec.consumers[0].wire_versions, vec![0, 1]);
+        assert_eq!(sec.consumers[0].token, None, "token file is optional");
+    }
+
+    #[test]
+    fn security_config_defaults_are_secure_and_unknown_role_errors() {
+        let empty = security_config("sources: []\nstreams: []\n").unwrap();
+        assert!(empty.open_subscribe.is_empty(), "no block => no open topics");
+        assert!(empty.consumers.is_empty());
+        assert!(empty.socket_group.is_none());
+        let bad = "security:\n  consumers:\n    - name: x\n      user: u\n      role: nope\n";
+        assert!(security_config(bad).is_err(), "unknown role must be rejected");
+    }
+
+    #[test]
+    fn security_config_merges_consumer_drop_ins_and_rejects_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let drop = dir.path().join("etc").join("link").join("consumers.d");
+        std::fs::create_dir_all(&drop).unwrap();
+        std::fs::write(
+            drop.join("ros-stitch.yaml"),
+            "name: ros-stitch\nuser: ros\nrole: processor\nwire_versions: [0, 1]\n",
+        )
+        .unwrap();
+        let cfg = "security:\n  consumers:\n    - name: host-side\n      user: root\n      role: capture\n";
+        let merged = security_config_dir(cfg, Some(dir.path())).unwrap();
+        assert_eq!(merged.consumers.len(), 2);
+        assert!(merged.consumers.iter().any(|c| c.name == "ros-stitch"));
+        assert!(merged.consumers.iter().any(|c| c.name == "host-side"));
+
+        // duplicate name in host.yaml + drop-in = error (no silent precedence)
+        let dup = "security:\n  consumers:\n    - name: ros-stitch\n      user: root\n      role: monitor\n";
+        assert!(security_config_dir(dup, Some(dir.path())).is_err());
+        // without dir, drop-ins are ignored (host-agent passes the instance root)
+        assert_eq!(security_config(cfg).unwrap().consumers.len(), 1);
+    }
+
+    #[test]
+    fn wire_config_defaults_to_multi_publish_and_can_disable_v0() {
+        let d = wire_config("sources: []\nstreams: []\n").unwrap();
+        assert!(d.legacy_v0, "missing [wire] = migration default (v0 + v1)");
+        let off = wire_config("wire:\n  legacy_v0: false\n").unwrap();
+        assert!(!off.legacy_v0, "explicit false = v1 only");
+        let on = wire_config("wire:\n  legacy_v0: true\n").unwrap();
+        assert!(on.legacy_v0);
+    }
 
     #[test]
     fn legacy_cameras_and_camera_keys_still_parse() {

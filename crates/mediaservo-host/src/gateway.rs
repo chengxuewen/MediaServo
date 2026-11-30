@@ -448,6 +448,8 @@ fn rewrite_room(msg: &mut SignalingMessage, room: &str) {
         | FloorQueued { .. }
         | FloorIdle { .. }
         | FloorState { .. }
+        | FloorQueueClear
+        | FloorPriorityPolicy { .. }
         | RoomPeers { .. }
         | PeerJoined { .. } => {}
         // O18 media plane: routes by consumer_id (ownership checked

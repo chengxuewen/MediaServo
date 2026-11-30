@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-use mediaservo_link::{Claims, Role, TokenFile};
+use mediaservo_link::{Claims, FrameTopic, Role, TokenFile};
 
 fn host() -> Command {
     Command::new(env!("CARGO_BIN_EXE_mediaservo-host"))
@@ -230,19 +230,27 @@ fn issue_all_standard_set_with_correct_claims() {
     let out = issue(dir.path(), &["--all"]);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
 
-    // etc/link/<cam>.token: Capture only publishes camera/<cam>
+    // etc/link/<cam>.token: Capture publishes both camera dialects (ruling 27)
     let cam = decode_claims(&dir.path().join("etc/link/cam0.token"));
     assert_eq!(cam.role, Role::Capture);
     assert_eq!(cam.node_id, "host-capturer-cam0");
-    assert_eq!(cam.acl.publish_allow, vec!["camera/cam0"]);
+    assert_eq!(cam.acl.publish_allow, vec!["camera/cam0", "camera/v1/cam0"]);
     assert!(cam.acl.subscribe_allow.is_empty());
+    assert!(
+        cam.acl.can_publish(&FrameTopic::new("camera/v1/cam0")),
+        "ruling 27: the default Capture token must allow the v1 dialect publish"
+    );
 
-    // etc/link/<stream>.token: Pusher subscribes camera/<cam> + vision/<cam> (F3 vision DC)
+    // etc/link/<stream>.token: Pusher subscribes both camera dialects + vision/<cam> (F3 vision DC)
     let stream = decode_claims(&dir.path().join("etc/link/cam0-stream.token"));
     assert_eq!(stream.role, Role::Pusher);
-    assert_eq!(stream.node_id, "host-streamer-cam0-stream");
-    assert_eq!(stream.acl.subscribe_allow, vec!["camera/cam0", "vision/cam0"]);
+    assert_eq!(stream.node_id, "host-streamer-cam0");
+    assert_eq!(stream.acl.subscribe_allow, vec!["camera/cam0", "camera/v1/cam0", "vision/cam0"]);
     assert_eq!(stream.acl.publish_allow, vec!["stats/*"]);
+    assert!(
+        stream.acl.can_subscribe(&FrameTopic::new("camera/v1/cam0")),
+        "ruling 27: the default Pusher token must allow the v1 dialect subscribe"
+    );
 
     // etc/link/recorder.token: Recorder matrix default (subscribes camera/video/vision + publishes stats)
     let rec = decode_claims(&dir.path().join("etc/link/recorder.token"));

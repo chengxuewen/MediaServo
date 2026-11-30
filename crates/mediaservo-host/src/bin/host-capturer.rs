@@ -121,16 +121,22 @@ fn select_backend(
 /// The generator ignores Err returned by the sink; publish failures are logged here (C15, no silent frame drop).
 struct FrameBusSink {
     bus: Arc<FrameBus>,
+    /// Base (v0) topic: `camera/<id>`.
     topic: FrameTopic,
+    /// Publish v0 alongside the v1 dialect topic (`wire.legacy_v0`).
+    legacy_v0: bool,
     seq: AtomicU64,
     fps: u32,
 }
 
-/// Publish one packed I420 frame (payload = FrameMeta + I420) — shared wire format for generator and v4l2 (DRY).
+/// Publish one packed I420 frame: v0 (`camera/<id>`) and v1 (`camera/v1/<id>`, MSF1 extension).
+/// Window multi-publish (PLAN §1.9.5, ruling 6): both dialect topics carry the same seq/timestamps;
+/// the v1 copy costs one extra SHM copy per frame.
 #[allow(clippy::too_many_arguments)] // capture pump parameter group (8 args after D274); bundling = separate refactor
 fn publish_i420(
     bus: &FrameBus,
-    topic: &FrameTopic,
+    base_topic: &FrameTopic,
+    legacy_v0: bool,
     seq: &AtomicU64,
     fps: u32,
     width: u32,
@@ -139,18 +145,53 @@ fn publish_i420(
     data: &[u8],
 ) {
     let seq = seq.fetch_add(1, Ordering::Relaxed);
+    let keyframe = seq.is_multiple_of(u64::from(fps));
+    if legacy_v0 {
+        let meta = FrameMeta {
+            seq,
+            width,
+            height,
+            format: FORMAT_I420,
+            version: 0,
+            is_keyframe: keyframe,
+            ts_mono_ns,
+            ts_epoch_ns: 0,
+        };
+        if let Err(e) = bus.publish(base_topic, data, &meta) {
+            tracing::error!(topic = %base_topic.as_str(), seq, "publish v0 failed: {e}");
+        }
+    }
+    let Some(v1_topic_name) = mediaservo_link::frame_v1::dialect_topic(base_topic.as_str(), 1)
+    else {
+        tracing::error!(topic = %base_topic.as_str(), "v1 topic dialect unavailable (no '/')");
+        return;
+    };
+    let Some(ext) = mediaservo_link::frame_v1::ext_for_packed_i420(width, height, data.len())
+    else {
+        tracing::error!(
+            width,
+            height,
+            len = data.len(),
+            "v1 extension unavailable (bad I420 shape)"
+        );
+        return;
+    };
+    let mut payload = Vec::with_capacity(ext.len() + data.len());
+    payload.extend_from_slice(&ext);
+    payload.extend_from_slice(data);
     let meta = FrameMeta {
         seq,
         width,
         height,
         format: FORMAT_I420,
-        version: FrameMeta::WIRE_VERSION,
-        is_keyframe: seq.is_multiple_of(u64::from(fps)),
+        version: 1,
+        is_keyframe: keyframe,
         ts_mono_ns,
         ts_epoch_ns: 0,
     };
-    if let Err(e) = bus.publish(topic, data, &meta) {
-        tracing::error!(topic = %topic.as_str(), seq, "publish failed: {e}");
+    let v1_topic = FrameTopic::new(v1_topic_name);
+    if let Err(e) = bus.publish(&v1_topic, &payload, &meta) {
+        tracing::error!(topic = %v1_topic.as_str(), seq, "publish v1 failed: {e}");
     }
 }
 
@@ -173,6 +214,7 @@ impl VideoSink<BoxVideoFrame> for FrameBusSink {
         publish_i420(
             &self.bus,
             &self.topic,
+            self.legacy_v0,
             &self.seq,
             self.fps,
             buf.width(),
@@ -211,6 +253,7 @@ fn run_v4l2_capture(
     mut backend: V4l2Backend,
     bus: Arc<FrameBus>,
     topic: FrameTopic,
+    legacy_v0: bool,
     reconnect_ms: u64,
 ) {
     reconnect_with_backoff(&mut backend, reconnect_ms);
@@ -220,6 +263,7 @@ fn run_v4l2_capture(
             Ok(frame) => publish_i420(
                 &bus,
                 &topic,
+                legacy_v0,
                 &seq,
                 frame.fps,
                 frame.width,
@@ -333,6 +377,14 @@ async fn main() -> ExitCode {
         }
     };
     let topic = FrameTopic::new(format!("camera/{}", cam.id));
+    // window multi-publish (PLAN §1.9.5): v0 + v1 by default, `wire.legacy_v0: false` = v1 only
+    let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
+        Ok(w) => w.legacy_v0,
+        Err(e) => {
+            eprintln!("capturer: {e}");
+            return ExitCode::from(1);
+        }
+    };
     // ponytail: reopening a fixed topic across processes relies on residue cleanup (C25 covers tests only; production mechanism belongs to the C2 plan).
 
     match backend_kind {
@@ -343,6 +395,7 @@ async fn main() -> ExitCode {
                 Box::new(FrameBusSink {
                     bus: Arc::new(bus),
                     topic: topic.clone(),
+                    legacy_v0,
                     seq: AtomicU64::new(0),
                     fps: cam.fps,
                 }),
@@ -392,7 +445,7 @@ async fn main() -> ExitCode {
                 // The frame loop runs on a plain thread (blocking DQBUF); signal arrives → main returns → process exit reaps it.
                 // Not spawn_blocking: dropping the tokio runtime waits for blocking tasks → never exits.
                 std::thread::spawn(move || {
-                    run_v4l2_capture(backend, Arc::new(bus), topic.clone(), reconnect_ms)
+                    run_v4l2_capture(backend, Arc::new(bus), topic.clone(), legacy_v0, reconnect_ms)
                 });
                 wait_for_shutdown().await
             }

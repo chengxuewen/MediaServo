@@ -11,6 +11,25 @@ host:
 #                               # runtime (fleet-safe), then "vehicle" last-resort
 #   local_port: 17980                          # local gateway port
 
+# -- wire: window multi-publish (PLAN §1.9.5) --------------------------------
+# v1 era default: publishers emit camera/<id> (v0) AND camera/v1/<id> (v1 extension).
+# Set legacy_v0: false to publish v1 only (early v0 retirement / rollback).
+# wire:
+#   legacy_v0: true
+
+# -- security: local bus auth (PLAN §1.9.11) ---------------------------------
+# open_subscribe = read-only no-token topics (empty = secure default).
+# consumers = local auth policy (user -> role/wire majors); host-agent issues short-lived tokens.
+# security:
+#   open_subscribe: ["camera/*", "video/*"]
+#   socket_group: mediaservo   # shared group for cross-user local auth (root: 0660; unset = same-uid)
+#   consumers:
+#     - name: ros-stitch
+#       user: ros
+#       role: processor
+#       wire_versions: [0, 1]
+#       token: write.token
+
 # -- defaults: shared values for sources/streams -------------------------------
 # Merge per key: entry > defaults.<subsection> > built-in default.
 # Strict keys: a typo here errors at init/start/apply (never silently ignored).

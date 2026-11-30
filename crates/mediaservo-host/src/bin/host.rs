@@ -40,6 +40,10 @@ Subcommands:
   doctor [<dir>]     environment diagnostics (oxmgr/config/translate checks; exit code = failure count)
   token issue --role R --node N [--topic T] --out O [<dir>]   issue a link capability token
   token --all [<dir>]  issue the standard token set (camera/stream/recorder/agent)
+  link consumer add --name N --user U [--role R] [--wire 0,1] [--token P] [<dir>]  add a local-auth consumer drop-in
+  link consumer list [<dir>]   list host.yaml + consumers.d consumers
+  link consumer remove --name N [<dir>]   remove a drop-in consumer (and its token file)
+  link check [<dir>]           validate signing key / consumer users / token readability / socket dir
   startup on/off/status [<dir>]             boot autostart REGISTRATION only -- on/off never touch running processes (runtime: start/stop; Linux = systemd user unit)
   monit               open the oxmgr TUI (process monitoring/logs/restart — requires oxmgr on PATH)
   ps                  process list (oxmgr list — includes CPU/RAM/uptime columns)
@@ -86,6 +90,7 @@ fn main() {
         "status" => cmd_status(&mut args),
         "doctor" => cmd_doctor(&mut args),
         "token" => cmd_token(&mut args),
+        "link" => cmd_link(&mut args),
         // oxmgr proxy (mode D: unified entry inside the host dir) — oxmgr must be on PATH (install packs it into bin/)
         "startup" => cmd_startup(&mut args),
         "monit" => cmd_oxmgr(&mut args, &["ui"]),
@@ -229,19 +234,42 @@ fn cmd_init(args: &mut impl Iterator<Item = String>) -> i32 {
     }
 
     let pem_path = link.join("signing.pem");
+    let pub_path = link.join("signing.pub");
     if pem_path.exists() {
         eprintln!("init: {} already exists, skipping", pem_path.display());
     } else {
         match gen_signing_pem() {
-            Ok(pem) => {
+            Ok((pem, pub_pem)) => {
                 if let Err(e) = write_private_pem(&pem_path, pem.as_bytes()) {
                     eprintln!("init: failed to write {}: {e}", pem_path.display());
                     return 1;
                 }
+                if let Err(e) = write_public_pem(&pub_path, pub_pem.as_bytes()) {
+                    eprintln!("init: failed to write {}: {e}", pub_path.display());
+                    return 1;
+                }
                 println!("generated {} (Ed25519 private key, 0600)", pem_path.display());
+                println!("generated {} (Ed25519 public key, 0644)", pub_path.display());
             }
             Err(e) => {
                 eprintln!("init: failed to generate Ed25519 key: {e}");
+                return 1;
+            }
+        }
+    }
+    // O28: keep the published vk in sync with signing.pem even on pre-existing instances
+    // (rotation rewrites signing.pem; a stale signing.pub would pin the wrong host key).
+    if !pub_path.exists() {
+        match derive_public_pem(&pem_path) {
+            Ok(pub_pem) => {
+                if let Err(e) = write_public_pem(&pub_path, pub_pem.as_bytes()) {
+                    eprintln!("init: failed to write {}: {e}", pub_path.display());
+                    return 1;
+                }
+                println!("generated {} (Ed25519 public key, 0644)", pub_path.display());
+            }
+            Err(e) => {
+                eprintln!("init: failed to export public key: {e}");
                 return 1;
             }
         }
@@ -287,17 +315,52 @@ fn cmd_init(args: &mut impl Iterator<Item = String>) -> i32 {
             return 1;
         }
     };
+    let caps_path = link.join("caps.json");
+    let caps_path_str = std::path::absolute(&caps_path)
+        .unwrap_or_else(|_| caps_path.clone())
+        .to_string_lossy()
+        .into_owned();
     let token_path = std::path::absolute(link.join("ros-vision.token"))
         .unwrap_or_else(|_| link.join("ros-vision.token"))
         .to_string_lossy()
         .into_owned();
-    let yaml = mediaservo_link::bridge::ros_bridge(&sources, &streams, &token_path);
+    let yaml = mediaservo_link::bridge::ros_bridge_with_caps(
+        &sources,
+        &streams,
+        &token_path,
+        Some(&caps_path_str),
+    );
     let ros_path = link.join("ros_bridge.yaml");
     if let Err(e) = std::fs::write(&ros_path, &yaml) {
         eprintln!("init: failed to write {}: {e}", ros_path.display());
         return 1;
     }
     println!("generated {}", ros_path.display());
+    // attach_local caps (PLAN §1.9.11): wire capability + open read-only topics.
+    let security = match mediaservo_host::translate::security_config(&cfg_text) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("init: {e}");
+            return 1;
+        }
+    };
+    let caps = serde_json::json!({
+        "wire_versions": [0, 1],
+        "open_subscribe": security.open_subscribe
+    });
+    match serde_json::to_vec_pretty(&caps) {
+        Ok(bytes) => {
+            if let Err(e) = std::fs::write(&caps_path, bytes) {
+                eprintln!("init: failed to write {}: {e}", caps_path.display());
+                return 1;
+            }
+            println!("generated {}", caps_path.display());
+        }
+        Err(e) => {
+            eprintln!("init: serialize caps: {e}");
+            return 1;
+        }
+    }
     // G1: issue the standard vehicle token set (idempotent — D-H10 fixed tokens, skip existing)
     if issue_all(&dir, DEFAULT_TOKEN_TTL_SECS) != 0 {
         return 1;
@@ -305,13 +368,36 @@ fn cmd_init(args: &mut impl Iterator<Item = String>) -> i32 {
     0
 }
 
-/// Generate an Ed25519 PKCS#8 PEM private key (consumed by link token signing, D238).
-fn gen_signing_pem() -> Result<String, String> {
+/// Generate an Ed25519 PKCS#8 PEM private key (consumed by link token signing, D238) + its public key.
+fn gen_signing_pem() -> Result<(String, String), String> {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     let mut csprng = rand_core::OsRng;
     let signing = ed25519_dalek::SigningKey::generate(&mut csprng);
     let doc = signing.to_pkcs8_pem(pkcs8::LineEnding::LF).map_err(|e| e.to_string())?;
-    Ok(doc.to_string())
+    let pub_doc = signing
+        .verifying_key()
+        .to_public_key_pem(pkcs8::LineEnding::LF)
+        .map_err(|e| e.to_string())?;
+    Ok((doc.to_string(), pub_doc))
+}
+
+/// Re-export the public key from an existing signing.pem (O28 sync).
+fn derive_public_pem(pem_path: &Path) -> Result<String, String> {
+    let pem = std::fs::read_to_string(pem_path)
+        .map_err(|e| format!("read {}: {e}", pem_path.display()))?;
+    let signing = ed25519_dalek::SigningKey::from_pkcs8_pem(&pem).map_err(|e| e.to_string())?;
+    signing.verifying_key().to_public_key_pem(pkcs8::LineEnding::LF).map_err(|e| e.to_string())
+}
+
+/// Write a public key (world-readable; consumers pin it for attach_auth).
+fn write_public_pem(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
+    }
+    Ok(())
 }
 
 /// Write a credential file (private key / capability token) and set 0600 permissions.
@@ -964,8 +1050,8 @@ fn issue_one(
         })?;
     let acl = build_acl(NodeId::new(node.clone()), role, topics.clone())?;
     let sk = Ed25519SigningKey::from_pem(&pem);
-    let token =
-        CapabilityToken::sign(&acl, ttl, &sk).map_err(|e| format!("signing failed: {e}"))?;
+    let token = CapabilityToken::sign_with_wire_versions(&acl, ttl, &sk, vec![0, 1])
+        .map_err(|e| format!("signing failed: {e}"))?;
     // TokenFile embeds the verifying-key PEM (derived from the private key, same keypair)
     let vk_pem = signing
         .verifying_key()
@@ -1032,8 +1118,8 @@ fn role_name(r: &Role) -> &'static str {
 
 /// G1: `host token issue --all` — issue the standard vehicle token set from host.yaml (idempotent,
 /// skip existing — D-H10 fixed tokens):
-///   etc/link/<cam>.token     Capture  publish camera/<cam> (host-capturer-<cam>)
-///   etc/link/<stream>.token  Pusher   subscribe camera/<cam> + vision/<cam> + publish stats/*
+///   etc/link/<cam>.token     Capture  publish camera/<cam> + camera/v1/<cam> (window multi-publish, ruling 27)
+///   etc/link/<stream>.token  Pusher   subscribe camera/<cam> + camera/v1/<cam> + vision/<cam> + publish stats/*
 ///   etc/link/recorder.token  Recorder matrix default (subscribe camera/video/vision + publish stats)
 ///   etc/link/agent.token     Monitor matrix default (subscribe camera/* + stats/* — E2 data-flow monitoring)
 /// The ROS token (--for-ros) is not auto-issued — ROS presence is optional.
@@ -1076,7 +1162,8 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 dir,
                 Role::Capture,
                 format!("host-capturer-{}", src.id),
-                vec![format!("camera/{}", src.id)],
+                // ruling 27: window multi-publish needs both dialects; explicit --topic stays verbatim.
+                vec![format!("camera/{}", src.id), format!("camera/v1/{}", src.id)],
                 &out,
                 ttl,
             ) {
@@ -1099,7 +1186,8 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 dir,
                 Role::Pusher,
                 format!("host-streamer-{}", s.id),
-                vec![format!("camera/{src}"), format!("vision/{src}")],
+                // ruling 27: subscribe both camera dialects; vision keeps its single topic.
+                vec![format!("camera/{src}"), format!("camera/v1/{src}"), format!("vision/{src}")],
                 &out,
                 ttl,
             ) {
@@ -1190,6 +1278,368 @@ fn build_acl(node_id: NodeId, role: Role, topics: Vec<String>) -> Result<NodeAcl
 /// (1) oxmgr executable (on PATH) (2) etc/host.yaml parseable (3) host.yaml → oxfile generatable
 /// (4) T1-c iceoryx2 residue drift sentinel (WARN/[ok] line, not scored).
 /// Exit code = number of failed checks (0..=3).
+/// `host link ...` — consumer policy + permission checks (PLAN §1.9.11 rulings 16/17).
+/// Additive only: never creates OS users; host.yaml stays operator-edited (drop-ins live in
+/// `etc/link/consumers.d/*.yaml`, and a duplicate name is an error, not a silent override).
+fn cmd_link(args: &mut impl Iterator<Item = String>) -> i32 {
+    let Some(sub) = args.next() else {
+        eprintln!("link: usage: link consumer add|list|remove | link check [<dir>]");
+        return 2;
+    };
+    match sub.as_str() {
+        "consumer" => cmd_link_consumer(args),
+        "check" => cmd_link_check(args),
+        other => {
+            eprintln!("link: unknown subcommand {other}");
+            2
+        }
+    }
+}
+
+fn valid_role(role: &str) -> bool {
+    matches!(
+        role.to_ascii_lowercase().as_str(),
+        "capture"
+            | "processor"
+            | "pusher"
+            | "puller"
+            | "recorder"
+            | "control"
+            | "perception"
+            | "monitor"
+    )
+}
+
+fn cmd_link_consumer(args: &mut impl Iterator<Item = String>) -> i32 {
+    let Some(action) = args.next() else {
+        eprintln!("link consumer: usage: add|list|remove");
+        return 2;
+    };
+    match action.as_str() {
+        "add" => {
+            let (mut name, mut user) = (None, None);
+            let mut role = "processor".to_string();
+            let mut wires = vec![0u8, 1u8];
+            let mut token: Option<String> = None;
+            let mut positional: Vec<String> = Vec::new();
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--name" => name = args.next(),
+                    "--user" => user = args.next(),
+                    "--role" => {
+                        if let Some(value) = args.next() {
+                            role = value;
+                        }
+                    }
+                    "--wire" => {
+                        if let Some(value) = args.next() {
+                            let parsed: Result<Vec<u8>, _> =
+                                value.split(',').map(|v| v.trim().parse::<u8>()).collect();
+                            match parsed {
+                                Ok(v) if !v.is_empty() && v.iter().all(|m| *m <= 1) => wires = v,
+                                _ => {
+                                    eprintln!(
+                                        "link consumer add: --wire takes comma-separated 0/1"
+                                    );
+                                    return 2;
+                                }
+                            }
+                        }
+                    }
+                    "--token" => token = args.next(),
+                    other if other.starts_with("--") => {
+                        eprintln!("link consumer add: unknown flag {other}");
+                        return 2;
+                    }
+                    other => positional.push(other.to_string()),
+                }
+            }
+            let (Some(name), Some(user)) = (name, user) else {
+                eprintln!("link consumer add: --name and --user are required");
+                return 2;
+            };
+            if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+                eprintln!("link consumer add: name may only contain [A-Za-z0-9._-]");
+                return 2;
+            }
+            if !valid_role(&role) {
+                eprintln!("link consumer add: unknown role {role}");
+                return 2;
+            }
+            let dir = if let Some(p) = positional.first() {
+                PathBuf::from(p)
+            } else {
+                match parse_dir(&mut std::iter::empty::<String>()) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("link consumer add: {e}");
+                        return 2;
+                    }
+                }
+            };
+            let drop = dir.join("etc").join("link").join("consumers.d");
+            if let Err(e) = std::fs::create_dir_all(&drop) {
+                eprintln!("link consumer add: create {}: {e}", drop.display());
+                return 1;
+            }
+            let wires = wires.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(", ");
+            let mut content = format!(
+                "# generated by `host link consumer add` (drop-in; duplicates in host.yaml are errors)\nname: {name}\nuser: {user}\nrole: {}\nwire_versions: [{wires}]\n",
+                role.to_ascii_lowercase()
+            );
+            if let Some(t) = &token {
+                content.push_str(&format!("token: {t}\n"));
+            }
+            let path = drop.join(format!("{name}.yaml"));
+            if std::fs::read_to_string(&path).map(|s| s == content).unwrap_or(false) {
+                println!("unchanged {}", path.display());
+                return 0;
+            }
+            let tmp = drop.join(format!(".{name}.yaml.tmp"));
+            if let Err(e) = std::fs::write(&tmp, &content) {
+                eprintln!("link consumer add: write {}: {e}", tmp.display());
+                return 1;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+            }
+            if let Err(e) = std::fs::rename(&tmp, &path) {
+                eprintln!("link consumer add: rename {}: {e}", path.display());
+                return 1;
+            }
+            println!("wrote {}", path.display());
+            if !user_exists(&user) {
+                eprintln!(
+                    "link consumer add: WARN user '{user}' does not exist on this machine — `link check` will fail until provisioning creates it"
+                );
+            }
+            0
+        }
+        "list" => {
+            let dir = match parse_dir(args) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("link consumer: {e}");
+                    return 2;
+                }
+            };
+            let cfg = match std::fs::read_to_string(dir.join("etc").join("host.yaml")) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("link consumer list: read host.yaml: {e}");
+                    return 1;
+                }
+            };
+            let sec = match mediaservo_host::translate::security_config_dir(&cfg, Some(&dir)) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("link consumer list: {e}");
+                    return 1;
+                }
+            };
+            println!("{:<20} {:<14} {:<12} {:<10} TOKEN", "NAME", "USER", "ROLE", "WIRE");
+            for c in &sec.consumers {
+                let wires =
+                    c.wire_versions.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(",");
+                println!(
+                    "{:<20} {:<14} {:<12} {:<10} {}",
+                    c.name,
+                    c.user,
+                    role_name(&c.role),
+                    wires,
+                    c.token.as_deref().unwrap_or("-")
+                );
+            }
+            0
+        }
+        "remove" => {
+            let mut name: Option<String> = None;
+            let mut positional: Vec<String> = Vec::new();
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--name" => name = args.next(),
+                    other if other.starts_with("--") => {
+                        eprintln!("link consumer remove: unknown flag {other}");
+                        return 2;
+                    }
+                    other => positional.push(other.to_string()),
+                }
+            }
+            let Some(name) = name else {
+                eprintln!("link consumer remove: --name is required");
+                return 2;
+            };
+            let dir = if let Some(p) = positional.first() {
+                PathBuf::from(p)
+            } else {
+                match parse_dir(&mut std::iter::empty::<String>()) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("link consumer remove: {e}");
+                        return 2;
+                    }
+                }
+            };
+            let path =
+                dir.join("etc").join("link").join("consumers.d").join(format!("{name}.yaml"));
+            if !path.exists() {
+                let cfg =
+                    std::fs::read_to_string(dir.join("etc").join("host.yaml")).unwrap_or_default();
+                if mediaservo_host::translate::security_config_dir(&cfg, Some(&dir))
+                    .map(|s| s.consumers.iter().any(|c| c.name == name))
+                    .unwrap_or(false)
+                {
+                    eprintln!(
+                        "link consumer remove: '{name}' is defined in host.yaml — edit it manually (drop-ins only are managed here)"
+                    );
+                } else {
+                    eprintln!("link consumer remove: no consumer '{name}'");
+                }
+                return 1;
+            }
+            let token = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| {
+                    serde_yaml::from_str::<mediaservo_host::translate::ConsumerSection>(&text).ok()
+                })
+                .and_then(|c| c.token);
+            if let Err(e) = std::fs::remove_file(&path) {
+                eprintln!("link consumer remove: {}: {e}", path.display());
+                return 1;
+            }
+            println!("removed {}", path.display());
+            if let Some(token) = token {
+                let token_path = resolve_token_path(&dir, &token);
+                if token_path.exists() && std::fs::remove_file(&token_path).is_ok() {
+                    println!("removed token {}", token_path.display());
+                }
+            }
+            0
+        }
+        other => {
+            eprintln!("link consumer: unknown action {other}");
+            2
+        }
+    }
+}
+
+fn resolve_token_path(dir: &Path, token: &str) -> PathBuf {
+    let p = PathBuf::from(token);
+    if p.is_absolute() {
+        return p;
+    }
+    let in_link = dir.join("etc").join("link").join(token);
+    if in_link.exists() { in_link } else { dir.join(p) }
+}
+
+#[cfg(unix)]
+fn user_exists(user: &str) -> bool {
+    let Ok(c) = std::ffi::CString::new(user) else { return false };
+    // SAFETY: valid NUL-terminated user name; getpwnam returns NULL when absent.
+    !unsafe { libc::getpwnam(c.as_ptr()) }.is_null()
+}
+
+#[cfg(not(unix))]
+fn user_exists(_user: &str) -> bool {
+    true // no portable check without OS APIs; `link check` says so
+}
+
+fn cmd_link_check(args: &mut impl Iterator<Item = String>) -> i32 {
+    let dir = match parse_dir(args) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("link check: {e}");
+            return 2;
+        }
+    };
+    let mut fails = 0;
+    let check = |ok: bool, ok_msg: &str, fail_msg: String| {
+        if ok {
+            println!("OK: {ok_msg}");
+            0
+        } else {
+            eprintln!("FAIL: {fail_msg}");
+            1
+        }
+    };
+    let pem = dir.join("etc").join("link").join("signing.pem");
+    fails += check(
+        pem.is_file(),
+        &format!("signing key {}", pem.display()),
+        format!("signing key missing: {}", pem.display()),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&pem) {
+            let mode = meta.permissions().mode() & 0o777;
+            fails += check(
+                mode & 0o077 == 0,
+                "signing key is 0600 (owner-only)",
+                format!("signing key mode {mode:o} is group/world readable"),
+            );
+        }
+    }
+    let cfg = match std::fs::read_to_string(dir.join("etc").join("host.yaml")) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("FAIL: read host.yaml: {e}");
+            return 1;
+        }
+    };
+    let sec = match mediaservo_host::translate::security_config_dir(&cfg, Some(&dir)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("FAIL: {e}");
+            return 1;
+        }
+    };
+    for c in &sec.consumers {
+        fails += check_user(&c.user);
+        if let Some(token) = &c.token {
+            let path = resolve_token_path(&dir, token);
+            if path.is_file() {
+                println!("OK: consumer '{}' token readable: {}", c.name, path.display());
+            } else {
+                eprintln!("FAIL: consumer '{}' token missing: {}", c.name, path.display());
+                fails += 1;
+            }
+        }
+    }
+    let run = dir.join("run");
+    if run.is_dir() {
+        println!("OK: run dir {}", run.display());
+    } else {
+        println!("NOTE: run dir {} missing (host-agent creates it on start)", run.display());
+    }
+    if let Some(group) = &sec.socket_group {
+        println!("OK: cross-user socket group {group}");
+    } else {
+        println!("NOTE: security.socket_group unset — local auth socket stays same-uid (0600)");
+    }
+    fails
+}
+
+#[cfg(unix)]
+fn check_user(user: &str) -> i32 {
+    if user_exists(user) {
+        0
+    } else {
+        eprintln!(
+            "FAIL: consumer user '{user}' does not exist (create it in provisioning; host never runs useradd)"
+        );
+        1
+    }
+}
+
+#[cfg(not(unix))]
+fn check_user(_user: &str) -> i32 {
+    println!("NOTE: user existence check not available on this platform");
+    0
+}
+
 fn cmd_doctor(args: &mut impl Iterator<Item = String>) -> i32 {
     let dir = match parse_dir(args) {
         Ok(d) => d,

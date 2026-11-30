@@ -19,6 +19,8 @@ use mediaservo_host::gateway::{GatewayConfig, GatewayHandle, run_gateway};
 use mediaservo_host::init_logging;
 use mediaservo_host::monitor::signal::{STATUS_INTERVAL, spawn_status_reporter};
 use mediaservo_link::{CapabilityToken, Ed25519VerifyingKey};
+#[cfg(target_os = "linux")]
+use mediaservo_link::{ConsumerPolicy, Ed25519SigningKey, LocalAuthPolicy, LocalAuthServer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,6 +56,117 @@ fn parse_args() -> Result<(GatewayConfig, Option<String>, Option<String>), Strin
         cfg.psk = std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| cfg.psk.clone());
     }
     Ok((cfg, config_path, token_path))
+}
+
+#[cfg(target_os = "linux")]
+fn uid_for(user: &str) -> Option<u32> {
+    let c = std::ffi::CString::new(user).ok()?;
+    // SAFETY: valid NUL-terminated user name; NULL result = no such user.
+    let pw = unsafe { libc::getpwnam(c.as_ptr()) };
+    if pw.is_null() { None } else { Some(unsafe { (*pw).pw_uid }) }
+}
+
+#[cfg(target_os = "linux")]
+fn gid_for(group: &str) -> Option<u32> {
+    let c = std::ffi::CString::new(group).ok()?;
+    // SAFETY: valid NUL-terminated group name; NULL result = no such group.
+    let gr = unsafe { libc::getgrnam(c.as_ptr()) };
+    if gr.is_null() { None } else { Some(unsafe { (*gr).gr_gid }) }
+}
+
+/// Cross-user access (PLAN §1.9.11 ruling 16): root chowns the socket to the shared group and opens 0660;
+/// non-root keeps 0600 (same-uid only) and logs the failure instead of silently widening access.
+#[cfg(target_os = "linux")]
+fn share_socket(socket: &Path, group: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let gid = gid_for(group).ok_or_else(|| format!("group {group} not found"))?;
+    let path = std::ffi::CString::new(socket.to_string_lossy().as_bytes())
+        .map_err(|e| format!("socket path: {e}"))?;
+    // SAFETY: valid NUL-terminated path; -1 uid = keep owner, gid from getgrnam.
+    if unsafe { libc::chown(path.as_ptr(), !0, gid) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o660))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn start_local_auth(dir: Option<&Path>, cfg: &str) -> Option<LocalAuthServer> {
+    let dir = dir?;
+    let sec = match mediaservo_host::translate::security_config_dir(cfg, Some(dir)) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("local auth disabled: {e}");
+            return None;
+        }
+    };
+    if sec.consumers.is_empty() {
+        return None;
+    }
+    let key_path = dir.join("etc").join("link").join("signing.pem");
+    let key_bytes = match std::fs::read(&key_path) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(path = %key_path.display(), "local auth disabled: signing key: {e}");
+            return None;
+        }
+    };
+    let mut consumers = Vec::new();
+    for c in sec.consumers {
+        match uid_for(&c.user) {
+            Some(uid) => {
+                consumers.push(ConsumerPolicy { uid, role: c.role, wire_versions: c.wire_versions })
+            }
+            None => {
+                tracing::warn!(user = %c.user, name = %c.name, "local auth consumer skipped: user not found")
+            }
+        }
+    }
+    if consumers.is_empty() {
+        return None;
+    }
+    let run = dir.join("run");
+    if let Err(e) = std::fs::create_dir_all(&run) {
+        tracing::warn!(path = %run.display(), "local auth disabled: run dir: {e}");
+        return None;
+    }
+    let socket = run.join("link-auth.sock");
+    // Cross-user consumers without a shared group would connect-fail; say so instead of leaving it implicit.
+    let cross_user = consumers.iter().any(|c| c.uid != unsafe { libc::geteuid() });
+    if cross_user && sec.socket_group.is_none() {
+        tracing::warn!(
+            "local auth has other-uid consumers but security.socket_group is unset; only same-uid can connect"
+        );
+    }
+    match LocalAuthServer::start(
+        &socket,
+        LocalAuthPolicy::new(consumers, 3600),
+        Ed25519SigningKey::from_pem(&key_bytes),
+    ) {
+        Ok(server) => {
+            if let Some(group) = sec.socket_group.as_deref() {
+                match share_socket(&socket, group) {
+                    Ok(()) => {
+                        tracing::info!(socket = %socket.display(), group, "local auth socket shared via group")
+                    }
+                    Err(e) => {
+                        tracing::warn!(socket = %socket.display(), group, "local auth socket share failed: {e}")
+                    }
+                }
+            }
+            tracing::info!(socket = %socket.display(), "local auth endpoint ready");
+            Some(server)
+        }
+        Err(e) => {
+            tracing::warn!("local auth disabled: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_local_auth(_dir: Option<&Path>, _cfg: &str) -> Option<()> {
+    None
 }
 
 #[tokio::main]
@@ -109,6 +222,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     // E1 review: the grace window starts at process startup (the main entry, including the slow gateway-connect window), not after the monitor task starts
+    let _auth_server = start_local_auth(config_dir.as_deref(), &host_toml);
     let monitor_started = std::time::Instant::now();
     let (port, gateway) = run_gateway(cfg).await.map_err(std::io::Error::other)?;
     tracing::info!(port, "host-agent gateway ready");
