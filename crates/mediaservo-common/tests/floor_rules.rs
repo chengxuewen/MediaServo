@@ -824,3 +824,67 @@ fn queue_clear_on_empty_queue_is_a_noop() {
     assert!(out.is_empty());
     assert_eq!(generation(&s), g, "no-op keeps the generation");
 }
+
+#[test]
+fn priority_policy_off_queues_strictly_fifo() {
+    let s = state(FloorMode::Exclusive);
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("holder"), priority: 0, preempt: false },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::PriorityPolicySet { on: false, actor: pid("dispatcher") },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("low"), priority: 1, preempt: false },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("high"), priority: 9, preempt: false },
+        &FloorLimits::default(),
+    );
+    // Policy off = arrival order wins, even for a higher priority request.
+    let order: Vec<_> = s.queue().iter().map(|p| p.peer.clone()).collect();
+    assert_eq!(order, vec![pid("low"), pid("high")]);
+}
+
+#[test]
+fn priority_policy_on_re_sorts_the_waiting_queue() {
+    let s = state(FloorMode::Exclusive);
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("holder"), priority: 0, preempt: false },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::PriorityPolicySet { on: false, actor: pid("dispatcher") },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("low"), priority: 1, preempt: false },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::Request { peer: pid("high"), priority: 9, preempt: false },
+        &FloorLimits::default(),
+    );
+    let (s, _) = s.apply(
+        &FloorEvent::PriorityPolicySet { on: true, actor: pid("dispatcher") },
+        &FloorLimits::default(),
+    );
+    let order: Vec<_> = s.queue().iter().map(|p| p.peer.clone()).collect();
+    assert_eq!(order, vec![pid("high"), pid("low")], "turning it on re-sorts");
+    assert!(s.priority_policy());
+}
+
+#[test]
+fn priority_policy_same_value_is_a_noop() {
+    let s = state(FloorMode::Exclusive);
+    let g = generation(&s);
+    let (s, out) = s.apply(
+        &FloorEvent::PriorityPolicySet { on: true, actor: pid("dispatcher") },
+        &FloorLimits::default(),
+    );
+    assert!(out.is_empty());
+    assert_eq!(generation(&s), g, "already on = no generation bump");
+}

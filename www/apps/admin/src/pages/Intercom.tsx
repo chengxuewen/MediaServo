@@ -50,7 +50,13 @@ export default function Intercom() {
         Object.fromEntries(
           rows.map((r) => [
             r.room_id,
-            { state: r.state, mode: r.mode, grants: r.grants ?? [], queue: r.queue ?? [] },
+            {
+              state: r.state,
+              mode: r.mode,
+              grants: r.grants ?? [],
+              queue: r.queue ?? [],
+              priority_policy: (r as { priority_policy?: boolean }).priority_policy === true,
+            },
           ]),
         ),
       );
@@ -140,7 +146,7 @@ export default function Intercom() {
           // Queue clear is dispatch-only on the wire; the board sends it over its
           // own socket and then asks for a re-read (the queue never rides the
           // broadcast wire, so the row would otherwise keep showing Q:n).
-          canClear={['admin', 'dispatcher'].includes(getRole() ?? '')}
+          canDispatch={['admin', 'dispatcher'].includes(getRole() ?? '')}
           onMutation={() => void loadFloor()}
           autoRefresh={autoRefresh}
           onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}

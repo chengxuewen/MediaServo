@@ -82,7 +82,8 @@ export type FloorCommand =
   | { type: 'floor_mute_set'; target_peer_id: string; muted: boolean }
   | { type: 'floor_set_priority'; target_peer_id: string; priority: number }
   | { type: 'floor_resync' }
-  | { type: 'floor_queue_clear' };
+  | { type: 'floor_queue_clear' }
+  | { type: 'floor_priority_policy'; on: boolean };
 
 /** O29 guard: generation values are plain-Number-safe by construction. */
 export function generationIsTsSafe(generation: number): boolean {

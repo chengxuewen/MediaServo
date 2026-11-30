@@ -382,13 +382,14 @@ test.describe('action slots match server capability', () => {
             'Grant floor to dispatch',
             'Revoke current holder',
             'Clear the waiting queue',
+            'Toggle priority queue policy',
           ]).toContain(label);
         }
       }
     }
   });
 
-  test('priority and monitor stay disabled; clear is wired but armed', async ({ page }) => {
+  test('clear is armed, priority is a toggle, monitor stays disabled', async ({ page }) => {
     await gotoBoard(page);
     const row = page.locator('.msr-board-row').first();
     // P5: the queue clear is a real command now, but it is destructive — the
@@ -397,16 +398,24 @@ test.describe('action slots match server capability', () => {
     await expect(clear).toBeEnabled();
     await clear.click();
     await expect(clear).toHaveAttribute('title', /confirm/i);
-    await expect(row.getByRole('button', { name: 'Toggle priority queue policy' })).toBeDisabled();
-    await expect(row.getByRole('button', { name: 'Toggle priority queue policy' })).toHaveAttribute(
-      'title',
-      /per-peer/,
-    );
+    // Priority policy is a real toggle (P5): pressed state comes from the aggregate.
+    const prio = row.getByRole('button', { name: 'Toggle priority queue policy' });
+    await expect(prio).toBeEnabled();
+    await expect(prio).toHaveAttribute('aria-pressed', 'false');
     await expect(row.getByRole('button', { name: /Monitor \(listen\)/ })).toBeDisabled();
     await expect(row.getByRole('button', { name: /Monitor \(listen\)/ })).toHaveAttribute(
       'title',
       /read-only observer/,
     );
+  });
+
+  test('priority toggle reflects the aggregate policy flag', async ({ page }) => {
+    await gotoBoard(page, [
+      { room_id: 'talk-alpha', name: 'Alpha', mode: 'exclusive', state: 'idle', grants: [], queue: [], roster_count: 0, priority_policy: true },
+    ]);
+    await expect(
+      page.locator('.msr-board-row').first().getByRole('button', { name: 'Toggle priority queue policy' }),
+    ).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('grant follows the prototype guard: idle yes, held no', async ({ page }) => {

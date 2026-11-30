@@ -504,3 +504,40 @@ test('M13 queue clear empties the queue but keeps the holder', async ({ page, re
     await page.mouse.up();
   }
 });
+
+test('M14 the group priority policy toggles and is persisted by the server', async ({
+  page,
+  request,
+  browser,
+}) => {
+  const policy = async (): Promise<boolean | undefined> => {
+    const res = await request.get('/api/admin/floor', {
+      headers: { Authorization: `Bearer ${await token(page)}` },
+    });
+    const body = (await res.json()) as { rooms: Array<{ room_id: string; priority_policy?: boolean }> };
+    return body.rooms.find((r) => r.room_id === ROOM)?.priority_policy;
+  };
+
+  // Default is ON (pre-V59 behaviour: priority ordering). Read it, never assume.
+  const before = await policy();
+  expect(typeof before).toBe('boolean');
+
+  const ctx = await browser.newContext({ storageState: '.auth/live.json' });
+  try {
+    const board = await ctx.newPage();
+    await board.goto('http://127.0.0.1:8080/intercom');
+    const row = board.locator('.msr-board-row', { hasText: ROOM });
+    const prio = row.getByRole('button', { name: 'Toggle priority queue policy' });
+    await expect(prio).toHaveAttribute('aria-pressed', String(before));
+
+    await prio.click();
+    await expect.poll(policy, { timeout: 10_000 }).toBe(!before);
+    // The board re-read the aggregate, so the toggle shows the new state.
+    await expect(prio).toHaveAttribute('aria-pressed', String(!before));
+
+    await prio.click();
+    await expect.poll(policy, { timeout: 10_000 }).toBe(before);
+  } finally {
+    await ctx.close().catch(() => undefined);
+  }
+});

@@ -1202,6 +1202,8 @@ fn floor_json(room: &str, g: &crate::floor::FloorRoom) -> serde_json::Value {
             .map(|p| serde_json::json!({"peer": p.peer, "priority": p.priority}))
             .collect::<Vec<_>>(),
         "generation": st.generation(),
+        // V59 P5: the board renders the star button's pressed state from here.
+        "priority_policy": st.priority_policy(),
         "limits": {
             "max_peers": limits.max_peers,
             "max_queue": limits.max_queue,
@@ -1218,7 +1220,7 @@ fn floor_json(room: &str, g: &crate::floor::FloorRoom) -> serde_json::Value {
 ///   `MEDIASERVO_FLOOR_ROOMS`), never a WS join -> the observer cannot pollute
 ///   `roster_count`;
 /// - `state` is derived (held / queued / idle) so the board does not re-invent it;
-/// - `name` is null until a display-name store exists (UI falls back to room_id).
+/// - `name` comes from the managed room entry (null -> the UI shows the id).
 async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value> {
     if !state.signaling.floor_enabled {
         return Json(serde_json::json!({ "rooms": [], "floor_enabled": false }));

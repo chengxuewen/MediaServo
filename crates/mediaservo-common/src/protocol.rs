@@ -467,6 +467,8 @@ pub enum SignalingMessage {    /// Request to join a room. Sent by Host or Remot
     /// V59 P5: dispatcher empties the waiting queue (prototype "Clear").
     /// Additive: an old server answers with an error frame, never mis-parses.
     FloorQueueClear,
+    /// V59 P5: group priority policy toggle (prototype star). Additive.
+    FloorPriorityPolicy { on: bool },
     // ── media plane (O18; any room — NOT a floor command: no kind gate, no
     //    dispatcher role; ownership checked server-side) ────────────────────
     /// C→S: request a key frame on one of the caller's own consumers. A peer

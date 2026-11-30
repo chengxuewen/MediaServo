@@ -69,6 +69,11 @@ pub struct FloorState {
     muted: Vec<PeerId>,
     queue: Vec<Pending>,
     generation: u64,
+    /// V59 P5 group priority policy. ON (the default, and the pre-V59
+    /// behaviour) = a queued request with a higher priority jumps ahead; OFF =
+    /// strictly FIFO. It is a queue-ordering policy only: preemption still uses
+    /// the request priority against the sitting holder.
+    priority_policy: bool,
 }
 
 pub use super::wire::FloorMode;
@@ -111,6 +116,12 @@ pub enum FloorEvent {
         peer: PeerId,
         on: bool,
     },
+    /// V59 P5: group priority policy toggle (prototype's star button). ON =
+    /// honour request priority in the queue; OFF = FIFO.
+    PriorityPolicySet {
+        on: bool,
+        actor: PeerId,
+    },
     /// V59 P5: dispatcher empties the queue (the prototype's "Clear" action).
     /// Announcement rides the server's base-state broadcast — queue contents are
     /// never on the broadcast wire (field scopes must not see them).
@@ -151,6 +162,8 @@ impl FloorState {
             muted: Vec::new(),
             queue: Vec::new(),
             generation,
+            // Pre-V59 behaviour: priority ordering is on unless a room turns it off.
+            priority_policy: true,
         }
     }
 
@@ -170,6 +183,9 @@ impl FloorState {
     }
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+    pub fn priority_policy(&self) -> bool {
+        self.priority_policy
     }
     pub fn is_granted(&self, peer: &PeerId) -> bool {
         self.grants.contains(peer)
@@ -298,11 +314,15 @@ impl FloorState {
                     }
                     std::cmp::Ordering::Less => {}
                 }
-                let insert_at = next
-                    .queue
-                    .iter()
-                    .position(|p| p.priority < entry.priority)
-                    .unwrap_or(next.queue.len());
+                // Policy OFF = strictly FIFO; ON = priority-desc, FIFO within tier.
+                let insert_at = if next.priority_policy {
+                    next.queue
+                        .iter()
+                        .position(|p| p.priority < entry.priority)
+                        .unwrap_or(next.queue.len())
+                } else {
+                    next.queue.len()
+                };
                 next.queue.insert(insert_at, entry);
                 next.generation += 1;
                 out.push(FloorSignal::FloorQueued {
@@ -333,6 +353,21 @@ impl FloorState {
                 next.grant_priority.remove(idx);
                 next.generation += 1;
                 Self::promote_or_idle(&mut next, &mut out, limits);
+                (next, out)
+            }
+
+            // ── V59 P5: group priority policy ────────────────────────────
+            FloorEvent::PriorityPolicySet { on, .. } => {
+                if self.priority_policy == *on {
+                    return (next, out); // no-op, no generation bump
+                }
+                next.priority_policy = *on;
+                if *on {
+                    // Turning it back on must not leave a FIFO-ordered queue in
+                    // place: stable-sort by priority (ties keep arrival order).
+                    next.queue.sort_by(|a, b| b.priority.cmp(&a.priority));
+                }
+                next.generation += 1;
                 (next, out)
             }
 

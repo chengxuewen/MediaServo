@@ -57,7 +57,16 @@ export interface FloorBoardProps {
    * `grants`). This is the board's source of truth: the aggregate is read-only
    * and always complete, while per-room WS snapshots only exist after a join.
    */
-  server?: Record<string, { state?: string; mode?: string | null; grants?: string[]; queue?: unknown[] }>;
+  server?: Record<
+    string,
+    {
+      state?: string;
+      mode?: string | null;
+      grants?: string[];
+      queue?: unknown[];
+      priority_policy?: boolean;
+    }
+  >;
   /** Open the level-2 session view for a room (board row click). */
   onOpenRoom?: (roomId: string) => void;
   /**
@@ -65,8 +74,8 @@ export interface FloorBoardProps {
    * disabled and says so — the row never offers a button that cannot act.
    */
   onForceRelease?: (roomId: string) => void;
-  /** Clear the waiting queue (dispatch scope; two-click armed). */
-  canClear?: boolean;
+  /** Dispatch-only actions (queue clear, priority policy). */
+  canDispatch?: boolean;
   /** Called after a queue mutation so the aggregate is re-read. */
   onMutation?: () => void;
   /** Legend chip state: the 5 s aggregate re-read. */
@@ -213,6 +222,8 @@ interface ActionSpec {
   title?: string;
   tone?: 'ok' | 'danger';
   enabled?: boolean;
+  /** `aria-pressed` for a toggle (undefined = not a toggle). */
+  pressed?: boolean;
   why?: string;
   run?: () => void;
 }
@@ -225,17 +236,23 @@ function FloorRow({
   send,
   onOpen,
   onForceRelease,
-  canClear,
+  canDispatch,
   onMutation,
 }: {
   s: BoardRoomSnapshot;
   inRoom?: number;
   name: string;
-  srv?: { state?: string; mode?: string | null; grants?: string[]; queue?: unknown[] };
+  srv?: {
+    state?: string;
+    mode?: string | null;
+    grants?: string[];
+    queue?: unknown[];
+    priority_policy?: boolean;
+  };
   send: (roomId: string, cmd: FloorCommand) => void;
   onOpen?: (roomId: string) => void;
   onForceRelease?: (roomId: string) => void;
-  canClear?: boolean;
+  canDispatch?: boolean;
   onMutation?: () => void;
 }) {
   const { phase, holders, queue, mode } = derive(s, srv);
@@ -280,8 +297,8 @@ function FloorRow({
       title: clearArmed
         ? 'Confirm — click again to empty the queue for everyone'
         : 'Dispatcher clear: empty the waiting queue',
-      enabled: !down && Boolean(canClear),
-      why: down ? DOWN : canClear ? undefined : 'queue clear needs a dispatch account',
+      enabled: !down && Boolean(canDispatch),
+      why: down ? DOWN : canDispatch ? undefined : 'queue clear needs a dispatch account',
       run: () => {
         if (!clearArmed) {
           setClearArmed(true);
@@ -297,8 +314,14 @@ function FloorRow({
       key: 'priority',
       icon: 'star',
       label: 'Toggle priority queue policy',
-      enabled: false,
-      why: 'Priority is per-peer on the wire; there is no group policy.',
+      // ON = queued requests honour their priority; OFF = strictly FIFO.
+      pressed: srv?.priority_policy === true,
+      enabled: !down && Boolean(canDispatch),
+      why: down ? DOWN : canDispatch ? undefined : 'priority policy needs a dispatch account',
+      run: () => {
+        send(s.roomId, { type: 'floor_priority_policy', on: srv?.priority_policy !== true });
+        onMutation?.();
+      },
     },
     { key: 'disband' },
     {
@@ -360,6 +383,7 @@ function FloorRow({
               className={`msr-act${a.tone ? ` act-${a.tone}` : ''}`}
               title={a.why ?? a.title ?? a.label}
               aria-label={a.label}
+              aria-pressed={a.pressed}
               disabled={!a.enabled}
               onClick={(e) => {
                 e.stopPropagation();
@@ -384,7 +408,7 @@ export function FloorBoard({
   server,
   onOpenRoom,
   onForceRelease,
-  canClear,
+  canDispatch,
   onMutation,
   autoRefresh,
   onToggleAutoRefresh,
@@ -413,7 +437,7 @@ export function FloorBoard({
               send={send}
               onOpen={onOpenRoom}
               onForceRelease={onForceRelease}
-              canClear={canClear}
+              canDispatch={canDispatch}
               onMutation={onMutation}
             />
           ) : (
@@ -426,7 +450,7 @@ export function FloorBoard({
               send={send}
               onOpen={onOpenRoom}
               onForceRelease={onForceRelease}
-              canClear={canClear}
+              canDispatch={canDispatch}
               onMutation={onMutation}
             />
           );

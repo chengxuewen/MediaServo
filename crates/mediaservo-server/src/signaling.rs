@@ -1999,6 +1999,52 @@ async fn handle_socket(
                             }
                             continue;
                         }
+                        SignalingMessage::FloorPriorityPolicy { on } => {
+                            // Same dispatch gate as the queue clear: this is a
+                            // console policy, not something a field peer sets.
+                            let dispatch = matches!(
+                                relay_floor_role,
+                                Some(CockpitRole::Admin | CockpitRole::Dispatcher)
+                            );
+                            match (floor_conn_id.as_deref(), dispatch) {
+                                (Some(conn_id), true) => {
+                                    apply_floor_event(
+                                        &server,
+                                        &relay_room,
+                                        conn_id,
+                                        FloorEvent::PriorityPolicySet {
+                                            on,
+                                            actor: relay_peer_id.clone(),
+                                        },
+                                    )
+                                    .await;
+                                }
+                                (Some(_), false) => {
+                                    let err = SignalingMessage::Error {
+                                        code: 4033,
+                                        message: "priority policy needs a dispatch account".into(),
+                                    };
+                                    let _ = direct_sender
+                                        .lock()
+                                        .await
+                                        .send(Message::Text(send_msg(&err).unwrap()))
+                                        .await;
+                                }
+                                (None, _) => {
+                                    let err = SignalingMessage::Error {
+                                        code: 4032,
+                                        message: "floor requires dialect 4 and an account session"
+                                            .into(),
+                                    };
+                                    let _ = direct_sender
+                                        .lock()
+                                        .await
+                                        .send(Message::Text(send_msg(&err).unwrap()))
+                                        .await;
+                                }
+                            }
+                            continue;
+                        }
                         SignalingMessage::FloorModeSet { mode } => {
                             if let Some(conn_id) = floor_conn_id.as_deref() {
                                 if !floor_command_allowed(&relay_floor_role) {
@@ -2532,6 +2578,8 @@ async fn floor_snapshot_msg(
             "grants": st.grants(),
             "muted": st.muted(),
         });
+        let mut base = base;
+        base["priority_policy"] = serde_json::json!(st.priority_policy());
         let snapshot = if dispatch_scope {
             let mut full = base;
             full["queue"] = serde_json::json!(
@@ -2663,6 +2711,7 @@ pub(crate) async fn apply_floor_event(
             ("queue_priority_set", format!("{actor}->{peer}"))
         }
         FloorEvent::QueueClear { actor } => ("queue_clear", actor.clone()),
+        FloorEvent::PriorityPolicySet { actor, .. } => ("priority_policy", actor.clone()),
     };
     let floor_detail = format!("{event:?}");
     audit::log_event(AuditEvent::FloorAction {
@@ -2686,6 +2735,7 @@ pub(crate) async fn apply_floor_event(
     // Queue contents never ride the broadcast wire, so a queue mutation must
     // announce the base state (grants/mode) instead of relying on signals.
     let original_was_queue_clear = matches!(pending[0], FloorEvent::QueueClear { .. });
+    let original_was_policy = matches!(pending[0], FloorEvent::PriorityPolicySet { .. });
     let mut out_signals: Vec<FloorSignal> = Vec::new();
     let mut no_media_peers: Vec<String> = Vec::new();
     let mut superseded = false;
@@ -2852,7 +2902,7 @@ pub(crate) async fn apply_floor_event(
     // on the broadcast wire — field scopes never see it; dispatchers refresh
     // their scoped view via resync/join). Granted/Taken/Idle already broadcast
     // above; mute/queue-priority staleness is a registered follow-up.
-    if original_was_mode_change || original_was_queue_clear {
+    if original_was_mode_change || original_was_queue_clear || original_was_policy {
         let msg = floor_snapshot_msg(server, room_id, None).await;
         let _ = server.floor_registry.broadcast_room(room_id, &msg);
     }
