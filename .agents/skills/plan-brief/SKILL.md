@@ -1,7 +1,6 @@
 ---
 name: plan-brief
-description: Compress one plan document into a browsable brief — a one-table status card, a condensed ruling ledger, an ASCII task graph, acceptance progress, and every open item kept verbatim. Use when a plan is too long to re-read and the user asks for the outline, the task graph, a diagram, or "explain it in plain language". Not an audit of the plan (doc-audit), not a repo scan (repo-audit), and not a decision walkthrough (adjudication-walkthrough).
-license: MIT
+description: Compress one plan document into a browsable brief — a status card, a condensed ruling ledger, an ASCII task graph, acceptance progress, and every open item kept verbatim. Use when a plan is too long to re-read and the user asks for its outline, task graph, a diagram, or a plain-language summary. Not an audit of the plan (doc-audit), not a repo scan (repo-audit), and not a decision walkthrough (adjudication-walkthrough).
 metadata:
   source: mediaservo
 ---
@@ -9,114 +8,135 @@ metadata:
 # plan-brief — one plan, one screen
 
 > Read-only. This skill never edits the plan, never re-derives its decisions, and
-> never hides a section the user asked to see. It turns a long `PLAN.md` into the
-> five things a human actually reads: what it is, what was decided, what runs in
-> what order, how far along it is, and what is still open.
+> never hides a section the caller asked to see. It turns a long plan into the six
+> things a human actually reads: what it is, what was decided, what runs in what
+> order, one picture, how far along it is, and what is still open.
 
 ## Trigger Conditions
 
-- A plan document exists and the user asks for 大纲 / 任务图 / 示意图 / 说人话 / "summarize the plan" / "walk me through it". <!-- c49:trigger -->
-- The user says the plan is too long to read directly, or asks what the current
-  state of a batch is.
-- Before starting a batch, when the user wants the shape of the work without
-  re-reading every task row.
+- A plan document exists and the user asks for 大纲 / 任务图 / 示意图 / "把计划说人话" / "这计划太长了，给我摘要". <!-- c49:trigger -->
+- The user asks what the current state of a batch is, or wants the shape of the
+  work before starting it.
+- The user points at a plan by slug (`<slug>`) instead of reading it.
 
 **Explicit non-triggers (routing fence):**
 
+- **"说人话" alone is not this skill.** <!-- c49:trigger --> When the object is a set of open options,
+  `adjudication-walkthrough` owns that phrase (it is one of its verbatim triggers).
+  This skill owns it only when the object is a plan *and* the ask is a summary.
 - Auditing a plan or a doc set for contradictions -> `doc-audit`.
 - Scanning the whole repo for health -> `repo-audit`.
 - Walking decision points one at a time -> `adjudication-walkthrough`.
 - Slicing one implementation into commits -> `incremental-implementation`.
-- Judging whether the plan is good (that is a panel, not a brief) ->
-  `expert-panel-review`.
+- Judging whether the plan is good -> `expert-panel-review`.
+
+## Input resolution (do this before reading anything)
+
+1. Given a slug, take the main doc from `docs/plans/README.md`'s **Main doc**
+   column for that row.
+2. Otherwise look for `docs/plans/<slug>/PLAN.md`; if absent, take the only
+   top-level `*.md` in that directory.
+3. Two or more candidates (`proposal.md`, `design.md`, `tasks.md`) and no index
+   row -> ask which one; do not guess.
+4. Archived plans (`docs/plans/_archive/<slug>/`) are history: use the short form
+   in Rules 6.
 
 ## Output contract (fixed order, do not reorder)
 
-Emit these blocks in this order. Omit a block only when the plan genuinely has
-nothing for it, and say so in one line instead of silently dropping it.
+Emit these blocks in this order. Omit a block only when the plan has nothing for
+it, and say so in one line instead of silently dropping it.
 
-**1. One-table status card**
+**1. Status card**
 
 | Field | Value |
 |---|---|
 | Status | planned / active / delivered (+ date) |
-| Executable batches | N (and their names) |
+| Executable batches | N, named |
 | Task count | total, split per batch |
 | Acceptance progress | done / total checkboxes |
 | Document size | lines / bytes (this is why the brief exists) |
 
 **2. Ruling ledger, condensed**
 
-One line per ruling: number, decision, and the *one* reason that decided it.
-Keep the rejected options only when they explain the decision in a clause; never
-re-argue them. If the plan has more than 12 rulings, group them by theme and say
-how many are in each group.
+One line per ruling: number, decision, and the *one* reason that decided it. Keep
+a rejected option only when one clause explains the choice; never re-argue it.
+Above 12 rulings, group by theme and give each group's count.
 
 **3. Task graph (ASCII)**
 
-Group by batch; show dependencies, the longest chain, and the one crossing point
-where two batches meet. Mark which batch is shortest and which is heaviest. Use
-the plan's own task ids; do not invent new ones.
+Group by batch; show dependencies, the longest chain, and the crossing point
+where two batches meet. Mark the shortest and the heaviest batch. Use the plan's
+own task ids; never invent new ones.
 
-**4. Diagram (only when it earns its place)**
+**4. One diagram, only when it earns its place**
 
-Draw an ASCII picture only when there is a before/after comparison, a signal
-path, or a layer stack to show. One diagram, not three. If the plan has none of
-those, skip this block and say "no diagram earned".
+Draw ASCII only for a before/after, a signal path, or a layer stack. One diagram,
+not three. If none applies, skip the block and write "no diagram earned".
 
 **5. Acceptance progress**
 
-Count the `□` and `✅` items per block of the acceptance table. List the
-unfinished ones by their text, not by section number, so the user can act
-without opening the plan.
+Count `□` and `✅` per block of the acceptance table. List unfinished items by
+their own text, not by section number, so the user can act without opening the
+plan.
 
 **6. Open items and risks, verbatim**
 
-Every `O<n>` row of the plan, plus every risk line the user must know. Never
-merge two open items, never drop one because it is "minor", never soften a risk
-into an opportunity. If an open item names a decision, say who owes the decision.
+Every open item row, plus every risk the user must know. Never merge two, never
+drop one as minor, never soften a risk into an opportunity. If an item names a
+decision, say who owes it.
 
 ## Extraction recipe (no new files)
 
-Get the skeleton and the numbers with three cheap reads, then open only the
-sections you need. Do not read the whole file when these are enough:
-
 ```bash
-grep -n '^## \|^### ' PLAN.md          # structure
-grep -n '^| [0-9] |' PLAN.md           # rulings ledger
-grep -c '□' PLAN.md; grep -c '✅' PLAN.md   # acceptance progress
-grep -n '^| O[0-9]' PLAN.md            # open items
+grep -n '^## \|^### ' <plan-file>      # structure
+grep -n '^| [0-9] |' <plan-file>       # rulings ledger
+grep -c '□' <plan-file>; grep -c '✅' <plan-file>   # acceptance progress
+grep -n '^| O[0-9]' <plan-file>        # open items
 ```
 
 ## Rules
 
-1. **Numbers come from the plan, not from re-counting.** Quote the plan's own
-   figures. If you must recompute, show the command beside the number so the
-   user can check it.
+1. **Numbers come from the plan, not from re-counting.** Quote its own figures; if
+   you must recompute, show the command beside the number.
 2. **Nothing is dropped.** Unfinished acceptance items and open items are always
-   listed in full. The brief may shorten prose, never obligations.
-3. **Read-only.** Never edit the plan, never mark a checkbox, never reorder
-   batches.
-4. **One screen by default** (roughly 60 lines). If it overflows, compress the
-   ruling ledger first (decisions stay, reasons shrink), then the diagram — never
-   the open items.
-5. **Follow the user's language.** ASCII only; no images, no external renderers.
-6. **Delivered plans get a short form**: result + deviations + open items, in
-   three blocks. The task graph of a finished plan is history, not a plan.
+   listed in full; prose may shrink, obligations never do.
+3. **Read-only.** Never edit the plan, tick a checkbox, or reorder batches.
+4. **One screen by default** (about 60 lines). If it overflows, compress the ruling
+   ledger first (decisions stay, reasons shrink), then the diagram. Open items may
+   overflow — say why, and keep them all.
+5. **Stale beats silent.** If the plan contradicts what is on disk (a path that no
+   longer exists, a count that has moved), still summarize it, add one `STALE:`
+   line naming the contradiction, and route the discrepancy to `doc-audit`. Never
+   quietly restate a stale number as current.
+6. **Delivered plans get three blocks**: result, deviations, open items. The task
+   graph of a finished plan is history, not a plan.
+7. **Follow the user's language.** ASCII only; no images, no external renderers.
+
+## Verification (evidence)
+
+Before sending the brief:
+
+- The counts in block 1 match `grep -c '□'` / `grep -c '✅'` on the plan.
+- Every `O<n>` row of the plan appears in block 6 — count them both.
+- Every task id in the graph exists in the plan (`grep -n '<id>'`).
+- No sentence claims a fact the plan does not contain. Anything inferred is
+  labelled "inferred".
 
 ## Anti-excuses
 
 | Excuse | Reality |
 |---|---|
-| "The plan is long, I'll summarize the parts I remember" | Memory is how a brief turns into a different plan. Read the ledger and the acceptance table. |
-| "These two open items are basically the same" | Merging them hides an owner. List both, one line each. |
-| "The rejected options matter for context" | One clause at most; the full argument lives in the plan. |
-| "A diagram for every batch would be clearer" | Three diagrams is not a brief. One, or none. |
-| "I'll tick the boxes as I summarize" | Read-only. Ticking is execution, not summarization. |
+| "The plan is long, I'll summarize what I remember" | Memory is how a brief becomes a different plan. Read the ledger and the acceptance table. |
+| "These two open items are basically the same" | Merging them hides an owner. One line each. |
+| "The rejected options matter for context" | One clause at most; the full argument stays in the plan. |
+| "A diagram per batch would be clearer" | Three diagrams is not a brief. One, or none. |
+| "I'll tick the boxes as I summarize" | Read-only. Ticking is execution. |
+| "The stale number is close enough" | Then say it is stale in one line. Silent drift is the one failure this skill exists to prevent. |
 
 ## Relations
 
-- `doc-audit` finds contradictions inside the plan; this skill only restates it.
+- `doc-audit` finds contradictions inside the plan; this skill only restates it and
+  flags what it cannot reconcile.
 - `repo-audit` checks the repo the plan will touch; this skill checks nothing.
 - `adjudication-walkthrough` presents decisions for verdicts; this skill reports
   decisions already made.

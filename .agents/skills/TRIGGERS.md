@@ -28,7 +28,7 @@
 | Execute a ruled mechanism adoption/port | `mechanism-porting` | Discovery -> `repo-audit`; whether to adopt -> `think-before-act` (user ruling required) |
 | Execute a plan by dispatching subagents task by task | `parallel-subagent-delivery` | Slicing one implementation -> `incremental-implementation`; adjudicating one artifact across roles -> `expert-panel-review`; landing a ruled port -> `mechanism-porting` |
 | Isolate work in a worktree / close out a branch | `branch-isolation-and-closeout` | Release and rollback -> `shipping-and-launch`; pipeline mechanics -> `ci-cd-automation` |
-| Compress a plan into a browsable brief | `plan-brief` | Auditing the plan -> `doc-audit`; scanning the repo -> `repo-audit`; walking decisions -> `adjudication-walkthrough` |
+| Compress a plan into a browsable brief | `plan-brief` | Auditing the plan -> `doc-audit`; scanning the repo -> `repo-audit`; bare "说人话" over open options -> `adjudication-walkthrough` |
 
 | Batch-review a session and bank the lessons | `lesson-review` | One concrete failure -> `debugging-and-error-recovery`; durable decision -> `documentation-and-adrs` |
 | Implement tasks from an OpenSpec change | `openspec-apply-change` | **INOPERATIVE** -- requires the missing `openspec` CLI (status: inoperative); until it lands use `openspec-explore` + manual planning |
