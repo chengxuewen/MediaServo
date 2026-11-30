@@ -7,7 +7,7 @@ import './Layout.css';
 /**
  * Thin-shell topbar (P3 slice ①): brand + identity + logout only. No sidebar —
  * the monitor realtime surface (stream tree + wall + timeline) lands in slice ②③.
- * The B-shell package replaces this shell once approved (PLAN §8 壳迁移批).
+ * The B-shell package replaces this shell once approved (PLAN §8 shell-migration batch).
  * Header structure mirrors admin (.header .version / .logout-btn) so the shared
  * login helper's identity assertion works unchanged.
  */

@@ -400,7 +400,7 @@ export function ChannelSession({
     return () => {
       disposed = true;
       mic.close();
-      replayRef.current?.detach(); // 退出即清 (K9)
+      replayRef.current?.detach(); // cleared on exit (K9)
       mixRef.current?.close();
       for (const [, el] of audioEls.current) el.remove();
       audioEls.current.clear();

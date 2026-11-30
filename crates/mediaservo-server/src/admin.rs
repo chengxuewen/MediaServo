@@ -143,7 +143,7 @@ pub fn admin_router(state: AdminState) -> Router {
         .route("/api/admin/evidence/:id", get(evidence_download).delete(evidence_withdraw))
         // SB-5 (B6 face): the in-memory security ring as JSON. Read gate = the
         // auth_middleware default (admin + dispatcher GET), matching floor GET.
-        // source 标 is honest: core-in-memory, NOT persisted (invariant ③
+        // source marker is honest: core-in-memory, NOT persisted (invariant ③
         // append-only persistence is a registered follow-up).
         .route("/api/admin/audit", get(audit_list))
         // Floor REST (P4-1, archived §3.6): GET = admin + dispatcher;
@@ -830,7 +830,7 @@ async fn evidence_withdraw(
 }
 
 /// GET /api/admin/audit -- SB-5 (B6 face): recent security-ring events as JSON
-/// (`kind`-tagged, unix-second `ts`). Honest source 标: core-in-memory — the
+/// (`kind`-tagged, unix-second `ts`). Honest source marker: core-in-memory — the
 /// ring is capped at 256 entries and NOT persisted across restarts (invariant
 /// ③ append-only persistence is a registered follow-up, not faked here).
 async fn audit_list() -> Json<serde_json::Value> {

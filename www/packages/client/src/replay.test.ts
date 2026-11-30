@@ -84,7 +84,7 @@ describe('ReplayBuffer (T7 / K3+K5+K9)', () => {
     expect(all!.size).toBe(12);
   });
 
-  it('detach stops the recorder and WIPES the buffer (退出即清)', () => {
+  it('detach stops the recorder and WIPES the buffer (cleared on exit)', () => {
     const buf = make();
     buf.attach(fakeStream);
     const rec = FakeRecorder.instances.at(-1)!;

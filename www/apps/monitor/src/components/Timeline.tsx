@@ -24,7 +24,7 @@ function summary(e: AuditEventEntry): string {
 }
 
 // Alert-worthy kinds → danger; destructive/operational-warning → warn; healthy lifecycle → ok.
-// S4: align with the adjudicated restyle:256 Alerts口径 (same as AlertPanel) so the
+// S4: align with the adjudicated restyle:256 Alerts convention (same as AlertPanel) so the
 // Event feed and the alert panel agree on severity (auth_failure/etc are warn, not danger).
 const DANGER = new Set(['device_offline', 'estop_audit', 'emergency_command']);
 const WARN = new Set(['auth_failure', 'authorization_denied', 'stream_destroy', 'device_revoked', 'psk_rotated', 'account_deleted', 'evidence_withdraw', 'api_key_revoked']);

@@ -76,7 +76,7 @@ function toAlerts(events: AuditEventEntry[]): Alert[] {
     .map((e) => ({ sev: ALERT_SEV[e.kind], txt: alertText(e), time: fmtTime(e.ts), ts: e.ts }));
 }
 
-// Fleet summary: shared B4口径 (src/fleet.ts) — unreachable supersede rule
+// Fleet summary: shared B4 convention (src/fleet.ts) — unreachable supersede rule
 // included (stale reports count only as unreachable, never double-counted).
 
 export default function Dashboard() {

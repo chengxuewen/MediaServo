@@ -3,7 +3,7 @@ import { spawn, execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-// S13雏形 host fixture (P3 slice ③a): ensure a live video producer for the wall test.
+// S13 prototype host fixture (P3 slice ③a): ensure a live video producer for the wall test.
 // E5/PIT-277: reuse an existing host (never kill it); only a self-started host is torn
 // down. Mirrors scripts/e2e-stream.mjs (S1-L1) — host-legacy is PSK-only and produces
 // into a device room (test-room); the monitor tree reads it from /sfu/stats (B5).
