@@ -290,8 +290,15 @@ int main(int argc, char** argv) {
         ImGui::SameLine();
         // Right pane = video wall (top) + message/telemetry table (bottom); the wall picks the
         // 1/2/4/6/9 grid from the number of video topics and keeps 16:9 tiles (12-01 UI split).
+        // The right pane is its own child so both halves stack under it instead of falling back
+        // to the window's left edge (that bug parked the table under the topic list).
+        ImGui::BeginChild("right", ImVec2(0, 0));
         const float right_h = ImGui::GetContentRegionAvail().y;
-        const float wall_h = msgs.empty() ? right_h : std::max(120.0f, right_h * 0.62f);
+        // The bottom pane carries the message table AND the subscribe/ACL errors; reserving it
+        // only for `msgs` hid every "acl denied" behind a 0-height child (2026-12-01 report #2).
+        const bool has_bottom = !msgs.empty() || !errors.empty();
+        const float bottom_h = 140.0f;
+        const float wall_h = has_bottom ? std::max(120.0f, right_h - bottom_h) : right_h;
         ImGui::BeginChild("wall", ImVec2(0, wall_h), ImGuiChildFlags_Borders);
         if (tiles.empty()) {
             ImGui::TextDisabled("check a camera topic on the left (or wait for a publisher)");
@@ -322,52 +329,27 @@ int main(int argc, char** argv) {
         }
         ImGui::EndChild();
 
-        ImGui::BeginChild("msgs", ImVec2(0, 0), ImGuiChildFlags_Borders);
+        if (has_bottom) {
+            ImGui::BeginChild("msgs", ImVec2(0, bottom_h), ImGuiChildFlags_Borders);
         if (!msgs.empty()) {
             ImGui::TextDisabled("messages / telemetry (not video)");
             for (auto& pair : msgs) {
                 pair.second->draw_row();
             }
         }
-        for (const auto& err : errors) {
-            ImGui::TextDisabled("%s: %s", err.first.c_str(), err.second.c_str());
-        }
-        ImGui::EndChild();
-        ImGui::End();
-        app.end_frame();
-
-        // Deterministic screenshot: capture after a few frames so textures have a frame.
-        if (!args.screenshot_out.empty() && ++frames_rendered == 10) {
-            auto* renderer = static_cast<SDL_Renderer*>(app.sdl_renderer());
-            if (renderer != nullptr) {
-                SDL_Surface* raw = SDL_RenderReadPixels(renderer, nullptr);
-                SDL_Surface* rgb =
-                    raw != nullptr ? SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGB24) : nullptr;
-                if (raw != nullptr) SDL_DestroySurface(raw);
-                if (rgb != nullptr) {
-                    int w = rgb->w;
-                    int h = rgb->h;
-                    if (FILE* f = std::fopen(args.screenshot_out.c_str(), "wb")) {
-                        std::fprintf(f, "P6\n%d %d\n255\n", w, h);
-                        for (int y = 0; y < h; ++y) {
-                            std::fwrite(static_cast<const std::uint8_t*>(rgb->pixels) +
-                                            static_cast<std::size_t>(y) * rgb->pitch,
-                                        1, static_cast<std::size_t>(w) * 3, f);
-                        }
-                        std::fclose(f);
-                        std::fprintf(stderr, "[screenshot] %s %dx%d\n",
-                                     args.screenshot_out.c_str(), w, h);
-                    } else {
-                        std::fprintf(stderr, "[screenshot] cannot open %s\n",
-                                     args.screenshot_out.c_str());
-                    }
-                    SDL_DestroySurface(rgb);
-                } else {
-                    std::fprintf(stderr, "[screenshot] convert pixels failed: %s\n",
-                                 SDL_GetError());
-                }
+            for (const auto& err : errors) {
+                ImGui::TextDisabled("%s: %s", err.first.c_str(), err.second.c_str());
             }
+            ImGui::EndChild();
         }
+        ImGui::EndChild();  // right pane
+        ImGui::End();
+        ++frames_rendered;
+        const char* shot =
+            (!args.screenshot_out.empty() && frames_rendered == 10) ? args.screenshot_out.c_str()
+                                                                   : nullptr;
+        app.end_frame(shot);
+
 
         const auto secs =
             std::chrono::duration_cast<std::chrono::seconds>(now - t0).count();
@@ -388,6 +370,10 @@ int main(int argc, char** argv) {
             std::printf("[frame] t=%llds topics=%zu frames=%llu fps=%.1f fps_sum=%.1f\n",
                         static_cast<long long>(secs), tiles.size(),
                         static_cast<unsigned long long>(frames), measured, fps);
+            // UI conformance probe (scripts/e2e-viewer-ui.sh parses this): wall tiles,
+            // message rows and subscribe errors must line up with what the user checked.
+            std::fprintf(stderr, "[ui] wall=%zu msgs=%zu errors=%zu\n", tiles.size(), msgs.size(),
+                         errors.size());
             std::fflush(stdout);
         }
         if (args.run_secs > 0 && secs >= args.run_secs) break;

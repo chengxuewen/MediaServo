@@ -1,6 +1,6 @@
 //! Multiproc crash-recovery test child: keeps publishing frames to the given topic (default 10fps small frames) until killed.
 //!
-//! Usage: framebus_pub_loop <topic> [frame_bytes] [fps] [wire_major]
+//! Usage: framebus_pub_loop <topic> [frame_bytes] [fps] [wire_major] [json]
 //!   wire_major=0 (default): v0 payload, meta.version=0
 //!   wire_major=1: v1 payload (MSF1 extension + 3 I420 planes), meta.version=1;
 //!                 frame_bytes is derived from 1920x1080 (3110400) and the argument is ignored.
@@ -57,16 +57,25 @@ fn main() {
     } else {
         (16u32, 16u32)
     };
+    // json = a telemetry-style publisher (Recorder role, telemetry/* grant, FORMAT_JSON payload).
+    let json = args.get(4).map(|v| v == "json").unwrap_or(false);
     let fps: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(10);
     let interval = std::time::Duration::from_millis(1000 / fps);
 
     let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
     let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
-    let acl = NodeAcl::for_role(NodeId::new("capture-crash"), Role::Capture);
+    let role = if json { Role::Recorder } else { Role::Capture };
+    let acl = NodeAcl::for_role(NodeId::new("capture-crash"), role);
     let tok = CapabilityToken::sign(&acl, 3600, &sk).expect("sign token");
     let bus = FrameBus::attach("", &tok, &vk).expect("attach");
 
-    let payload = if wire == 1 { v1_payload() } else { vec![0xCDu8; frame_bytes] };
+    let payload = if json {
+        br#"{"kind":"ui-pub","note":"telemetry fixture"}"#.to_vec()
+    } else if wire == 1 {
+        v1_payload()
+    } else {
+        vec![0xCDu8; frame_bytes]
+    };
     let mut seq = 0u64;
     loop {
         seq += 1;
@@ -76,9 +85,9 @@ fn main() {
             .unwrap_or(0);
         let meta = FrameMeta {
             seq,
-            width,
-            height,
-            format: 1, // I420
+            width: if json { 0 } else { width },
+            height: if json { 0 } else { height },
+            format: if json { FrameMeta::FORMAT_JSON } else { 1 },
             version: wire,
             is_keyframe: seq == 1,
             ts_mono_ns: 0,

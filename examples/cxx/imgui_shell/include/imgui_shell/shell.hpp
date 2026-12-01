@@ -54,8 +54,10 @@ public:
     /// ImGui frame begin (the caller guarantees events are pumped before NewFrame).
     void begin_frame();
 
-    /// ImGui frame end + renderer submit + window present.
-    void end_frame();
+    /// ImGui frame end + renderer submit + window present. When `capture_ppm` is set, the
+    /// backbuffer is read into a P6 PPM *before* present (reading after present returns a
+    /// blank/undefined buffer on SDL3 — the 2026-12-01 blank-screenshot finding).
+    void end_frame(const char* capture_ppm = nullptr);
 
     /// The underlying SDL_Window (used by the W3 texture pipeline; the shell owns it).
     void* sdl_window() const;

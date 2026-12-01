@@ -179,6 +179,8 @@ jobs:
         run: ctest --test-dir target/examples/build -R core --output-on-failure
       - name: Viewer smoke (dummy driver + real Xvfb window) + screenshot baseline
         run: bash scripts/e2e-viewer.sh
+      - name: Viewer UI layout (wall + telemetry table + error band)
+        run: bash scripts/e2e-viewer-ui.sh
       - name: FrameBus debug tools (T0 stats + T1 top, no X11)
         run: bash scripts/e2e-framebus-tools.sh
 

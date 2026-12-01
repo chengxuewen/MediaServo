@@ -140,6 +140,7 @@ if [ "$FULL" = 1 ]; then
     gate "multipublish bench"     bash scripts/bench-multipublish.sh
     gate "gui example"            bash -c 'MSRTC_RUN_SECS=0 bash mediaservo.sh build example && ctest --test-dir target/examples/build -R core --output-on-failure'
     gate "viewer dummy"           bash scripts/e2e-viewer.sh
+    gate "viewer ui layout"       bash scripts/e2e-viewer-ui.sh
     gate "framebus tools (G4)"    bash scripts/e2e-framebus-tools.sh
     gate "gstreamer"              "$PIXI" run test-gstreamer
     if port_busy; then SKIP "mediasoup e2e" "live instance on 9800, PIT-192"

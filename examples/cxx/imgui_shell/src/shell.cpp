@@ -1,6 +1,7 @@
 #include "imgui_shell/shell.hpp"
 
 #include <SDL3/SDL.h>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>  // exists (layout-archive probe)  // std::strcmp (dummy check)
 #include <backends/imgui_impl_sdl3.h>
@@ -144,11 +145,34 @@ void App::begin_frame() {
     ImGui::NewFrame();
 }
 
-void App::end_frame() {
+void App::end_frame(const char* capture_ppm) {
     ImGui::Render();
     SDL_SetRenderDrawColor(impl_->renderer, 0x10, 0x10, 0x14, 0xFF); // black base (§7's video main-area background)
     SDL_RenderClear(impl_->renderer);
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), impl_->renderer);
+    if (capture_ppm != nullptr && *capture_ppm != '\0') {
+        SDL_Surface* raw = SDL_RenderReadPixels(impl_->renderer, nullptr);
+        SDL_Surface* rgb =
+            raw != nullptr ? SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGB24) : nullptr;
+        if (raw != nullptr) SDL_DestroySurface(raw);
+        if (rgb != nullptr) {
+            if (FILE* f = std::fopen(capture_ppm, "wb")) {
+                std::fprintf(f, "P6\n%d %d\n255\n", rgb->w, rgb->h);
+                for (int y = 0; y < rgb->h; ++y) {
+                    std::fwrite(static_cast<const std::uint8_t*>(rgb->pixels) +
+                                    static_cast<std::size_t>(y) * rgb->pitch,
+                                1, static_cast<std::size_t>(rgb->w) * 3, f);
+                }
+                std::fclose(f);
+                std::fprintf(stderr, "[screenshot] %s %dx%d\n", capture_ppm, rgb->w, rgb->h);
+            } else {
+                std::fprintf(stderr, "[screenshot] cannot open %s\n", capture_ppm);
+            }
+            SDL_DestroySurface(rgb);
+        } else {
+            std::fprintf(stderr, "[screenshot] convert pixels failed: %s\n", SDL_GetError());
+        }
+    }
     SDL_RenderPresent(impl_->renderer);
 }
 

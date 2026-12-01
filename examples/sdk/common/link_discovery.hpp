@@ -70,11 +70,12 @@ struct BusCredential {
     bool empty() const { return token.empty() && caps.empty(); }
 };
 
-// Read-capable presets first: Perception (camera/*), Monitor (camera/* + stats/*),
-// Recorder; caps.json is the fallback when no token is readable.
+// Read-capable presets first: Monitor (camera/* + telemetry/*) is the debug tools' best
+// default (ros-vision is a publisher role whose subscribe is camera/* only), then the
+// Perception and Recorder tokens; caps.json is the fallback when no token is readable.
 inline BusCredential discover_bus_credential(const std::string& argv0, std::vector<std::string>* tried) {
     BusCredential cred;
-    for (const char* name : {"ros-vision.token", "agent.token", "recorder.token"}) {
+    for (const char* name : {"agent.token", "ros-vision.token", "recorder.token"}) {
         cred.token = discover_credential("MEDIASERVO_LINK_TOKEN", "etc/link", name, argv0, tried);
         if (!cred.token.empty()) return cred;
     }

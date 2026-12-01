@@ -79,6 +79,14 @@ teams); for development process details, consult git log directly. Newest versio
   before the rename migrate in place with the new `host token renew [<dir>]`
   (same signing key, re-signed claims, per-token diff line, idempotent; covers the
   ROS token and custom topic grants that `token issue --all` skips).
+- [sdk-field] The viewer's message/telemetry pane is now always visible when a topic
+  cannot be read: the right pane is a container child, the bottom slice is reserved for
+  messages *or* subscribe errors (140px), and the auto-discovered credential prefers
+  `agent.token` (Monitor: camera + telemetry) over the vision publisher token, which
+  could only ever be denied. `[ui] wall=/msgs=/errors=` prints once per second, and
+  `scripts/e2e-viewer-ui.sh` renders the viewer headless and asserts the video-tile,
+  message-table and error bands all contain text pixels (wired into `all-gates --full`
+  and CI).
 - [sdk-field] The FrameBus viewer's right pane is split: video sources get a wall
   that picks a 1/2/4/6/9 grid with 16:9 tiles, while `telemetry/*` and `vision/*`
   topics land in a compact message table (wire/format/fps/bytes) instead of an empty
