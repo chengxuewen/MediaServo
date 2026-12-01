@@ -64,6 +64,21 @@ else()
     set(_cb "[]")
 endif()
 
+# GUI provenance (G3, 2026-12-01): profile=none whenever the package carries no viewer.
+# Everything here is read off the STAGED tree, so it describes the artifact, not intent.
+set(_gui_profile "none")
+set(_gui_provider "@GUI_PROVIDER@")
+set(_gui_supply "none")
+file(GLOB _gui_viewers "${_root}/bin/*framebus-viewer*")
+if(_gui_viewers)
+    set(_gui_profile "linux-desktop")
+    if(_gui_provider STREQUAL "none" OR _gui_provider STREQUAL "system")
+        set(_gui_supply "system")
+    else()
+        set(_gui_supply "${_gui_provider}")
+    endif()
+endif()
+
 file(WRITE "${_root}/manifest.json" "{
   \"schema\": 1,
   \"package\": \"@DOMAIN@\",
@@ -75,6 +90,9 @@ file(WRITE "${_root}/manifest.json" "{
     \"signaling_protocol_version\": @SPV@,
     \"signaling_min_supported\": @SMIN@
   },
+  \"gui_profile\": \"${_gui_profile}\",
+  \"gui_provider\": \"${_gui_provider}\",
+  \"gui_supply\": \"${_gui_supply}\",
   \"generated_by\": \"mediaservo_cli package (D281/N2)\"
 }
 ")

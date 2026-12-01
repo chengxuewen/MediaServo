@@ -7,7 +7,8 @@ Two minimal consumers that prove the SDK is usable without ROS or any framework:
 | `c/framebus_stats.c` | C11 | C ABI (`mediaservo/link.h`) |
 | `cxx/framebus_stats.cpp` | C++11 | RAII wrapper (`mediaservo/link.hpp`) |
 | `common/frame_v1.h` | C99/C++ | FrameMeta v1 extension parser (reference) |
-| `cxx/framebus_viewer/` | C++17 | imgui debugging tool (topic list + video tiles); shipped as a prebuilt `bin/` tool |
+| `cxx/framebus_viewer/` | C++17 | imgui debugging tool (topic list + video tiles); shipped prebuilt only when the build machine has the X11 dev headers |
+| `cxx/framebus_top/` | C++17 | TUI dashboard (ANSI + termios, no SDL); shipped as a prebuilt `bin/` tool |
 
 Both subscribe to every shared video topic (or the ones you name), and print one stats line per
 topic per interval **from inside the frame callback**:
@@ -66,9 +67,10 @@ observer may use. Publishing always needs a token.
 
 ## Viewer (debugging tool)
 
-`bin/mediaservo-framebus-viewer` (prebuilt in the SDK tar) shows every shared video topic as a live
-tile: topic list + checkboxes on the left, textured tiles with `wire / fmt / size / fps / latency /
-gaps` overlays on the right. Headless smoke:
+`bin/mediaservo-framebus-viewer` (included in the SDK tar only when the build machine has the X11
+dev headers; otherwise build it yourself with `build example framebus_viewer`) shows every shared
+video topic as a live tile: topic list + checkboxes on the left, textured tiles with
+`wire / fmt / size / fps / latency / gaps` overlays on the right. Headless smoke:
 
 ```bash
 SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS=3 ./bin/mediaservo-framebus-viewer --token <token> --duration 3
@@ -78,6 +80,22 @@ Source + limits: `cxx/framebus_viewer/README.md` (needs the repo's SDL3/ImGui bu
 ships only the binary + `licenses/`). A branded host tree ships `bin/<brand>-framebus-viewer`
 plus its runtime library `lib/libmediaservo_link.so*`; that host tree is not an SDK — use
 `deploy bindings` when a consumer needs headers/toolchains.
+
+## CLI / TUI tools (no X11)
+
+Two prebuilt tools share the C ABI and run on a headless box:
+
+```bash
+# T0 — script-friendly line output (same format as the examples)
+./bin/mediaservo-framebus-stats --token <token> --duration 5
+
+# T1 — full-screen dashboard; space toggles a row, a/n all/none, r resets, j/k move, q quits
+./bin/mediaservo-framebus-top --token <token>
+```
+
+`framebus-top` needs a terminal: with a pipe or `--duration N` it prints the same `[stats]` lines as
+`framebus-stats`, so CI and log capture work unchanged. The branded host tree ships
+`bin/<brand>-framebus-{stats,top}` next to the viewer.
 
 ## v0 / v1
 

@@ -87,6 +87,19 @@ std::string discover_credential(const char* env_key, const char* instance_rel, c
     return {};
 }
 
+// J1/F5: the shipped binary must prove it can open a window. Ask SDL for its
+// compiled-in driver list (legal before SDL_Init) — a compile-time marker only
+// reports the build's intent, and intent/artifact drift is exactly the 12-01
+// incident (`profile=desktop` on a binary that had no X11 driver).
+bool x11_driver_compiled() {
+    const int n = SDL_GetNumVideoDrivers();
+    for (int i = 0; i < n; ++i) {
+        const char* d = SDL_GetVideoDriver(i);
+        if (d != nullptr && std::strcmp(d, "x11") == 0) return true;
+    }
+    return false;
+}
+
 Args parse_args(int argc, char** argv) {
     Args a;
     a.run_secs = std::atoi(env_or("MSRTC_RUN_SECS", "0"));
@@ -122,14 +135,10 @@ Args parse_args(int argc, char** argv) {
                 argv[0]);
             std::exit(0);
         } else if (arg == "--version") {
-            // D5: release/package checks this line; headless builds only have the dummy driver.
-            std::printf("mediaservo-framebus-viewer profile=%s\n",
-#ifdef MSRTC_VIEWER_DESKTOP
-                        "desktop"
-#else
-                        "headless"
-#endif
-            );
+            // Deploy/package checks this line (J1: profile=desktop is the only build;
+            // x11= is the RUNTIME driver answer, not a compile-time claim).
+            std::printf("mediaservo-framebus-viewer profile=desktop x11=%s\n",
+                        x11_driver_compiled() ? "yes" : "no");
             std::exit(0);
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", arg.c_str());
@@ -204,22 +213,15 @@ int main(int argc, char** argv) {
     options.docking = false;
     imgui_shell::App app(spec, options);
     if (!app.running() || !app.sdl_renderer()) {
-#ifdef MSRTC_VIEWER_DESKTOP
-        const char* profile = "desktop";
-        const char* profile_note = "";
-#else
-        const char* profile = "headless";
-        const char* profile_note = " (SDL_X11=OFF: this build has no window support)";
-#endif
         std::fprintf(stderr,
                      "framebus-viewer: cannot open a video device (SDL video init failed); "
-                     "build profile=%s%s\n"
-                     "  GUI: build the desktop profile on a machine with X11 headers:\n"
-                     "    ./mediaservo.sh build gui-deps --profile linux-desktop\n"
+                     "x11 driver compiled in: %s\n"
+                     "  GUI: build on a machine with the X11 dev headers:\n"
+                     "    ./mediaservo.sh build gui-deps\n"
                      "    ./mediaservo.sh build example framebus_viewer\n"
                      "  Headless smoke: SDL_VIDEODRIVER=dummy ./mediaservo-framebus-viewer "
                      "--token ... --duration 3\n",
-                     profile, profile_note);
+                     x11_driver_compiled() ? "yes" : "no");
         return 3;
     }
 

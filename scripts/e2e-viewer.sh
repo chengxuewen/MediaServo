@@ -38,7 +38,19 @@ cleanup() {
 trap cleanup EXIT
 
 [ -n "$VIEWER" ] || VIEWER="$ROOT/target/examples/bin/mediaservo-framebus-viewer"
-[ -x "$VIEWER" ] || { echo "FAIL: viewer binary $VIEWER missing (build the examples band first)" >&2; exit 2; }
+# J4 (2026-12-01): a missing viewer is a SKIP, not a red gate. CI's GUI job installs the
+# X11 dev headers and asserts the artifact exists, so it can never silently skip.
+[ -x "$VIEWER" ] || {
+    echo "SKIP: viewer binary $VIEWER missing — no X11 dev headers on this box."
+    echo "  Build one with: ./mediaservo.sh build example framebus_viewer  (needs the X11 dev group)"
+    exit 0
+}
+# J1/F5: the artifact must prove it can open a window (runtime SDL driver list).
+ver=$("$VIEWER" --version 2>/dev/null || true)
+case "$ver" in
+    *profile=desktop*x11=yes*) echo "viewer: $ver" ;;
+    *) echo "FAIL: viewer --version lacks profile=desktop + x11=yes (got '${ver:-nothing}')" >&2; exit 1 ;;
+esac
 [ -x "$ROOT/target/debug/framebus_pub_loop" ] || cargo build -q -p mediaservo-link --bin framebus_pub_loop || exit 1
 if [ -z "$TOKEN" ]; then
     cargo build -q -p mediaservo-host --bin mediaservo-host || exit 1

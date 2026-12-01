@@ -103,6 +103,13 @@ function(_msr_pack_contract_files domain ver pkg_name keep)
 
     if(domain)
         set(DOMAIN "${domain}")
+        # GUI provenance (G3): the provider that supplied SDL at build time, when the
+        # pack configure knows it; "none" = source build against the system headers.
+        if(DEFINED MEDIASERVO_GUI_DEPS_PROVIDER AND NOT "${MEDIASERVO_GUI_DEPS_PROVIDER}" STREQUAL "")
+            set(GUI_PROVIDER "${MEDIASERVO_GUI_DEPS_PROVIDER}")
+        else()
+            set(GUI_PROVIDER "none")
+        endif()
         configure_file("${MEDIASERVO_PACK_LEGS}/manifest.cmake.in"
                        "${_gen}/manifest.cmake" @ONLY)
         install(SCRIPT "${_gen}/manifest.cmake")

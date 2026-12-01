@@ -114,8 +114,8 @@ endif()
 # must not trigger minutes of compilation). This call imports the upstream
 # SDL3Config.cmake as the upstream static target, exposes MediaServoGui::SDL3, and
 # defines the mediaservo-imgui source wrapper (F8, consumer-compiled).
-# A missing install prefix is a FATAL naming the verb with the exact
-# --profile/--release mirror. Recipes/patches hash-pin the archives; the
+# A missing install prefix is a FATAL naming the verb (with the provider/release
+# mirror). Recipes/patches hash-pin the archives; the
 # ledger is 3rdparty/PROVENANCE-gui-deps.md.
 if(NOT MEDIASERVO_REPO_ROOT)
     set(MEDIASERVO_REPO_ROOT "${REPO_ROOT}")   # mounted-tree fallback; the shim sets it in every real configure
@@ -135,6 +135,12 @@ file(GLOB EXAMPLE_DIRS RELATIVE "${CMAKE_CURRENT_LIST_DIR}" CONFIGURE_DEPENDS
 set(_known_targets "")
 foreach(entry ${EXAMPLE_DIRS})
     get_filename_component(dir "${entry}" DIRECTORY)
+    # J3: without the GUI supply (X11 dev headers) the GUI examples cannot be built at
+    # all — skip them so `build example` (all) stays green; the console band still runs.
+    if(NOT MEDIASERVO_GUI_DEPS_AVAILABLE AND dir MATCHES "^(imgui_shell|imgui_viewer)$")
+        message(STATUS "examples: ${dir} skipped (gui-deps supply=none)")
+        continue()
+    endif()
     add_subdirectory("${dir}")
     # C-D9 G4 upgrade: dir keeps the plain name; target/artifact carry the brand
     # (dir+prefix == target == artifact; the CLI maps user names the same way).
@@ -171,7 +177,7 @@ endforeach()
 # -- B2: FrameBus debug viewer (ships as a prebuilt bin in the SDK package) ---------
 # Deliberately outside the G4 glob: examples/sdk is not an example band directory, and the
 # viewer needs the band's GUI deps + link faces. Non-G4 target name = the shipped bin name.
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../sdk/cxx/framebus_viewer/CMakeLists.txt")
+if(MEDIASERVO_GUI_DEPS_AVAILABLE AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../sdk/cxx/framebus_viewer/CMakeLists.txt")
     add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../sdk/cxx/framebus_viewer" framebus_viewer)
     # The mount above is outside the G4 glob, so the band's run/debug registration loop never
     # sees this target; register the same supplier faces explicitly (IDE run button + F5 row).
@@ -187,4 +193,13 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../sdk/cxx/framebus_viewer/CMakeLists.txt")
         endif()
     endif()
 endif()
+
+# -- G4 (gui-deps-supply §5.8): T0/T1 debug tools, no GUI deps ----------------------
+# Same mount rule as the viewer: examples/sdk is outside the G4 glob, and the target name
+# equals the shipped binary name (mediaservo-framebus-<tool>).
+foreach(_fbtool framebus_stats framebus_top)
+    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../sdk/cxx/${_fbtool}/CMakeLists.txt")
+        add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../sdk/cxx/${_fbtool}" "${_fbtool}")
+    endif()
+endforeach()
 message(STATUS "mediaservo examples: ${_known_targets}")

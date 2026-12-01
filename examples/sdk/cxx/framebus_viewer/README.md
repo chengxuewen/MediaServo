@@ -72,21 +72,20 @@ new frame after an intentional UI change.
 # artifact: target/examples/bin/mediaservo-framebus-viewer
 ```
 
-**X11 is required by default.** Without the X11 dev group the build fails with the install
-command instead of silently producing a dummy-only binary (that binary dies at runtime with
-"No available video device"). If you only need the headless CI smoke, opt in explicitly:
+**X11 is required to build it.** The examples band needs the X11 dev group; without it an explicit
+`build example framebus_viewer` fails and prints the install command instead of silently producing a
+dummy-only binary (that binary dies at runtime with "No available video device").
 
-```bash
-MEDIASERVO_ALLOW_HEADLESS_VIEWER=1 ./mediaservo.sh build example framebus_viewer
-```
-
-The same gate covers `deploy host|bindings` and `package host|sdk-field`: a headless viewer is
-not deployed/packaged unless `MEDIASERVO_ALLOW_HEADLESS_VIEWER=1`; `package --release` always
-requires `profile=desktop` (D5).
+The other entries degrade instead of failing: `build example` (all), `build bindings`, `deploy
+host|bindings` and `package host|sdk-field` skip the viewer with a WARN and continue (rc=0). The
+retired `MEDIASERVO_ALLOW_HEADLESS_VIEWER` switch is a no-op warning now — the headless build
+profile no longer exists.
 
 The source is reference material: building it needs the repo's SDL3/ImGui `gui-deps` build, which
-is not part of the SDK tar. The SDK ships the prebuilt `bin/mediaservo-framebus-viewer` plus the
-third-party licenses (`licenses/SDL3-LICENSE.txt`, `licenses/ImGui-LICENSE.txt`).
+is not part of the SDK tar. When the build machine has the X11 dev headers the SDK also ships the
+prebuilt `bin/mediaservo-framebus-viewer` plus the third-party licenses
+(`licenses/SDL3-LICENSE.txt`, `licenses/ImGui-LICENSE.txt`); otherwise the package carries the
+console/TUI tools only.
 
 ## What it shows
 
@@ -101,16 +100,16 @@ third-party licenses (`licenses/SDL3-LICENSE.txt`, `licenses/ImGui-LICENSE.txt`)
 
 ## No available video device
 
-`SDL_Init(video) failed: No available video device` means the build has no real window support
-(headless profile, `SDL_X11=OFF`) or the session has no `DISPLAY`. The tool exits with code 3 and
+`SDL_Init(video) failed: No available video device` means the binary was built without the X11
+driver (`x11=no` in `--version`) or the session has no `DISPLAY`. The tool exits with code 3 and
 prints the fix:
 
-- GUI: build on a machine with X11 headers:
-  `./mediaservo.sh build gui-deps --profile linux-desktop && ./mediaservo.sh build example framebus_viewer`
+- GUI: build on a machine with the X11 dev headers:
+  `./mediaservo.sh build gui-deps && ./mediaservo.sh build example framebus_viewer`
 - headless smoke: `SDL_VIDEODRIVER=dummy ./mediaservo-framebus-viewer --token ... --duration 3`
 
-`./mediaservo-framebus-viewer --version` reports `profile=desktop|headless`; `package --release`
-refuses a headless build (D5).
+`./mediaservo-framebus-viewer --version` reports `profile=desktop x11=yes|no`; the packaging rows
+stage the viewer only when it says `x11=yes` (J1/J4).
 
 ## Limits
 

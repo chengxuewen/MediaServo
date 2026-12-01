@@ -148,35 +148,45 @@ jobs:
   test-gui:
     # p3 GUI examples compile+unit gate via the sr8 P3 gui-deps face: SDL3 is built by the explicit
     # `build gui-deps` verb (auto-run by `build example` when the prefix is missing; configure never
-    # builds, H2) from the hash-pinned in-repo archive (zero network); the runner ships X11 headers,
-    # so the auto profile is linux-desktop with audio/peripheral backends OFF in the recipe.
-    # Criteria = build example RC=0 + ctest -R core (viewer_core pure-function pins).
+    # builds, H2) from the hash-pinned in-repo archive (zero network). The job installs the X11 dev
+    # headers explicitly (J4/F3): a headerless runner would SKIP the viewer and hide the artifact,
+    # so this job asserts the viewer exists and that e2e-viewer actually ran the dummy leg.
+    # Criteria = build example RC=0 + viewer present with profile=desktop x11=yes + ctest -R core.
     # Live window output (dummy cb=tex meshing, needs a live server+producer) = device-day/self-hosted slot.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install cmake/ninja
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+      - name: Install cmake/ninja + the X11 dev group + a real X server (Xvfb)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libx11-dev libxext-dev libxi-dev \
+            libxrandr-dev libxcursor-dev libxfixes-dev libxkbcommon-dev \
+            xvfb x11-utils imagemagick
       - name: Build client-c cdylib (SDK_DIR guard input)
         run: cargo build -p mediaservo-client-c
       - name: Dev soname symlinks (same discipline as test-cxx)
         run: cd target/debug && ln -sf libmediaservo_client_c.so libmediaservo_client_c.so.0
-      - name: Build GUI examples (explicit headless viewer opt-in; no X11 in this job)
+      - name: Build GUI examples
         run: ./mediaservo.sh build example
-        env:
-          MEDIASERVO_ALLOW_HEADLESS_VIEWER: "1"
+      - name: Assert the viewer artifact exists (no silent SKIP in this job)
+        run: |
+          v=target/examples/bin/mediaservo-framebus-viewer
+          [ -x "$v" ] || { echo "FAIL: viewer missing — the supply legs skipped it"; exit 1; }
+          "$v" --version | tee /dev/stderr | grep -q 'profile=desktop.*x11=yes'
       - name: ctest viewer_core
         run: ctest --test-dir target/examples/build -R core --output-on-failure
-      - name: Viewer dummy smoke + screenshot baseline
+      - name: Viewer smoke (dummy driver + real Xvfb window) + screenshot baseline
         run: bash scripts/e2e-viewer.sh
+      - name: FrameBus debug tools (T0 stats + T1 top, no X11)
+        run: bash scripts/e2e-framebus-tools.sh
 
   test-gui-x11:
     # sr8 P5 (the conditional X11 leg; trigger fired when P3 retired the hand-rolled
     # find_package(X11) wiring under examples/). F9=A keeps test-gui untouched; this leg
     # makes the DESKTOP compile path deterministic: the X11 dev group is installed
-    # explicitly (image luck is not a contract), the profile is pinned linux-desktop, and
+    # explicitly (image luck is not a contract), the desktop profile is the only one, and
     # the build log is asserted to show the X11 interface target + the error-handler TU
     # compiled in. Compile gate only -- no window is ever run here.
     runs-on: ubuntu-22.04
@@ -193,8 +203,8 @@ jobs:
         run: cargo build -p mediaservo-client-c
       - name: Dev soname symlinks (same discipline as test-cxx)
         run: cd target/debug && ln -sf libmediaservo_client_c.so libmediaservo_client_c.so.0
-      - name: GUI deps with the pinned desktop profile (explicit verb, H2)
-        run: ./mediaservo.sh build gui-deps --profile linux-desktop
+      - name: GUI deps with the desktop profile (explicit verb, H2)
+        run: ./mediaservo.sh build gui-deps
       - name: Build GUI examples + assert the X11 compile path (compile gate, not a run gate)
         run: |
           ./mediaservo.sh build example 2>&1 | tee gui-desktop-build.log

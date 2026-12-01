@@ -38,6 +38,40 @@ teams); for development process details, consult git log directly. Newest versio
 
 ### Added
 
+- [sdk-field] FrameBus wire v1, additive over the frozen v0 meta prefix: v1 appends a
+  20-byte extension (wire major/minor, flags, plane descriptors for I420/NV12/RGBA,
+  TLVs) and a v1 dialect topic `camera/v1/<id>`, so a v0 consumer keeps decoding a v1
+  publisher. One capture can publish the v0 and v1 topics from the same frames
+  (`wire.legacy_v0` turns the pair off); a subscriber pins the wire major through its
+  token. Malformed v1 frames are rejected whole, never partially parsed.
+- [sdk-field] C/C++ FrameBus surface grows additive entries — `mediaservo_link_bus_attach_file`,
+  `attach_local`, `attach_auth`, `mediaservo_link_bus_wire_major`, `mediaservo_link_list_topics`,
+  `mediaservo_link_stream_on_frame` (+ C++ `Bus`/`Stream` RAII wrappers). The callback form
+  stops after three consecutive callback errors instead of spinning.
+- [sdk-field] Local bus auth: before any shared-memory attach the client checks the bus
+  socket's peer uid (`SO_PEERCRED`) against the configured consumers, optionally shared
+  through a socket group for multi-user boxes; denied peers get a typed error, not a hang.
+- [host] `host token issue --all` now issues the v0+v1 credential pairs a capture publisher
+  and a pusher subscriber need; `host link` writes/inspects the bus drop-ins and
+  `host link check` validates the wiring. Window capture publishes `camera/<id>` and
+  `camera/v1/<id>` side by side.
+- [deploy] The SDK field package ships the FrameBus debugging surface when the build machine has
+  the X11 dev headers: `bin/mediaservo-framebus-viewer` (imgui topic list + video tiles, prebuilt
+  with the SDL3/ImGui license files) and the C/C++ console examples. Without those headers the
+  package carries the console/TUI tools only (a WARN names the rebuild command). The host tree
+  installs the runtime `libmediaservo_link.so` plus a brand-named viewer when it is built.
+- [gui-deps] One desktop profile only: the headless SDL build is retired (`build gui-deps
+  --profile headless` errors; `MEDIASERVO_ALLOW_HEADLESS_VIEWER` and `MEDIASERVO_REQUIRE_VIEWER`
+  are dead and only warn), and the install tree converges to `<anchor>/sdl3[-<provider>]/` with
+  the archive-cached work dir. `build example` (all), `build bindings`, `deploy` and `package`
+  skip the viewer with a WARN when the X11 dev headers are missing (rc=0); only an explicit
+  `build example framebus_viewer` fails. The viewer reports `profile=desktop x11=yes|no` from
+  SDL's runtime driver list, so a binary that cannot open a window is never staged. The host
+  runtime `libmediaservo_link.so` now follows any FrameBus tool, not the viewer.
+- [sdk-field] FrameBus debug tools ship in the host and SDK packages: `framebus-stats` (line
+  output, script-friendly) and `framebus-top` (ANSI dashboard; without a TTY it prints the same
+  `[stats]` lines). Both link the C ABI only — no SDL/X11 — and are installed as
+  `<brand>-framebus-*` in a host tree and under their fixed names in the SDK.
 - [admin] Floor REST (P4-1): `GET /api/admin/floor/:room` (snapshot + policy)
   and `POST .../force-release|mute|mode` behind the admin/dispatcher gate.
   Every mutation reuses the floor wire path (one audit line, media-first

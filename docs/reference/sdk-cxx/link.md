@@ -427,8 +427,9 @@ independent version sources); the soname MAJOR (`.so.0`) = the ABI generation, a
   under a lock, §6.2).
 - `test_link.cpp`'s header comment compiles the example with `-std=c++17` while `scripts/test-cxx.sh` actually
   runs `-std=c++11` — test-cxx.sh is authoritative (the C++11 baseline is the delivery contract).
-- The bus positive chain has **no real code** in the cxx tests/examples directories (C unit tests only;
-  the binding-guide notes "⚠️ no e2e (unit tests cover the SHM roundtrip)") — hence §5.3 is marked hypothetical.
+- The bus positive chain now has real C/C++ code: `examples/sdk/c/framebus_stats.c`,
+  `examples/sdk/cxx/framebus_stats.cpp` and `examples/sdk/cxx/framebus_viewer/`, compiled and run end to end
+  by `scripts/e2e-sdk-examples.sh` / `scripts/e2e-viewer.sh` (v0 and v1 rows) — §5.3 is no longer hypothetical.
 
 ## 9. See Also
 

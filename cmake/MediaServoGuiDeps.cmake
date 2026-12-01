@@ -40,26 +40,24 @@ set(MEDIASERVO_GUI_DEPS_DIR "${MEDIASERVO_GUI_DEPS_DIR}" CACHE INTERNAL "MediaSe
 # measured trap as above makes macro-scope includes unreliable.
 include("${CMAKE_CURRENT_LIST_DIR}/gui-deps/source-mode.cmake")
 
-# mediaservo_gui_deps_profile(<out>) -- the dynamic decision shared with the
-# shell verb's --profile auto rule (keep both header lists aligned; the shell
-# copy is _ms_x11_headers_present in mediaservo.sh).
-function(mediaservo_gui_deps_profile out)
-    set(_prof "headless")
+# mediaservo_gui_deps_supply(<out>) -- can this box build the GUI face at all?
+# J1 (2026-12-01 ruling): the headless profile is retired, so the only remaining
+# supply question is "are the X11 dev headers present?". Keep this header list
+# aligned with _ms_x11_headers_present in mediaservo.sh.
+function(mediaservo_gui_deps_supply out)
+    set(_ok OFF)
     if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set(_probe ON)
+        set(_ok ON)
         foreach(_h "X11/Xlib.h" "X11/XKBlib.h" "X11/extensions/Xfixes.h" "X11/extensions/XInput2.h"
                    "X11/extensions/Xrandr.h" "X11/Xcursor/Xcursor.h" "X11/extensions/Xext.h")
             find_file(_ms_gd_h NAMES "${_h}" PATHS /usr/include NO_DEFAULT_PATH)
             if(NOT _ms_gd_h)
-                set(_probe OFF)
+                set(_ok OFF)
             endif()
             unset(_ms_gd_h CACHE)
         endforeach()
-        if(_probe)
-            set(_prof "linux-desktop")
-        endif()
     endif()
-    set(${out} "${_prof}" PARENT_SCOPE)
+    set(${out} "${_ok}" PARENT_SCOPE)
 endfunction()
 
 # mediaservo_gui_deps() -- import SDL3 + define the ImGui wrapper.
@@ -80,27 +78,36 @@ macro(mediaservo_gui_deps)
     if(NOT CMAKE_BUILD_TYPE)
         message(FATAL_ERROR "mediaservo_gui_deps: CMAKE_BUILD_TYPE is empty -- the SDL install anchor is per effective config (O-3: silence here would collapse configs); pass -DCMAKE_BUILD_TYPE=Debug|Release")
     endif()
-    # Explicit profile override (the r4 L4 escape hatch): a dev box with X11
-    # headers can force the headless form (and vice versa) without faking a
-    # missing header set -- pair it with `build gui-deps --profile <same>`.
-    if(DEFINED MEDIASERVO_GUI_DEPS_PROFILE AND NOT "${MEDIASERVO_GUI_DEPS_PROFILE}" STREQUAL "")
-        set(_ms_gd_profile "${MEDIASERVO_GUI_DEPS_PROFILE}")
-        if(NOT _ms_gd_profile STREQUAL "headless" AND NOT _ms_gd_profile STREQUAL "linux-desktop")
-            message(FATAL_ERROR "mediaservo_gui_deps: MEDIASERVO_GUI_DEPS_PROFILE='${_ms_gd_profile}' is not a known profile (headless|linux-desktop)")
-        endif()
-    else()
-        mediaservo_gui_deps_profile(_ms_gd_profile)
+    # J1: exactly one profile. The retired override is rejected loudly so an old
+    # script cannot silently configure something else.
+    if(DEFINED MEDIASERVO_GUI_DEPS_PROFILE AND NOT "${MEDIASERVO_GUI_DEPS_PROFILE}" STREQUAL ""
+       AND NOT "${MEDIASERVO_GUI_DEPS_PROFILE}" STREQUAL "linux-desktop")
+        message(FATAL_ERROR "mediaservo_gui_deps: MEDIASERVO_GUI_DEPS_PROFILE='${MEDIASERVO_GUI_DEPS_PROFILE}' is retired — only the linux-desktop profile exists (J1); drop the variable")
     endif()
+    set(_ms_gd_profile "linux-desktop")
+    # J3: missing supply is a STATUS + skip, never a configure-time FATAL — the
+    # console examples and the FrameBus tools must still build on a headerless box.
+    # Cached so the CLI can notice a supply flip and reconfigure (a build dir
+    # configured without the GUI band has no viewer target to build later).
+    mediaservo_gui_deps_supply(_ms_gd_supply)
+    if(_ms_gd_supply)
+        set(_ms_gd_supply_flag 1)
+    else()
+        set(_ms_gd_supply_flag 0)
+    endif()
+    set(MEDIASERVO_GUI_DEPS_AVAILABLE "${_ms_gd_supply_flag}" CACHE INTERNAL
+        "gui-deps supply (1 = X11 dev headers present, GUI face configured)")
+    if(NOT _ms_gd_supply)
+        message(STATUS "gui-deps: supply=none (no X11 dev headers) — GUI examples skipped; console examples still build")
+    else()
     if(NOT DEFINED MEDIASERVO_GUI_DEPS_ANCHOR)
         set(MEDIASERVO_GUI_DEPS_ANCHOR "${MEDIASERVO_REPO_ROOT}/build/3rdparty" CACHE PATH
             "GUI dependency build anchor (F10 callsite pin; the shell verb resolves MSRTC_BUILD_ROOT on its side)")
     endif()
-    # ---- provider path tag (P4) ----
-    # The install tree an import reads must be the tree the VERB built under
-    # the SAME provider: provider identity rides the directory name (the cache
-    # key already carries it -- the paths must not alias either). Default none
-    # keeps the P3 layout byte-for-byte: <anchor>/<profile>/... (F3=A: pixi is
-    # implemented but never the default).
+    # ---- provider path tag (J1) ----
+    # The install tree an import reads must be the tree the VERB built under the
+    # SAME provider: provider identity rides the directory name (`sdl3` /
+    # `sdl3-pixi`). The retired profile segment is gone — exactly one candidate.
     set(_ms_gd_provider "none")
     if(DEFINED MEDIASERVO_GUI_DEPS_PROVIDER AND NOT "${MEDIASERVO_GUI_DEPS_PROVIDER}" STREQUAL "")
         set(_ms_gd_provider "${MEDIASERVO_GUI_DEPS_PROVIDER}")
@@ -112,32 +119,41 @@ macro(mediaservo_gui_deps)
     if(NOT _ms_gd_provider STREQUAL "none")
         set(_ms_gd_ptag "-${_ms_gd_provider}")
     endif()
-    set(_ms_gd_work "${MEDIASERVO_GUI_DEPS_ANCHOR}/${_ms_gd_profile}${_ms_gd_ptag}")
+    set(_ms_gd_work "${MEDIASERVO_GUI_DEPS_ANCHOR}/sdl3${_ms_gd_ptag}")
     set(_ms_gd_sdl_install "${_ms_gd_work}/sdl3/install-${CMAKE_BUILD_TYPE}")
     if(NOT EXISTS "${_ms_gd_sdl_install}/lib/cmake/SDL3/SDL3Config.cmake")
-        set(_ms_gd_verb "--profile ${_ms_gd_profile}")
+        set(_ms_gd_verb "")
         if(NOT _ms_gd_provider STREQUAL "none")
-            set(_ms_gd_verb_prov " --provider ${_ms_gd_provider}")
-        else()
-            set(_ms_gd_verb_prov "")
+            set(_ms_gd_verb " --provider ${_ms_gd_provider}")
         endif()
         if(CMAKE_BUILD_TYPE STREQUAL "Release")
             string(APPEND _ms_gd_verb " --release")
         endif()
         message(FATAL_ERROR
-            "mediaservo_gui_deps: no SDL3 install prefix at '${_ms_gd_sdl_install}' (profile=${_ms_gd_profile}, provider=${_ms_gd_provider}, config=${CMAKE_BUILD_TYPE}).\n"
+            "mediaservo_gui_deps: no SDL3 install prefix at '${_ms_gd_sdl_install}' (provider=${_ms_gd_provider}, config=${CMAKE_BUILD_TYPE}).\n"
             "Configure never builds dependencies (H2). Run the explicit verb first:\n"
-            "  ./mediaservo.sh build gui-deps ${_ms_gd_verb}${_ms_gd_verb_prov}\n"
+            "  ./mediaservo.sh build gui-deps${_ms_gd_verb}\n"
             "If the shell resolved MSRTC_BUILD_ROOT, mirror it here: -DMEDIASERVO_GUI_DEPS_ANCHOR=<MSRTC_BUILD_ROOT>/3rdparty")
     endif()
+    # Measured trap (2026-12-01): find_package(SDL3) reuses a cached SDL3_DIR from an
+    # earlier tree, so a desktop configure silently imported a headless SDL (the
+    # "desktop" viewer then died with `SDL_Init(video): x11 not available`). J1 leaves
+    # one tree per provider, but a moved anchor still stale-hits: pin, then assert.
+    set(SDL3_DIR "${_ms_gd_sdl_install}/lib/cmake/SDL3" CACHE PATH
+        "SDL3 package dir (pinned to the gui-deps provider tree by MediaServoGuiDeps.cmake)" FORCE)
     polyorch_thirdparty_import(NAME sdl3 INSTALL_DIR "${_ms_gd_sdl_install}"
         FIND_PACKAGE_NAME SDL3 COMPONENTS SDL3-static
         PROVIDED_TARGETS SDL3::SDL3-static ALIAS MediaServoGui::SDL3)
+    if(NOT SDL3_DIR STREQUAL "${_ms_gd_sdl_install}/lib/cmake/SDL3")
+        message(FATAL_ERROR
+            "gui-deps: SDL3 resolved from '${SDL3_DIR}', not the profile tree '${_ms_gd_sdl_install}/lib/cmake/SDL3' — "
+            "a stale cache would link the wrong SDL (delete SDL3_DIR from the cache and reconfigure)")
+    endif()
 
-    # X11 (linux-desktop only): the app-side Xlib error handler needs the
-    # system libX11 + headers. One named interface target replaces every
-    # hand-written find_package(X11) under examples/ (P3 seam retirement).
-    if(_ms_gd_profile STREQUAL "linux-desktop" AND UNIX AND NOT APPLE AND NOT TARGET MediaServoGui::X11)
+    # X11: the app-side Xlib error handler needs the system libX11 + headers. One
+    # named interface target replaces every hand-written find_package(X11) under
+    # examples/ (P3 seam retirement). Supply is guaranteed here (see the guard above).
+    if(UNIX AND NOT APPLE AND NOT TARGET MediaServoGui::X11)
         find_package(X11 QUIET)
         if(X11_X11_LIB)
             add_library(MediaServoGui::X11 INTERFACE IMPORTED)
@@ -175,4 +191,5 @@ macro(mediaservo_gui_deps)
     target_include_directories(mediaservo-imgui PUBLIC "${_ms_gd_imgui_src}" "${_ms_gd_imgui_src}/backends")
     target_link_libraries(mediaservo-imgui PUBLIC MediaServoGui::SDL3)
     message(STATUS "gui-deps: profile=${_ms_gd_profile} config=${CMAKE_BUILD_TYPE} SDL3=${_ms_gd_sdl_install} imgui=${_ms_gd_imgui_src}")
+    endif()
 endmacro()

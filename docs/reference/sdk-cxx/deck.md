@@ -50,8 +50,10 @@ Key points (all code-backed):
   unbounded channel → the recording task (the `rec_tx` fan-out of lib.rs's `deliver_frame`); i.e. the frame
   callback and recording share one pump.
 - **FrameBus interop**: a closed-loop drill exists on the Rust side (`crates/mediaservo-deck/tests/closed_loop.rs`:
-  CameraSource → FrameBus publish → subscribe → Recorder), **but the C/C++ ABI face has no FrameBus entry
-  point whatsoever** — C++ consumers cannot reach that capability; do not assume it exists beyond this doc.
+  CameraSource → FrameBus publish → subscribe → Recorder). The **deck** face has no FrameBus entry point;
+  consumers reach the bus through the **link** face (`mediaservo/link.h`: attach/publish/subscribe/
+  on_frame/list_topics, C++ `Bus`/`Stream` RAII in `mediaservo/link.hpp`) — see `examples/sdk/` for a C
+  and a C++ consumer.
 - **Capture-backend status**: `crates/mediaservo-deck/src/source.rs`'s module header declares the MVP as a
   stub frame source (a `VideoFrameGenerator` color-bar/checker pattern); real device capture (GStreamer
   v4l2src) is a later deck version. So the current C++ face's `enumerate_devices(Camera)` only ever

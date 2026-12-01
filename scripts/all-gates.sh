@@ -102,11 +102,13 @@ fi
 # ── compile surface ──
 gate "check --workspace"          cargo check --workspace
 gate "frame meta layout"          bash scripts/check-frame-meta-layout.sh
-# U3 negative gate: on a box without X11 headers the viewer build must refuse (not silently headless).
+# J3 negative gate: on a box without X11 headers an EXPLICIT viewer build must refuse
+# (it must never silently produce a dummy-only binary). The all-targets form is covered
+# by the "gui example" gate below, which must stay green there.
 if [ ! -f /usr/include/X11/Xlib.h ]; then
-    gate "viewer x11 gate"        bash -c 'env -u MEDIASERVO_ALLOW_HEADLESS_VIEWER bash mediaservo.sh build example framebus_viewer >/dev/null 2>&1; [ $? -ne 0 ]'
+    gate "viewer x11 gate"        bash -c 'bash mediaservo.sh build example framebus_viewer >/dev/null 2>&1; [ $? -ne 0 ]'
 else
-    SKIP "viewer x11 gate" "X11 dev headers present (desktop profile is the normal path)"
+    SKIP "viewer x11 gate" "X11 dev headers present (the explicit build is the normal path)"
 fi
 gate "clippy -D --workspace"      cargo clippy --workspace -- -D warnings
 gate "server stub --all-targets"  cargo test -p mediaservo-server --no-default-features --all-targets -- --test-threads=1 # known g3 parallel-race flake (09-11/09-18 double evidence); gate = deterministic verdict
@@ -127,8 +129,9 @@ if [ "$FULL" = 1 ]; then
     gate "link compat matrix"     bash scripts/e2e-link-compat.sh
     gate "auth multiuser"         bash scripts/e2e-auth-multiuser.sh
     gate "multipublish bench"     bash scripts/bench-multipublish.sh
-    gate "gui example"            bash -c 'MEDIASERVO_ALLOW_HEADLESS_VIEWER=1 MSRTC_RUN_SECS=0 bash mediaservo.sh build example && ctest --test-dir target/examples/build -R core --output-on-failure'
+    gate "gui example"            bash -c 'MSRTC_RUN_SECS=0 bash mediaservo.sh build example && ctest --test-dir target/examples/build -R core --output-on-failure'
     gate "viewer dummy"           bash scripts/e2e-viewer.sh
+    gate "framebus tools (G4)"    bash scripts/e2e-framebus-tools.sh
     gate "gstreamer"              "$PIXI" run test-gstreamer
     if port_busy; then SKIP "mediasoup e2e" "live instance on 9800, PIT-192"
     else gate "mediasoup"         cargo test -p mediaservo-server --features sfu-mediasoup; fi

@@ -19,12 +19,8 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; rm -rf /tmp/iceoryx2 /dev/shm/iox2_*' EXIT
 
 note "deploy host --prefix $TMP"
-# Layout/lifecycle smoke is display-agnostic: allow the headless viewer here. The GUI build
-# itself is gated by MEDIASERVO_ALLOW_HEADLESS_VIEWER in the CLI (U3).
-if [ ! -f /usr/include/X11/Xlib.h ]; then
-    export MEDIASERVO_ALLOW_HEADLESS_VIEWER=1
-    echo "NOTE: no X11 headers — deploy smoke uses the headless viewer (GUI build gate not exercised here)"
-fi
+# J4 (2026-12-01): the viewer is optional in the host tree — without X11 dev headers the
+# deploy skips it with a WARN (rc=0) and the console/TUI tools still ship.
 ./mediaservo.sh deploy host --prefix "$TMP"
 
 BIN="$TMP/bin"
@@ -41,18 +37,39 @@ else
     echo "WARN: oxmgr not packaged (no oxmgr on PATH) — the doctor oxmgr check will fail (expected, documented)"
 fi
 
-# ── 1b. viewer + runtime (D1/D3/D4) ───────────────────────
-[ -x "$BIN/mediaservo-framebus-viewer" ] || { echo "FAIL: bin/mediaservo-framebus-viewer missing (D2/D4)"; FAIL=1; }
+# ── 1b. viewer (optional) + runtime + tools (D1/D3/D4, J4, F1) ───────────
 if [ -x "$BIN/mediaservo-framebus-viewer" ]; then
-    echo "OK: viewer $("$BIN/mediaservo-framebus-viewer" --version 2>/dev/null || echo '?')"
+    vver=$("$BIN/mediaservo-framebus-viewer" --version 2>/dev/null || echo '?')
+    echo "OK: viewer $vver"
+    case "$vver" in
+        *profile=desktop*x11=yes*) ;;
+        *) echo "FAIL: staged viewer lacks profile=desktop + x11=yes ($vver)"; FAIL=1 ;;
+    esac
     "$BIN/mediaservo-framebus-viewer" --help >/dev/null 2>&1 || { echo "FAIL: viewer --help failed"; FAIL=1; }
+    [ -e "$TMP/licenses/SDL3-LICENSE.txt" ] || { echo "FAIL: licenses/SDL3-LICENSE.txt missing with a staged viewer (D3)"; FAIL=1; }
+else
+    echo "SKIP: no viewer in bin/ (J4: the build machine had no X11 dev headers) — deploy rc=0"
 fi
-[ -e "$TMP/lib/libmediaservo_link.so.0" ] || { echo "FAIL: lib/libmediaservo_link.so.0 missing (D1)"; FAIL=1; }
-[ -f "$TMP/licenses/ImGui-LICENSE.txt" ] && [ -f "$TMP/licenses/SDL3-LICENSE.txt" ] \
-    || { echo "FAIL: licenses/{ImGui,SDL3} missing (D3)"; FAIL=1; }
-if [ "${MEDIASERVO_REQUIRE_DESKTOP_VIEWER:-0}" = 1 ]; then
-    "$BIN/mediaservo-framebus-viewer" --version 2>/dev/null | grep -q 'profile=desktop' \
-        || { echo "FAIL: viewer is not a desktop-profile build (D5)"; FAIL=1; }
+# F1: the cdylib follows the tools, not the viewer.
+[ -e "$TMP/lib/libmediaservo_link.so.0" ] || { echo "FAIL: lib/libmediaservo_link.so.0 missing (D1/F1)"; FAIL=1; }
+# G4: T0/T1 debug tools (no GUI deps) travel with the host tree under the brand name.
+for t in stats top; do
+    if [ ! -x "$BIN/mediaservo-framebus-$t" ]; then
+        echo "FAIL: bin/mediaservo-framebus-$t missing (G4)"; FAIL=1
+    elif ! "$BIN/mediaservo-framebus-$t" --help >/dev/null 2>&1; then
+        echo "FAIL: framebus-$t --help failed (G4)"; FAIL=1
+    else
+        echo "OK: bin/mediaservo-framebus-$t runs"
+    fi
+done
+# J4/F3: strict if present — a staged viewer must be the real-window build; when the
+# build machine had no X11 dev headers there is no viewer and no license files.
+if [ -x "$BIN/mediaservo-framebus-viewer" ]; then
+    for f in ImGui-LICENSE.txt SDL3-LICENSE.txt; do
+        [ -f "$TMP/licenses/$f" ] || { echo "FAIL: licenses/$f missing with a staged viewer (D3)"; FAIL=1; }
+    done
+else
+    echo "SKIP: no viewer staged — licenses/ absent too (J4)"
 fi
 
 # ── 2. D-H13 layout asserts ───────────────────────────────

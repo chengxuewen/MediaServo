@@ -26,7 +26,7 @@
 |----------|---------|
 | `sdk-cxx/link.md` | Device-side IPC: signaling + frame bus (cxx RAII over the 12-function C face; reconnect/resume/ACK pump semantics) |
 | `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
-| `sdk-cxx/deck.md` | Capture / record / playback (FFmpeg statically embedded; two warnings: FrameBus is not on the C/C++ face, capture MVP=stub) |
+| `sdk-cxx/deck.md` | Capture / record / playback (FFmpeg statically embedded; warning: capture MVP=stub; FrameBus is reached through the link face, not deck) |
 | `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 | `sdk-cxx/field.md` | Device-side push closed loop (PushSession/built-in frame source; two warnings: **no external frame-feed entry**, pull is not on this face) |
 | `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |

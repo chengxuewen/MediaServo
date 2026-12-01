@@ -468,9 +468,10 @@ function(_mediaservo_app_tree_host)
             "leg and this configure — D266)")
     endif()
 
-    # -- B2 viewer + runtime (D1/D3/D4) -------------------------------------
+    # -- B2 viewer + tools + runtime (D1/D3/D4, J4/F1) -----------------------
     # D4: host binaries carry the brand; the SDK keeps the fixed public name.
     set(_viewer_src "${MEDIASERVO_REPO_ROOT}/target/examples/bin/mediaservo-framebus-viewer${_exe}")
+    set(_viewer_dn "")
     if(EXISTS "${_viewer_src}")
         if(MEDIASERVO_BRAND)
             set(_viewer_dn "${MEDIASERVO_BRAND}-framebus-viewer${_exe}")
@@ -480,28 +481,50 @@ function(_mediaservo_app_tree_host)
         install(PROGRAMS "${_viewer_src}" DESTINATION bin RENAME "${_viewer_dn}")
         list(APPEND _landed "${_viewer_dn}")
         message(STATUS "  bin/${_viewer_dn}: framebus viewer staged")
-        # D1: the viewer NEEDED libmediaservo_link.so.0 — ship the cdylib triple next to bin.
-        file(GLOB _link_libs "${_srcdir}/libmediaservo_link.so*")
-        if(_link_libs)
-            install(FILES ${_link_libs} DESTINATION lib)
-            message(STATUS "  lib/: libmediaservo_link.so* staged (viewer runtime)")
-        else()
+    else()
+        # J4: no X11 dev headers on the build machine -> no viewer, and no failure.
+        # The host runtime does not need it; the console/TUI tools still ship.
+        message(WARNING
+            "  bin/: framebus viewer skipped (J4) — no ${_viewer_src}; run `build example framebus_viewer` on a box with the X11 dev headers to ship it")
+    endif()
+    # -- G4 (gui-deps-supply §5.8): T0/T1 debug tools, no GUI runtime deps --------
+    foreach(_fbtool stats top)
+        set(_fbtool_src "${MEDIASERVO_REPO_ROOT}/target/examples/bin/mediaservo-framebus-${_fbtool}${_exe}")
+        if(NOT EXISTS "${_fbtool_src}")
             message(FATAL_ERROR
-                "viewer present but ${_srcdir}/libmediaservo_link.so* missing — run build bindings/build-c first (D1)")
+                "no ${_fbtool_src} — run `build example framebus_${_fbtool}` first (G4); the host tree ships both debug tools")
         endif()
+        if(MEDIASERVO_BRAND)
+            set(_fbtool_dn "${MEDIASERVO_BRAND}-framebus-${_fbtool}${_exe}")
+        else()
+            set(_fbtool_dn "mediaservo-framebus-${_fbtool}${_exe}")
+        endif()
+        install(PROGRAMS "${_fbtool_src}" DESTINATION bin RENAME "${_fbtool_dn}")
+        list(APPEND _landed "${_fbtool_dn}")
+        message(STATUS "  bin/${_fbtool_dn}: framebus ${_fbtool} staged")
+    endforeach()
+    # -- D1 runtime cdylib: the FrameBus tools need it, not only the viewer -------
+    # F1 (2026-12-01 review): outside the viewer branch on purpose — stats/top carry
+    # NEEDED libmediaservo_link.so.0, so "skip the viewer" must never drop the lib.
+    file(GLOB _link_libs "${_srcdir}/libmediaservo_link.so*")
+    if(_link_libs)
+        install(FILES ${_link_libs} DESTINATION lib)
+        message(STATUS "  lib/: libmediaservo_link.so* staged (framebus tool runtime)")
     else()
         message(FATAL_ERROR
-            "no ${_viewer_src} — run `build example framebus_viewer` first (D2); deploy/package must not ship a host tree without the viewer")
+            "framebus tools landed but ${_srcdir}/libmediaservo_link.so* missing — run build bindings/build-c (D1)")
     endif()
-    # D3: static SDL3/ImGui licenses travel with the binary; host gets no source/examples.
-    file(GLOB _sdl_licenses "${MEDIASERVO_REPO_ROOT}/build/3rdparty/*/sdl3/source/LICENSE.txt")
-    if(_sdl_licenses)
-        list(GET _sdl_licenses 0 _sdl_license)
-        install(FILES "${_sdl_license}" DESTINATION licenses RENAME SDL3-LICENSE.txt)
-    endif()
-    if(EXISTS "${MEDIASERVO_REPO_ROOT}/build/3rdparty/imgui/source/LICENSE.txt")
-        install(FILES "${MEDIASERVO_REPO_ROOT}/build/3rdparty/imgui/source/LICENSE.txt"
-                DESTINATION licenses RENAME ImGui-LICENSE.txt)
+    # D3: static SDL3/ImGui licenses travel with the binary; no viewer = no licenses.
+    if(_viewer_dn)
+        file(GLOB _sdl_licenses "${MEDIASERVO_REPO_ROOT}/build/3rdparty/sdl3*/sdl3/source/LICENSE.txt")
+        if(_sdl_licenses)
+            list(GET _sdl_licenses 0 _sdl_license)
+            install(FILES "${_sdl_license}" DESTINATION licenses RENAME SDL3-LICENSE.txt)
+        endif()
+        if(EXISTS "${MEDIASERVO_REPO_ROOT}/build/3rdparty/imgui/source/LICENSE.txt")
+            install(FILES "${MEDIASERVO_REPO_ROOT}/build/3rdparty/imgui/source/LICENSE.txt"
+                    DESTINATION licenses RENAME ImGui-LICENSE.txt)
+        endif()
     endif()
 
     # bin whitelist reclaim (deploy-ops 4 + the client/streamer-compat-chain

@@ -5,6 +5,14 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
+# Retired escape hatch (J1, 2026-12-01): the headless profile is gone, so a viewer
+# either has the X11 driver or is not built. Keep the name recognized so old scripts
+# get one explanation instead of silently changing nothing.
+if [ "${MEDIASERVO_ALLOW_HEADLESS_VIEWER:-0}" = 1 ]; then
+    echo "WARN: MEDIASERVO_ALLOW_HEADLESS_VIEWER is retired (J1) — there is no headless profile; the viewer is built with the desktop SDL or skipped with a WARN" >&2
+    unset MEDIASERVO_ALLOW_HEADLESS_VIEWER
+fi
+
 # v2: unified pixi detection — prefer command -v, fall back to ~/.pixi/bin (exports PIXI_BIN for pixi-shell)
 if command -v pixi >/dev/null 2>&1; then
     PIXI_BIN="$(command -v pixi)"
@@ -70,7 +78,7 @@ Examples:
   ./mediaservo.sh build image prod              # tree-packaged prod image
   ./mediaservo.sh package image --dist dist/    # offline site artifact set
   ./mediaservo.sh build image dev && ./mediaservo.sh dev up   # dev container
-  ./mediaservo.sh build gui-deps --profile auto
+  ./mediaservo.sh build gui-deps [--provider pixi]
 
 Exit codes: 0 success | 1 not running / target missing | 2 bad args
 HEOF
@@ -397,27 +405,17 @@ _ms_deploy_via_target() {
         echo "Error: deploy target face needs the pixi cmake ($cmake_bin not found — run via the parent shell / mediaservo.sh which activate pixi, or export CMAKE_BIN)" >&2
         return 2
     fi
-    # D2: bindings/host deliveries carry the viewer; release/package must not omit it.
+    # J4: the viewer rides along when supply exists; a missing one is a WARN, not a
+    # blocker (the console/TUI tools have no GUI deps and still ship).
     if [ "$suffix" = bindings ] || [ "$suffix" = host ]; then
         local _rel=0
         case "$profile" in 1|Release|release) _rel=1 ;; esac
-        _ms_ensure_viewer 1 "$_rel" || return 1
-        if [ "$suffix" = host ]; then
-            local _vout=""
-            _vout=$("$ROOT/target/examples/bin/mediaservo-framebus-viewer" --version 2>/dev/null || true)
-            case "$_vout" in
-                *profile=headless*)
-                    echo "Warning: deploying a headless viewer (no window support). Build the linux-desktop SDL profile for GUI use; headless smoke needs SDL_VIDEODRIVER=dummy." >&2 ;;
-            esac
-        fi
+        _ms_ensure_viewer "$_rel" || return 1
     fi
     local -a extra=()
     for kv in "$@"; do extra+=("-D$kv"); done
     local -a gates=(-DMEDIASERVO_BUILD_CRATES_LANES=ON)
     [ "$suffix" = bindings ] && gates=(-DMEDIASERVO_BUILD_BINDINGS=ON)
-    if [ "$suffix" = bindings ] && [ "${MEDIASERVO_ALLOW_HEADLESS_VIEWER:-0}" = 1 ]; then
-        extra+=("-DMEDIASERVO_ALLOW_HEADLESS_VIEWER=1")
-    fi
     "$cmake_bin" -S "$ROOT" -B "$ROOT/build/deploy-$suffix" \
         "${gates[@]}" -DMEDIASERVO_APP_TREE= \
         -DMEDIASERVO_DEPLOY_PROFILE="$profile" \
@@ -793,8 +791,12 @@ _ms_bridge_env() {  # prints the PATH=... assignment arg for the _MS_STRIP_ENV p
     if [ -n "$sp" ]; then echo "PATH=/usr/bin:$sp"; else echo "PATH=/usr/bin"; fi
 }
 _ms_examples_is_lib() {  # $1=name → prints 0/1; rc1 when the example is unknown (cxx band)
-    # B2 SDK tool: lives at examples/sdk/cxx/framebus_viewer (outside the G4 glob), target = shipped bin name.
-    if [ "$1" = framebus_viewer ]; then echo 0; return 0; fi
+    # SDK tools live at examples/sdk/cxx/<name> (outside the G4 glob), target = shipped bin name.
+    case "$1" in
+        framebus_viewer|framebus_stats|framebus_top)
+            [ -f "$ROOT/examples/sdk/cxx/$1/CMakeLists.txt" ] || return 1
+            echo 0; return 0 ;;
+    esac
     local cml="$ROOT/examples/cxx/$1/CMakeLists.txt"
     [ -f "$cml" ] || return 1
     if grep -q "add_library(" "$cml"; then echo 1; else echo 0; fi
@@ -840,61 +842,66 @@ _ms_ensure_dev_cdylibs() {  # $1=out_dir $2=major
     done
 }
 
-_ms_ensure_viewer() {  # $1=required(1/0) $2=release(0/1); D2: auto-build, release must not omit
-    local required=${1:-0} release=${2:-0}
-    local bin="$ROOT/target/examples/bin/mediaservo-framebus-viewer"
-    if [ "${MEDIASERVO_WITHOUT_VIEWER:-0}" = 1 ]; then
-        echo "[viewer] skipped (MEDIASERVO_WITHOUT_VIEWER=1)" >&2
-        return 0
+_ms_ensure_tools() {  # $1=required(1/0) $2=release(0/1); T0/T1 have no GUI runtime deps (G4)
+    local required=${1:-0} release=${2:-0} missing=0 t bin src
+    for t in stats top; do
+        bin="$ROOT/target/examples/bin/mediaservo-framebus-$t"
+        src="$ROOT/examples/sdk/cxx/framebus_$t"
+        if [ ! -x "$bin" ] ||
+            { [ -d "$src" ] && [ -n "$(find "$src" -newer "$bin" -type f 2>/dev/null | head -1)" ]; }; then
+            missing=1
+        fi
+    done
+    if [ "$missing" = 1 ]; then
+        echo "[tools] building framebus_stats/framebus_top (G4 auto-build)" >&2
+        ( _ms_build_example "$release" framebus_stats framebus_top ) >&2 || true
     fi
+    for t in stats top; do
+        [ -x "$ROOT/target/examples/bin/mediaservo-framebus-$t" ] && continue
+        if [ "$required" = 1 ]; then
+            echo "Error: mediaservo-framebus-$t missing at $ROOT/target/examples/bin after auto-build (G4)" >&2
+            return 1
+        fi
+        echo "[tools] WARNING: mediaservo-framebus-$t not built (run build example framebus_$t)" >&2
+    done
+    return 0
+}
+
+_ms_ensure_viewer() {  # $1=release(0/1); J4: the viewer is optional — never fatal here
+    local release=${1:-0}
+    local bin="$ROOT/target/examples/bin/mediaservo-framebus-viewer"
+    # G4: the console/TUI tools ship with the host and SDK too, and never depend on X11.
+    _ms_ensure_tools 1 "$release" || return 1
     # Present AND not stale: a package/deploy must not ship a binary older than its source.
     if [ -x "$bin" ] &&
         [ -z "$(find "$ROOT/examples/sdk/cxx/framebus_viewer" -newer "$bin" -type f 2>/dev/null | head -1)" ]; then
-        local _prof=""
-        _prof=$("$bin" --version 2>/dev/null || true)
-        case "$_prof" in
-            *profile=headless*)
-                if ! _ms_viewer_gate; then
-                    if [ "$required" = 1 ]; then
-                        return 1
-                    fi
-                    echo "[viewer] WARNING: keeping an existing headless viewer (no X11 headers)" >&2
-                fi ;;
-        esac
         return 0
     fi
-    # Default-X11 gate: never auto-produce a headless viewer silently. required=1 means the
-    # caller ships it (deploy/package) -> hard error; required=0 (build bindings) -> omit loudly.
-    if ! _ms_viewer_gate; then
-        if [ "$required" = 1 ]; then
-            return 1
-        fi
-        echo "[viewer] WARNING: viewer omitted (no X11 headers, no MEDIASERVO_ALLOW_HEADLESS_VIEWER=1)" >&2
+    # J3/J4: no X11 dev headers -> no viewer, and no failure. The consumer (deploy/
+    # package) continues; the CMake install rows only stage what exists.
+    if ! _ms_x11_headers_present; then
+        echo "[viewer] WARNING: viewer skipped — no X11 dev headers (J3/J4); install them to ship it:" >&2
+        _ms_viewer_x11_hint
         return 0
     fi
     # Build only where a toolchain/gui-deps face can exist; clean CI (no pixi, no SDL
-    # prefix) must stay green for bindings-only jobs and rely on required=1 for release.
+    # prefix) must stay green for bindings-only jobs.
     local sdl_prefix
-    sdl_prefix=$(ls -d "$ROOT"/build/3rdparty/*/sdl3/install-*/lib/cmake/SDL3 2>/dev/null | head -1)
+    sdl_prefix=$(ls -d "$ROOT"/build/3rdparty/sdl3*/sdl3/install-*/lib/cmake/SDL3 2>/dev/null | head -1)
     if [ -z "$sdl_prefix" ] && ! command -v pixi >/dev/null 2>&1; then
-        echo "[viewer] not built and no gui-deps toolchain (pixi/SDL prefix missing)" >&2
-        [ "$required" = 1 ] && return 1
+        echo "[viewer] WARNING: viewer skipped — no gui-deps toolchain (pixi/SDL prefix missing)" >&2
         return 0
     fi
     echo "[viewer] building framebus_viewer (D2 auto-build)" >&2
     ( _ms_build_example "$release" framebus_viewer ) >&2 || true
     [ -x "$bin" ] && return 0
-    if [ "$required" = 1 ]; then
-        echo "Error: viewer binary missing at $bin after auto-build — run build example framebus_viewer (D2)" >&2
-        return 1
-    fi
-    echo "Warning: viewer not built — this tree omits it (run build example framebus_viewer)" >&2
+    echo "[viewer] WARNING: viewer not produced — this tree omits it (run build example framebus_viewer)" >&2
     return 0
 }
 
 _ms_build_bindings() {  # $1=release(0/1)
     _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
-    _ms_ensure_viewer 0 "$1"   # D2: best-effort here; deploy/package use required=1
+    _ms_ensure_viewer "$1"   # J4: best-effort — the tools ship even without a viewer
     local staging="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/bindings" sdk
     mkdir -p "$staging"
     local cmd=(cargo build)
@@ -928,9 +935,8 @@ _ms_build_bindings() {  # $1=release(0/1)
     # deploy may have left MEDIASERVO_BINDINGS_SRC in the cache; the build
     # assembly configures ROWS mode, never inherits mirror mode.
     local _btype=Debug; [ "$1" = 1 ] && _btype=Release
-    local _vallow=0; [ "${MEDIASERVO_ALLOW_HEADLESS_VIEWER:-0}" = 1 ] && _vallow=1
     echo "\$ cmake --preset bindings -DCMAKE_BUILD_TYPE=$_btype -DMEDIASERVO_BINDINGS_SRC=  (cwd: $ROOT)"
-    (cd "$ROOT" && cmake --preset bindings "-DCMAKE_BUILD_TYPE=$_btype" "-DMEDIASERVO_BINDINGS_SRC=" "-DMEDIASERVO_ALLOW_HEADLESS_VIEWER=$_vallow") || exit $?
+    (cd "$ROOT" && cmake --preset bindings "-DCMAKE_BUILD_TYPE=$_btype" "-DMEDIASERVO_BINDINGS_SRC=") || exit $?
     _ms_ensure_dev_cdylibs "$out_dir" "$major"
     echo "\$ cmake --install build/presets/bindings --prefix $bind_dst --strip  (cwd: $ROOT)"
     (cd "$ROOT" && cmake --install build/presets/bindings --prefix "$bind_dst" --strip) || exit $?
@@ -1049,7 +1055,6 @@ _ms_cpack_stage_sdk() {  # $1=staging $2=target $3=brand — L1/L2 halves
     case "$2" in bindings|sdk-field) pkg=sdk-field ;; *) pkg="$2" ;; esac
     bdir="$ROOT/build/packages/$2"   # alias keeps its own cache dir
     local cfg=(cmake --preset default -B "$bdir" "-DMEDIASERVO_PKG=$pkg" "-DMEDIASERVO_PKG_BRAND=$3" "-DMEDIASERVO_BIND_OUT=$src")
-    [ "${MEDIASERVO_ALLOW_HEADLESS_VIEWER:-0}" = 1 ] && cfg+=("-DMEDIASERVO_ALLOW_HEADLESS_VIEWER=1")
     [ "$2" = bindings ] && cfg+=("-DMEDIASERVO_PKG_ALIAS=sdk")   # one-cycle naming slot (F12)
     echo "\$ ${cfg[*]}  (cwd: $ROOT)"
     (cd "$ROOT" && "${cfg[@]}") || exit $?
@@ -1129,28 +1134,16 @@ _ms_reap_dist_daemons() {  # $1=dist $2=staging — staging hygiene: a run again
 _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
     case "$1" in host|server|bindings|sdk-field|sdk-client) ;; *) echo "package: argument target: invalid choice: '$1' (choose from 'host', 'server', 'bindings', 'sdk-field', 'sdk-client')" >&2; exit 2 ;; esac
     if [ "$1" = bindings ]; then echo 'WARN: target `bindings` renamed to `sdk-field` (F12 dual-half split; this alias stays for one version cycle)' >&2; fi
-    # D2/D5: host and sdk-field packages carry the viewer; release packages must be a
-    # real-window (desktop SDL) build. --without-viewer is a dev-only escape.
+    # J4: host and sdk-field packages carry the viewer only when the build machine has
+    # the X11 dev headers; otherwise the package carries the console/TUI tools (WARN).
     if [ "$1" = host ] || [ "$1" = sdk-field ] || [ "$1" = bindings ]; then
-        # The escape hatch is dev-only: a package never silently omits the viewer.
-        MEDIASERVO_WITHOUT_VIEWER=0 _ms_ensure_viewer 1 "$4" || exit 1
-        local _vprobe="$ROOT/target/examples/bin/mediaservo-framebus-viewer"
-        local _vout=""
-        [ -x "$_vprobe" ] && _vout=$("$_vprobe" --version 2>/dev/null || true)
-        case "$_vout" in
-            *profile=headless*)
-                if [ "$4" = 1 ]; then
-                    echo "Error: release package requires a desktop-profile viewer (got: '${_vout:-missing}') — build gui-deps --profile linux-desktop, then build example framebus_viewer (D5)" >&2
-                    exit 1
-                fi
-                echo "Warning: packaging a headless viewer (no window support) — debug package only (D5 release would refuse it)" >&2 ;;
-        esac
+        _ms_ensure_viewer "$4" || exit 1
     fi
-    # D2: sdk-field stages from out/bindings; refresh it when the assembly predates the viewer.
+    # sdk-field stages from out/bindings; refresh it when the assembly predates the tools.
     if [ "$1" = sdk-field ] || [ "$1" = bindings ]; then
         local _sdkout="${MSRTC_OUT_ROOT:-$ROOT/out}/bindings"
-        if [ ! -x "$_sdkout/bin/mediaservo-framebus-viewer" ]; then
-            echo "[package] SDK tree lacks the viewer — refreshing bindings assembly" >&2
+        if [ ! -x "$_sdkout/bin/mediaservo-framebus-stats" ] || [ ! -x "$_sdkout/bin/mediaservo-framebus-top" ]; then
+            echo "[package] SDK tree lacks the FrameBus tools — refreshing bindings assembly" >&2
             _ms_build_bindings "$4" || exit $?
         fi
     fi
@@ -1299,25 +1292,21 @@ _ms_pixi_present() {
     command -v pixi >/dev/null 2>&1 && return 0
     [ -x "$HOME/.pixi/bin/pixi" ]
 }
-# Default-X11 gate (2026-11-30): a headless viewer must never be produced by accident.
-# The incident: a headless binary was deployed, then died at runtime with
-# "No available video device". Build/deploy/package now fail unless X11 headers exist,
-# or the caller explicitly opts into a headless (dummy-only) build for CI smoke.
+# Explicit-viewer gate (2026-11-30, J3): `build example framebus_viewer` refuses to
+# produce a binary that cannot open a window. Every other entry (all-examples, deploy,
+# package) skips the viewer with a WARN instead (J4).
 _ms_viewer_x11_hint() {
     cat >&2 <<'EOF'
-Error: the framebus viewer needs X11 (or it produces a dummy-only binary that fails at runtime:
+Error: the framebus viewer needs X11 (a binary built without it dies at runtime:
        "SDL_Init(video) failed: No available video device").
   Install the X11 dev group (Debian/Ubuntu):
     sudo apt install libx11-dev libxfixes-dev libxi-dev libxrandr-dev libxcursor-dev libxext-dev libxkbcommon-dev
   Or use the pixi X11 fill:
     pixi install -e gui-deps
-    ./mediaservo.sh build gui-deps --profile linux-desktop --provider pixi
-  Headless smoke only (no window, dummy driver):
-    MEDIASERVO_ALLOW_HEADLESS_VIEWER=1 <command>
+    ./mediaservo.sh build gui-deps --provider pixi
 EOF
 }
-_ms_viewer_gate() {  # 0 = build may proceed; 1 = refuse (no X11 and no explicit opt-in)
-    [ "${MEDIASERVO_ALLOW_HEADLESS_VIEWER:-0}" = 1 ] && return 0
+_ms_viewer_gate() {  # 0 = explicit viewer build may proceed; 1 = refuse (no X11 headers)
     _ms_x11_headers_present && return 0
     _ms_viewer_x11_hint
     return 1
@@ -1344,12 +1333,12 @@ _ms_build_eco_deps() {  # $1=release(0/1) $2=ecosystem(vcpkg|conan) $3=pkg $4=ge
               "${gargs[@]}" -P "$ROOT/cmake/gui-deps/ecosystem.cmake") || exit $?
 }
 
-_ms_build_gui_deps() {  # $1=release(0/1) $2=profile(auto|headless|linux-desktop) $3=provider(none|system|pixi) $4=pixi-env
-    local release=$1 profile=$2 provider=${3:-none} pixi_env=${4:-gui-deps}
+_ms_build_gui_deps() {  # $1=release(0/1) $2=provider(none|system|pixi) $3=pixi-env
+    local release=$1 provider=${2:-none} pixi_env=${3:-gui-deps}
     local bt=Debug; [ "$release" = 1 ] && bt=Release
-    if [ "$profile" = auto ]; then
-        if _ms_x11_headers_present; then profile=linux-desktop; else profile=headless; fi
-    fi
+    # J1: one desktop profile only. The headless profile (dummy-only SDL) is retired —
+    # it was the source of the "profile=desktop but x11 unavailable" incident.
+    local profile=linux-desktop
     case "$provider" in none|system|pixi) ;; *) echo "[gui-deps] unknown --provider '$provider' (none|system|pixi)" >&2; return 2 ;; esac
     # System-fixed tools (F25 discipline): the SDL child configure runs under
     # the sanitized PATH, so a ninja that only lives in the activated pixi env
@@ -1361,9 +1350,8 @@ _ms_build_gui_deps() {  # $1=release(0/1) $2=profile(auto|headless|linux-desktop
     else echo "[gui-deps] neither /usr/bin/ninja nor /usr/bin/make found -- the SDL build needs a generator" >&2; return 1; fi
     # F10 dual-track: the shell resolves MSRTC_BUILD_ROOT here; the CMake side
     # pins the same default from the repo root (no env reads there).
-    # Provider identity rides the work-dir tag (the cache key already carries
-    # it; the paths must not alias either -- P4). Default none keeps the P3
-    # layout byte-for-byte (F3=A: pixi is implemented, never the default).
+    # J1: provider identity rides the work-dir suffix (`sdl3` / `sdl3-pixi`); the
+    # retired profile segment is gone, so the import path has exactly one candidate.
     local anchor="${MSRTC_BUILD_ROOT:-$ROOT/build}/3rdparty"
     local ptag=""
     [ "$provider" != "none" ] && ptag="-$provider"
@@ -1384,7 +1372,7 @@ _ms_build_gui_deps() {  # $1=release(0/1) $2=profile(auto|headless|linux-desktop
     fi
     echo "[gui-deps] profile=$profile provider=$provider config=$bt anchor=$anchor generator=$gen"
     (cd "$ROOT" && "${_MS_STRIP_ENV[@]}" "$(_ms_bridge_env)" \
-        cmake -DPROFILE="$profile" -DBUILD_TYPE="$bt" -DWORK_DIR="$anchor/$profile$ptag" \
+        cmake -DPROFILE="$profile" -DBUILD_TYPE="$bt" -DWORK_DIR="$anchor/sdl3$ptag" \
               -DGENERATOR="$gen" -DMAKE_PROGRAM="$mk" -DPARALLEL="${MEDIASERVO_GUI_DEPS_PARALLEL:-}" \
               "${provargs[@]}" \
               -P "$ROOT/cmake/gui-deps/build.cmake") || exit $?
@@ -1392,17 +1380,13 @@ _ms_build_gui_deps() {  # $1=release(0/1) $2=profile(auto|headless|linux-desktop
 
 _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
     local release=$1; shift
-    # Default-X11 gate: building the viewer (named, or the no-name all-targets form) without
-    # X11 headers must fail here, not at runtime on the deployed box.
-    local _need_viewer=0 _spec
-    if [ $# -eq 0 ]; then
-        _need_viewer=1
-    else
-        for _spec in "$@"; do
-            case "${_spec#*/}" in framebus_viewer) _need_viewer=1 ;; esac
-        done
-    fi
-    if [ "$_need_viewer" = 1 ]; then
+    # J3: only an EXPLICIT viewer request is a hard failure. The all-targets form
+    # (no names) lets CMake skip the GUI examples when the supply is missing.
+    local _explicit_viewer=0 _spec
+    for _spec in "$@"; do
+        case "${_spec#*/}" in framebus_viewer) _explicit_viewer=1 ;; esac
+    done
+    if [ "$_explicit_viewer" = 1 ]; then
         _ms_viewer_gate || exit 1
     fi
     local profile=debug; [ "$release" = 1 ] && profile=release
@@ -1411,16 +1395,15 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
         echo "[example] libmediaservo_client.so missing → running build-c first" >&2
         (cd "$ROOT" && "${PIXI_BIN:-pixi}" run build-c) || exit $?
     fi
-    # GUI dependency prelude (sr8 P3): the SDL3 install prefix is an explicit-
-    # verb artifact and configure never builds (H2). Auto-run the verb when the
-    # prefix for the effective profile/config is missing; the verb itself is
-    # manifest-idempotent, so a present prefix costs two stats.
-    local _gdprof=linux-desktop
-    _ms_x11_headers_present || _gdprof=headless
+    # GUI dependency prelude (sr8 P3, J1): the SDL3 install prefix is an explicit-verb
+    # artifact and configure never builds (H2). Auto-run the verb only when the box
+    # can satisfy the supply (X11 dev headers); otherwise the examples configure skips
+    # the GUI band and the console tools still build (J3).
     local _gdbt=Debug; [ "$release" = 1 ] && _gdbt=Release
-    if [ ! -f "${MSRTC_BUILD_ROOT:-$ROOT/build}/3rdparty/$_gdprof/sdl3/install-$_gdbt/lib/cmake/SDL3/SDL3Config.cmake" ]; then
+    if _ms_x11_headers_present &&
+        [ ! -f "${MSRTC_BUILD_ROOT:-$ROOT/build}/3rdparty/sdl3/sdl3/install-$_gdbt/lib/cmake/SDL3/SDL3Config.cmake" ]; then
         echo "[example] SDL3 install prefix missing → running build gui-deps first" >&2
-        _ms_build_gui_deps "$release" "$_gdprof" || exit $?
+        _ms_build_gui_deps "$release" || exit $?
     fi
     local n spec split b
     local _enames=() _rsnames=()
@@ -1439,6 +1422,11 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
             if ! _ms_examples_is_lib "$n" > /dev/null; then
                 echo "[example] unknown example '$n' (see ./mediaservo.sh list example)" >&2
                 exit 2
+            fi
+            # J3: the other GUI example has the same supply requirement as the viewer;
+            # an explicit request fails with the install hint instead of a raw make error.
+            if ! _ms_x11_headers_present; then
+                case "$n" in imgui_viewer) _ms_viewer_x11_hint; exit 1 ;; esac
             fi
             _enames+=("$n")
         done
@@ -1470,7 +1458,13 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
     fi
     # no -G: scrubbed PATH may lack ninja (pixi-only bin); cmake picks its
     # platform default (Makefiles on bare Linux) — same auto-adapt e2e-delivery uses.
-    if [ ! -f "$_MS_EXAMPLES_BUILD/CMakeCache.txt" ] || [ "$profile" != debug ]; then
+    # A supply flip (headers installed/removed) must reconfigure: a build dir configured
+    # without the GUI band has no viewer target, so the explicit build would fail.
+    local _want_supply=0; _ms_x11_headers_present && _want_supply=1
+    local _got_supply
+    _got_supply=$(sed -n 's/^MEDIASERVO_GUI_DEPS_AVAILABLE:[A-Z]*=//p' "$_MS_EXAMPLES_BUILD/CMakeCache.txt" 2>/dev/null | head -1)
+    if [ ! -f "$_MS_EXAMPLES_BUILD/CMakeCache.txt" ] || [ "$profile" != debug ] ||
+        [ "${_got_supply:-}" != "$_want_supply" ]; then
         echo "\$ cmake ${cfgargs[*]}  (cwd: $ROOT)"
         (cd "$ROOT" && "${_MS_STRIP_ENV[@]}" "$(_ms_bridge_env)" cmake "${cfgargs[@]}") || exit $?
     fi
@@ -1479,11 +1473,12 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
         # C-D9: user names map to branded targets (dir == name, target = mediaservo-example-<name>)
         local _bn targs=()
         for _bn in "${_enames[@]}"; do
-            if [ "$_bn" = framebus_viewer ]; then
-                targs+=(mediaservo-framebus-viewer)
-            else
-                targs+=("mediaservo-example-${_bn}")
-            fi
+            case "$_bn" in
+                # G4: shipped debug tools — target name == shipped binary name (hyphen)
+                framebus_viewer|framebus_stats|framebus_top)
+                    targs+=("mediaservo-framebus-${_bn#framebus_}") ;;
+                *) targs+=("mediaservo-example-${_bn}") ;;
+            esac
         done
         cmd+=(--target "${targs[@]}")
     else
@@ -1496,7 +1491,7 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
     # when a runnable cxx artifact was built — rs/py lanes never need a display).
     # Probe + state, never set for the user — display is session semantics.
     if [ ${#_enames[@]} -gt 0 ] && [ -z "${DISPLAY:-}" ] && [ -z "${SDL_VIDEODRIVER:-}" ]; then
-        echo "[example] note: no display env vars (neither DISPLAY nor SDL_VIDEODRIVER set) — windowed runs need one of them; local displays show up under /tmp/.X11-unix (if the artifact reports x11 not available = this build has SDL_X11=OFF; reconfigure with cmake -DSDL_X11=ON); headless acceptance: SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS=20 (cb/tex dual-count predicate)" >&2
+        echo "[example] note: no display env vars (neither DISPLAY nor SDL_VIDEODRIVER set) — windowed runs need one of them; local displays show up under /tmp/.X11-unix (if the artifact reports x11 not available = it was built without X11 dev headers; install them and rebuild); headless acceptance: SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS=20 (cb/tex dual-count predicate)" >&2
     fi
 }
 
@@ -1530,7 +1525,8 @@ flags (server only):
   --image runtime|dev    DEPRECATED -> 'build image prod|dev' (runtime->prod)
 
 flags (gui-deps only):
-  --profile auto|headless|linux-desktop   X11 probe decides 'auto'
+  --profile linux-desktop                retired selector: only the desktop profile
+                                          exists now (`--profile headless` errors)
   --provider none|system|pixi             dependency provider (pixi OFF by default)
   --pixi-env NAME                         environment for --provider pixi
   --ecosystem vcpkg|conan                 dev-only intake leg: build a library
@@ -1569,8 +1565,12 @@ BHEOF
                 --pkg) gd_pkg="${2:?build --pkg needs a value}"; shift 2 ;;
                 --generate-ecosystem) gd_generate=1; shift ;;
                 --profile) gd_profile="${2:?build --profile needs a value}"
-                           case "$gd_profile" in auto|headless|linux-desktop) ;; *) echo "build: argument --profile: invalid choice: '$gd_profile' (choose from 'auto', 'headless', 'linux-desktop')" >&2; exit 2 ;; esac
-                           shift 2 ;;
+                           shift 2
+                           case "$gd_profile" in
+                               linux-desktop) echo "build: --profile linux-desktop is the only value — the flag is a no-op and retires next cycle" >&2 ;;
+                               headless|auto) echo "build: --profile $gd_profile is retired (J1): the headless profile is gone; install the X11 dev headers and build the desktop profile" >&2; exit 2 ;;
+                               *) echo "build: argument --profile: invalid choice: '$gd_profile' (only linux-desktop remains)" >&2; exit 2 ;;
+                           esac ;;
                 --tag) bimg_tag="${2:?build --tag needs a value}"; shift 2 ;;   # build image only
                 --mirror) bimg_mirror="${2:?build --mirror needs a value}"; shift 2 ;;   # build image only
                 --image) image="${2:?build --image needs a value}"
@@ -1612,7 +1612,7 @@ BHEOF
             bindings) _ms_build_bindings "$release"; exit $? ;;
             example)  _ms_build_example "$release" "${names[@]}"; exit $? ;;
             gui-deps) if [ -n "$gd_eco" ]; then _ms_build_eco_deps "$release" "$gd_eco" "$gd_pkg" "$gd_generate"; exit $?; fi
-                      _ms_build_gui_deps "$release" "${gd_profile:-auto}" "${gd_provider:-none}" "${gd_pixi_env:-gui-deps}"; exit $? ;;
+                      _ms_build_gui_deps "$release" "${gd_provider:-none}" "${gd_pixi_env:-gui-deps}"; exit $? ;;
             all)    _ms_build_host; _ms_build_server "" 0 0; _ms_build_client ;;
             host)   _ms_build_host ;;
             server) _ms_build_server "$image" "$native" "$release" ;;
@@ -1681,6 +1681,11 @@ LIEOF
             if [ -e "$ROOT/target/examples/bin/mediaservo-framebus-viewer" ]; then tag="[built]"; else tag="[not built]"; fi
             printf '  %-24s %s\n' "framebus_viewer" "$tag (SDK tool; target mediaservo-framebus-viewer)"
         fi
+        for _fbt in stats top; do
+            [ -f "$ROOT/examples/sdk/cxx/framebus_$_fbt/CMakeLists.txt" ] || continue
+            if [ -e "$ROOT/target/examples/bin/mediaservo-framebus-$_fbt" ]; then tag="[built]"; else tag="[not built]"; fi
+            printf '  %-24s %s\n' "framebus_$_fbt" "$tag (SDK tool; target mediaservo-framebus-$_fbt)"
+        done
         echo "rs band (cargo track — run: cargo run -p examples --example <name>; CMake face: examples/CMakeLists.txt registry)"
         for name in $(sed -n '/^\[\[example\]\]/{n;s/^name *= *"\(.*\)"/\1/p}' "$ROOT/examples/rs/Cargo.toml"); do
             # the CMake face stages into the build tree's isolated .cargo-target; a

@@ -80,17 +80,24 @@ fi
 for f in etc/host.yaml etc/link/signing.pem etc/link/signing.pub etc/link/cam0.token etc/link/cam0-stream.token \
          etc/link/recorder.token etc/link/agent.token etc/link/ros_bridge.yaml etc/link/caps.json \
          etc/link/issuance.jsonl identity.json host-version.txt CHANGES.md \
-         bin/mediaservo-framebus-viewer lib/libmediaservo_link.so.0 lib/libmediaservo_link.so \
-         licenses/ImGui-LICENSE.txt licenses/SDL3-LICENSE.txt; do
+         bin/mediaservo-framebus-stats bin/mediaservo-framebus-top \
+         lib/libmediaservo_link.so.0 lib/libmediaservo_link.so; do
     echo "$LIST" | grep -q "^$HOST_ROOT/$f$" || { echo "FAIL: package lacks $HOST_ROOT/$f"; FAIL=1; }
 done
-if [ "${MEDIASERVO_REQUIRE_DESKTOP_VIEWER:-0}" = 1 ]; then
-    target/examples/bin/mediaservo-framebus-viewer --version 2>/dev/null | grep -q 'profile=desktop' \
-        || { echo "FAIL: packaged viewer is not a desktop-profile build (D5)"; FAIL=1; }
+# J4/F3: the viewer rides along only when the build machine had the X11 dev headers;
+# when it is present it must be a real-window build (profile=desktop + x11=yes).
+if [ -x target/examples/bin/mediaservo-framebus-viewer ]; then
+    for f in bin/mediaservo-framebus-viewer licenses/ImGui-LICENSE.txt licenses/SDL3-LICENSE.txt; do
+        echo "$LIST" | grep -q "^$HOST_ROOT/$f$" || { echo "FAIL: package lacks $HOST_ROOT/$f"; FAIL=1; }
+    done
+    target/examples/bin/mediaservo-framebus-viewer --version 2>/dev/null | grep -q 'profile=desktop.*x11=yes' \
+        || { echo "FAIL: packaged viewer is not a window-capable build (J1: profile=desktop x11=yes)"; FAIL=1; }
+else
+    echo "SKIP: host package carries no viewer (J4: no X11 dev headers on the build machine)"
 fi
 echo "$LIST" | grep -q "^$HOST_ROOT/run/logs/$" || { echo "FAIL: package lacks $HOST_ROOT/run/logs/"; FAIL=1; }
 echo "$LIST" | grep -q "^$HOST_ROOT/recordings/$" || { echo "FAIL: package lacks $HOST_ROOT/recordings/"; FAIL=1; }
-echo "OK: host package layout complete (versioned top dir $HOST_ROOT/ + bin 8 + oxmgr + etc/link credentials + run/logs + recordings + identity.json + host-version.txt)"
+echo "OK: host package layout complete (versioned top dir $HOST_ROOT/ + bin + framebus tools + oxmgr + etc/link credentials + run/logs + recordings + identity.json + host-version.txt)"
 
 # ── 3. extract to a clean dir → doctor + start/status/stop smoke ──────
 note "extract + smoke"
@@ -160,16 +167,45 @@ for f in \
     echo "$LIST" | grep -q "^$SDK_ROOT/$f$" || { echo "FAIL: SDK package lacks $f"; FAIL=1; }
 done
 echo "$LIST" | grep -qE "^$SDK_ROOT/lib/python3\.[0-9]+/site-packages/mediaservo/" || { echo "FAIL: SDK package lacks the python package"; FAIL=1; }
-# D2: package sdk-field auto-builds the viewer, so these are unconditional.
-[ -x target/examples/bin/mediaservo-framebus-viewer ] || { echo "FAIL: viewer artifact missing after package (D2)"; FAIL=1; }
-echo "$LIST" | grep -q "^$SDK_ROOT/bin/mediaservo-framebus-viewer$" || { echo "FAIL: SDK package lacks bin/mediaservo-framebus-viewer"; FAIL=1; }
-echo "$LIST" | grep -q "^$SDK_ROOT/licenses/ImGui-LICENSE.txt$" || { echo "FAIL: SDK package lacks licenses/ImGui-LICENSE.txt"; FAIL=1; }
-echo "$LIST" | grep -q "^$SDK_ROOT/licenses/SDL3-LICENSE.txt$" || { echo "FAIL: SDK package lacks licenses/SDL3-LICENSE.txt"; FAIL=1; }
-echo "OK: SDK package carries bin/mediaservo-framebus-viewer + third-party licenses"
-if [ "${MEDIASERVO_REQUIRE_DESKTOP_VIEWER:-0}" = 1 ]; then
-    target/examples/bin/mediaservo-framebus-viewer --version 2>/dev/null | grep -q 'profile=desktop' \
-        || { echo "FAIL: SDK viewer is not a desktop-profile build (D5)"; FAIL=1; }
+# G4: T0/T1 debug tools ship with every SDK (fixed public name, no GUI runtime deps).
+for t in stats top; do
+    [ -x "target/examples/bin/mediaservo-framebus-$t" ] || { echo "FAIL: framebus-$t artifact missing after package (G4)"; FAIL=1; }
+    echo "$LIST" | grep -q "^$SDK_ROOT/bin/mediaservo-framebus-$t$" || { echo "FAIL: SDK package lacks bin/mediaservo-framebus-$t (G4)"; FAIL=1; }
+done
+# J4/F3: the viewer + its licenses are conditional (X11 dev headers at build time);
+# present means window-capable, absent means the package carries the console tools only.
+if [ -x target/examples/bin/mediaservo-framebus-viewer ]; then
+    echo "$LIST" | grep -q "^$SDK_ROOT/bin/mediaservo-framebus-viewer$" || { echo "FAIL: SDK package lacks bin/mediaservo-framebus-viewer"; FAIL=1; }
+    echo "$LIST" | grep -q "^$SDK_ROOT/licenses/ImGui-LICENSE.txt$" || { echo "FAIL: SDK package lacks licenses/ImGui-LICENSE.txt"; FAIL=1; }
+    echo "$LIST" | grep -q "^$SDK_ROOT/licenses/SDL3-LICENSE.txt$" || { echo "FAIL: SDK package lacks licenses/SDL3-LICENSE.txt"; FAIL=1; }
+    target/examples/bin/mediaservo-framebus-viewer --version 2>/dev/null | grep -q 'profile=desktop.*x11=yes' \
+        || { echo "FAIL: SDK viewer is not a window-capable build (J1: profile=desktop x11=yes)"; FAIL=1; }
+    echo "OK: SDK package carries bin/mediaservo-framebus-viewer + third-party licenses"
+else
+    echo "SKIP: SDK package carries no viewer (J4: no X11 dev headers on the build machine)"
 fi
+# G3: manifest gui triple must describe the STAGED tree (viewer present => linux-desktop).
+if [ -x target/examples/bin/mediaservo-framebus-viewer ]; then GUI_EXPECT=linux-desktop; else GUI_EXPECT=none; fi
+mkdir -p "$TMP/sdkmeta"
+tar xzf "$SDK_TGZ" -C "$TMP/sdkmeta" "$SDK_ROOT/manifest.json" 2>/dev/null
+GUI_EXPECT="$GUI_EXPECT" python3 - "$TMP/sdkmeta/$SDK_ROOT/manifest.json" <<'PYG' || FAIL=1
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+for k in ("gui_profile", "gui_provider", "gui_supply"):
+    if k not in d:
+        sys.exit(f"FAIL: manifest.json lacks {k} (G3)")
+prof, prov, sup = d["gui_profile"], d["gui_provider"], d["gui_supply"]
+want = os.environ["GUI_EXPECT"]
+if prof != want:
+    sys.exit(f"FAIL: manifest gui_profile={prof} but the staged tree says {want} (G3)")
+if want == "none":
+    if (prov, sup) != ("none", "none"):
+        sys.exit(f"FAIL: no-viewer manifest must be gui_provider=none gui_supply=none (got {prov}/{sup})")
+else:
+    if prov not in ("none", "system", "pixi") or sup not in ("system", "pixi"):
+        sys.exit(f"FAIL: bad gui provider/supply {prov}/{sup}")
+print(f"OK: manifest gui triple reconciled (profile={prof} provider={prov} supply={sup})")
+PYG
 echo "$LIST" | grep -qE "^$SDK_ROOT/wheel/mediaservo-.*\.whl$" || { echo "FAIL: SDK package lacks the wheel"; FAIL=1; }
 echo "$LIST" | grep -q "^$SDK_ROOT/docs/sdk-cxx/client.md$" && { echo "FAIL: sdk-field package polluted by cockpit-side docs"; FAIL=1; }
 echo "OK: SDK package key files complete (versioned top dir $SDK_ROOT/ + lib triplet real files+symlinks + include + python + wheel + node + .pc + cmake + sdk-field-version.txt)"

@@ -10,11 +10,8 @@ set_target_properties(mediaservo-framebus-viewer PROPERTIES
     # Shipped copy: out/bindings/bin/../lib = the package lib dir. The build tree keeps its
     # target/debug rpath from mediaservo::link, so the same binary works in both layouts.
     BUILD_RPATH "$ORIGIN/../lib")
-# D5 release marker: a real-window build needs the desktop SDL profile (X11/Wayland);
-# the headless profile only has the dummy driver and must not ship as the GUI tool.
-if(TARGET MediaServoGui::X11)
-    target_compile_definitions(mediaservo-framebus-viewer PRIVATE MSRTC_VIEWER_DESKTOP=1)
-endif()
+# J1: no build-profile marker — the shipped binary reports `profile=desktop x11=yes|no`
+# from SDL's runtime driver list, so intent and artifact cannot drift.
 target_include_directories(mediaservo-framebus-viewer PRIVATE
     src
     "${REPO_ROOT}/examples/sdk/common")   # frame_v1.h (shared with the console examples)
