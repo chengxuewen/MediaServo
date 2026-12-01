@@ -25,6 +25,8 @@
 
 #include "mediaservo/link.hpp"
 
+#include "link_discovery.hpp"
+
 #include "topic_list.hpp"
 #include "video_tile.hpp"
 
@@ -47,45 +49,8 @@ const char* env_or(const char* key, const char* fallback) {
     return (value && *value) ? value : fallback;
 }
 
-bool readable(const std::filesystem::path& p) {
-    std::error_code ec;
-    return std::filesystem::is_regular_file(p, ec);
-}
-
-/// Credential discovery: explicit flags win; otherwise env, instance dir, cwd patterns and the
-/// sibling host tree (running from out/bindings/bin). Keeps `--token` optional for local debugging.
-std::string discover_credential(const char* env_key, const char* instance_rel, const char* name,
-                                const std::string& argv0, std::vector<std::string>* tried) {
-    const char* env_value = std::getenv(env_key);
-    if (env_value && *env_value) {
-        if (readable(env_value)) return env_value;
-        tried->push_back(std::string(env_key) + "=" + env_value);
-    }
-    std::vector<std::filesystem::path> roots;
-    std::error_code ec;
-    const auto cwd = std::filesystem::current_path(ec);
-    if (!ec) roots.push_back(cwd);
-    const auto exe_dir = std::filesystem::absolute(argv0, ec).parent_path();
-    if (!ec && !exe_dir.empty()) roots.push_back(exe_dir);
-    if (const char* inst = std::getenv("MEDIASERVO_INSTANCE_DIR"); inst && *inst) {
-        roots.insert(roots.begin(), std::filesystem::path(inst));
-    }
-    const std::vector<std::string> rels = {
-        instance_rel,
-        std::string("../") + instance_rel,
-        std::string("../../") + instance_rel,
-        std::string("../../host/") + instance_rel,
-        std::string("out/host/") + instance_rel,
-    };
-    for (const auto& root : roots) {
-        for (const auto& rel : rels) {
-            const auto candidate = root / rel / name;
-            if (readable(candidate)) return candidate.string();
-            tried->push_back(candidate.string());
-        }
-    }
-    return {};
-}
+// Credential discovery lives in examples/sdk/common/link_discovery.hpp: the viewer,
+// T0 and T1 must pick the same credential (a divergent copy reads another bus).
 
 // J1/F5: the shipped binary must prove it can open a window. Ask SDL for its
 // compiled-in driver list (legal before SDL_Init) — a compile-time marker only
@@ -168,17 +133,9 @@ int main(int argc, char** argv) {
 
     if (args.token.empty() && args.caps.empty()) {
         std::vector<std::string> tried;
-        // Read-capable presets first: Perception (camera/*), Monitor (camera/* + stats/*), Recorder.
-        const char* token_names[] = {"ros-vision.token", "agent.token", "recorder.token"};
-        for (const char* name : token_names) {
-            args.token = discover_credential("MEDIASERVO_LINK_TOKEN", "etc/link", name, argv[0],
-                                             &tried);
-            if (!args.token.empty()) break;
-        }
-        if (args.token.empty()) {
-            args.caps = discover_credential("MEDIASERVO_LINK_CAPS", "etc/link", "caps.json",
-                                            argv[0], &tried);
-        }
+        const auto cred = framebus_tools::discover_bus_credential(argv[0], &tried);
+        args.token = cred.token;
+        args.caps = cred.caps;
         if (args.token.empty() && args.caps.empty()) {
             std::fprintf(stderr,
                          "no token/caps found; pass --token/--caps, set MEDIASERVO_LINK_TOKEN, "

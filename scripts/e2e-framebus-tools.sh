@@ -80,6 +80,27 @@ grep -q '^\[stats\] topic=camera/v1/sdk wire=1 ' "$TMP/top.out" ||
     FAIL_MSG "top (piped) did not degrade to the stats line format"
 grep -q '^\[bus\] wire=1' "$TMP/top.out" || FAIL_MSG "top (piped) printed no [bus] wire line"
 
+NOTE "no-arg discovery (U1 parity with the viewer)"
+# cwd = the instance root: discovery must find etc/link/<token> without any flags,
+# report which file it picked, and never fall back to the usage text.
+STATS_ABS=$(cd "$(dirname "$STATS")" && pwd)/$(basename "$STATS")
+TOP_ABS=$(cd "$(dirname "$TOP")" && pwd)/$(basename "$TOP")
+INST_ROOT=$(cd "$(dirname "$TOKEN")/../.." 2>/dev/null && pwd || true)
+if [ -d "${INST_ROOT:-/nonexistent}/etc/link" ]; then
+    for tool in "$STATS_ABS" "$TOP_ABS"; do
+        out=$(cd "$INST_ROOT" && env "$RUNTIME_PATH_VAR=$ROOT/target/debug" \
+            timeout 30 "$tool" --duration 1 2>"$TMP/narg.err" || true)
+        name=$(basename "$tool")
+        echo "$out" | grep -q '^\[stats\] topic=' || FAIL_MSG "$name (no args): no '[stats]' line"
+        grep -q '^using .*\.\(token\|json\)$' "$TMP/narg.err" ||
+            FAIL_MSG "$name (no args): did not report the discovered credential"
+        grep -q 'usage:' "$TMP/narg.err" && FAIL_MSG "$name (no args): fell back to usage (discovery failed)"
+    done
+    [ "$FAIL" = 0 ] && echo "OK: both tools discover the credential with no arguments"
+else
+    echo "SKIP: token is not under <instance>/etc/link — the no-arg discovery leg needs that layout"
+fi
+
 NOTE "TUI on a pty (alt screen + 'q')"
 if command -v script >/dev/null 2>&1; then
     printf 'q' | timeout 20 script -qec "$TOP --token $TOKEN" /dev/null >"$TMP/tui.out" 2>&1

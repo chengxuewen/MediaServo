@@ -93,6 +93,11 @@ Two prebuilt tools share the C ABI and run on a headless box:
 ./bin/mediaservo-framebus-top --token <token>
 ```
 
+No credential flags = the same auto-discovery as the viewer (env → instance dir → cwd → the
+executable's dir; the pick is printed as `using <path>`), and no `--topic` = every topic the token
+may read. Topics the token's ACL does not grant are skipped with one summary line, because a
+shared bus enumerates other consumers' topics too.
+
 `framebus-top` needs a terminal: with a pipe or `--duration N` it prints the same `[stats]` lines as
 `framebus-stats`, so CI and log capture work unchanged. The branded host tree ships
 `bin/<brand>-framebus-{stats,top}` next to the viewer.

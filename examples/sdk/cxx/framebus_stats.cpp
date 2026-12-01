@@ -5,6 +5,9 @@
  * `Stream::on_frame` (exceptions are caught by the wrapper; 3 consecutive ones stop that stream),
  * and `Stream::callback_errors()`.
  *
+ * No credential flags = auto-discover (env -> instance dir -> cwd -> the executable's dir),
+ * same cascade as framebus_viewer/framebus_top; no --topic = every discovered topic.
+ *
  * Build (inside the SDK tree, lib in ../lib):
  *   c++ -std=c++11 -O2 -I include -I examples/sdk/common examples/sdk/cxx/framebus_stats.cpp \
  *       -L lib -lmediaservo_link -o framebus_stats_cxx
@@ -23,6 +26,7 @@
 #include "mediaservo/link.hpp"
 
 #include "frame_v1.h"
+#include "link_discovery.hpp"
 
 namespace {
 
@@ -158,8 +162,10 @@ void on_frame(Stats& s, const mediaservo::link::FrameView& frame) {
 
 void usage(const char* argv0) {
     std::fprintf(stderr,
-                 "usage: %s (--token PATH | --caps PATH) [--topic TOPIC]... [--duration SEC] "
-                 "[--interval-ms MS]\n",
+                 "usage: %s [--token PATH | --caps PATH] [--topic TOPIC]... [--duration SEC] "
+                 "[--interval-ms MS]\n"
+                 "       no credential flags = auto-discover token/caps (env, instance dir, cwd,\n"
+                 "       the executable's dir); no --topic = every discovered topic\n",
                  argv0);
 }
 
@@ -195,9 +201,20 @@ int main(int argc, char** argv) {
         }
     }
     if (token.empty() && caps.empty()) {
-        usage(argv[0]);
-        return 2;
+        // U1 parity with the viewer: no credential flags = discover (env -> instance
+        // dir -> cwd -> exe dir), and say which file we picked on stderr.
+        std::vector<std::string> tried;
+        const auto cred = framebus_tools::discover_bus_credential(argv[0], &tried);
+        token = cred.token;
+        caps = cred.caps;
+        if (token.empty() && caps.empty()) {
+            std::fprintf(stderr, "no token/caps found; pass --token/--caps or set MEDIASERVO_LINK_TOKEN. Tried:\n");
+            for (const auto& p : tried) std::fprintf(stderr, "  %s\n", p.c_str());
+            usage(argv[0]);
+            return 2;
+        }
     }
+    std::fprintf(stderr, "using %s\n", caps.empty() ? token.c_str() : caps.c_str());
     if (interval_ms <= 0) {
         interval_ms = 1000;
     }
@@ -238,9 +255,16 @@ int main(int argc, char** argv) {
 
     std::vector<mediaservo::link::Stream> streams;
     std::vector<std::unique_ptr<Stats>> stats;
+    int acl_skipped = 0;
     for (const auto& topic : topics) {
         auto stream = bus.subscribe(topic);
         if (!stream.has_value()) {
+            // A shared bus enumerates other consumers' topics too; "acl denied" is the
+            // normal answer for those. One summary line, not a wall of errors.
+            if (stream.error().message.find("acl denied") != std::string::npos) {
+                ++acl_skipped;
+                continue;
+            }
             std::fprintf(stderr, "subscribe(%s) failed: %s\n", topic.c_str(),
                          stream.error().message.c_str());
             continue;
@@ -261,6 +285,16 @@ int main(int argc, char** argv) {
         streams.push_back(std::move(stream.value()));
         stats.push_back(std::move(s));
         std::fprintf(stderr, "subscribed %s\n", topic.c_str());
+    }
+    if (acl_skipped > 0) {
+        std::fprintf(stderr,
+                     "[bus] skipped %d topic(s): this token's ACL does not grant them\n",
+                     acl_skipped);
+    }
+    if (streams.empty()) {
+        std::fprintf(stderr, "no stream subscribed (check the token's topic grants)\n");
+        (void)bus.close();
+        return 2;
     }
 
     for (int elapsed_ms = 0; elapsed_ms < duration_s * 1000; elapsed_ms += 50) {

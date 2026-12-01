@@ -81,6 +81,13 @@ teams); for development process details, consult git log directly. Newest versio
   `build example framebus_viewer` fails. The viewer reports `profile=desktop x11=yes|no` from
   SDL's runtime driver list, so a binary that cannot open a window is never staged. The host
   runtime `libmediaservo_link.so` now follows any FrameBus tool, not the viewer.
+- [sdk-field] `framebus-stats` and `framebus-top` need no arguments: they run the same
+  credential discovery as the viewer (env -> instance dir -> cwd -> executable dir,
+  printed as `using <path>`) and subscribe to every topic the token may read. Topics
+  the ACL does not grant are skipped with one summary line instead of an error each,
+  so a shared bus full of other consumers' topics stays readable. The discovery
+  cascade now lives in `examples/sdk/common/link_discovery.hpp` (one copy for all
+  three tools).
 - [sdk-field] FrameBus debug tools ship in the host and SDK packages: `framebus-stats` (line
   output, script-friendly) and `framebus-top` (ANSI dashboard; without a TTY it prints the same
   `[stats]` lines). Both link the C ABI only — no SDL/X11 — and are installed as
