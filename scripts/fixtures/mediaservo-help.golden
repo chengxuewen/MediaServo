@@ -42,6 +42,6 @@ Examples:
   ./mediaservo.sh build image prod              # tree-packaged prod image
   ./mediaservo.sh package image --dist dist/    # offline site artifact set
   ./mediaservo.sh build image dev && ./mediaservo.sh dev up   # dev container
-  ./mediaservo.sh build gui-deps --profile auto
+  ./mediaservo.sh build gui-deps [--provider pixi]
 
 Exit codes: 0 success | 1 not running / target missing | 2 bad args

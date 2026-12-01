@@ -2,7 +2,7 @@
 # all-gates — local merged gate for the 13 ci.yml jobs (verified 09-18: the remote has no Actions runner,
 # this script = the gate's real execution form; ci.yml stays for auto-activation on the GitHub mirror day, both forms share one semantics).
 # Usage: pixi run all-gates [--full]
-#   Default quick: static/compile/pure-test gates; --full adds heavy gates (bindings assembly/cxx/gui/gstreamer).
+#   Default quick: static/compile/pure-test gates; --full adds heavy gates (bindings assembly/cxx/gui/gstreamer/deploy/packaging).
 #   mediasoup e2e / weaknet gates = auto-SKIP while port 9800 is occupied (PIT-192 live-instance mutual exclusion).
 # Honesty principle: outstanding lint debt (logged in the V batch) stays red — no downgrade, no whitelist — it goes green when paid off.
 set -uo pipefail
@@ -125,6 +125,15 @@ if [ "$FULL" = 1 ]; then
     gate "abi drift+client"       bash -c 'bash scripts/check-abi-drift.sh && bash scripts/check-abi-client.sh'
     gate "delivery smoke"         bash scripts/e2e-delivery.sh
     gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
+    # Packaging lane (host + sdk-field tars, extraction, doctor + start/stop
+    # smoke). oxmgr is a hard packaging dependency (the host tree ships the
+    # process manager): a box with it in PATH or ~/.cache/oxmgr runs the gate,
+    # anything else skips with the install hint instead of a red gate.
+    if command -v oxmgr >/dev/null 2>&1 || ls -1d "$HOME"/.cache/oxmgr/oxmgr-v*/oxmgr >/dev/null 2>&1; then
+        gate "package e2e"        bash scripts/e2e-package.sh
+    else
+        SKIP "package e2e" "no oxmgr in PATH or ~/.cache/oxmgr (packaging needs the process manager)"
+    fi
     gate "sdk examples (B1)"      bash scripts/e2e-sdk-examples.sh
     gate "link compat matrix"     bash scripts/e2e-link-compat.sh
     gate "auth multiuser"         bash scripts/e2e-auth-multiuser.sh
