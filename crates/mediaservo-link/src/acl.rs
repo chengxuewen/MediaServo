@@ -10,7 +10,7 @@ pub enum Role {
     Capture,
     /// Processor node: subscribes camera frames, publishes derived topics (e.g. stitched).
     Processor,
-    /// Pusher node: subscribes frames, pushes WebRTC, publishes own stats (stats/*).
+    /// Pusher node: subscribes frames, pushes WebRTC, publishes own telemetry (telemetry/*).
     Pusher,
     /// Cockpit puller (no permission on the local bus).
     Puller,
@@ -42,14 +42,14 @@ impl NodeAcl {
             Role::Capture => (vec!["camera/*".into()], vec![]),
             Role::Processor => (vec!["video/*".into()], vec!["camera/*".into()]),
             Role::Pusher => (
-                vec!["stats/*".into()],
+                vec!["telemetry/*".into()],
                 vec!["camera/*".into(), "video/*".into(), "vision/*".into()],
             ),
             Role::Puller => (vec![], vec![]),
-            // E2 push-status reporting: Recorder subscribes frames + publishes stats/*
+            // E2 push-status reporting: Recorder subscribes frames + publishes telemetry/*
             // F3: subscribe vision results (vision/<camera-id>, D-H8 chain)
             Role::Recorder => (
-                vec!["stats/*".into()],
+                vec!["telemetry/*".into()],
                 vec!["camera/*".into(), "video/*".into(), "vision/*".into()],
             ),
             Role::Control => (
@@ -61,7 +61,7 @@ impl NodeAcl {
             Role::Perception => {
                 (vec!["perception/*".into(), "vision/*".into()], vec!["camera/*".into()])
             }
-            Role::Monitor => (vec![], vec!["camera/*".into(), "stats/*".into()]),
+            Role::Monitor => (vec![], vec!["camera/*".into(), "telemetry/*".into()]),
         };
         Self { node_id, role, publish_allow, subscribe_allow }
     }

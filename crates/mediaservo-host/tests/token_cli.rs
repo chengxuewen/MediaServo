@@ -9,7 +9,12 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-use mediaservo_link::{Claims, FrameTopic, Role, TokenFile};
+use pkcs8::{DecodePrivateKey, EncodePublicKey};
+
+use mediaservo_link::{
+    CapabilityToken, Claims, Ed25519SigningKey, Ed25519VerifyingKey, FrameTopic, NodeAcl, NodeId,
+    Role, TokenFile,
+};
 
 fn host() -> Command {
     Command::new(env!("CARGO_BIN_EXE_mediaservo-host"))
@@ -90,7 +95,7 @@ fn issue_subscribe_role_puts_topics_in_subscribe_allow() {
     init(dir.path());
     let tok = dir.path().join("streamer.token");
 
-    // streamer role: pusher (subscribes camera/*, publishes stats/*)
+    // streamer role: pusher (subscribes camera/*, publishes telemetry/*)
     let out = issue(
         dir.path(),
         &[
@@ -107,7 +112,7 @@ fn issue_subscribe_role_puts_topics_in_subscribe_allow() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let claims = decode_claims(&tok);
     assert_eq!(claims.role, Role::Pusher);
-    assert_eq!(claims.acl.publish_allow, vec!["stats/*"], "pusher publish right for stats/*");
+    assert_eq!(claims.acl.publish_allow, vec!["telemetry/*"], "pusher publish right for telemetry/*");
     assert_eq!(claims.acl.subscribe_allow, vec!["camera/cam0"]);
 }
 
@@ -246,7 +251,7 @@ fn issue_all_standard_set_with_correct_claims() {
     assert_eq!(stream.role, Role::Pusher);
     assert_eq!(stream.node_id, "host-streamer-cam0");
     assert_eq!(stream.acl.subscribe_allow, vec!["camera/cam0", "camera/v1/cam0", "vision/cam0"]);
-    assert_eq!(stream.acl.publish_allow, vec!["stats/*"]);
+    assert_eq!(stream.acl.publish_allow, vec!["telemetry/*"]);
     assert!(
         stream.acl.can_subscribe(&FrameTopic::new("camera/v1/cam0")),
         "ruling 27: the default Pusher token must allow the v1 dialect subscribe"
@@ -257,13 +262,13 @@ fn issue_all_standard_set_with_correct_claims() {
     assert_eq!(rec.role, Role::Recorder);
     assert_eq!(rec.node_id, "host-recorder");
     assert_eq!(rec.acl.subscribe_allow, vec!["camera/*", "video/*", "vision/*"]);
-    assert_eq!(rec.acl.publish_allow, vec!["stats/*"]);
+    assert_eq!(rec.acl.publish_allow, vec!["telemetry/*"]);
 
-    // etc/link/agent.token: Monitor matrix default (subscribes camera/* + stats/*, no publish)
+    // etc/link/agent.token: Monitor matrix default (subscribes camera/* + telemetry/*, no publish)
     let agent = decode_claims(&dir.path().join("etc/link/agent.token"));
     assert_eq!(agent.role, Role::Monitor);
     assert_eq!(agent.node_id, "host-agent");
-    assert_eq!(agent.acl.subscribe_allow, vec!["camera/*", "stats/*"]);
+    assert_eq!(agent.acl.subscribe_allow, vec!["camera/*", "telemetry/*"]);
     assert!(agent.acl.publish_allow.is_empty());
 
     // the ROS token is not auto-issued (explicit --for-ros)
@@ -345,12 +350,12 @@ fn issue_rejects_topic_outside_role_matrix() {
         stderr.contains("vision/cam0"),
         "stderr should name the over-privilege topic, got: {stderr}"
     );
-    // pusher subscribes camera/video/vision only - stats/x is over-privilege
+    // pusher subscribes camera/video/vision only - telemetry/x is over-privilege
     let out = issue(
         dir.path(),
-        &["--role", "pusher", "--node", "n", "--topic", "stats/x", "--out", "y.token"],
+        &["--role", "pusher", "--node", "n", "--topic", "telemetry/x", "--out", "y.token"],
     );
-    assert_eq!(out.status.code(), Some(2), "pusher subscribing stats/* must be rejected");
+    assert_eq!(out.status.code(), Some(2), "pusher subscribing telemetry/* must be rejected");
     assert!(!dir.path().join("x.token").exists(), "no file should be written on failure");
 }
 
@@ -436,4 +441,44 @@ fn issue_writes_audit_entry() {
     assert_eq!(v["out"], serde_json::json!(tok.to_string_lossy()));
     assert!(v["ts"].as_u64().unwrap() > 0, "ts should be filled");
     assert_eq!(v["ttl"], serde_json::json!(10 * 365 * 24 * 3600), "the default ttl = 10 years");
+}
+
+/// Ruling 35 migration: `token renew` re-signs an existing token against the current
+/// matrix — a pre-rename `stats/*` grant becomes `telemetry/*` — and is idempotent.
+#[test]
+fn renew_rewrites_legacy_stats_grants_and_is_idempotent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+
+    // Craft a legacy pusher token (the grant surface before the rename).
+    let pem = std::fs::read(root.join("etc/link/signing.pem")).expect("signing.pem");
+    let sk = Ed25519SigningKey::from_pem(&pem);
+    let dalek = ed25519_dalek::SigningKey::from_pkcs8_pem(&String::from_utf8_lossy(&pem))
+        .expect("pkcs8 key");
+    let mut acl = NodeAcl::for_role(NodeId::new("host-streamer-s0"), Role::Pusher);
+    acl.publish_allow = vec!["stats/*".to_string()];
+    let token = CapabilityToken::sign_with_wire_versions(&acl, 3600, &sk, vec![0, 1])
+        .expect("sign legacy token");
+    let vk_pem = dalek.verifying_key().to_public_key_pem(pkcs8::LineEnding::LF).expect("vk pem");
+    let vk = Ed25519VerifyingKey::from_pem(vk_pem.as_bytes());
+    let path = root.join("etc/link/s0-stream.token");
+    std::fs::write(&path, TokenFile::encode(&token, &vk)).expect("write legacy token");
+
+    let out = host().arg("token").arg("renew").arg(root).output().expect("spawn token renew");
+    assert!(out.status.success(), "renew failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("s0-stream.token"), "renew output: {stdout}");
+    assert!(stdout.contains("stats/* -> telemetry/*"), "renew output: {stdout}");
+
+    let claims = decode_claims(&path);
+    assert_eq!(claims.acl.publish_allow, vec!["telemetry/*"], "grant not migrated");
+    assert_eq!(claims.node_id, "host-streamer-s0", "node id must survive");
+    assert_eq!(claims.role, Role::Pusher, "role must survive");
+
+    // Idempotent: nothing left to migrate, and no extra grant appears.
+    let again = host().arg("token").arg("renew").arg(root).output().expect("spawn renew again");
+    assert!(again.status.success());
+    assert!(String::from_utf8_lossy(&again.stdout).contains("0 renamed"));
+    assert_eq!(decode_claims(&path).acl.publish_allow, vec!["telemetry/*"]);
 }

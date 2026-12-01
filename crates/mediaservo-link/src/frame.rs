@@ -10,7 +10,7 @@ pub struct FrameMeta {
     pub width: u32,
     pub height: u32,
     /// Pixel format (0=unknown, 1=I420, 2=NV12, 3=RGBA, 4=JSON payload - not pixels,
-    /// e.g. E2 streamer push-status on stats/* topics).
+    /// e.g. E2 streamer push-status on telemetry/* topics).
     pub format: u8,
     /// Metadata version (for evolution, D243): wire major. encode writes [`Self::WIRE_VERSION`] for v0.
     /// decode parses the 36B common prefix for any version; unknown majors are delivered to the consumer

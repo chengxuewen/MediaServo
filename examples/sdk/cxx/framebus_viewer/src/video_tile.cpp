@@ -7,6 +7,7 @@
 #include <imgui.h>
 
 #include "frame_v1.h"
+#include "video_plane.hpp"
 
 namespace framebus_viewer {
 
@@ -30,6 +31,10 @@ bool VideoTile::subscribe(mediaservo::link::Bus& bus, std::string* err) {
 
 void VideoTile::on_frame(const mediaservo::link::FrameView& frame) {
     const mediaservo_frame_meta_t& meta = frame.meta;
+    if (!framebus_tools::is_video_format(meta.format)) {
+        set_note("non-video payload (JSON) — skipped");   // ruling 36
+        return;
+    }
     stats_.on_frame(meta, frame.len);
 
     if (meta.version == 1) {
@@ -87,7 +92,7 @@ void VideoTile::update_texture(void* renderer) {
     }
 }
 
-void VideoTile::draw() {
+void VideoTile::draw(bool header) {
     const Stats::Snapshot s = stats_.snapshot();
     std::string note;
     {
@@ -96,20 +101,23 @@ void VideoTile::draw() {
     }
 
     ImGui::PushID(topic_.c_str());
-    ImGui::Text("%s", topic_.c_str());
-    if (!screenshot_) {
-        ImGui::SameLine();
-        if (s.version > 1) {
-            ImGui::TextDisabled("wire=%u unsupported  %s %ux%u", static_cast<unsigned>(s.version),
-                                Stats::format_name(s.format), static_cast<unsigned>(s.width),
-                                static_cast<unsigned>(s.height));
-        } else {
-            ImGui::TextDisabled("wire=%u %s %ux%u fps=%.1f %.2fms p99=%.2f gaps=%llu bytes=%llu",
-                                static_cast<unsigned>(s.version), Stats::format_name(s.format),
-                                static_cast<unsigned>(s.width), static_cast<unsigned>(s.height),
-                                s.fps, s.latency_avg_ms, s.latency_p99_ms,
-                                static_cast<unsigned long long>(s.gaps),
-                                static_cast<unsigned long long>(s.last_bytes));
+    if (header) {
+        ImGui::Text("%s", topic_.c_str());
+        if (!screenshot_) {
+            ImGui::SameLine();
+            if (s.version > 1) {
+                ImGui::TextDisabled("wire=%u unsupported  %s %ux%u",
+                                    static_cast<unsigned>(s.version), Stats::format_name(s.format),
+                                    static_cast<unsigned>(s.width),
+                                    static_cast<unsigned>(s.height));
+            } else {
+                ImGui::TextDisabled(
+                    "wire=%u %s %ux%u fps=%.1f %.2fms p99=%.2f gaps=%llu bytes=%llu",
+                    static_cast<unsigned>(s.version), Stats::format_name(s.format),
+                    static_cast<unsigned>(s.width), static_cast<unsigned>(s.height), s.fps,
+                    s.latency_avg_ms, s.latency_p99_ms, static_cast<unsigned long long>(s.gaps),
+                    static_cast<unsigned long long>(s.last_bytes));
+            }
         }
     }
 
@@ -125,6 +133,10 @@ void VideoTile::draw() {
                             static_cast<float>(texture_.height()) * scale));
     } else {
         ImGui::TextDisabled("%s", note.empty() ? "waiting for frames..." : note.c_str());
+    }
+    if (!header && !screenshot_ && ImGui::GetContentRegionAvail().y > 14) {
+        ImGui::TextDisabled("%s  fps=%.1f  %.2fms  gaps=%llu", Stats::format_name(s.format), s.fps,
+                            s.latency_avg_ms, static_cast<unsigned long long>(s.gaps));
     }
     ImGui::PopID();
 }

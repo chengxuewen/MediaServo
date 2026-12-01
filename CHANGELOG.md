@@ -73,6 +73,22 @@ teams); for development process details, consult git log directly. Newest versio
   `build example framebus_viewer --supply pixi` builds the viewer against that
   tree. The examples configure records the provider, so switching between the
   system and pixi trees reconfigures instead of importing the wrong SDL.
+- [sdk-field] FrameBus telemetry moved to its own namespace: the streamer publishes
+  `telemetry/stream/<stream-id>` instead of `stats/stream-<id>`, the ACL grant is
+  `telemetry/*`, and the data-flow monitor subscribes the same name. Tokens issued
+  before the rename migrate in place with the new `host token renew [<dir>]`
+  (same signing key, re-signed claims, per-token diff line, idempotent; covers the
+  ROS token and custom topic grants that `token issue --all` skips).
+- [sdk-field] The FrameBus viewer's right pane is split: video sources get a wall
+  that picks a 1/2/4/6/9 grid with 16:9 tiles, while `telemetry/*` and `vision/*`
+  topics land in a compact message table (wire/format/fps/bytes) instead of an empty
+  video tile. Subscribe errors and status share the bottom row, so checking a
+  telemetry topic no longer costs a 260px blank box.
+- [sdk-field] The debug tools default to the video source plane: `framebus-stats` /
+  `framebus-top` subscribe `camera/*` (v0 + v1) when no `--topic` is given, the
+  viewer checks those topics on startup, and frames marked `FORMAT_JSON` (telemetry,
+  vision results) never enter the video stats — the tools print one
+  `[bus] skipped N non-video topic(s)` line instead.
 - [gui-deps] One desktop profile only: the headless SDL build is retired (`build gui-deps
   --profile headless` errors; `MEDIASERVO_ALLOW_HEADLESS_VIEWER` and `MEDIASERVO_REQUIRE_VIEWER`
   are dead and only warn), and the install tree converges to `<anchor>/sdl3[-<provider>]/` with

@@ -19,7 +19,7 @@ class TopicList {
 public:
     /// Re-enumerate topics; checkbox state is preserved by name. Unknown names from `preselect`
     /// are kept (a publisher may start after the viewer).
-    void refresh(const std::vector<std::string>& preselect, bool check_first_if_none);
+    void refresh(const std::vector<std::string>& preselect, bool check_sources_if_none);
 
     /// Draw the list; on_toggle(name, checked) fires when a checkbox changes.
     void draw(const std::function<void(const std::string&, bool)>& on_toggle);

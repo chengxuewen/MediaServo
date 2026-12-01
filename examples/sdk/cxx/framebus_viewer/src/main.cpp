@@ -8,6 +8,7 @@
 // so the viewer subscribes to the enumerated names instead of synthesizing a dialect name.
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -26,7 +27,9 @@
 #include "mediaservo/link.hpp"
 
 #include "link_discovery.hpp"
+#include "video_plane.hpp"
 
+#include "message_tile.hpp"
 #include "topic_list.hpp"
 #include "video_tile.hpp"
 
@@ -187,6 +190,7 @@ int main(int argc, char** argv) {
     bool refresh_now = true;
     bool all_applied = false;
     std::map<std::string, std::unique_ptr<framebus_viewer::VideoTile>> tiles;
+    std::map<std::string, std::unique_ptr<framebus_viewer::MessageTile>> msgs;
     std::map<std::string, std::string> errors;
 
     const auto t0 = std::chrono::steady_clock::now();
@@ -210,10 +214,13 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Checkbox state -> subscriptions. Unchecking closes that stream (join happens in close).
+        // Checkbox state -> subscriptions. Video sources get a wall tile; everything else
+        // (telemetry/vision JSON) goes to the message table (rulings 34/36; UI split 12-01).
         for (const auto& entry : list.entries()) {
+            const bool is_video = framebus_tools::is_source_topic(entry.name);
             auto it = tiles.find(entry.name);
-            if (entry.checked && it == tiles.end()) {
+            auto mit = msgs.find(entry.name);
+            if (entry.checked && is_video && it == tiles.end()) {
                 auto tile = std::unique_ptr<framebus_viewer::VideoTile>(
                     new framebus_viewer::VideoTile(entry.name));
                 tile->set_screenshot(args.screenshot);
@@ -229,7 +236,28 @@ int main(int argc, char** argv) {
                 }
             } else if (!entry.checked && it != tiles.end()) {
                 tiles.erase(it);
+            } else if (entry.checked && !is_video && mit == msgs.end()) {
+                auto msg = std::unique_ptr<framebus_viewer::MessageTile>(
+                    new framebus_viewer::MessageTile(entry.name));
+                std::string err;
+                if (msg->subscribe(bus, &err)) {
+                    std::fprintf(stderr, "subscribed %s\n", entry.name.c_str());
+                    msgs.emplace(entry.name, std::move(msg));
+                    errors.erase(entry.name);
+                } else {
+                    errors[entry.name] = err;
+                    std::fprintf(stderr, "subscribe(%s) failed: %s\n", entry.name.c_str(),
+                                 err.c_str());
+                }
+            } else if (!entry.checked && mit != msgs.end()) {
+                msgs.erase(mit);
             }
+        }
+        for (auto it = msgs.begin(); it != msgs.end();) {
+            const bool still_listed = std::any_of(
+                list.entries().begin(), list.entries().end(),
+                [&](const framebus_viewer::TopicEntry& e) { return e.name == it->first; });
+            it = still_listed ? std::next(it) : msgs.erase(it);
         }
         for (auto it = tiles.begin(); it != tiles.end();) {
             const bool still_listed = std::any_of(
@@ -260,14 +288,46 @@ int main(int argc, char** argv) {
         ImGui::EndChild();
 
         ImGui::SameLine();
-        ImGui::BeginChild("tiles", ImVec2(0, 0));
+        // Right pane = video wall (top) + message/telemetry table (bottom); the wall picks the
+        // 1/2/4/6/9 grid from the number of video topics and keeps 16:9 tiles (12-01 UI split).
+        const float right_h = ImGui::GetContentRegionAvail().y;
+        const float wall_h = msgs.empty() ? right_h : std::max(120.0f, right_h * 0.62f);
+        ImGui::BeginChild("wall", ImVec2(0, wall_h), ImGuiChildFlags_Borders);
         if (tiles.empty()) {
-            ImGui::TextDisabled("check a topic on the left (or wait for a publisher)");
+            ImGui::TextDisabled("check a camera topic on the left (or wait for a publisher)");
+        } else {
+            const int n = static_cast<int>(tiles.size());
+            const int cols = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(n))));
+            const int rows = (n + cols - 1) / cols;
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            float tw = (avail.x - spacing * (cols - 1)) / cols;
+            float th = tw * 9.0f / 16.0f;
+            const float max_th = (avail.y - spacing * (rows - 1)) / rows;
+            if (th > max_th) {
+                th = max_th;
+                tw = th * 16.0f / 9.0f;
+            }
+            tw = std::max(80.0f, tw);
+            th = std::max(56.0f, th);
+            int i = 0;
+            for (auto& pair : tiles) {
+                ImGui::PushID(pair.first.c_str());
+                ImGui::BeginChild("tile", ImVec2(tw, th), ImGuiChildFlags_Borders);
+                pair.second->draw(args.screenshot);
+                ImGui::EndChild();
+                ImGui::PopID();
+                if (++i % cols != 0 && i < n) ImGui::SameLine();
+            }
         }
-        for (auto& pair : tiles) {
-            ImGui::BeginChild(pair.first.c_str(), ImVec2(0, 260), ImGuiChildFlags_Borders);
-            pair.second->draw();
-            ImGui::EndChild();
+        ImGui::EndChild();
+
+        ImGui::BeginChild("msgs", ImVec2(0, 0), ImGuiChildFlags_Borders);
+        if (!msgs.empty()) {
+            ImGui::TextDisabled("messages / telemetry (not video)");
+            for (auto& pair : msgs) {
+                pair.second->draw_row();
+            }
         }
         for (const auto& err : errors) {
             ImGui::TextDisabled("%s: %s", err.first.c_str(), err.second.c_str());

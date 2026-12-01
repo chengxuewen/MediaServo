@@ -385,7 +385,7 @@ async fn shutdown_signal() -> std::io::Result<()> {
 }
 
 /// egress stats: logging (e2e evidence: bytes_sent/frames_encoded > 0, aligned with field pattern D4)
-/// + FrameBus publish [`StreamerStats`] JSON to `stats/stream-<id>` (E2 data-plane monitoring,
+/// + FrameBus publish [`StreamerStats`] JSON to `telemetry/stream/<id>` (E2 data-plane monitoring,
 ///   additive; only monitoring subscribers consume; with no consumers the publish short-circuits at zero cost).
 ///   encode-time delta baseline (ΔtotalEncodeTime/ΔframesEncoded — the web stats panel's avg_encode_ms)
 static LAST_ENCODE: std::sync::Mutex<Option<(f64, u64)>> = std::sync::Mutex::new(None);
@@ -756,7 +756,7 @@ async fn main() -> ExitCode {
     );
 
     // E2 additive: push-state topic + monotonic clock origin (for stats publishing)
-    let stats_topic = FrameTopic::new(format!("stats/stream-{}", stream.id));
+    let stats_topic = FrameTopic::new(format!("telemetry/stream/{}", stream.id));
     let started = Instant::now();
     let mut exit_code: u8 = 0;
     let mut last_stats = Instant::now();

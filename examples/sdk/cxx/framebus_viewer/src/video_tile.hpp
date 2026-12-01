@@ -31,8 +31,9 @@ public:
     /// UI thread: drain the latest frame into the texture (call once per frame per tile).
     void update_texture(void* renderer);
 
-    /// UI thread: draw the tile body + overlay.
-    void draw();
+    /// UI thread: draw the tile body + overlay. `header` = the one-line stats caption
+    /// above the image (screenshot/pixel-baseline mode keeps it; the wall layout hides it).
+    void draw(bool header = true);
 
     const std::string& topic() const { return topic_; }
     Stats& stats() { return stats_; }

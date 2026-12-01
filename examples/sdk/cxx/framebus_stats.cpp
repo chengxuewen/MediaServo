@@ -27,6 +27,7 @@
 
 #include "frame_v1.h"
 #include "link_discovery.hpp"
+#include "video_plane.hpp"
 
 namespace {
 
@@ -37,6 +38,7 @@ struct Stats {
     std::uint64_t frames = 0;
     std::uint64_t gaps = 0;
     std::uint64_t bad = 0;
+    std::uint64_t nonvideo = 0;   // FORMAT_JSON frames seen on this topic (ruling 36)
     std::uint64_t seq_last = 0;
     std::uint64_t last_bytes = 0;
     std::uint64_t win_frames = 0;
@@ -112,6 +114,10 @@ void print_stats(Stats& s, bool force) {
 
 void on_frame(Stats& s, const mediaservo::link::FrameView& frame) {
     const mediaservo_frame_meta_t& meta = frame.meta;
+    if (!framebus_tools::is_video_format(meta.format)) {
+        ++s.nonvideo;   // ruling 36: telemetry/result payloads are not video rows
+        return;
+    }
     std::uint64_t lat_ns = 0;
     bool has_lat = false;
 
@@ -243,9 +249,11 @@ int main(int argc, char** argv) {
             return 1;
         }
         for (const auto& info : listed.value()) {
-            if (!info.topic.empty() && topics.size() < kMaxTopics) {
-                topics.push_back(info.topic);
-            }
+            if (info.topic.empty() || topics.size() >= kMaxTopics) continue;
+            // ruling 34: no --topic = the source plane (camera/<id> and camera/v1/<id>);
+            // derived/telemetry topics need an explicit --topic.
+            if (!framebus_tools::is_source_topic(info.topic)) continue;
+            topics.push_back(info.topic);
         }
     }
     if (topics.empty()) {
@@ -304,8 +312,16 @@ int main(int argc, char** argv) {
     // Bus close stops/joins every pump first; then the stream handles are safe to release.
     (void)bus.close();
     streams.clear();
+    int nonvideo_topics = 0;
     for (auto& s : stats) {
+        if (s->frames == 0 && s->nonvideo > 0) {
+            ++nonvideo_topics;
+            continue;
+        }
         print_stats(*s, true);
+    }
+    if (nonvideo_topics > 0) {
+        std::fprintf(stderr, "[bus] skipped %d non-video topic(s)\n", nonvideo_topics);
     }
     return 0;
 }

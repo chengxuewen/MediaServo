@@ -36,6 +36,7 @@
 #include "mediaservo/link.hpp"
 
 #include "frame_v1.h"
+#include "video_plane.hpp"
 #include "link_discovery.hpp"
 
 namespace {
@@ -73,6 +74,7 @@ struct TopicStats {
     std::uint64_t frames = 0;
     std::uint64_t gaps = 0;
     std::uint64_t bad = 0;
+    std::uint64_t nonvideo = 0;   // FORMAT_JSON frames on this topic (ruling 36)
     std::uint64_t seq_last = 0;
     std::uint64_t last_bytes = 0;
     std::uint64_t win_frames = 0;
@@ -113,6 +115,11 @@ double percentile(const TopicStats& s, double p) {
 
 void on_frame(TopicStats& s, const mediaservo::link::FrameView& frame) {
     const mediaservo_frame_meta_t& meta = frame.meta;
+    if (!framebus_tools::is_video_format(meta.format)) {
+        std::lock_guard<std::mutex> guard(g_mu);
+        ++s.nonvideo;   // ruling 36: telemetry/result payloads are not video rows
+        return;
+    }
     std::uint64_t lat_ns = 0;
     bool has_lat = false;
 
@@ -452,9 +459,10 @@ int main(int argc, char** argv) {
             return 1;
         }
         for (const auto& info : listed.value()) {
-            if (!info.topic.empty() && topics.size() < kMaxTopics) {
-                topics.push_back(info.topic);
-            }
+            if (info.topic.empty() || topics.size() >= kMaxTopics) continue;
+            // ruling 34: no --topic = the source plane (camera/<id> and camera/v1/<id>).
+            if (!framebus_tools::is_source_topic(info.topic)) continue;
+            topics.push_back(info.topic);
         }
     }
     if (topics.empty()) {
@@ -530,6 +538,7 @@ int main(int argc, char** argv) {
             next += std::chrono::milliseconds(interval_ms);
             std::this_thread::sleep_until(std::min(next, deadline));
             for (auto& s : items) {
+                if (s->frames == 0 && s->nonvideo > 0) continue;   // ruling 36
                 print_line(*s);
             }
         }
@@ -539,5 +548,12 @@ int main(int argc, char** argv) {
     (void)bus.close();
     streams.clear();
     g_items = nullptr;
+    int nonvideo_topics = 0;
+    for (auto& s : items) {
+        if (s->frames == 0 && s->nonvideo > 0) ++nonvideo_topics;
+    }
+    if (nonvideo_topics > 0) {
+        std::fprintf(stderr, "[bus] skipped %d non-video topic(s)\n", nonvideo_topics);
+    }
     return 0;
 }

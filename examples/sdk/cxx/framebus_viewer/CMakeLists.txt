@@ -4,7 +4,8 @@ add_executable(mediaservo-framebus-viewer
     src/main.cpp
     src/topic_list.cpp
     src/video_tile.cpp
-    src/stats.cpp)
+    src/stats.cpp
+    src/message_tile.cpp)
 set_target_properties(mediaservo-framebus-viewer PROPERTIES
     FOLDER "${MEDIASERVO_IDE_ROOT}examples/sdk/cxx/framebus_viewer"
     # Shipped copy: out/bindings/bin/../lib = the package lib dir. The build tree keeps its

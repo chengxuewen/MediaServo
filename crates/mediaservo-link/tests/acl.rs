@@ -29,9 +29,9 @@ fn pusher_sub_not_pub() {
     assert!(a.can_subscribe(&FrameTopic::new("video/stitched")));
     // F3: pusher node subscribes vision results (vision/<camera-id>, D-H8 chain)
     assert!(a.can_subscribe(&FrameTopic::new("vision/cam0")));
-    // stats/* publish permission (push-status reporting, E2 design)
-    assert!(a.can_publish(&FrameTopic::new("stats/stream-s0")));
-    assert!(a.can_publish(&FrameTopic::new("stats/x")));
+    // telemetry/* publish permission (push-status reporting, E2 design)
+    assert!(a.can_publish(&FrameTopic::new("telemetry/stream/s0")));
+    assert!(a.can_publish(&FrameTopic::new("telemetry/x")));
     // no camera/video/vision publish rights
     assert!(!a.can_publish(&FrameTopic::new("camera/front/raw")));
     assert!(!a.can_publish(&FrameTopic::new("video/x")));
@@ -48,7 +48,7 @@ fn recorder_sub_not_pub() {
     assert!(a.can_subscribe(&FrameTopic::new("vision/cam0")));
     assert!(!a.can_publish(&FrameTopic::new("camera/front/raw")));
     // E2 push-status reporting (streamer token defaults to Recorder, C2 legacy)
-    assert!(a.can_publish(&FrameTopic::new("stats/stream-s0")));
+    assert!(a.can_publish(&FrameTopic::new("telemetry/stream/s0")));
 }
 
 #[test]
@@ -82,8 +82,8 @@ fn puller_no_perm() {
 fn monitor_sub_frames_and_stats_no_pub() {
     let a = acl(Role::Monitor);
     assert!(a.can_subscribe(&FrameTopic::new("camera/front/raw")));
-    assert!(a.can_subscribe(&FrameTopic::new("stats/stream-s0")));
+    assert!(a.can_subscribe(&FrameTopic::new("telemetry/stream/s0")));
     assert!(!a.can_subscribe(&FrameTopic::new("control/cmd")));
     assert!(!a.can_publish(&FrameTopic::new("camera/front/raw")));
-    assert!(!a.can_publish(&FrameTopic::new("stats/stream-s0")));
+    assert!(!a.can_publish(&FrameTopic::new("telemetry/stream/s0")));
 }

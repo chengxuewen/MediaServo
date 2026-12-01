@@ -53,7 +53,7 @@ async fn flow_stats_from_simulated_publisher() {
     let host_toml =
         format!("sources:\n  - id: \"{cam_id}\"\n    mode: \"generator\"\n    fps: 30\n");
 
-    // monitor attach (Monitor role -> subscribes camera/* + stats/*)
+    // monitor attach (Monitor role -> subscribes camera/* + telemetry/*)
     let (mon_tok, mon_vk) = token(Role::Monitor, &format!("monitor-{pid}"));
     let monitor =
         FlowMonitor::attach_with_stall(host_toml, &mon_tok, &mon_vk, Duration::from_millis(300))
@@ -118,10 +118,10 @@ async fn streamer_stats_ingestion() {
     let (mon_tok, mon_vk) = token(Role::Monitor, &format!("monitor-{pid}"));
     let monitor = FlowMonitor::attach(host_toml, &mon_tok, &mon_vk).expect("monitor attach");
 
-    // fake stats publisher (Recorder role -> publishes stats/*; the streamer token defaults to Recorder, C2 legacy)
+    // fake telemetry publisher (Recorder role -> publishes telemetry/*; the streamer token defaults to Recorder, C2 legacy)
     let (st_tok, st_vk) = token(Role::Recorder, &format!("streamer-{pid}"));
     let bus = FrameBus::attach("", &st_tok, &st_vk).expect("stats publisher attach");
-    let topic = FrameTopic::new(format!("stats/stream-{stream_id}"));
+    let topic = FrameTopic::new(format!("telemetry/stream/{stream_id}"));
     let stats = StreamerStats {
         bytes_sent: 12345,
         frames_encoded: 678,

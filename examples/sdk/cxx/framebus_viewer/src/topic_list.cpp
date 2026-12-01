@@ -1,5 +1,7 @@
 #include "topic_list.hpp"
 
+#include "video_plane.hpp"
+
 #include <algorithm>
 #include <map>
 
@@ -32,7 +34,7 @@ void TopicList::set_all(bool checked) {
     }
 }
 
-void TopicList::refresh(const std::vector<std::string>& preselect, bool check_first_if_none) {
+void TopicList::refresh(const std::vector<std::string>& preselect, bool check_sources_if_none) {
     std::map<std::string, bool> checked;
     for (const auto& e : entries_) {
         checked[e.name] = e.checked;
@@ -71,11 +73,15 @@ void TopicList::refresh(const std::vector<std::string>& preselect, bool check_fi
     std::sort(next.begin(), next.end(),
               [](const TopicEntry& a, const TopicEntry& b) { return a.name < b.name; });
 
-    if (check_first_if_none) {
+    if (check_sources_if_none) {
         const bool any = std::any_of(next.begin(), next.end(),
                                      [](const TopicEntry& e) { return e.checked; });
-        if (!any && !next.empty()) {
-            next.front().checked = true; // demo-friendly default: one tile, not eight
+        if (!any) {
+            // ruling 34: no --topic/--all = the source plane (camera/<id> and its v1 twin),
+            // not the first topic alphabetically (which could be a foreign or telemetry one).
+            for (auto& e : next) {
+                if (framebus_tools::is_source_topic(e.name)) e.checked = true;
+            }
         }
     }
     entries_ = std::move(next);

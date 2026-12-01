@@ -12,7 +12,7 @@
 //! camera_configs). No grace -- a stall is a data-plane fact (D-H14 grace only separates the topology
 //! startup window from a fault, and does not apply to the data plane).
 //!
-//! Streamer publish status: the streamer (additive) publishes to `stats/stream-<id>` every 2s
+//! Streamer publish status: the streamer (additive) publishes to `telemetry/stream/<id>` every 2s
 //! a [`StreamerStats`] JSON (marked with FrameMeta::FORMAT_JSON) -> the monitor subscribes and parses it.
 //! `connected` = the most recent stats is within [`STATS_FRESHNESS`] (3 x the streamer 2s interval).
 
@@ -74,7 +74,7 @@ pub struct FlowSnapshot {
     pub streams: Vec<StreamFlow>,
 }
 
-/// Wire format of the streamer publish-status line (the `stats/stream-<id>` JSON payload).
+/// Wire format of the streamer publish-status line (the `telemetry/stream/<id>` JSON payload).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StreamerStats {
     pub bytes_sent: u64,
@@ -171,7 +171,7 @@ impl FlowMonitor {
             }
         }
         for s in streams {
-            let topic = FrameTopic::new(format!("stats/stream-{}", s.id));
+            let topic = FrameTopic::new(format!("telemetry/stream/{}", s.id));
             match bus.subscribe(&topic) {
                 Ok(stream) => {
                     let state = Arc::new(Mutex::new(StreamState::default()));

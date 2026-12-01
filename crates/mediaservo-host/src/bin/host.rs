@@ -811,7 +811,8 @@ fn print_shm_drift(live_apps: usize) {
 /// in translate.rs. Default TTL is 10 years (D-H10 fixed-token policy).
 ///
 /// Every issuance writes an audit record (etc/link/issuance.jsonl JSONL, D-H10 audit discipline).
-const TOKEN_USAGE: &str = "Usage:\n  host token issue --role <capture|processor|pusher|puller|recorder|control|perception|monitor> --node <id> [--topic <T>]... --out <path> [--ttl <secs>] [<dir>]\n  host token issue --all [--ttl <secs>] [<dir>]      # issue the standard vehicle token set from host.yaml (idempotent, skips existing)\n  host token issue --for-ros [--ttl <secs>] [<dir>]  # Perception preset (node=ros-vision, out=etc/link/ros-vision.token, consistent with ros_bridge.yaml)\nROS token example: host token issue --role perception --node ros-vision --out etc/link/ros-vision.token <dir>";
+const TOKEN_USAGE: &str = "Usage:\n  host token issue --role <capture|processor|pusher|puller|recorder|control|perception|monitor> --node <id> [--topic <T>]... --out <path> [--ttl <secs>] [<dir>]\n  host token issue --all [--ttl <secs>] [<dir>]      # issue the standard vehicle token set from host.yaml (idempotent, skips existing)\n  host token issue --for-ros [--ttl <secs>] [<dir>]  # Perception preset (node=ros-vision, out=etc/link/ros-vision.token, consistent with ros_bridge.yaml)
+  host token renew [<dir>]                            # re-sign every existing etc/link/*.token against the current ACL matrix (stats/* -> telemetry/*), same signing key, prints what changed\nROS token example: host token issue --role perception --node ros-vision --out etc/link/ros-vision.token <dir>";
 /// D-H10 fixed-token policy: tokens stay valid long-term and are not rotated with deployments.
 const DEFAULT_TOKEN_TTL_SECS: u64 = 10 * 365 * 24 * 3600;
 /// --for-ros preset: the ROS vision node identity (same file as the ros_bridge.yaml token_path).
@@ -823,12 +824,15 @@ fn cmd_token(args: &mut impl Iterator<Item = String>) -> i32 {
         eprintln!("{TOKEN_USAGE}");
         return 2;
     };
-    if sub != "issue" {
-        eprintln!("unknown token subcommand: {sub}");
-        eprintln!("{TOKEN_USAGE}");
-        return 2;
+    match sub.as_str() {
+        "issue" => cmd_token_issue(args),
+        "renew" => cmd_token_renew(args),
+        _ => {
+            eprintln!("unknown token subcommand: {sub}");
+            eprintln!("{TOKEN_USAGE}");
+            2
+        }
     }
-    cmd_token_issue(args)
 }
 
 fn cmd_token_issue(args: &mut impl Iterator<Item = String>) -> i32 {
@@ -1119,9 +1123,9 @@ fn role_name(r: &Role) -> &'static str {
 /// G1: `host token issue --all` — issue the standard vehicle token set from host.yaml (idempotent,
 /// skip existing — D-H10 fixed tokens):
 ///   etc/link/<cam>.token     Capture  publish camera/<cam> + camera/v1/<cam> (window multi-publish, ruling 27)
-///   etc/link/<stream>.token  Pusher   subscribe camera/<cam> + camera/v1/<cam> + vision/<cam> + publish stats/*
-///   etc/link/recorder.token  Recorder matrix default (subscribe camera/video/vision + publish stats)
-///   etc/link/agent.token     Monitor matrix default (subscribe camera/* + stats/* — E2 data-flow monitoring)
+///   etc/link/<stream>.token  Pusher   subscribe camera/<cam> + camera/v1/<cam> + vision/<cam> + publish telemetry/*
+///   etc/link/recorder.token  Recorder matrix default (subscribe camera/video/vision + publish telemetry)
+///   etc/link/agent.token     Monitor matrix default (subscribe camera/* + telemetry/* — E2 data-flow monitoring)
 /// The ROS token (--for-ros) is not auto-issued — ROS presence is optional.
 fn issue_all(dir: &Path, ttl: u64) -> i32 {
     let cfg_path = dir.join("etc").join("host.yaml");
@@ -1233,6 +1237,134 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
             0
         }
     }
+}
+
+/// `host token renew [<dir>]` — re-sign every existing `etc/link/*.token` against the
+/// CURRENT ACL matrix, keeping node id, role, custom topics and wire versions; the only
+/// directed rewrite is the telemetry rename (`stats/*` -> `telemetry/*`, ruling 33/35).
+/// Same signing key, fresh default TTL, per-token diff line, no dry-run (the operation is
+/// idempotent and the matrix is code — see PLAN §1.13).
+fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
+    let mut dir: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
+        if arg.starts_with("--") {
+            eprintln!("token renew takes no flags (the dir is positional): {arg}");
+            eprintln!("{TOKEN_USAGE}");
+            return 2;
+        }
+        if dir.is_some() {
+            eprintln!("unknown argument: {arg}");
+            eprintln!("{TOKEN_USAGE}");
+            return 2;
+        }
+        dir = Some(PathBuf::from(arg));
+    }
+    let dir = dir.unwrap_or_else(|| PathBuf::from(".host"));
+    let link = dir.join("etc").join("link");
+    let pem_path = link.join("signing.pem");
+    let pem = match std::fs::read(&pem_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("token: failed to read {}: {e} — run host init <dir> first", pem_path.display());
+            return 1;
+        }
+    };
+    let dalek = match ed25519_dalek::SigningKey::from_pkcs8_pem(&String::from_utf8_lossy(&pem)) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("token: {} is not a valid Ed25519 private key: {e}", pem_path.display());
+            return 1;
+        }
+    };
+    let signing = Ed25519SigningKey::from_pem(&pem);
+    let vk_pem = match dalek.verifying_key().to_public_key_pem(LineEnding::LF) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("token: failed to export the verifying key: {e}");
+            return 1;
+        }
+    };
+    let vk = Ed25519VerifyingKey::from_pem(vk_pem.as_bytes());
+
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(&link) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().map(|x| x == "token").unwrap_or(false))
+            .collect(),
+        Err(e) => {
+            eprintln!("token: cannot read {}: {e}", link.display());
+            return 1;
+        }
+    };
+    files.sort();
+    if files.is_empty() {
+        eprintln!("token: no *.token under {} — run host token issue --all first", link.display());
+        return 1;
+    }
+
+    let mut renamed = 0usize;
+    let mut unchanged = 0usize;
+    let mut failed = 0usize;
+    for path in files {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("token: {}: {e}", path.display());
+                failed += 1;
+                continue;
+            }
+        };
+        let claims = match TokenFile::decode(&bytes).and_then(|(vk_in, token)| token.verify(&vk_in)) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("token: {}: {e} (left untouched)", path.display());
+                failed += 1;
+                continue;
+            }
+        };
+        let mut acl = claims.acl.clone();
+        let map = |patterns: &mut Vec<String>| -> bool {
+            let mut changed = false;
+            for p in patterns.iter_mut() {
+                if p == "stats/*" {
+                    *p = "telemetry/*".to_string();
+                    changed = true;
+                }
+            }
+            changed
+        };
+        let pub_changed = map(&mut acl.publish_allow);
+        let sub_changed = map(&mut acl.subscribe_allow);
+        let wire = if claims.wire_versions.is_empty() { vec![0u8] } else { claims.wire_versions.clone() };
+        let token = match CapabilityToken::sign_with_wire_versions(&acl, DEFAULT_TOKEN_TTL_SECS, &signing, wire) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("token: {}: signing failed: {e}", path.display());
+                failed += 1;
+                continue;
+            }
+        };
+        if let Err(e) = write_private_pem(&path, &TokenFile::encode(&token, &vk)) {
+            eprintln!("token: {}: {e}", path.display());
+            failed += 1;
+            continue;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if pub_changed || sub_changed {
+            renamed += 1;
+            let mut what: Vec<&str> = Vec::new();
+            if pub_changed { what.push("publish"); }
+            if sub_changed { what.push("subscribe"); }
+            println!("renewed {name}: {}/{} — stats/* -> telemetry/* ({})",
+                     role_name(&acl.role), acl.node_id.as_str(), what.join("+"));
+        } else {
+            unchanged += 1;
+            println!("renewed {name}: {}/{} — unchanged", role_name(&acl.role), acl.node_id.as_str());
+        }
+    }
+    println!("token renew: {renamed} renamed, {unchanged} unchanged, {failed} failed (ttl={DEFAULT_TOKEN_TTL_SECS}s)");
+    if failed > 0 { 1 } else { 0 }
 }
 
 fn parse_role(s: &str) -> Result<Role, String> {
