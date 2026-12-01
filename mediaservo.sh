@@ -877,11 +877,11 @@ _ms_ensure_viewer() {  # $1=release(0/1); J4: the viewer is optional — never f
         [ -z "$(find "$ROOT/examples/sdk/cxx/framebus_viewer" -newer "$bin" -type f 2>/dev/null | head -1)" ]; then
         return 0
     fi
-    # J3/J4: no X11 dev headers -> no viewer, and no failure. The consumer (deploy/
-    # package) continues; the CMake install rows only stage what exists.
-    if ! _ms_x11_headers_present; then
-        echo "[viewer] WARNING: viewer skipped — no X11 dev headers (J3/J4); install them to ship it:" >&2
-        _ms_viewer_x11_hint
+    # J3/J4: no supply -> no viewer, and no failure. The consumer (deploy/package)
+    # continues; the CMake install rows only stage what exists.
+    _ms_gui_resolve_supply "${_MS_GUI_SUPPLY_CLI:-}"
+    if [ "$_MS_GUI_SUPPLY" = none ]; then
+        echo "[viewer] WARNING: viewer skipped — $_MS_GUI_SUPPLY_REASON" >&2
         return 0
     fi
     # Build only where a toolchain/gui-deps face can exist; clean CI (no pixi, no SDL
@@ -1054,7 +1054,7 @@ _ms_cpack_stage_sdk() {  # $1=staging $2=target $3=brand — L1/L2 halves
     # shellcheck disable=SC2100  # false positive: hyphenated literal assignment inside case body, not arithmetic
     case "$2" in bindings|sdk-field) pkg=sdk-field ;; *) pkg="$2" ;; esac
     bdir="$ROOT/build/packages/$2"   # alias keeps its own cache dir
-    local cfg=(cmake --preset default -B "$bdir" "-DMEDIASERVO_PKG=$pkg" "-DMEDIASERVO_PKG_BRAND=$3" "-DMEDIASERVO_BIND_OUT=$src")
+    local cfg=(cmake --preset default -B "$bdir" "-DMEDIASERVO_PKG=$pkg" "-DMEDIASERVO_PKG_BRAND=$3" "-DMEDIASERVO_BIND_OUT=$src" "-DMEDIASERVO_GUI_DEPS_PROVIDER=${_MS_GUI_PROVIDER:-none}")
     [ "$2" = bindings ] && cfg+=("-DMEDIASERVO_PKG_ALIAS=sdk")   # one-cycle naming slot (F12)
     echo "\$ ${cfg[*]}  (cwd: $ROOT)"
     (cd "$ROOT" && "${cfg[@]}") || exit $?
@@ -1278,14 +1278,90 @@ PIEOF
 
 # sr8 P3 -- GUI dependency face: the SDL3 install prefix is an EXPLICIT-
 # VERB artifact (configure never builds, H2). The ImGui wrapper is consumer-
-# compiled (fetch_only recipe) and needs no verb. Profile auto = the same
-# seven-header probe as cmake/MediaServoGuiDeps.cmake (keep the lists aligned).
+# compiled (fetch_only recipe) and needs no verb. This seven-header probe is the
+# SYSTEM lane only: every GUI command must go through _ms_gui_resolve_supply
+# (gui-deps-supply §5.1) instead of calling it directly (keep the list aligned
+# with cmake/MediaServoGuiDeps.cmake).
 _ms_x11_headers_present() {
     local h
     for h in X11/Xlib.h X11/XKBlib.h X11/extensions/Xfixes.h X11/extensions/XInput2.h \
              X11/extensions/Xrandr.h X11/Xcursor/Xcursor.h X11/extensions/Xext.h; do
         [ -f "/usr/include/$h" ] || return 1
     done
+    return 0
+}
+# The pixi gui-deps environment carries the same headers under <env>/include.
+# Path override exists for tests and for a relocated env (no pixi invocation here:
+# the resolver is side-effect free by contract).
+_ms_gui_pixi_x11_present() {
+    local dir="${MEDIASERVO_GUI_DEPS_PIXI_ENV_DIR:-$ROOT/.pixi/envs/${MEDIASERVO_GUI_DEPS_PIXI_ENV:-gui-deps}}"
+    local h
+    [ -d "$dir" ] || return 1
+    for h in X11/Xlib.h X11/XKBlib.h X11/extensions/Xfixes.h X11/extensions/XInput2.h \
+             X11/extensions/Xrandr.h X11/Xcursor/Xcursor.h X11/extensions/Xext.h; do
+        [ -f "$dir/include/$h" ] || return 1
+    done
+    return 0
+}
+# G0 (gui-deps-supply §5.1): the ONE supply decision. Precedence: --supply >
+# MEDIASERVO_GUI_SUPPLY > MEDIASERVO_GUI_DEPS_PROVIDER (compat) > auto probe.
+# Sets _MS_GUI_SUPPLY (system|pixi|none), _MS_GUI_PROVIDER (none|system|pixi) and
+# _MS_GUI_SUPPLY_REASON, prints the one-line contract once, and NEVER installs or
+# rewrites a cache. "none" is a normal answer (exit 0): the caller decides between
+# skipping (all/deploy/package) and refusing (explicit viewer build).
+_MS_GUI_SUPPLY=""; _MS_GUI_PROVIDER=""; _MS_GUI_SUPPLY_REASON=""
+_ms_gui_resolve_supply() {  # $1 = --supply value (auto|system|pixi), empty = unset
+    [ -n "$_MS_GUI_SUPPLY" ] && return 0   # resolve once per command
+    local want="" src=""
+    if [ -n "${1:-}" ]; then
+        want="$1"; src="--supply"
+    elif [ -n "${MEDIASERVO_GUI_SUPPLY:-}" ]; then
+        want="$MEDIASERVO_GUI_SUPPLY"; src="MEDIASERVO_GUI_SUPPLY"
+    elif [ -n "${MEDIASERVO_GUI_DEPS_PROVIDER:-}" ]; then
+        src="MEDIASERVO_GUI_DEPS_PROVIDER"
+        case "$MEDIASERVO_GUI_DEPS_PROVIDER" in
+            pixi) want=pixi ;;
+            none|system) want=system ;;
+            *) _MS_GUI_SUPPLY=none; _MS_GUI_PROVIDER=none
+               _MS_GUI_SUPPLY_REASON="$src='$MEDIASERVO_GUI_DEPS_PROVIDER' is not none|system|pixi"
+               echo "[gui] supply=none provider=none reason=$_MS_GUI_SUPPLY_REASON" >&2
+               return 2 ;;
+        esac
+    else
+        want=auto; src="auto"
+    fi
+    case "$want" in
+        auto|system|pixi) ;;
+        *) _MS_GUI_SUPPLY=none; _MS_GUI_PROVIDER=none
+           _MS_GUI_SUPPLY_REASON="$src='$want' is not auto|system|pixi"
+           echo "[gui] supply=none provider=none reason=$_MS_GUI_SUPPLY_REASON" >&2
+           return 2 ;;
+    esac
+    local supply=none provider=none reason=""
+    case "$want" in
+        system)
+            if _ms_x11_headers_present; then
+                supply=system; provider=none; reason="$src=system"
+            else
+                reason="$src=system but /usr/include lacks the X11 dev headers"
+            fi ;;
+        pixi)
+            if _ms_gui_pixi_x11_present; then
+                supply=pixi; provider=pixi; reason="$src=pixi"
+            else
+                reason="$src=pixi but the gui-deps pixi env has no X11 headers (pixi install -e gui-deps)"
+            fi ;;
+        auto)
+            if _ms_x11_headers_present; then
+                supply=system; provider=none; reason="auto: system X11 dev headers"
+            elif _ms_gui_pixi_x11_present; then
+                supply=pixi; provider=pixi; reason="auto: pixi gui-deps X11 headers"
+            else
+                reason="auto: no system X11 headers and no gui-deps pixi env"
+            fi ;;
+    esac
+    _MS_GUI_SUPPLY=$supply; _MS_GUI_PROVIDER=$provider; _MS_GUI_SUPPLY_REASON=$reason
+    echo "[gui] supply=$supply provider=$provider reason=$reason" >&2
     return 0
 }
 _ms_pixi_present() {
@@ -1306,9 +1382,11 @@ Error: the framebus viewer needs X11 (a binary built without it dies at runtime:
     ./mediaservo.sh build gui-deps --provider pixi
 EOF
 }
-_ms_viewer_gate() {  # 0 = explicit viewer build may proceed; 1 = refuse (no X11 headers)
-    _ms_x11_headers_present && return 0
+_ms_viewer_gate() {  # 0 = explicit viewer build may proceed; 1 = refuse (no supply)
+    _ms_gui_resolve_supply "${_MS_GUI_SUPPLY_CLI:-}"
+    [ "$_MS_GUI_SUPPLY" != none ] && return 0
     _ms_viewer_x11_hint
+    echo "       reason: $_MS_GUI_SUPPLY_REASON" >&2
     return 1
 }
 _ms_build_eco_deps() {  # $1=release(0/1) $2=ecosystem(vcpkg|conan) $3=pkg $4=generate(0/1)
@@ -1400,10 +1478,14 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
     # can satisfy the supply (X11 dev headers); otherwise the examples configure skips
     # the GUI band and the console tools still build (J3).
     local _gdbt=Debug; [ "$release" = 1 ] && _gdbt=Release
-    if _ms_x11_headers_present &&
-        [ ! -f "${MSRTC_BUILD_ROOT:-$ROOT/build}/3rdparty/sdl3/sdl3/install-$_gdbt/lib/cmake/SDL3/SDL3Config.cmake" ]; then
-        echo "[example] SDL3 install prefix missing → running build gui-deps first" >&2
-        _ms_build_gui_deps "$release" || exit $?
+    _ms_gui_resolve_supply "${_MS_GUI_SUPPLY_CLI:-}"
+    local _gdprov=$_MS_GUI_PROVIDER _gdptag=""
+    [ "$_gdprov" != none ] && _gdptag="-$_gdprov"
+    local _gdanchor="${MSRTC_BUILD_ROOT:-$ROOT/build}/3rdparty"
+    if [ "$_MS_GUI_SUPPLY" != none ] &&
+        [ ! -f "$_gdanchor/sdl3$_gdptag/sdl3/install-$_gdbt/lib/cmake/SDL3/SDL3Config.cmake" ]; then
+        echo "[example] SDL3 install prefix missing → running build gui-deps (provider=$_gdprov) first" >&2
+        _ms_build_gui_deps "$release" "$_gdprov" || exit $?
     fi
     local n spec split b
     local _enames=() _rsnames=()
@@ -1425,7 +1507,7 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
             fi
             # J3: the other GUI example has the same supply requirement as the viewer;
             # an explicit request fails with the install hint instead of a raw make error.
-            if ! _ms_x11_headers_present; then
+            if [ "$_MS_GUI_SUPPLY" = none ]; then
                 case "$n" in imgui_viewer) _ms_viewer_x11_hint; exit 1 ;; esac
             fi
             _enames+=("$n")
@@ -1451,20 +1533,22 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
     if [ -x "$ROOT/.pixi/envs/default/bin/cargo" ]; then
         rustinj=(-DPolyOrch_RUST_CARGO_EXECUTABLE="$ROOT/.pixi/envs/default/bin/cargo" -DPolyOrch_RUSTC_EXECUTABLE="$ROOT/.pixi/envs/default/bin/rustc")
     fi
-    local cfgargs=(-S "$ROOT" -B "$_MS_EXAMPLES_BUILD" "-DCMAKE_BUILD_TYPE=$gen" "-DMEDIASERVO_BUILD_EXAMPLES=ON" "-DMEDIASERVO_BUILD_BINDINGS=ON" "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" "-DPolyOrch_VSCODE_DEBUG_ALL=ON" "${rustinj[@]}")
+    local cfgargs=(-S "$ROOT" -B "$_MS_EXAMPLES_BUILD" "-DCMAKE_BUILD_TYPE=$gen" "-DMEDIASERVO_BUILD_EXAMPLES=ON" "-DMEDIASERVO_BUILD_BINDINGS=ON" "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" "-DPolyOrch_VSCODE_DEBUG_ALL=ON" "-DMEDIASERVO_GUI_DEPS_PROVIDER=$_gdprov" "-DMEDIASERVO_GUI_DEPS_ANCHOR=$_gdanchor" "${rustinj[@]}")
     # stale island-style cache (different source dir) = wipe, or cmake hard-errors
     if [ -f "$_MS_EXAMPLES_BUILD/CMakeCache.txt" ] && ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=$ROOT$" "$_MS_EXAMPLES_BUILD/CMakeCache.txt"; then
         rm -rf "$_MS_EXAMPLES_BUILD"
     fi
     # no -G: scrubbed PATH may lack ninja (pixi-only bin); cmake picks its
     # platform default (Makefiles on bare Linux) — same auto-adapt e2e-delivery uses.
-    # A supply flip (headers installed/removed) must reconfigure: a build dir configured
-    # without the GUI band has no viewer target, so the explicit build would fail.
-    local _want_supply=0; _ms_x11_headers_present && _want_supply=1
-    local _got_supply
+    # A supply flip (headers installed/removed) or a provider flip must reconfigure: a
+    # build dir configured without the GUI band has no viewer target, and a dir pinned
+    # to one provider tree must not silently import the other.
+    local _want_supply=0; [ "$_MS_GUI_SUPPLY" != none ] && _want_supply=1
+    local _got_supply _got_prov
     _got_supply=$(sed -n 's/^MEDIASERVO_GUI_DEPS_AVAILABLE:[A-Z]*=//p' "$_MS_EXAMPLES_BUILD/CMakeCache.txt" 2>/dev/null | head -1)
+    _got_prov=$(sed -n 's/^MEDIASERVO_GUI_DEPS_PROVIDER:[A-Z]*=//p' "$_MS_EXAMPLES_BUILD/CMakeCache.txt" 2>/dev/null | head -1)
     if [ ! -f "$_MS_EXAMPLES_BUILD/CMakeCache.txt" ] || [ "$profile" != debug ] ||
-        [ "${_got_supply:-}" != "$_want_supply" ]; then
+        [ "${_got_supply:-}" != "$_want_supply" ] || [ "${_got_prov:-none}" != "$_gdprov" ]; then
         echo "\$ cmake ${cfgargs[*]}  (cwd: $ROOT)"
         (cd "$ROOT" && "${_MS_STRIP_ENV[@]}" "$(_ms_bridge_env)" cmake "${cfgargs[@]}") || exit $?
     fi
@@ -1525,6 +1609,9 @@ flags (server only):
   --image runtime|dev    DEPRECATED -> 'build image prod|dev' (runtime->prod)
 
 flags (gui-deps only):
+  --supply auto|system|pixi               the single supply decision (also accepted by
+                                          `build example`): auto = system X11 headers else
+                                          the gui-deps pixi env else `supply=none`
   --profile linux-desktop                retired selector: only the desktop profile
                                           exists now (`--profile headless` errors)
   --provider none|system|pixi             dependency provider (pixi OFF by default)
@@ -1550,7 +1637,7 @@ BHEOF
             build-server) set -- build server "${_ms_orig[@]:1}" ;;
         esac
         shift
-        tgt=""; image=""; native=0; release=0; names=(); seen_tgt=0; gd_profile=""; gd_provider=""; gd_pixi_env=""; gd_eco=""; gd_pkg=""; gd_generate=0; bimg_tag=""; bimg_mirror=""
+        tgt=""; image=""; native=0; release=0; names=(); seen_tgt=0; gd_profile=""; gd_provider=""; gd_pixi_env=""; gd_supply=""; gd_eco=""; gd_pkg=""; gd_generate=0; bimg_tag=""; bimg_mirror=""
         while [ $# -gt 0 ]; do
             case "$1" in
                 --release) release=1; shift ;;
@@ -1571,7 +1658,10 @@ BHEOF
                                headless|auto) echo "build: --profile $gd_profile is retired (J1): the headless profile is gone; install the X11 dev headers and build the desktop profile" >&2; exit 2 ;;
                                *) echo "build: argument --profile: invalid choice: '$gd_profile' (only linux-desktop remains)" >&2; exit 2 ;;
                            esac ;;
-                --tag) bimg_tag="${2:?build --tag needs a value}"; shift 2 ;;   # build image only
+                --supply) gd_supply="${2:?build --supply needs a value}"
+                          case "$gd_supply" in auto|system|pixi) ;; *) echo "build: argument --supply: invalid choice: '$gd_supply' (choose from 'auto', 'system', 'pixi')" >&2; exit 2 ;; esac
+                          shift 2 ;;
+                 --tag) bimg_tag="${2:?build --tag needs a value}"; shift 2 ;;   # build image only
                 --mirror) bimg_mirror="${2:?build --mirror needs a value}"; shift 2 ;;   # build image only
                 --image) image="${2:?build --image needs a value}"
                          case "$image" in runtime|dev) ;; *) echo "build: argument --image: invalid choice: '$image' (choose from 'runtime', 'dev')" >&2; exit 2 ;; esac
@@ -1583,6 +1673,8 @@ BHEOF
         tgt="${tgt:-all}"
         case "$tgt" in all|web|host|server|client|bindings|example|gui-deps|image) ;; *) echo "build: argument target: invalid choice: '$tgt' (choose from 'all', 'web', 'host', 'server', 'client', 'bindings', 'example', 'gui-deps', 'image')" >&2; [ "$tgt" = weaknet ] && echo "build: weaknet is not a submodule build target — 'build weaknet' in the parent shell drives cargo build -p mediaservo-weaknet directly; the app-tree staging leg rides build server" >&2; exit 2 ;; esac
         if [ -n "$gd_profile" ] && [ "$tgt" != gui-deps ]; then echo "build --profile only supports build gui-deps (current target=$tgt)" >&2; exit 2; fi
+        if [ -n "$gd_supply" ] && [ "$tgt" != gui-deps ] && [ "$tgt" != example ]; then echo "build --supply supports build gui-deps and build example (current target=$tgt)" >&2; exit 2; fi
+        if [ -n "$gd_supply" ] && [ -n "$gd_provider" ]; then echo "build: --supply and --provider are the same axis (supply=auto|system|pixi vs provider=none|system|pixi) — pass one" >&2; exit 2; fi
         if [ -n "$gd_provider" ] && [ "$tgt" != gui-deps ]; then echo "build --provider only supports build gui-deps (current target=$tgt)" >&2; exit 2; fi
         if [ -n "$gd_pixi_env" ] && [ "$tgt" != gui-deps ]; then echo "build --pixi-env only supports build gui-deps (current target=$tgt)" >&2; exit 2; fi
         if [ -n "$gd_eco" ] && [ "$tgt" != gui-deps ]; then echo "build --ecosystem only supports build gui-deps (current target=$tgt)" >&2; exit 2; fi
@@ -1608,10 +1700,24 @@ BHEOF
             _ms_build_image "$_face"; exit $?
         fi
         if [ "$native" = 1 ] && [ "$tgt" != server ]; then echo "build --native only supports build server (current target=$tgt)" >&2; exit 2; fi
+        _MS_GUI_SUPPLY_CLI="$gd_supply"
         case "$tgt" in
             bindings) _ms_build_bindings "$release"; exit $? ;;
             example)  _ms_build_example "$release" "${names[@]}"; exit $? ;;
             gui-deps) if [ -n "$gd_eco" ]; then _ms_build_eco_deps "$release" "$gd_eco" "$gd_pkg" "$gd_generate"; exit $?; fi
+                      # G0: the supply resolver drives the verb. --provider stays the
+                      # low-level compatibility entry (it bypasses the probe on purpose).
+                      if [ -n "$gd_supply" ] || [ -z "$gd_provider" ]; then
+                          _ms_gui_resolve_supply "${gd_supply:-}"
+                          if [ "$_MS_GUI_SUPPLY" = none ]; then
+                              echo "build gui-deps: no GUI supply — $_MS_GUI_SUPPLY_REASON" >&2
+                              echo "  install the X11 dev headers, or: pixi install -e gui-deps (then --supply pixi)" >&2
+                              exit 1
+                          fi
+                          if [ -z "$gd_provider" ]; then
+                              [ "$_MS_GUI_PROVIDER" = pixi ] && gd_provider=pixi
+                          fi
+                      fi
                       _ms_build_gui_deps "$release" "${gd_provider:-none}" "${gd_pixi_env:-gui-deps}"; exit $? ;;
             all)    _ms_build_host; _ms_build_server "" 0 0; _ms_build_client ;;
             host)   _ms_build_host ;;

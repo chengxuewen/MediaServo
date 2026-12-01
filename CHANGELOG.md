@@ -60,6 +60,19 @@ teams); for development process details, consult git log directly. Newest versio
   with the SDL3/ImGui license files) and the C/C++ console examples. Without those headers the
   package carries the console/TUI tools only (a WARN names the rebuild command). The host tree
   installs the runtime `libmediaservo_link.so` plus a brand-named viewer when it is built.
+- [gui-deps] One supply decision for every GUI command:
+  `MEDIASERVO_GUI_SUPPLY` / `--supply auto|system|pixi` resolves to
+  `supply=system|pixi|none` with a printed reason (system headers first, then
+  the gui-deps pixi environment), and `build example` / `build gui-deps` /
+  `deploy` / `package` read that one answer instead of probing headers
+  themselves. `--provider` stays as the low-level escape; `supply=none` is a
+  normal answer (skip with a WARN, refuse only an explicit viewer build).
+- [gui-deps] The pixi provider lane is wired end to end: `build gui-deps
+  --supply pixi` installs into `<anchor>/sdl3-pixi/` from the `gui-deps`
+  environment (system compilers, no `.pixi` path in the output binaries), and
+  `build example framebus_viewer --supply pixi` builds the viewer against that
+  tree. The examples configure records the provider, so switching between the
+  system and pixi trees reconfigures instead of importing the wrong SDL.
 - [gui-deps] One desktop profile only: the headless SDL build is retired (`build gui-deps
   --profile headless` errors; `MEDIASERVO_ALLOW_HEADLESS_VIEWER` and `MEDIASERVO_REQUIRE_VIEWER`
   are dead and only warn), and the install tree converges to `<anchor>/sdl3[-<provider>]/` with

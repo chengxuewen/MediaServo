@@ -85,25 +85,6 @@ macro(mediaservo_gui_deps)
         message(FATAL_ERROR "mediaservo_gui_deps: MEDIASERVO_GUI_DEPS_PROFILE='${MEDIASERVO_GUI_DEPS_PROFILE}' is retired — only the linux-desktop profile exists (J1); drop the variable")
     endif()
     set(_ms_gd_profile "linux-desktop")
-    # J3: missing supply is a STATUS + skip, never a configure-time FATAL — the
-    # console examples and the FrameBus tools must still build on a headerless box.
-    # Cached so the CLI can notice a supply flip and reconfigure (a build dir
-    # configured without the GUI band has no viewer target to build later).
-    mediaservo_gui_deps_supply(_ms_gd_supply)
-    if(_ms_gd_supply)
-        set(_ms_gd_supply_flag 1)
-    else()
-        set(_ms_gd_supply_flag 0)
-    endif()
-    set(MEDIASERVO_GUI_DEPS_AVAILABLE "${_ms_gd_supply_flag}" CACHE INTERNAL
-        "gui-deps supply (1 = X11 dev headers present, GUI face configured)")
-    if(NOT _ms_gd_supply)
-        message(STATUS "gui-deps: supply=none (no X11 dev headers) — GUI examples skipped; console examples still build")
-    else()
-    if(NOT DEFINED MEDIASERVO_GUI_DEPS_ANCHOR)
-        set(MEDIASERVO_GUI_DEPS_ANCHOR "${MEDIASERVO_REPO_ROOT}/build/3rdparty" CACHE PATH
-            "GUI dependency build anchor (F10 callsite pin; the shell verb resolves MSRTC_BUILD_ROOT on its side)")
-    endif()
     # ---- provider path tag (J1) ----
     # The install tree an import reads must be the tree the VERB built under the
     # SAME provider: provider identity rides the directory name (`sdl3` /
@@ -114,6 +95,33 @@ macro(mediaservo_gui_deps)
     endif()
     if(NOT _ms_gd_provider MATCHES "^(none|system|pixi)$")
         message(FATAL_ERROR "mediaservo_gui_deps: MEDIASERVO_GUI_DEPS_PROVIDER='${_ms_gd_provider}' is not a known provider (none|system|pixi)")
+    endif()
+    set(MEDIASERVO_GUI_DEPS_PROVIDER "${_ms_gd_provider}" CACHE STRING
+        "gui-deps provider lane (none|system|pixi; the work dir carries -<provider>)")
+    # J3: missing supply is a STATUS + skip, never a configure-time FATAL — the
+    # console examples and the FrameBus tools must still build on a headerless box.
+    # provider=pixi means the caller asserted the pixi env supplies the headers, so
+    # only the none/system lanes need the /usr/include probe.
+    # Cached so the CLI can notice a supply flip and reconfigure (a build dir
+    # configured without the GUI band has no viewer target to build later).
+    if(_ms_gd_provider STREQUAL "pixi")
+        set(_ms_gd_supply ON)
+    else()
+        mediaservo_gui_deps_supply(_ms_gd_supply)
+    endif()
+    if(_ms_gd_supply)
+        set(_ms_gd_supply_flag 1)
+    else()
+        set(_ms_gd_supply_flag 0)
+    endif()
+    set(MEDIASERVO_GUI_DEPS_AVAILABLE "${_ms_gd_supply_flag}" CACHE INTERNAL
+        "gui-deps supply (1 = GUI face configured for the selected provider/tree)")
+    if(NOT _ms_gd_supply)
+        message(STATUS "gui-deps: supply=none (no X11 dev headers, provider=${_ms_gd_provider}) — GUI examples skipped; console examples still build")
+    else()
+    if(NOT DEFINED MEDIASERVO_GUI_DEPS_ANCHOR)
+        set(MEDIASERVO_GUI_DEPS_ANCHOR "${MEDIASERVO_REPO_ROOT}/build/3rdparty" CACHE PATH
+            "GUI dependency build anchor (F10 callsite pin; the shell verb resolves MSRTC_BUILD_ROOT on its side)")
     endif()
     set(_ms_gd_ptag "")
     if(NOT _ms_gd_provider STREQUAL "none")
