@@ -1788,11 +1788,13 @@ async fn sfu_stats(
         "available_outgoing_bitrate",
         "available_incoming_bitrate",
     ];
-    let rows = state
+    // B2 (2026-12-01): single-stream lookup does 2 worker RPCs (transport + stream) instead of
+    // walking the whole observation table on every admin query.
+    match state
         .sfu_manager
-        .list_stream_stats(None, &|r: &str| state.signaling.room_owner_of(r))
-        .await;
-    match rows.iter().find(|v| v.get("id").and_then(|i| i.as_str()) == Some(qid.as_str())) {
+        .stream_stat_by_id(&qid, &|r: &str| state.signaling.room_owner_of(r))
+        .await
+    {
         Some(row) => {
             if let Some(obj) = result.as_object_mut() {
                 for k in T_FIELDS {

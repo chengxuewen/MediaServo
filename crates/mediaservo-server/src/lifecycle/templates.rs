@@ -681,7 +681,7 @@ pub fn parse_web_root(caddyfile: &str) -> Option<String> {
             let t = l.trim();
             t.strip_prefix("root *").map(|r| r.trim().to_string())
         })
-        .last()
+        .next_back()
 }
 
 /// Parsed config -> env-first merge (same order as the main.rs fallback: env > yaml, C35 comment anchor).

@@ -103,10 +103,10 @@ impl EvidenceStore {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Ok(raw) = std::fs::read(&path) {
-                if let Ok(item) = serde_json::from_slice::<EvidenceItem>(&raw) {
-                    out.push(item);
-                }
+            if let Ok(raw) = std::fs::read(&path)
+                && let Ok(item) = serde_json::from_slice::<EvidenceItem>(&raw)
+            {
+                out.push(item);
             }
         }
         out.sort_by_key(|i| i.ts);

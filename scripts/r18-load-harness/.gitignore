@@ -3,6 +3,11 @@ fake.y4m
 load.bundle.js
 r18-psk.txt
 r18-result.json
+r18-acceptance.json
+round-*-r18-*.json
+r18-cpu2.json
+r18-fanout.json
+r18-live.json
 quick-result.json
 quick.log
 r18-full.log

@@ -348,6 +348,22 @@ mod imp {
             }
         }
     }
+    /// P5/B2: one stream's owned snapshot for the stats surface. Every handle here is an
+    /// `Arc`-backed clone taken under a short DashMap guard, so the stats RPCs can run with
+    /// no guard alive (a guard across `.await` parks the whole runtime thread).
+    struct StreamTarget {
+        room: String,
+        owner: Option<String>,
+        peer_id: String,
+        role: &'static str,
+        id: String,
+        kind: MediaKind,
+        producer: Option<Producer>,
+        consumer: Option<Consumer>,
+        transport: Option<WebRtcTransport>,
+        label: Option<String>,
+    }
+
     /// Per-room SFU state: one Router, all connected peers.
     pub struct SfuRoom {
         pub router: Arc<Router>,
@@ -554,12 +570,16 @@ mod imp {
 
         /// P1: lazy per-room Router creation (shared by create_webrtc_transport / router_rtp_capabilities --
         /// the mediasoup-client negotiation flow wants caps before transport; both must take the same path).
+        ///
+        /// Concurrency (2026-12-01): create **outside** the map, then insert atomically via `entry()`.
+        /// `or_insert_with` cannot be used here -- its closure is synchronous and Router creation is an
+        /// `.await`; holding a `Vacant` entry across that await is exactly the stall this fixes.
+        /// A losing creator drops its Router (impl Drop sends close -- no leak) and returns the winner's.
         async fn ensure_router(&self, room_id: &str) -> Result<Arc<Router>, String> {
-            if let Some(room) = self.rooms.get(room_id) {
-                return Ok(Arc::clone(&room.router));
+            if let Some(router) = self.router_handle(room_id) {
+                return Ok(router);
             }
-            // No room yet — create one
-            let router =
+            let created =
                 self.worker.create_router(default_router_options()).await.map_err(|e| {
                     // v2 diagnostics: print the codec list to locate PT conflicts
                     tracing::error!(
@@ -568,18 +588,242 @@ mod imp {
                     );
                     format!("Failed to create router: {e}")
                 })?;
-            let router = Arc::new(router);
+            let created = Arc::new(created);
             tracing::info!("Router created for room {}", room_id);
+            Ok(self.install_room(room_id, created))
+        }
 
-            self.rooms.insert(
-                room_id.to_string(),
-                SfuRoom {
-                    router: Arc::clone(&router),
-                    peers: DashMap::new(),
-                    producer_labels: DashMap::new(),
-                },
-            );
-            Ok(router)
+        /// Atomically install a freshly created Router and return the winner's handle.
+        /// Sync on purpose: the `entry()` guard is alive for the whole body and must never
+        /// cross an `.await` (a losing creator's Router is dropped here -> impl Drop closes it).
+        fn install_room(&self, room_id: &str, created: Arc<Router>) -> Arc<Router> {
+            match self.rooms.entry(room_id.to_string()) {
+                dashmap::mapref::entry::Entry::Occupied(o) => Arc::clone(&o.get().router),
+                dashmap::mapref::entry::Entry::Vacant(v) => {
+                    let installed = Arc::clone(&created);
+                    v.insert(SfuRoom {
+                        router: created,
+                        peers: DashMap::new(),
+                        producer_labels: DashMap::new(),
+                    });
+                    installed
+                }
+            }
+        }
+
+        // ── P5: guard-free accessors (2026-12-01 runtime-stall fix) ─────────────
+        // Every guard that would otherwise outlive a statement in an `async fn` goes through
+        // these: each returns an owned clone and drops the DashMap guard before returning.
+        // Short sync bodies (`install_room`, the `record_*` write-backs) still take guards
+        // directly -- they never cross an `.await`, which is the actual rule. A guard that is
+        // alive when the task awaits parks the whole tokio worker (parking_lot shard locks are
+        // thread-level); that is the 7-8 client stall. Pinned by `tests/guard_across_await.rs`.
+
+        /// Room Router handle (cloned out; guard dropped).
+        fn router_handle(&self, room_id: &str) -> Option<Arc<Router>> {
+            self.rooms.get(room_id).map(|r| Arc::clone(&r.router))
+        }
+
+        /// A peer's send transport handle (`None` transport_id = legacy most-recent).
+        fn send_transport_handle(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            transport_id: Option<&str>,
+        ) -> Option<WebRtcTransport> {
+            let room = self.rooms.get(room_id)?;
+            room.peers.get(peer_id)?.send_transport(transport_id).cloned()
+        }
+
+        /// A peer's recv transport handle (`None` transport_id = legacy most-recent).
+        fn recv_transport_handle(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            transport_id: Option<&str>,
+        ) -> Option<WebRtcTransport> {
+            let room = self.rooms.get(room_id)?;
+            room.peers.get(peer_id)?.recv_transport(transport_id).cloned()
+        }
+
+        /// A transport handle by id across both registries (the connect path).
+        fn any_transport_handle(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            transport_id: &str,
+        ) -> Option<WebRtcTransport> {
+            let room = self.rooms.get(room_id)?;
+            let peer = room.peers.get(peer_id)?;
+            peer.send_transports
+                .iter()
+                .chain(peer.recv_transports.iter())
+                .find(|t| t.id().to_string() == transport_id)
+                .cloned()
+        }
+
+        /// A producer handle by id within one room.
+        fn producer_handle(&self, room_id: &str, producer_id: &str) -> Option<Producer> {
+            let room = self.rooms.get(room_id)?;
+            room.peers.iter().find_map(|p| {
+                p.producers.iter().find(|pr| pr.id().to_string() == producer_id).cloned()
+            })
+        }
+
+        /// A data producer handle by id within one room.
+        fn data_producer_handle(
+            &self,
+            room_id: &str,
+            data_producer_id: &str,
+        ) -> Option<DataProducer> {
+            let room = self.rooms.get(room_id)?;
+            room.peers.iter().find_map(|p| {
+                p.data_producers.iter().find(|dp| dp.id().to_string() == data_producer_id).cloned()
+            })
+        }
+
+        /// A producer handle by id across all rooms (admin stats path).
+        fn producer_handle_any(&self, producer_id: &str) -> Option<Producer> {
+            self.rooms.iter().find_map(|room| {
+                room.peers.iter().find_map(|peer| {
+                    peer.producers.iter().find(|p| p.id().to_string() == producer_id).cloned()
+                })
+            })
+        }
+
+        /// A consumer handle by id across all rooms (admin stats path).
+        fn consumer_handle_any(&self, consumer_id: &str) -> Option<Consumer> {
+            self.rooms.iter().find_map(|room| {
+                room.peers.iter().find_map(|peer| {
+                    peer.consumers.iter().find(|c| c.id().to_string() == consumer_id).cloned()
+                })
+            })
+        }
+
+        /// A consumer handle by id within one peer (keyframe path).
+        fn consumer_handle(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            consumer_id: &str,
+        ) -> Option<Consumer> {
+            let room = self.rooms.get(room_id)?;
+            let peer = room.peers.get(peer_id)?;
+            peer.consumers.iter().find(|c| c.id().to_string() == consumer_id).cloned()
+        }
+
+        /// Register an already-created producer. Err = the room or peer vanished while the
+        /// worker RPC was in flight; the caller's handle is dropped here (Drop closes it)
+        /// and the error is surfaced -- never install into a disappeared peer (F9).
+        fn record_producer(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            producer: Producer,
+            transport_id: String,
+            label: Option<String>,
+        ) -> Result<(), String> {
+            let Some(room) = self.rooms.get_mut(room_id) else {
+                return Err(format!("Room {room_id} gone while producing (peer {peer_id})"));
+            };
+            let Some(mut peer) = room.peers.get_mut(peer_id) else {
+                return Err(format!("Peer {peer_id} gone while producing (room {room_id})"));
+            };
+            let pid = producer.id().to_string();
+            peer.producers.push(producer);
+            peer.producer_transports.insert(pid.clone(), transport_id);
+            if let Some(l) = label {
+                room.producer_labels.insert(pid, l);
+            }
+            Ok(())
+        }
+
+        /// Register an already-created consumer (same discipline as `record_producer`).
+        fn record_consumer(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            consumer: Consumer,
+        ) -> Result<(), String> {
+            let Some(room) = self.rooms.get_mut(room_id) else {
+                return Err(format!("Room {room_id} gone while consuming (peer {peer_id})"));
+            };
+            let Some(mut peer) = room.peers.get_mut(peer_id) else {
+                return Err(format!("Peer {peer_id} gone while consuming (room {room_id})"));
+            };
+            peer.consumers.push(consumer);
+            Ok(())
+        }
+
+        /// Register an already-created data producer.
+        fn record_data_producer(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            producer: DataProducer,
+            transport_id: String,
+        ) -> Result<(), String> {
+            let Some(room) = self.rooms.get_mut(room_id) else {
+                return Err(format!("Room {room_id} gone while producing data (peer {peer_id})"));
+            };
+            let Some(mut peer) = room.peers.get_mut(peer_id) else {
+                return Err(format!("Peer {peer_id} gone while producing data (room {room_id})"));
+            };
+            let pid = producer.id().to_string();
+            peer.data_producers.push(producer);
+            peer.data_producer_transports.insert(pid, transport_id);
+            Ok(())
+        }
+
+        /// Register an already-created data consumer.
+        fn record_data_consumer(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            consumer: DataConsumer,
+        ) -> Result<(), String> {
+            let Some(room) = self.rooms.get_mut(room_id) else {
+                return Err(format!("Room {room_id} gone while consuming data (peer {peer_id})"));
+            };
+            let Some(mut peer) = room.peers.get_mut(peer_id) else {
+                return Err(format!("Peer {peer_id} gone while consuming data (room {room_id})"));
+            };
+            peer.data_consumers.push(consumer);
+            Ok(())
+        }
+
+        /// Register an already-created transport on the peer's direction registry (C1: append, never overwrite).
+        fn record_transport(
+            &self,
+            room_id: &str,
+            peer_id: &str,
+            direction: &str,
+            transport: WebRtcTransport,
+        ) -> Result<(), String> {
+            let is_send = match direction {
+                "send" => true,
+                "recv" => false,
+                other => return Err(format!("Invalid direction: {other}")),
+            };
+            let Some(room) = self.rooms.get_mut(room_id) else {
+                return Err(format!("Room {room_id} gone while creating a transport"));
+            };
+            let mut peer = room.peers.entry(peer_id.to_string()).or_insert_with(|| SfuPeer {
+                send_transports: Vec::new(),
+                recv_transports: Vec::new(),
+                producers: Vec::new(),
+                consumers: Vec::new(),
+                data_producers: Vec::new(),
+                data_consumers: Vec::new(),
+                producer_transports: std::collections::HashMap::new(),
+                data_producer_transports: std::collections::HashMap::new(),
+            });
+            if is_send {
+                peer.send_transports.push(transport);
+            } else {
+                peer.recv_transports.push(transport);
+            }
+            Ok(())
         }
 
         /// Create a WebRTC transport for a peer in a room.
@@ -615,30 +859,8 @@ mod imp {
                     .ok()
             });
 
-            // Store transport on peer
-            if let Some(room) = self.rooms.get_mut(room_id) {
-                let mut peer = room.peers.entry(peer_id.to_string()).or_insert_with(|| SfuPeer {
-                    send_transports: Vec::new(),
-                    recv_transports: Vec::new(),
-                    producers: Vec::new(),
-                    consumers: Vec::new(),
-                    data_producers: Vec::new(),
-                    data_consumers: Vec::new(),
-                    producer_transports: std::collections::HashMap::new(),
-                    data_producer_transports: std::collections::HashMap::new(),
-                });
-
-                match direction {
-                    "send" => {
-                        // C1: append to the registry (no overwrite -- concurrent subprocesses keep their own transports)
-                        peer.send_transports.push(transport);
-                    }
-                    "recv" => {
-                        peer.recv_transports.push(transport);
-                    }
-                    _ => return Err(format!("Invalid direction: {direction}")),
-                }
-            }
+            // Store transport on peer (P5: guard-free -- validation then a short sync write-back)
+            self.record_transport(room_id, peer_id, direction, transport)?;
 
             Ok(TransportCreated {
                 transport_id,
@@ -671,19 +893,10 @@ mod imp {
             spatial_layer: u8,
             temporal_layer: Option<u8>,
         ) -> Result<(), String> {
-            let consumer = {
-                let room =
-                    self.rooms.get(room_id).ok_or_else(|| format!("Room {room_id} not found"))?;
-                let peer = room
-                    .peers
-                    .get(peer_id)
-                    .ok_or_else(|| format!("Peer {peer_id} not found in room {room_id}"))?;
-                peer.consumers
-                    .iter()
-                    .find(|c| c.id().to_string() == consumer_id)
-                    .cloned()
-                    .ok_or_else(|| format!("Consumer {consumer_id} not found for peer {peer_id}"))?
-            };
+            // P5: the handle is cloned out under a short guard; no DashMap guard survives into the await.
+            let consumer = self.consumer_handle(room_id, peer_id, consumer_id).ok_or_else(|| {
+                format!("Consumer {consumer_id} not found for peer {peer_id} in room {room_id}")
+            })?;
             consumer
                 .set_preferred_layers(ConsumerLayers { spatial_layer, temporal_layer })
                 .await
@@ -867,19 +1080,9 @@ mod imp {
             peer_id: &str,
             consumer_id: &str,
         ) -> Result<(), String> {
-            let consumer = {
-                let room =
-                    self.rooms.get(room_id).ok_or_else(|| format!("room {room_id} not found"))?;
-                let peer = room
-                    .peers
-                    .get(peer_id)
-                    .ok_or_else(|| format!("peer {peer_id} not found"))?;
-                peer.consumers
-                    .iter()
-                    .find(|c| c.id().to_string() == consumer_id)
-                    .cloned()
-                    .ok_or_else(|| format!("consumer {consumer_id} not owned by {peer_id}"))
-            }?;
+            let consumer = self
+                .consumer_handle(room_id, peer_id, consumer_id)
+                .ok_or_else(|| format!("consumer {consumer_id} not owned by {peer_id}"))?;
             if consumer.kind() != mediasoup::prelude::MediaKind::Video {
                 return Err("key frames apply to video consumers only".to_string());
             }
@@ -895,6 +1098,7 @@ mod imp {
         }
         /// Create a producer for a peer on its send transport.
         /// C1: bind the transport named by transport_id; None = legacy single-slot fallback (most recently created).
+        #[allow(clippy::too_many_arguments)] // C1 legacy surface: 8 params are the wire contract
         pub async fn create_producer(
             &self,
             room_id: &str,
@@ -921,18 +1125,11 @@ mod imp {
                 }
             };
 
-            let room = self
-                .rooms
-                .get_mut(room_id)
-                .ok_or_else(|| format!("Room {} not found for produce", room_id))?;
-            let mut peer = room
-                .peers
-                .get_mut(peer_id)
-                .ok_or_else(|| format!("Peer {} not found in room {}", peer_id, room_id))?;
-
-            let transport = peer.send_transport(transport_id).ok_or_else(|| {
-                format!("No send transport for peer {} (transport_id={transport_id:?})", peer_id)
+            let transport = self.send_transport_handle(room_id, peer_id, transport_id).ok_or_else(|| {
+                format!("No send transport for peer {peer_id} in room {room_id} (transport_id={transport_id:?})")
             })?;
+            // C1: record the producer->transport binding (bind assertions/diagnostics).
+            let bound_transport_id = transport.id().to_string();
 
             // ponytail: construct ProducerOptions; let compiler validate the exact constructor
             let mut producer_options = ProducerOptions::new(ms_kind, rtp_parameters);
@@ -950,31 +1147,23 @@ mod imp {
                 peer_id,
                 room_id
             );
+            // PIT-185 forensics: producer_id <-> SSRC so an undecryptable SSRC in worker logs can be
+            // traced back to its producer (srtp failures carry the ssrc, never the producer id).
+            let ssrcs: Vec<u32> =
+                producer.rtp_parameters().encodings.iter().filter_map(|e| e.ssrc).collect();
+            tracing::info!("Producer {} ssrcs {:?}", producer_id, ssrcs);
 
-            // C1: record the producer->transport binding (bind assertions/diagnostics) -- take the id first to end the transport borrow.
-            let bound_transport_id = transport.id().to_string();
-            peer.producers.push(producer);
-            peer.producer_transports.insert(producer_id.clone(), bound_transport_id);
             // producer-label T1.3: record the business label (the late-join replay source; None not recorded).
-            // Deadlock lesson (PIT): must reuse the already-held room guard (inside the get_mut write lock) -- re-entering
-            // self.rooms.get() on the same shard's read lock = same-task self-deadlock (DashMap is not re-entrant).
-            if let Some(l) = label {
-                room.producer_labels.insert(producer_id.clone(), l);
-            }
+            // P5/F9: the write-back re-takes the guards; a vanished peer closes the new producer via Drop
+            // and surfaces an explicit error.
+            self.record_producer(room_id, peer_id, producer, bound_transport_id, label)?;
             Ok(ProduceResult { producer_id, kind: kind.clone() })
         }
 
         /// Find a producer by id across the room's peers (R6 media gating).
         fn find_producer(&self, room_id: &str, producer_id: &str) -> Result<Producer, String> {
-            let room = self.rooms.get(room_id).ok_or_else(|| {
-                format!("Room {} not found for producer {}", room_id, producer_id)
-            })?;
-            room.peers
-                .iter()
-                .find_map(|peer| {
-                    peer.producers.iter().find(|p| p.id().to_string() == producer_id).cloned()
-                })
-                .ok_or_else(|| format!("Producer {} not found in room {}", producer_id, room_id))
+            self.producer_handle(room_id, producer_id)
+                .ok_or_else(|| format!("Producer {producer_id} not found in room {room_id}"))
         }
 
         /// Pause a producer (R6: non-granted peers stop forwarding).
@@ -1028,37 +1217,22 @@ mod imp {
                 serde_json::from_value(rtp_capabilities_json)
                     .map_err(|e| format!("Invalid RTP capabilities: {e}"))?;
 
-            // Find the producer and extract its id + kind
+            // P5: producer info under a short read guard; the recv transport is a cloned handle.
             // ponytail: read-lock first to get producer info, then write-lock for consumer insert
-            let (producer_id_ms, producer_kind) = {
-                let room = self
-                    .rooms
-                    .get(room_id)
-                    .ok_or_else(|| format!("Room {} not found for consume", room_id))?;
-                room.peers
-                    .iter()
-                    .find_map(|entry| {
-                        entry
-                            .producers
-                            .iter()
-                            .find(|p| p.id().to_string() == producer_id)
-                            .map(|p| (p.id(), p.kind()))
-                    })
-                    .ok_or_else(|| {
-                        format!("Producer {} not found in room {}", producer_id, room_id)
-                    })?
-            };
-
-            // Now get the consumer peer's recv transport
-            let room =
-                self.rooms.get_mut(room_id).ok_or_else(|| format!("Room {} not found", room_id))?;
-            let mut peer = room
-                .peers
-                .get_mut(peer_id)
-                .ok_or_else(|| format!("Peer {} not found in room {}", peer_id, room_id))?;
-            let transport = peer.recv_transport(transport_id).ok_or_else(|| {
-                format!("No recv transport for peer {} (transport_id={transport_id:?})", peer_id)
+            let producer = self.producer_handle(room_id, producer_id).ok_or_else(|| {
+                format!("Producer {} not found in room {}", producer_id, room_id)
             })?;
+            let producer_id_ms = producer.id();
+            let producer_kind = producer.kind();
+            drop(producer);
+
+            let transport = self.recv_transport_handle(room_id, peer_id, transport_id).ok_or_else(
+                || {
+                    format!(
+                        "No recv transport for peer {peer_id} in room {room_id} (transport_id={transport_id:?})",
+                    )
+                },
+            )?;
 
             let consumer_options = ConsumerOptions::new(producer_id_ms, rtp_capabilities);
             let consumer = transport
@@ -1082,31 +1256,11 @@ mod imp {
                 protocol_kind
             );
 
-            // PIT-65 observation: Consumer RTP trace (per-packet handling/drop reasons)
-            {
-                let cid = consumer_id.clone();
-                let _ = consumer.on_trace(
-                    move |trace: &mediasoup::consumer::ConsumerTraceEventData| {
-                        tracing::info!("CONS-TRACE {}: {:?}", cid, trace);
-                    },
-                );
-                let _ = consumer
-                    .enable_trace_event(vec![mediasoup::consumer::ConsumerTraceEventType::Rtp])
-                    .await;
-            }
-
-            // PIT-65 observation: Consumer dump (rtp_streams score -- the IsActive criterion)
-            {
-                let cid = consumer_id.clone();
-                if let Ok(dump) = consumer.dump().await {
-                    let scores: Vec<u8> = dump.rtp_streams.iter().map(|s| s.score).collect();
-                    tracing::info!("CONS-DUMP {}: paused={} scores={:?}", cid, dump.paused, scores);
-                }
-            }
-
             // PIT-76: request a keyframe right after consume -- bypasses the libwebrtc 99s GOP (the x-google-
             // max-keyframe-interval injection has no effect on the software VP8 encoder; still 99s in practice).
-            // mediasoup request_key_frame -> the producer side sends a keyframe request -> the encoder emits an IDR immediately
+            // mediasoup request_key_frame -> the producer side sends a keyframe request -> the encoder emits an IDR immediately.
+            // (Order kept as before the fix: request, then register. No media-plane trace/dump anymore -- 裁决 4:
+            // CONS-TRACE / CONS-DUMP were 2 worker RPCs + a per-packet callback per consumer.)
             if protocol_kind == protocol::MediaKind::Video {
                 match consumer.request_key_frame().await {
                     Ok(()) => tracing::info!(
@@ -1118,7 +1272,8 @@ mod imp {
                 }
             }
 
-            peer.consumers.push(consumer);
+            // F9: a vanished peer closes the new consumer via Drop and surfaces an explicit error.
+            self.record_consumer(room_id, peer_id, consumer)?;
 
             Ok(ConsumeResult {
                 consumer_id,
@@ -1152,17 +1307,13 @@ mod imp {
                 max_retransmits: sctp_params.max_retransmits,
             };
 
-            let room = self
-                .rooms
-                .get_mut(room_id)
-                .ok_or_else(|| format!("Room {} not found for produce_data", room_id))?;
-            let mut peer = room
-                .peers
-                .get_mut(peer_id)
-                .ok_or_else(|| format!("Peer {} not found in room {}", peer_id, room_id))?;
-            let transport = peer.send_transport(transport_id).ok_or_else(|| {
-                format!("No send transport for peer {} (transport_id={transport_id:?})", peer_id)
-            })?;
+            let transport =
+                self.send_transport_handle(room_id, peer_id, transport_id).ok_or_else(|| {
+                    format!(
+                        "No send transport for peer {peer_id} in room {room_id} (transport_id={transport_id:?})",
+                    )
+                })?;
+            let bound_transport_id = transport.id().to_string();
 
             let mut options = DataProducerOptions::new_sctp(ms_sctp);
             options.label = label.to_string();
@@ -1180,10 +1331,8 @@ mod imp {
                 peer_id,
                 room_id
             );
-            // C1: record the data producer->transport binding (bind assertions/diagnostics) -- take the id first to end the transport borrow.
-            let bound_transport_id = transport.id().to_string();
-            peer.data_producers.push(producer);
-            peer.data_producer_transports.insert(data_producer_id.clone(), bound_transport_id);
+            // C1: record the data producer->transport binding; F9: a vanished peer closes it via Drop.
+            self.record_data_producer(room_id, peer_id, producer, bound_transport_id)?;
             Ok(DataProduceResult { data_producer_id })
         }
 
@@ -1197,36 +1346,21 @@ mod imp {
             data_producer_id: &str,
             transport_id: Option<&str>,
         ) -> Result<DataConsumeResult, String> {
-            // Find the data producer in the room (read-lock first, then write-lock insert)
+            // P5: data producer id under a short read guard; recv transport is a cloned handle.
             // ponytail: read-lock first to get producer info, then write-lock for consumer insert
-            let producer_id_ms = {
-                let room = self
-                    .rooms
-                    .get(room_id)
-                    .ok_or_else(|| format!("Room {} not found for consume_data", room_id))?;
-                room.peers
-                    .iter()
-                    .find_map(|entry| {
-                        entry
-                            .data_producers
-                            .iter()
-                            .find(|p| p.id().to_string() == data_producer_id)
-                            .map(|p| p.id())
-                    })
-                    .ok_or_else(|| {
-                        format!("DataProducer {} not found in room {}", data_producer_id, room_id)
-                    })?
-            };
-
-            let room =
-                self.rooms.get_mut(room_id).ok_or_else(|| format!("Room {} not found", room_id))?;
-            let mut peer = room
-                .peers
-                .get_mut(peer_id)
-                .ok_or_else(|| format!("Peer {} not found in room {}", peer_id, room_id))?;
-            let transport = peer.recv_transport(transport_id).ok_or_else(|| {
-                format!("No recv transport for peer {} (transport_id={transport_id:?})", peer_id)
+            let data_producer = self.data_producer_handle(room_id, data_producer_id).ok_or_else(|| {
+                format!("DataProducer {} not found in room {}", data_producer_id, room_id)
             })?;
+            let producer_id_ms = data_producer.id();
+            drop(data_producer);
+
+            let transport = self.recv_transport_handle(room_id, peer_id, transport_id).ok_or_else(
+                || {
+                    format!(
+                        "No recv transport for peer {peer_id} in room {room_id} (transport_id={transport_id:?})",
+                    )
+                },
+            )?;
 
             let consumer_options = DataConsumerOptions::new_sctp(producer_id_ms);
             let consumer = transport
@@ -1257,7 +1391,8 @@ mod imp {
                 consumer.label().clone(),
                 consumer.protocol().clone(),
             );
-            peer.data_consumers.push(consumer);
+            // F9: a vanished peer closes the new data consumer via Drop and surfaces an explicit error.
+            self.record_data_consumer(room_id, peer_id, consumer)?;
 
             Ok(DataConsumeResult {
                 data_consumer_id,
@@ -1304,22 +1439,13 @@ mod imp {
                     .map_err(|e| format!("deserialize DtlsParameters: {e}"))?
             };
 
-            let room = self
-                .rooms
-                .get_mut(room_id)
-                .ok_or_else(|| format!("Room {room_id} not found for connect"))?;
-            let peer = room
-                .peers
-                .get_mut(peer_id)
-                .ok_or_else(|| format!("Peer {peer_id} not found in room {room_id}"))?;
-
-            // C1: look up by id in the send/recv registries (old single slot: later overwrote earlier -> the earlier connect failed)
-            let transport = peer
-                .send_transports
-                .iter()
-                .chain(peer.recv_transports.iter())
-                .find(|t| t.id().to_string() == transport_id)
-                .ok_or_else(|| format!("Transport {transport_id} not found for peer {peer_id}"))?;
+            // P5: transport handle cloned out (C1: by id across the send/recv registries);
+            // no DashMap guard is held across connect()/dump().
+            let transport = self
+                .any_transport_handle(room_id, peer_id, transport_id)
+                .ok_or_else(|| {
+                    format!("Transport {transport_id} not found for peer {peer_id} in room {room_id}")
+                })?;
 
             transport
                 .connect(mediasoup::prelude::WebRtcTransportRemoteParameters {
@@ -1451,15 +1577,8 @@ mod imp {
             &self,
             producer_id: &str,
         ) -> Result<(protocol::MediaKind, u64, u64, u8), String> {
-            let producer = self
-                .rooms
-                .iter()
-                .find_map(|room| {
-                    room.peers.iter().find_map(|peer| {
-                        peer.producers.iter().find(|p| p.id().to_string() == producer_id).cloned()
-                    })
-                })
-                .ok_or_else(|| format!("Producer {producer_id} not found"))?;
+            let producer =
+                self.producer_handle_any(producer_id).ok_or_else(|| format!("Producer {producer_id} not found"))?;
             let kind = match producer.kind() {
                 MediaKind::Audio => protocol::MediaKind::Audio,
                 MediaKind::Video => protocol::MediaKind::Video,
@@ -1479,15 +1598,8 @@ mod imp {
             &self,
             consumer_id: &str,
         ) -> Result<(protocol::MediaKind, u64, u64, u8), String> {
-            let consumer = self
-                .rooms
-                .iter()
-                .find_map(|room| {
-                    room.peers.iter().find_map(|peer| {
-                        peer.consumers.iter().find(|c| c.id().to_string() == consumer_id).cloned()
-                    })
-                })
-                .ok_or_else(|| format!("Consumer {consumer_id} not found"))?;
+            let consumer =
+                self.consumer_handle_any(consumer_id).ok_or_else(|| format!("Consumer {consumer_id} not found"))?;
             let kind = match consumer.kind() {
                 MediaKind::Audio => protocol::MediaKind::Audio,
                 MediaKind::Video => protocol::MediaKind::Video,
@@ -1509,8 +1621,43 @@ mod imp {
             room: Option<&str>,
             owner_of: impl Fn(&str) -> Option<String>,
         ) -> Vec<serde_json::Value> {
-            let mut rows = Vec::new();
-            for room_entry in self.rooms.iter() {
+            // P5 + B2: one short synchronous snapshot pass (guards dropped at return), then the
+            // worker stats RPCs run with no DashMap guard alive. The per-stream RPC count is
+            // unchanged (transport + stream = 2); the guard-across-await shape is gone.
+            let targets = self.stream_targets(room, None, &owner_of);
+            let mut rows = Vec::with_capacity(targets.len());
+            for target in &targets {
+                if let Some(row) = Self::stream_stat_row(target).await {
+                    rows.push(row);
+                }
+            }
+            rows
+        }
+
+        /// B2: single-stream observation row by id (admin `sfu/stats?producer_id=|consumer_id=`).
+        /// Exactly 2 worker RPCs (transport + stream), instead of walking the whole table per query.
+        pub async fn stream_stat_by_id(
+            &self,
+            id: &str,
+            owner_of: impl Fn(&str) -> Option<String>,
+        ) -> Option<serde_json::Value> {
+            let target = self.stream_targets(None, Some(id), &owner_of).into_iter().next()?;
+            Self::stream_stat_row(&target).await
+        }
+
+        /// P5: the guard-free snapshot both stats paths share. `only_id` filters to one stream id.
+        /// Every handle is cloned out and every DashMap guard is dropped before this returns.
+        fn stream_targets(
+            &self,
+            room: Option<&str>,
+            only_id: Option<&str>,
+            owner_of: &impl Fn(&str) -> Option<String>,
+        ) -> Vec<StreamTarget> {
+            let mut out = Vec::new();
+            // Lock order note: this holds the `rooms` shard read guard while calling `owner_of`,
+            // which reads `signaling.room_owners` (another shard). `rooms -> room_owners` is the
+            // only direction used anywhere today; do not add the reverse order.
+            'rooms: for room_entry in self.rooms.iter() {
                 let (room_id, sfu_room) = room_entry.pair();
                 if room.is_some_and(|r| r != room_id.as_str()) {
                     continue;
@@ -1519,91 +1666,131 @@ mod imp {
                 for peer_entry in sfu_room.peers.iter() {
                     let (peer_id, peer) = peer_entry.pair();
                     for producer in peer.producers.iter() {
-                        // Fast path: an already-closed handle skips directly (the T2 main predicate lives in transport_stat_fields
-                        // stats reachability -- in the disconnect-leak scenario closed() never turns true, see PIT-185).
-                        if producer.transport().closed() {
+                        let pid = producer.id().to_string();
+                        if only_id.is_some_and(|id| id != pid) {
                             continue;
                         }
-                        let pid = producer.id().to_string();
-                        let tid = producer.transport().id().to_string();
-                        let Some(tfields) = Self::transport_stat_fields(peer, &tid).await else {
-                            continue; // dead transport (a disconnect-leak row) -- see PIT-185; root cause is a separate case
-                        };
-                        let (bytes, packets, score) = match producer.get_stats().await {
-                            Ok(s) => s
-                                .first()
-                                .map(|v| (v.byte_count, v.packet_count, v.score))
-                                .unwrap_or((0, 0, 0)),
-                            Err(e) => {
-                                tracing::warn!("sfu list_stream_stats producer {pid} stats: {e}");
-                                (0, 0, 0)
-                            }
-                        };
-                        let kind = match producer.kind() {
-                            MediaKind::Audio => "audio",
-                            MediaKind::Video => "video",
-                        };
-                        let mut row = Self::stream_stat_row(
-                            room_id,
-                            peer_id,
-                            "producer",
-                            &pid,
-                            kind,
-                            bytes,
-                            packets,
-                            score,
-                            owner.as_deref(),
-                            &tfields,
-                        );
-                        // V44 (producer-label T3 follow-up): expose the business label the
-                        // Host sent with Produce (host-streamer sends the stream/camera id)
-                        // so the monitor can title tiles "<device> · <camera>".
-                        if let Some(label) = sfu_room.producer_labels.get(pid.as_str()) {
-                            if let Some(obj) = row.as_object_mut() {
-                                obj.insert("label".to_string(), serde_json::json!(*label.value()));
-                            }
-                        }
-                        rows.push(row);
+                        out.push(StreamTarget {
+                            room: room_id.clone(),
+                            owner: owner.clone(),
+                            peer_id: peer_id.clone(),
+                            role: "producer",
+                            id: pid.clone(),
+                            kind: producer.kind(),
+                            producer: Some(producer.clone()),
+                            consumer: None,
+                            transport: Self::transport_of(peer, &producer.transport().id().to_string()),
+                            label: sfu_room
+                                .producer_labels
+                                .get(pid.as_str())
+                                .map(|l| l.value().clone()),
+                        });
                     }
                     for consumer in peer.consumers.iter() {
-                        if consumer.transport().closed() {
+                        let cid = consumer.id().to_string();
+                        if only_id.is_some_and(|id| id != cid) {
                             continue;
                         }
-                        let cid = consumer.id().to_string();
-                        let tid = consumer.transport().id().to_string();
-                        let Some(tfields) = Self::transport_stat_fields(peer, &tid).await else {
-                            continue;
-                        };
-                        let (bytes, packets, score) = match consumer.get_stats().await {
-                            Ok(s) => {
-                                let v = s.consumer_stats();
-                                (v.byte_count, v.packet_count, v.score)
-                            }
-                            Err(e) => {
-                                tracing::warn!("sfu list_stream_stats consumer {cid} stats: {e}");
-                                (0, 0, 0)
-                            }
-                        };
-                        let kind = match consumer.kind() {
-                            MediaKind::Audio => "audio",
-                            MediaKind::Video => "video",
-                        };
-                        rows.push(Self::stream_stat_row(
-                            room_id,
-                            peer_id,
-                            "consumer",
-                            &cid,
-                            kind,
-                            bytes,
-                            packets,
-                            score,
-                            owner.as_deref(),
-                            &tfields,
-                        ));
+                        out.push(StreamTarget {
+                            room: room_id.clone(),
+                            owner: owner.clone(),
+                            peer_id: peer_id.clone(),
+                            role: "consumer",
+                            id: cid,
+                            kind: consumer.kind(),
+                            producer: None,
+                            consumer: Some(consumer.clone()),
+                            transport: Self::transport_of(
+                                peer,
+                                &consumer.transport().id().to_string(),
+                            ),
+                            label: None,
+                        });
+                    }
+                    // Single-id lookup: stop after the peer that matched (no full-table clone).
+                    if only_id.is_some() && !out.is_empty() {
+                        break 'rooms;
                     }
                 }
             }
-            rows
+            out
+        }
+
+        /// The peer's registered transport handle by id (cloned; None = not in the registry).
+        fn transport_of(peer: &SfuPeer, transport_id: &str) -> Option<WebRtcTransport> {
+            peer.send_transports
+                .iter()
+                .chain(peer.recv_transports.iter())
+                .find(|t| t.id().to_string() == transport_id)
+                .cloned()
+        }
+
+        /// Build one observation row from a snapshot target (async: transport + stream stats).
+        /// None = a non-live stream (closed handle / dead transport) -- list mode skips it.
+        async fn stream_stat_row(target: &StreamTarget) -> Option<serde_json::Value> {
+            // Fast path: an already-closed handle skips directly (the T2 main predicate lives in
+            // transport_stat_fields stats reachability -- in the disconnect-leak scenario closed()
+            // never turns true, see PIT-185).
+            if let Some(p) = &target.producer
+                && p.transport().closed()
+            {
+                return None;
+            }
+            if let Some(c) = &target.consumer
+                && c.transport().closed()
+            {
+                return None;
+            }
+            let transport = target.transport.as_ref()?;
+            let tfields = Self::transport_stat_fields(transport).await?;
+            let (bytes, packets, score) = match (&target.producer, &target.consumer) {
+                (Some(p), _) => match p.get_stats().await {
+                    Ok(s) => s
+                        .first()
+                        .map(|v| (v.byte_count, v.packet_count, v.score))
+                        .unwrap_or((0, 0, 0)),
+                    Err(e) => {
+                        tracing::warn!("sfu list_stream_stats producer {} stats: {e}", target.id);
+                        (0, 0, 0)
+                    }
+                },
+                (_, Some(c)) => match c.get_stats().await {
+                    Ok(s) => {
+                        let v = s.consumer_stats();
+                        (v.byte_count, v.packet_count, v.score)
+                    }
+                    Err(e) => {
+                        tracing::warn!("sfu list_stream_stats consumer {} stats: {e}", target.id);
+                        (0, 0, 0)
+                    }
+                },
+                _ => return None,
+            };
+            let kind = match target.kind {
+                MediaKind::Audio => "audio",
+                MediaKind::Video => "video",
+            };
+            let mut row = Self::stream_stat_row_fields(
+                &target.room,
+                &target.peer_id,
+                target.role,
+                &target.id,
+                kind,
+                bytes,
+                packets,
+                score,
+                target.owner.as_deref(),
+                &tfields,
+            );
+            // V44 (producer-label T3 follow-up): expose the business label the
+            // Host sent with Produce (host-streamer sends the stream/camera id)
+            // so the monitor can title tiles "<device> · <camera>".
+            if let Some(label) = &target.label
+                && let Some(obj) = row.as_object_mut()
+            {
+                obj.insert("label".to_string(), serde_json::json!(label));
+            }
+            Some(row)
         }
 
         /// transport stats (the WebRtcTransportStat single struct with tuple/fractionLost/BWE) -> the observation field set.
@@ -1611,15 +1798,10 @@ mod imp {
         /// guaranteeing "in the table = alive". The T2 live-verified predicate revision: closed() is untrustworthy in the
         /// consumer-key-drift leak scenario (the handle was never closed); stats reachability is the liveness ground truth.
         async fn transport_stat_fields(
-            peer: &SfuPeer,
-            transport_id: &str,
+            transport: &WebRtcTransport,
         ) -> Option<serde_json::Map<String, serde_json::Value>> {
-            let t = peer
-                .send_transports
-                .iter()
-                .chain(peer.recv_transports.iter())
-                .find(|t| t.id().to_string() == transport_id)?;
-            match t.get_stats().await {
+            let transport_id = transport.id().to_string();
+            match transport.get_stats().await {
                 Ok(stats) => match stats.into_iter().next() {
                     Some(s) => {
                         let tp = s.ice_selected_tuple.as_ref();
@@ -1630,7 +1812,7 @@ mod imp {
                         // read-side signal strictly equivalent to "can be targeted by weaknet". PIT-185 root cause is a separate case.
                         tp?;
                         Some(Self::transport_stat_fields_json(
-                            transport_id,
+                            &transport_id,
                             tp.map(|v| v.local_port()),
                             tp.and_then(|v| v.remote_ip()).map(|ip| ip.to_string()),
                             tp.and_then(|v| v.remote_port()),
@@ -1682,7 +1864,7 @@ mod imp {
         /// contract as this module's transport observation fields ("wire key must always exist / unmeasured = null",
         /// pinned by transport_fields_absent_values_stay_present_as_null); a single consumer-side criterion, no forking.
         #[allow(clippy::too_many_arguments)]
-        fn stream_stat_row(
+        fn stream_stat_row_fields(
             room: &str,
             peer_id: &str,
             role: &str,
@@ -1727,7 +1909,7 @@ mod imp {
                 (Some(0.08), None),
                 (Some(1_500_000), None),
             );
-            let row = SfuManager::stream_stat_row(
+            let row = SfuManager::stream_stat_row_fields(
                 "vehicle_test1",
                 "peer-a",
                 "producer",
@@ -1761,7 +1943,7 @@ mod imp {
                 (None, None),
                 (None, None),
             );
-            let row = SfuManager::stream_stat_row(
+            let row = SfuManager::stream_stat_row_fields(
                 "unowned-room",
                 "peer-b",
                 "consumer",
@@ -1778,7 +1960,7 @@ mod imp {
                 "the owner key must always be present (null form, not omitted)"
             );
             assert!(row["owner"].is_null(), "ownerless room owner=null");
-            let owned = SfuManager::stream_stat_row(
+            let owned = SfuManager::stream_stat_row_fields(
                 "vehicle_test1",
                 "peer-b",
                 "consumer",
@@ -1818,6 +2000,103 @@ mod imp {
                     assert!(fields[k].is_null(), "unmeasured {k} must be null, not absent");
                 }
             }
+        }
+    }
+
+    /// T1 + R3: concurrent room creation must converge on ONE Router.
+    ///
+    /// Red-first evidence requirement (plan §3.4 R3): against the previous body
+    /// (`get -> await create_router -> insert`) every task misses the `get` while the worker RPC is
+    /// in flight, so several routers get created and `room_count() == 1` / `Arc::ptr_eq` fail.
+    /// That makes this a real regression guard, not decoration.
+    #[cfg(all(test, feature = "sfu-mediasoup"))]
+    mod router_race_tests {
+        use super::*;
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+        async fn ensure_router_is_single_flight() {
+            let sfu = Arc::new(
+                SfuManager::new_with_port(super::super::random_udp_port())
+                    .await
+                    .expect("SFU manager"),
+            );
+            let mut tasks = Vec::new();
+            for _ in 0..8 {
+                let sfu = Arc::clone(&sfu);
+                tasks.push(tokio::spawn(async move { sfu.ensure_router("race-room").await }));
+            }
+            let mut routers = Vec::new();
+            for t in tasks {
+                routers.push(t.await.expect("join").expect("router"));
+            }
+            assert_eq!(sfu.room_count(), 1, "8 concurrent joins must create exactly one room");
+            for r in &routers[1..] {
+                assert!(Arc::ptr_eq(&routers[0], r), "all callers must share the winning Router");
+            }
+        }
+    }
+
+    /// F9: the write-back must surface a vanished room/peer instead of silently installing into
+    /// nothing (the handle is closed by Drop, so no worker object leaks either way).
+    #[cfg(all(test, feature = "sfu-mediasoup"))]
+    mod writeback_race_tests {
+        use super::*;
+
+        fn producer_params() -> RtpParameters {
+            // Same shape the wire uses (create_producer deserializes the client's JSON); VP8/96 is
+            // in this router's codec set (sfu.rs default_router_options).
+            serde_json::from_value(serde_json::json!({
+                "mid": "0",
+                "codecs": [{
+                    "mimeType": "video/VP8",
+                    "payloadType": 96,
+                    "clockRate": 90000,
+                    "parameters": {},
+                    "rtcpFeedback": []
+                }],
+                "headerExtensions": [],
+                "encodings": [{ "ssrc": 1234 }],
+                "rtcp": { "cname": "wb", "reducedSize": true, "mux": true }
+            }))
+            .expect("valid RtpParameters")
+        }
+
+        #[tokio::test]
+        async fn vanished_room_returns_err_and_registers_nothing() {
+            let sfu = SfuManager::new_with_port(super::super::random_udp_port())
+                .await
+                .expect("SFU manager");
+            let router = sfu.ensure_router("wb-room").await.expect("router");
+            let direct = router
+                .create_direct_transport(DirectTransportOptions::default())
+                .await
+                .expect("direct transport");
+            let producer = direct
+                .produce(ProducerOptions::new(MediaKind::Video, producer_params()))
+                .await
+                .expect("producer");
+
+            // The peer/room disappears while the worker RPC is in flight.
+            assert!(sfu.remove_room("wb-room"));
+            let err = sfu.record_producer("wb-room", "peer-a", producer, "t-1".into(), None);
+            assert!(err.is_err(), "a vanished room must be an error, not a silent drop");
+            assert_eq!(sfu.room_count(), 0);
+            assert!(sfu.producer_handle("wb-room", "peer-a").is_none());
+        }
+
+        #[tokio::test]
+        async fn vanished_room_transport_writeback_returns_err() {
+            let sfu = SfuManager::new_with_port(super::super::random_udp_port())
+                .await
+                .expect("SFU manager");
+            sfu.create_webrtc_transport("wb-room2", "peer-b", "send").await.expect("transport");
+            let handle = sfu.send_transport_handle("wb-room2", "peer-b", None).expect("handle");
+            assert!(sfu.remove_room("wb-room2"));
+            assert!(
+                sfu.record_transport("wb-room2", "peer-b", "send", handle).is_err(),
+                "a vanished room must surface an error"
+            );
+            assert!(sfu.send_transport_handle("wb-room2", "peer-b", None).is_none());
         }
     }
 
@@ -1905,6 +2184,8 @@ mod imp {
             assert_eq!(ips.len(), sorted.len(), "the IP list is deduped");
         }
 
+        // Not `#[test]`: this mutates process-global `MEDIASERVO_SFU_ANNOUNCED_IP`, and the parallel
+// suite has many SfuManager constructions that read it. Enabling it needs a serial guard first.
         fn announced_ips_prefers_env_and_falls_back() {
             // env priority (the host IP scenario)
             // SAFETY: set/restored serially inside the test; no concurrent readers

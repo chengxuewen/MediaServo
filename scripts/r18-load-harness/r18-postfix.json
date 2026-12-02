@@ -1,0 +1,999 @@
+{
+  "config": {
+    "psk": "3208e83a072a54ee26ef28c10ae66e6a8bde2a44eca480e536dfe3320d0e9f9f",
+    "wsUrl": "ws://127.0.0.1:19800/ws",
+    "container": "msrtc-r18",
+    "rooms": 8,
+    "perRoom": 2,
+    "steady": 600,
+    "burst": 30,
+    "bitrate": 2000000,
+    "fps": 30,
+    "out": "r18-postfix.json",
+    "joinMode": "simultaneous",
+    "chrome": "/home/maxsense/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome"
+  },
+  "pass": true,
+  "failures": [],
+  "steadyStats": {
+    "produced": 8,
+    "consumers": 8,
+    "totalOutMbps": 14.81,
+    "totalInMbps": 14.71,
+    "widths": [
+      1280
+    ],
+    "conns": [
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 2.04528,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.980532
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.94038,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.948704
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.972704,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.935884
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.556036,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.590428
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.97432,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 2.013332
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.96458,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.895384
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.772852,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.761416
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.586524,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.580528
+      }
+    ],
+    "errors": []
+  },
+  "burstStats": {
+    "produced": 8,
+    "consumers": 16,
+    "totalOutMbps": 14.75,
+    "totalInMbps": 28.53,
+    "widths": [
+      1280
+    ],
+    "conns": [
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.982036,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.782176
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.984156,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.782116
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.673276,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.700688
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.661272,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.680788
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.956844,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.958192
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.55816,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.528188
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 1.887596,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.966268
+      },
+      {
+        "role": "host",
+        "send": "connected",
+        "recv": null,
+        "muted": null,
+        "out": 2.044472,
+        "in": 0
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 2.035004
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.856456
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 2.045356
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.851668
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.689508
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.279592
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.408664
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 1.892272
+      },
+      {
+        "role": "remote",
+        "send": null,
+        "recv": "connected",
+        "muted": false,
+        "out": 0,
+        "in": 2.075592
+      }
+    ],
+    "errors": []
+  },
+  "dockerStatsPeakMiB": 43.01,
+  "cgroupPeakMiB": 48.77,
+  "peakUsedMiB": 48.77,
+  "memLimitMiB": 512,
+  "memLimitGiB": 0.5,
+  "samples": [
+    {
+      "t": 1796178217055,
+      "phase": "steady",
+      "memMiB": 38.32
+    },
+    {
+      "t": 1796178223687,
+      "phase": "steady",
+      "memMiB": 38.33
+    },
+    {
+      "t": 1796178230339,
+      "phase": "steady",
+      "memMiB": 38.33
+    },
+    {
+      "t": 1796178236962,
+      "phase": "steady",
+      "memMiB": 38.33
+    },
+    {
+      "t": 1796178243583,
+      "phase": "steady",
+      "memMiB": 38.34
+    },
+    {
+      "t": 1796178250178,
+      "phase": "steady",
+      "memMiB": 38.34
+    },
+    {
+      "t": 1796178256835,
+      "phase": "steady",
+      "memMiB": 38.34
+    },
+    {
+      "t": 1796178263454,
+      "phase": "steady",
+      "memMiB": 38.35
+    },
+    {
+      "t": 1796178270079,
+      "phase": "steady",
+      "memMiB": 38.35
+    },
+    {
+      "t": 1796178276718,
+      "phase": "steady",
+      "memMiB": 38.35
+    },
+    {
+      "t": 1796178283325,
+      "phase": "steady",
+      "memMiB": 38.37
+    },
+    {
+      "t": 1796178289952,
+      "phase": "steady",
+      "memMiB": 38.36
+    },
+    {
+      "t": 1796178296647,
+      "phase": "steady",
+      "memMiB": 38.68
+    },
+    {
+      "t": 1796178303220,
+      "phase": "steady",
+      "memMiB": 38.69
+    },
+    {
+      "t": 1796178309800,
+      "phase": "steady",
+      "memMiB": 38.79
+    },
+    {
+      "t": 1796178316418,
+      "phase": "steady",
+      "memMiB": 38.79
+    },
+    {
+      "t": 1796178323016,
+      "phase": "steady",
+      "memMiB": 38.8
+    },
+    {
+      "t": 1796178329621,
+      "phase": "steady",
+      "memMiB": 38.82
+    },
+    {
+      "t": 1796178336203,
+      "phase": "steady",
+      "memMiB": 38.02
+    },
+    {
+      "t": 1796178342766,
+      "phase": "steady",
+      "memMiB": 38.03
+    },
+    {
+      "t": 1796178349419,
+      "phase": "steady",
+      "memMiB": 38.11
+    },
+    {
+      "t": 1796178356007,
+      "phase": "steady",
+      "memMiB": 38.2
+    },
+    {
+      "t": 1796178362650,
+      "phase": "steady",
+      "memMiB": 38.21
+    },
+    {
+      "t": 1796178369255,
+      "phase": "steady",
+      "memMiB": 38.21
+    },
+    {
+      "t": 1796178375827,
+      "phase": "steady",
+      "memMiB": 38.21
+    },
+    {
+      "t": 1796178382402,
+      "phase": "steady",
+      "memMiB": 38.22
+    },
+    {
+      "t": 1796178388932,
+      "phase": "steady",
+      "memMiB": 38.34
+    },
+    {
+      "t": 1796178395584,
+      "phase": "steady",
+      "memMiB": 38.35
+    },
+    {
+      "t": 1796178402169,
+      "phase": "steady",
+      "memMiB": 38.35
+    },
+    {
+      "t": 1796178408741,
+      "phase": "steady",
+      "memMiB": 38.36
+    },
+    {
+      "t": 1796178415346,
+      "phase": "steady",
+      "memMiB": 38.36
+    },
+    {
+      "t": 1796178421977,
+      "phase": "steady",
+      "memMiB": 38.36
+    },
+    {
+      "t": 1796178428678,
+      "phase": "steady",
+      "memMiB": 38.38
+    },
+    {
+      "t": 1796178435274,
+      "phase": "steady",
+      "memMiB": 38.37
+    },
+    {
+      "t": 1796178441867,
+      "phase": "steady",
+      "memMiB": 38.37
+    },
+    {
+      "t": 1796178448442,
+      "phase": "steady",
+      "memMiB": 38.39
+    },
+    {
+      "t": 1796178455001,
+      "phase": "steady",
+      "memMiB": 38.41
+    },
+    {
+      "t": 1796178461631,
+      "phase": "steady",
+      "memMiB": 38.41
+    },
+    {
+      "t": 1796178468222,
+      "phase": "steady",
+      "memMiB": 38.41
+    },
+    {
+      "t": 1796178474956,
+      "phase": "steady",
+      "memMiB": 38.41
+    },
+    {
+      "t": 1796178481579,
+      "phase": "steady",
+      "memMiB": 38.41
+    },
+    {
+      "t": 1796178488215,
+      "phase": "steady",
+      "memMiB": 38.41
+    },
+    {
+      "t": 1796178494893,
+      "phase": "steady",
+      "memMiB": 38.65
+    },
+    {
+      "t": 1796178501487,
+      "phase": "steady",
+      "memMiB": 38.78
+    },
+    {
+      "t": 1796178508151,
+      "phase": "steady",
+      "memMiB": 38.78
+    },
+    {
+      "t": 1796178514775,
+      "phase": "steady",
+      "memMiB": 38.79
+    },
+    {
+      "t": 1796178521356,
+      "phase": "steady",
+      "memMiB": 38.79
+    },
+    {
+      "t": 1796178527963,
+      "phase": "steady",
+      "memMiB": 38.79
+    },
+    {
+      "t": 1796178534541,
+      "phase": "steady",
+      "memMiB": 38.79
+    },
+    {
+      "t": 1796178541150,
+      "phase": "steady",
+      "memMiB": 38.8
+    },
+    {
+      "t": 1796178547813,
+      "phase": "steady",
+      "memMiB": 38.8
+    },
+    {
+      "t": 1796178554473,
+      "phase": "steady",
+      "memMiB": 38.8
+    },
+    {
+      "t": 1796178561071,
+      "phase": "steady",
+      "memMiB": 38.8
+    },
+    {
+      "t": 1796178567671,
+      "phase": "steady",
+      "memMiB": 38.8
+    },
+    {
+      "t": 1796178574278,
+      "phase": "steady",
+      "memMiB": 38.8
+    },
+    {
+      "t": 1796178580888,
+      "phase": "steady",
+      "memMiB": 38.8
+    },
+    {
+      "t": 1796178587554,
+      "phase": "steady",
+      "memMiB": 38.84
+    },
+    {
+      "t": 1796178594157,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178600701,
+      "phase": "steady",
+      "memMiB": 38.85
+    },
+    {
+      "t": 1796178607269,
+      "phase": "steady",
+      "memMiB": 38.85
+    },
+    {
+      "t": 1796178613873,
+      "phase": "steady",
+      "memMiB": 38.85
+    },
+    {
+      "t": 1796178620417,
+      "phase": "steady",
+      "memMiB": 38.85
+    },
+    {
+      "t": 1796178626991,
+      "phase": "steady",
+      "memMiB": 38.85
+    },
+    {
+      "t": 1796178633619,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178640164,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178646761,
+      "phase": "steady",
+      "memMiB": 38.85
+    },
+    {
+      "t": 1796178653306,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178659913,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178666519,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178673135,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178679730,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178686347,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178693000,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178699613,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178706178,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178712807,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178719426,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178726066,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178732694,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178739318,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178745929,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178752536,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178759138,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178765734,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178772348,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178778899,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178785527,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178792107,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178798692,
+      "phase": "steady",
+      "memMiB": 38.9
+    },
+    {
+      "t": 1796178805460,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178812097,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178818648,
+      "phase": "steady",
+      "memMiB": 38.9
+    },
+    {
+      "t": 1796178825302,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178831887,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178838472,
+      "phase": "steady",
+      "memMiB": 38.89
+    },
+    {
+      "t": 1796178845129,
+      "phase": "steady",
+      "memMiB": 38.93
+    },
+    {
+      "t": 1796178851764,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178858368,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178864974,
+      "phase": "steady",
+      "memMiB": 38.87
+    },
+    {
+      "t": 1796178871517,
+      "phase": "steady",
+      "memMiB": 38.86
+    },
+    {
+      "t": 1796178878108,
+      "phase": "steady",
+      "memMiB": 38.87
+    },
+    {
+      "t": 1796178884748,
+      "phase": "steady",
+      "memMiB": 38.87
+    },
+    {
+      "t": 1796178891367,
+      "phase": "steady",
+      "memMiB": 38.87
+    },
+    {
+      "t": 1796178898012,
+      "phase": "steady",
+      "memMiB": 38.93
+    },
+    {
+      "t": 1796178905125,
+      "phase": "steady",
+      "memMiB": 38.93
+    },
+    {
+      "t": 1796178912732,
+      "phase": "steady",
+      "memMiB": 38.93
+    },
+    {
+      "t": 1796178919353,
+      "phase": "steady",
+      "memMiB": 38.93
+    },
+    {
+      "t": 1796178925993,
+      "phase": "steady",
+      "memMiB": 38.94
+    },
+    {
+      "t": 1796178932572,
+      "phase": "steady",
+      "memMiB": 38.94
+    },
+    {
+      "t": 1796178939202,
+      "phase": "steady",
+      "memMiB": 38.94
+    },
+    {
+      "t": 1796178945789,
+      "phase": "steady",
+      "memMiB": 38.94
+    },
+    {
+      "t": 1796178952377,
+      "phase": "steady",
+      "memMiB": 39.16
+    },
+    {
+      "t": 1796178958971,
+      "phase": "steady",
+      "memMiB": 39.16
+    },
+    {
+      "t": 1796178965623,
+      "phase": "steady",
+      "memMiB": 39.16
+    },
+    {
+      "t": 1796178972205,
+      "phase": "steady",
+      "memMiB": 39.16
+    },
+    {
+      "t": 1796178978746,
+      "phase": "steady",
+      "memMiB": 39.18
+    },
+    {
+      "t": 1796178985343,
+      "phase": "steady",
+      "memMiB": 39.16
+    },
+    {
+      "t": 1796178991939,
+      "phase": "steady",
+      "memMiB": 39.16
+    },
+    {
+      "t": 1796178998512,
+      "phase": "steady",
+      "memMiB": 39.17
+    },
+    {
+      "t": 1796179005119,
+      "phase": "steady",
+      "memMiB": 39.16
+    },
+    {
+      "t": 1796179019023,
+      "phase": "burst",
+      "memMiB": 42.61
+    },
+    {
+      "t": 1796179025668,
+      "phase": "burst",
+      "memMiB": 42.77
+    },
+    {
+      "t": 1796179032353,
+      "phase": "burst",
+      "memMiB": 42.82
+    },
+    {
+      "t": 1796179038957,
+      "phase": "burst",
+      "memMiB": 42.83
+    },
+    {
+      "t": 1796179045599,
+      "phase": "burst",
+      "memMiB": 42.95
+    },
+    {
+      "t": 1796179052252,
+      "phase": "burst",
+      "memMiB": 43.01
+    }
+  ]
+}

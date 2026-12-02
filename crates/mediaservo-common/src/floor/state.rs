@@ -365,7 +365,7 @@ impl FloorState {
                 if *on {
                     // Turning it back on must not leave a FIFO-ordered queue in
                     // place: stable-sort by priority (ties keep arrival order).
-                    next.queue.sort_by(|a, b| b.priority.cmp(&a.priority));
+                    next.queue.sort_by_key(|p| std::cmp::Reverse(p.priority));
                 }
                 next.generation += 1;
                 (next, out)

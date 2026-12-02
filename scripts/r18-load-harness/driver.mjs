@@ -18,6 +18,9 @@ const CFG = {
   bitrate: parseInt(process.env.BITRATE || '2000000'),
   fps: parseInt(process.env.FPS || '30'),
   out: process.env.OUT || 'r18-result.json',
+  // staged (default, the R18 mem_limit measurement) | simultaneous (the 2026-12-01 hang
+  // reproduction: 8 clients joining in the same tick, instead of hosts-then-remotes).
+  joinMode: (process.env.JOIN || 'staged').toLowerCase(),
   chrome: process.env.CHROME || '/home/maxsense/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome',
 };
 if (!CFG.psk) { console.error('PSK env required'); process.exit(2); }
@@ -28,9 +31,19 @@ const log = (...a) => console.log(`[${new Date().toISOString().slice(11, 19)}]`,
 // chromium block the WebSocket). The page origin = http://127.0.0.1:8099.
 const PAGE_PORT = parseInt(process.env.PAGE_PORT || '8099');
 const html = `<!doctype html><html><head><meta charset="utf-8"></head><body><script>${bundle}</script></body></html>`;
-const httpSrv = createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(html); });
-await new Promise((r) => httpSrv.listen(PAGE_PORT, '127.0.0.1', r));
-const pageUrl = `http://127.0.0.1:${PAGE_PORT}/`;
+// Boot-time port collision (a killed earlier run can leave its page server behind) must not
+// abort a 30-minute round: walk forward until a free port answers.
+let httpSrv = null;
+let pagePort = PAGE_PORT;
+for (let p = PAGE_PORT; p < PAGE_PORT + 20 && !httpSrv; p++) {
+  const srv = createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(html); });
+  try {
+    await new Promise((res, rej) => { srv.once('error', rej); srv.listen(p, '127.0.0.1', res); });
+    httpSrv = srv; pagePort = p;
+  } catch { try { srv.close(); } catch {} }
+}
+if (!httpSrv) { console.error(`no free page port in ${PAGE_PORT}..${PAGE_PORT + 19}`); process.exit(2); }
+const pageUrl = `http://127.0.0.1:${pagePort}/`;
 
 function memMiB() {
   try {
@@ -51,14 +64,22 @@ function sample(phase) {
   return m;
 }
 
-async function newPeerPage(browser, roomId, po) {
+async function openPage(browser) {
   const page = await browser.newPage();
   await page.goto(pageUrl, { waitUntil: 'load' });
+  return page;
+}
+
+async function runPeer(page, roomId, po) {
   await page.evaluate((o) => window.__runPeer(o), {
     wsUrl: CFG.wsUrl, psk: CFG.psk, roomId, bitrate: CFG.bitrate, fps: CFG.fps,
     role: po.role, produce: po.produce, consume: po.consume, produceDelayMs: po.produceDelayMs || 0,
   }).catch((e) => log('peer runPeer rejected:', e.message));
   return { page, role: po.role, produce: po.produce };
+}
+
+async function newPeerPage(browser, roomId, po) {
+  return runPeer(await openPage(browser), roomId, po);
 }
 
 async function waitReady(peers, timeoutMs = 90000) {
@@ -101,22 +122,38 @@ const browser = await chromium.launch({
 log(`launch: rooms=${CFG.rooms} perRoom=${CFG.perRoom} bitrate=${CFG.bitrate} fps=${CFG.fps} steady=${CFG.steady}s burst=${CFG.burst}s`);
 
 const peers = [];
-// Phase 1: hosts produce first (creates the room Router; remotes need it for caps).
-const hosts = [];
-for (let r = 0; r < CFG.rooms; r++) {
-  const h = await newPeerPage(browser, `load-room-${r}`, { role: 'host', produce: true, consume: false, produceDelayMs: 0 });
-  hosts.push(h); peers.push(h);
-  await new Promise((res) => setTimeout(res, 200));
-}
-log(`created ${hosts.length} hosts; waiting produce...`);
-await waitReady(hosts, 60000);
-await new Promise((r) => setTimeout(r, 3000)); // let producers settle + router ready
-// Phase 2: remotes join after hosts produced (server late-joiner sync sends existing producers).
-for (let r = 0; r < CFG.rooms; r++) {
-  for (let k = 1; k < CFG.perRoom; k++) {
-    const rm = await newPeerPage(browser, `load-room-${r}`, { role: 'remote', produce: false, consume: true });
-    peers.push(rm);
+if (CFG.joinMode === 'simultaneous') {
+  // 2026-12-01 reproduction shape: every page is opened first, then all peers join in the
+  // same tick. This is the "7-8 clients at once" trigger (the staged path below deliberately
+  // serialises joins, which is why it could not reproduce the stall).
+  const plans = [];
+  for (let r = 0; r < CFG.rooms; r++) {
+    plans.push({ room: `load-room-${r}`, po: { role: 'host', produce: true, consume: false } });
+    for (let k = 1; k < CFG.perRoom; k++) {
+      plans.push({ room: `load-room-${r}`, po: { role: 'remote', produce: false, consume: true } });
+    }
+  }
+  const pages = await Promise.all(plans.map(() => openPage(browser)));
+  peers.push(...(await Promise.all(pages.map((p, i) => runPeer(p, plans[i].room, plans[i].po)))));
+  log(`JOIN=simultaneous: fired ${peers.length} joins in one tick`);
+} else {
+  // Phase 1: hosts produce first (creates the room Router; remotes need it for caps).
+  const hosts = [];
+  for (let r = 0; r < CFG.rooms; r++) {
+    const h = await newPeerPage(browser, `load-room-${r}`, { role: 'host', produce: true, consume: false, produceDelayMs: 0 });
+    hosts.push(h); peers.push(h);
     await new Promise((res) => setTimeout(res, 200));
+  }
+  log(`created ${hosts.length} hosts; waiting produce...`);
+  await waitReady(hosts, 60000);
+  await new Promise((r) => setTimeout(r, 3000)); // let producers settle + router ready
+  // Phase 2: remotes join after hosts produced (server late-joiner sync sends existing producers).
+  for (let r = 0; r < CFG.rooms; r++) {
+    for (let k = 1; k < CFG.perRoom; k++) {
+      const rm = await newPeerPage(browser, `load-room-${r}`, { role: 'remote', produce: false, consume: true });
+      peers.push(rm);
+      await new Promise((res) => setTimeout(res, 200));
+    }
   }
 }
 log(`created ${peers.length} peer pages (${CFG.rooms} hosts + ${CFG.rooms * (CFG.perRoom - 1)} remotes); waiting ready...`);
@@ -140,7 +177,7 @@ log('steady stats:', JSON.stringify(steadyStats));
 log(`BURST ${CFG.burst}s — adding ${CFG.rooms} extra consumers`);
 const burstPeers = [];
 for (let r = 0; r < CFG.rooms; r++) burstPeers.push(await newPeerPage(browser, `load-room-${r}`, { role: 'remote', produce: false, consume: true }));
-await waitReady(burstPeers, 30000);
+const burstReady = await waitReady(burstPeers, 30000);
 elapsed = 0;
 while (elapsed < CFG.burst) {
   const m = sample('burst');
@@ -159,8 +196,17 @@ try {
 
 const peakUsed = Math.max(peak, cgroupPeakMiB || 0);
 const memLimitMiB = Math.ceil((peakUsed * 1.3) / 512) * 512;
+
+// ---- pass/fail (2026-12-01, R4): the harness must be able to FAIL. Before this, `ready=-1`
+// was only logged and the process always exited 0, so the acceptance run proved nothing.
+const failures = [];
+if (ready !== peers.length) failures.push(`join/consume did not converge: ready ${ready}/${peers.length}`);
+if (steadyStats.errors.length > 0) failures.push(`peer errors: ${JSON.stringify(steadyStats.errors)}`);
+if (steadyStats.totalInMbps <= 0) failures.push('steady window carried no inbound RTP');
+if (burstReady !== burstPeers.length) failures.push(`burst join did not converge: ready ${burstReady}/${burstPeers.length}`);
+
 const result = {
-  config: CFG, steadyStats, burstStats,
+  config: CFG, pass: failures.length === 0, failures, steadyStats, burstStats,
   dockerStatsPeakMiB: +peak.toFixed(2), cgroupPeakMiB,
   peakUsedMiB: +peakUsed.toFixed(2),
   memLimitMiB, memLimitGiB: +(memLimitMiB / 1024).toFixed(2),
@@ -171,3 +217,8 @@ log(`RESULT: dockerStatsPeak=${peak.toFixed(1)}MiB cgroupPeak=${cgroupPeakMiB}Mi
 log(`wrote ${CFG.out}`);
 await browser.close();
 httpSrv.close();
+if (failures.length > 0) {
+  console.error(`FAIL: ${failures.join(' | ')}`);
+  process.exit(1);
+}
+log(`PASS: ready=${ready}/${peers.length} inbound=${steadyStats.totalInMbps}Mbps errors=0`);

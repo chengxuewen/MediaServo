@@ -44,34 +44,28 @@ impl FloorOverride {
 }
 
 /// Global floor limits: design baseline + env overlay. Parsed once at startup.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct GlobalFloorConfig {
     pub limits: FloorLimits,
-}
-
-impl Default for GlobalFloorConfig {
-    fn default() -> Self {
-        Self { limits: FloorLimits::default() }
-    }
 }
 
 /// Pure env parser (testable without process-env races). `get` is `env::var`.
 fn parse_env(get: impl Fn(&str) -> Result<String, std::env::VarError>) -> FloorLimits {
     let mut limits = FloorLimits::default();
-    if let Ok(v) = get("MEDIASERVO_FLOOR_MAX_PEERS") {
-        if let Ok(n) = v.parse::<usize>() {
-            limits.max_peers = n;
-        }
+    if let Ok(v) = get("MEDIASERVO_FLOOR_MAX_PEERS")
+        && let Ok(n) = v.parse::<usize>()
+    {
+        limits.max_peers = n;
     }
-    if let Ok(v) = get("MEDIASERVO_FLOOR_QUEUE_MAX") {
-        if let Ok(n) = v.parse::<usize>() {
-            limits.max_queue = n;
-        }
+    if let Ok(v) = get("MEDIASERVO_FLOOR_QUEUE_MAX")
+        && let Ok(n) = v.parse::<usize>()
+    {
+        limits.max_queue = n;
     }
-    if let Ok(v) = get("MEDIASERVO_FLOOR_HOLD_SECS") {
-        if let Ok(n) = v.parse::<u64>() {
-            limits.max_hold_secs = n;
-        }
+    if let Ok(v) = get("MEDIASERVO_FLOOR_HOLD_SECS")
+        && let Ok(n) = v.parse::<u64>()
+    {
+        limits.max_hold_secs = n;
     }
     limits
 }
@@ -91,18 +85,12 @@ pub fn resolve_limits(global: FloorLimits, room: Option<FloorOverride>) -> Floor
 }
 
 /// Per-room floor policy. The resolved value carried by the room actor.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FloorPolicy {
     pub enabled: bool,
     /// Whether legacy (non-account) sessions may take the floor. Default false.
     pub allow_legacy: bool,
     pub limits: FloorLimits,
-}
-
-impl Default for FloorPolicy {
-    fn default() -> Self {
-        Self { enabled: false, allow_legacy: false, limits: FloorLimits::default() }
-    }
 }
 
 impl FloorPolicy {

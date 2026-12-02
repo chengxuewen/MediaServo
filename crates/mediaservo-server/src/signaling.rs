@@ -134,6 +134,52 @@ impl SignalingServer {
         }
     }
 
+    /// P2: owned handle to a room's floor actor, created on first use.
+    /// Guard-free by construction: the DashMap entry guard is dropped before return,
+    /// so no caller can hold it across an `.await` (2026-12-01 runtime-stall fix).
+    pub fn floor_room(&self, room_id: &str) -> Arc<tokio::sync::Mutex<crate::floor::FloorRoom>> {
+        if let Some(existing) = self.floor_room_opt(room_id) {
+            return existing;
+        }
+        let created = Arc::new(tokio::sync::Mutex::new(crate::floor::FloorRoom::new(
+            room_id.to_string(),
+            mediaservo_common::floor::FloorMode::Exclusive,
+            self.floor_limits_for(room_id),
+        )));
+        Arc::clone(
+            self.floor_rooms
+                .entry(room_id.to_string())
+                .or_insert_with(|| Arc::clone(&created))
+                .value(),
+        )
+    }
+
+    /// P2: the room's floor actor if it already exists (no creation -- the A13 gate must not
+    /// designate a room by observing it). Guard-free: the handle is cloned out.
+    pub fn floor_room_opt(
+        &self,
+        room_id: &str,
+    ) -> Option<Arc<tokio::sync::Mutex<crate::floor::FloorRoom>>> {
+        self.floor_rooms.get(room_id).map(|e| Arc::clone(e.value()))
+    }
+
+    /// Cache one SDP/ICE message for late-joiner replay (the join path replays it).
+    /// Sync on purpose: the DashMap entry guard must not be held by an async caller.
+    pub fn cache_pending_message(&self, room_id: &str, msg: String) {
+        let mut msgs = self.pending_messages.entry(room_id.to_string()).or_default();
+        msgs.push(msg);
+        // ponytail: cap at 64 messages; real ring-buffer if this overflows
+        if msgs.len() > 64 {
+            msgs.remove(0);
+        }
+    }
+
+    /// Snapshot of the cached SDP/ICE messages (cloned out; the join path no longer holds
+    /// the guard across the WS send -- 2026-12-01 stall fix).
+    pub fn pending_messages_snapshot(&self, room_id: &str) -> Vec<String> {
+        self.pending_messages.get(room_id).map(|v| v.value().clone()).unwrap_or_default()
+    }
+
     /// Re-bake limits onto already-seeded floor rooms after main attaches the
     /// rooms.yaml store (env-seeded rooms are created before the store exists;
     /// call once, before listening).
@@ -1478,13 +1524,14 @@ async fn handle_socket(
     let _ = ws_sender.lock().await.send(Message::Text(send_msg(&ack).unwrap())).await;
 
     // ── Replay cached SDP offer + ICE candidates for late joiners ────────
-    if let Some(cached) = server.pending_messages.get(&room_id) {
+    // (2026-12-01 stall fix: snapshot the cache first -- the guard must not span the WS send)
+    let cached = server.pending_messages_snapshot(&room_id);
+    if !cached.is_empty() {
         let sender = Arc::clone(&ws_sender);
-        let count = cached.len();
-        for msg in cached.iter() {
+        for msg in &cached {
             let _ = sender.lock().await.send(Message::Text(msg.clone())).await;
         }
-        tracing::info!("Replayed {} cached messages for room {}", count, room_id);
+        tracing::info!("Replayed {} cached messages for room {}", cached.len(), room_id);
     }
 
     let tx = server.get_or_create_channel(&room_id);
@@ -1832,9 +1879,7 @@ async fn handle_socket(
                                 // §3.2 rate guard + room-level ceiling (the Arc is cloned out
                                 // before the await — no DashMap entry guard across locks)
                                 let room = server
-                                    .floor_rooms
-                                    .get(&relay_room)
-                                    .map(|e| std::sync::Arc::clone(e.value()));
+                                    .floor_room_opt(&relay_room);
                                 let (rate_cap, room_ceiling) = match room {
                                     Some(room) => {
                                         let g = room.lock().await;
@@ -2174,9 +2219,9 @@ async fn handle_socket(
                                 // dispatch-scoped snapshot (queue included).
                                 let generation =
                                     floor_current_generation(&server, &relay_room).await;
-                                let arc = server.floor_rooms.get(&relay_room);
-                                if let Some(entry) = arc {
-                                    let g = entry.value().lock().await;
+                                let arc = server.floor_room_opt(&relay_room);
+                                if let Some(arc) = arc {
+                                    let g = arc.lock().await;
                                     if let Some(pos) = g
                                         .state()
                                         .queue()
@@ -2477,13 +2522,7 @@ async fn handle_socket(
                                         | SignalingMessage::RTCIceCandidate { .. }
                                 )
                             {
-                                let mut msgs =
-                                    server.pending_messages.entry(relay_room.clone()).or_default();
-                                msgs.push(text_str);
-                                // ponytail: cap at 64 messages; real ring-buffer if this overflows
-                                if msgs.len() > 64 {
-                                    msgs.remove(0);
-                                }
+                                server.cache_pending_message(&relay_room, text_str);
                             }
                         }
                         Err(tokio::sync::broadcast::error::SendError(_)) => {
@@ -2575,15 +2614,7 @@ async fn floor_snapshot_msg(
     room_id: &str,
     role: Option<CockpitRole>,
 ) -> SignalingMessage {
-    let arc = server.floor_rooms.entry(room_id.to_string()).or_insert_with(|| {
-        Arc::new(tokio::sync::Mutex::new(crate::floor::FloorRoom::new(
-            room_id.to_string(),
-            mediaservo_common::floor::FloorMode::Exclusive,
-            server.floor_limits_for(room_id),
-        )))
-    });
-    let room = Arc::clone(&arc);
-    drop(arc);
+    let room = server.floor_room(room_id);
     let dispatch_scope = matches!(role, Some(CockpitRole::Admin) | Some(CockpitRole::Dispatcher));
     let (snapshot, generation) = {
         let g = room.lock().await;
@@ -2677,15 +2708,7 @@ fn floor_request_priority(requested: Option<u8>, bounds: (u8, u8)) -> Result<u8,
 /// Current floor generation of a designated room (state creation is allowed here:
 /// designated rooms are talk rooms and may carry floor state).
 async fn floor_current_generation(server: &SignalingServer, room_id: &str) -> u64 {
-    let arc = server.floor_rooms.entry(room_id.to_string()).or_insert_with(|| {
-        Arc::new(tokio::sync::Mutex::new(crate::floor::FloorRoom::new(
-            room_id.to_string(),
-            mediaservo_common::floor::FloorMode::Exclusive,
-            server.floor_limits_for(room_id),
-        )))
-    });
-    let room = Arc::clone(&arc);
-    drop(arc);
+    let room = server.floor_room(room_id);
     let g = room.lock().await;
     g.state().generation()
 }
@@ -2717,15 +2740,7 @@ pub(crate) async fn apply_floor_event(
     conn_id: &str,
     event: FloorEvent,
 ) {
-    let arc = server.floor_rooms.entry(room_id.to_string()).or_insert_with(|| {
-        Arc::new(tokio::sync::Mutex::new(crate::floor::FloorRoom::new(
-            room_id.to_string(),
-            mediaservo_common::floor::FloorMode::Exclusive,
-            server.floor_limits_for(room_id),
-        )))
-    });
-    let room = Arc::clone(&arc);
-    drop(arc);
+    let room = server.floor_room(room_id);
     // §3.5: one mutation = one audit line with actor and target (captures identity before the event moves).
     let (floor_action, floor_actor) = match &event {
         FloorEvent::Request { peer, .. } => ("request", peer.clone()),
@@ -2991,7 +3006,7 @@ async fn floor_producer_paused(server: &SignalingServer, room_id: &str, peer_id:
     if !server.floor_enabled {
         return false;
     }
-    let Some(arc) = server.floor_rooms.get(room_id).map(|r| Arc::clone(r.value())) else {
+    let Some(arc) = server.floor_room_opt(room_id) else {
         return false; // A13: non-designated rooms are never floor-gated
     };
     let g = arc.lock().await;

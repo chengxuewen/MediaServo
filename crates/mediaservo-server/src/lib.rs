@@ -23,6 +23,7 @@ pub mod static_files;
 pub mod status;
 pub mod tls;
 pub mod turn;
+pub mod watchdog;
 
 // Re-export key dependencies for integration tests
 pub use axum;
