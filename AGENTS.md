@@ -18,7 +18,6 @@ MediaServo/
 ├── .omo/
 ├── .opencode/  # OpenCode configuration (plugins, MCP, LSP, instructions)
 ├── .qoder/
-├── .smoke-tmp/
 ├── .vscode/
 ├── PolyOrch/  # product-surface submodule (orchestration UI)
 ├── bindings/  # FFI bindings (python / c)
@@ -34,6 +33,7 @@ MediaServo/
 │   ├── mediaservo-server/  # Server app (signaling+relay+monitoring)
 │   └── mediaservo-webrtc/  # WebRTC abstraction (stub / webrtc-rs / webrtc-sys)
 ├── deploy/  # deployment presets (oxmgr services)
+├── dist/
 ├── docker/  # container build + compose
 ├── docs/  # design docs (architecture + modules + reference + research)
 ├── examples/  # example programs (cxx / rs / py)

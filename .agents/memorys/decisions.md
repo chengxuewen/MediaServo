@@ -112,6 +112,7 @@
 | D300 | 设备页 Fleet lens 退役，改 kind/status/health 筛选条（2026-11-26，D80=A） |
 | D301 | 原型验证策略改为分层触发（定向单跑 + 收口全量）（2026-11-26，用户裁） |
 | D302 | C49 双语面政策——门只管该管的面 (2026-11-27, user-adjudicated one by one, adjudication-walkthrough) |
+| D303 | 版本统一列车 + 契约平面独立 + 产物身份派生 (2026-12-02, Q1–Q8 + 面板 P1–P11) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1125,3 +1126,13 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **Why not C**: 把产品中文界面文案改成英文是错误方向，且要动并行会话在途文件（越界）。
 - **Gate discipline (bottom line #2)**: 未削弱门——复用既有 allowlist 机制，不改扫描规则只按裁决登记面；扩展 `--self-test` 覆盖五态（plain 红 / c49 pragma / c1 pragma / 精确 allow / 目录前缀 allow），并做破坏性负证：删掉 c1 识别 → self-test 转红 → 恢复转绿。
 - **验证**: `bash scripts/check-english-only.sh --self-test` 绿；故意违规（强制面临时中文文件）14→15 报红、删除回 14；改后 `--summary` = 9/913。
+
+## D303: 版本统一列车（unified train）+ 契约平面独立 + 产物身份派生 (2026-12-02, 用户逐项裁定 Q1–Q8 + 四席面板 P1–P11)
+
+- **Context**: 0.1.4 交付集出现"包名 0.1.4 / 包内 `TAG=0.1.3`"，镜像 OCI label 自述 0.1.3。根因不是一次手滑，而是仓内同时存在两个版本真源：工作区版本（`Cargo.toml:27`，CMake/changelog/打包目录用）与四个交付 crate 的字面量（`crates/mediaservo-{host,server,field,client}/Cargo.toml:3`，镜像 tag 用），两者相等纯属手工同步；另有 label / `.env` 模板 / e2e 默认值三处手抄，均无门。
+- **Decision (设计 1)**: 版本分四平面，只有 ③ 统一、其余独立——① 信令方言 = `protocol.rs` 的整数（4，min 1），单调递增、永不与 semver 绑定；② ABI = soname MAJOR + CMake `ConfigVersion`；③ 包版本 = **唯一权威源 `Cargo.toml:27`**，四个交付 crate 改 `version.workspace = true`；④ 产物身份全部派生：镜像 tag 取自 ③，OCI label 由 `--build-arg MEDIASERVO_VERSION` 注入（Dockerfile 默认值仅兜底，由门校验），包内 `MANIFEST` 记 tag + tar sha256 + 镜像 Id + 子模块 sha/dirty + 父层 `parent_sha`/`parent_dirty`/`builder_image_id` + build_time。
+- **Supersedes**: F12/N1"交付面独立版本源"（四个 crate 的独立字面量 + `parity` 门"真源 = `mediaservo-field`"的规则，见 `parity.rs` 模块文档与 `ci.yml` parity 注释）。`parity` 门保留，真值改为工作区版本；bindings 三处副本仍由它钉住。
+- **Unchanged**: ① 方言整数与特性地板；② soname MAJOR；workspace 继承本身（内部 crate 早已继承）。兼容性判断继续由 ① 与 ② 承载，不由 semver 承载。
+- **Consequences**: 只改一个交付面也要 bump 全仓版本（`host` 未改则 bindings 版本同样跟随；因全仓无 `cargo publish`、无外部消费者按 crate 版本选依赖，无实际影响）；"本次只发 server"靠 CHANGELOG 段落声明，而不是靠版本号差异表达。每次 bump 仍需手改两处**有门覆盖**的字面量（`.env.example` 的 `TAG` 模板、Dockerfile 的 ARG 兜底），漏改即门红，但门不能免除这次编辑。
+- **Gate discipline (bottom line #2)**: 新增 `mediaservo-gates release-pins`，五条断言（crate 无字面量 / 模板 `TAG` / Dockerfile 默认值 / e2e 无硬编码 / bindings 副本）挂三处：`all-gates.sh`、`ci.yml`、`package image`（在 `docker save` 之前，失败不产出 tar）。先红探针：模板改旧、crate 改回字面量，各自必须指名失败。
+- **执行锚**: `docs/plans/release-pin-drift/PLAN.md`（批次 D303 → B1 统一源 → B2 产物派生 → B3 门 → B4 发布身份 → B5 交付侧自证）。
