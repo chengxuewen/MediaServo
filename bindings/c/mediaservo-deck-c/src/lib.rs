@@ -48,13 +48,17 @@ pub const MEDIASERVO_DECK_ERR_PLAYER: c_int = -4;
 pub const MEDIASERVO_DECK_ERR_STATE: c_int = -5;
 pub const MEDIASERVO_DECK_ERR_INTERNAL: c_int = -6;
 
-/// Global last-error message (read via mediaservo_deck_last_error).
-static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+thread_local! {
+    /// Last error message of the calling thread (read via mediaservo_deck_last_error).
+    /// Per-thread on purpose: a failure on another thread must not overwrite this one.
+    static LAST_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 fn set_last_error(msg: impl Into<String>) {
-    if let Ok(mut guard) = LAST_ERROR.lock() {
-        *guard = Some(msg.into());
-    }
+    // try_with: a thread mid-teardown may already have dropped its slot; dropping the
+    // message there is the only sane option (an error setter must never panic).
+    let _ = LAST_ERROR.try_with(|slot| *slot.borrow_mut() = Some(msg.into()));
 }
 
 // -- C structs --
@@ -870,12 +874,12 @@ pub extern "C" fn mediaservo_deck_player_close(p: *mut mediaservo_deck_player_t)
 
 // -- Common --
 
-/// Details of the last error (thread-safe; returns an empty string when no error).
+/// Details of the last error of the calling thread (returns an empty string when no error).
 fn last_error_impl(buf: *mut c_char, len: usize) -> c_int {
     if buf.is_null() || len == 0 {
         return MEDIASERVO_DECK_ERR_INVALID_ARG;
     }
-    let msg = LAST_ERROR.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+    let msg = LAST_ERROR.try_with(|slot| slot.borrow().clone()).ok().flatten().unwrap_or_default();
     let bytes = msg.as_bytes();
     let n = bytes.len().min(len - 1);
     unsafe {
@@ -913,12 +917,49 @@ pub extern "C" fn mediaservo_deck_version(buf: *mut c_char, len: usize) -> c_int
 
 #[cfg(test)]
 mod tests {
-    /// Tests in this file share the process-level static LAST_ERROR (C ABI semantics) — null-handle negative
-    /// cases write it implicitly, so explicit-read assertions stomp on each other = flaky (same surgery as field-c 09-20; link-c 09-20 gate
-    /// caught last_error_roundtrip racing; deck-c prevented in the same batch). All tests in this file serialize through this lock.
+    /// Serialization guard for the remaining shared test fixtures. It used to be required because
+    /// LAST_ERROR was process-wide (parallel tests stomped on each other's messages); sdk-dx S1 made
+    /// it thread-local, so the lock is no longer needed for that reason.
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     use super::*;
+
+    /// S1 (sdk-dx-hardening): the last-error slot is per-thread. It used to be one process-wide
+    /// Mutex, so a failure on another thread overwrote this thread's message. The two barriers force
+    /// thread A to read only after thread B has written its own message.
+    #[test]
+    fn last_error_is_per_thread() {
+        use std::ffi::CStr;
+        use std::os::raw::c_char;
+        use std::sync::{Arc, Barrier};
+
+        fn read() -> String {
+            let mut buf = [0 as c_char; 128];
+            assert_eq!(last_error_impl(buf.as_mut_ptr(), buf.len()), MEDIASERVO_OK);
+            unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap().to_owned()
+        }
+
+        let gate = Arc::new(Barrier::new(2));
+        let done = Arc::new(Barrier::new(2));
+
+        let (g1, d1) = (gate.clone(), done.clone());
+        let a = std::thread::spawn(move || {
+            set_last_error("thread-a");
+            g1.wait();
+            d1.wait();
+            read()
+        });
+        let (g2, d2) = (gate.clone(), done.clone());
+        let b = std::thread::spawn(move || {
+            g2.wait();
+            set_last_error("thread-b");
+            d2.wait();
+            read()
+        });
+
+        assert_eq!(a.join().unwrap(), "thread-a", "thread A saw another thread's error");
+        assert_eq!(b.join().unwrap(), "thread-b");
+    }
 
     /// Helper: open a default camera (the caller owns close on success).
     fn open_camera() -> *mut mediaservo_deck_camera_t {

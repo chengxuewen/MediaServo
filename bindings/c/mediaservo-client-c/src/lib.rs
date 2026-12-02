@@ -7,7 +7,7 @@
 //! S6 batch 1b (R1 rename + K3 handle errors + multi-consumer + state observation):
 //! - full `mediaservo_client_*` prefix (zero aliases; the old `ms_client_*` is retired);
 //! - dual error track = handle slots (`session_error`/`session_last_error`, machine-readable code/wire/retryable)
-//!   + process-global ⊘ dual write for one period (K3 ruling: minimal-change form);
+//!   + per-thread ⊘ dual write for one period (K3 ruling: minimal-change form; sdk-dx S1 made it thread-local);
 //! - multi-consumer `session_consume` (one frame pump per consumer, no cross coupling); the old `consume_video` ⊘ is
 //!   behavior-remapped (wait(30s)+consume+into_receiver, the one-shot gate kept);
 //! - `session_state`/`session_on_state` (cumulative registration, ConnectionState 0..3 wire values);
@@ -443,7 +443,7 @@ pub extern "C" fn mediaservo_client_strerror(code: c_int, buf: *mut c_char, cap:
     ffi_global("mediaservo_client_strerror", || copy_out_str(strerror_text(code), buf, cap))
 }
 
-/// Last error details (⊘ process-global form, kept for one period; after K3 new code uses the handle-level
+/// Last error details of the calling thread (⊘ per-thread form, kept for one period; after K3 new code uses the handle-level
 /// [`mediaservo_client_session_last_error`] / [`mediaservo_client_error_t`]）。
 #[unsafe(no_mangle)]
 pub extern "C" fn mediaservo_client_last_error(buf: *mut c_char, len: usize) -> c_int {

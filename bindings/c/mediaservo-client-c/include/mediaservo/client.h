@@ -329,8 +329,8 @@ mediaservo_err_t mediaservo_client_session_close(mediaservo_client_session_t* s)
 
 /* -- Common -- */
 
-/* ⊘ last error details (process-global, kept for one period — the K3 dual-write fallback; new code uses the handle-level
- * session_last_error + session_error). Thread-safe. */
+/* ⊘ last error details of the calling thread (per-thread, kept for one period — the K3 dual-write fallback; new
+ * code uses the handle-level session_last_error + session_error). */
 mediaservo_err_t mediaservo_client_last_error(char* buf, size_t len);
 
 /* ⊘ tracing log file target (MSRTC.log). Must be called once before the first runtime consumption point (any login/

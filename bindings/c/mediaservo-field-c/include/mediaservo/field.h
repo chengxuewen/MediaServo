@@ -82,7 +82,7 @@ mediaservo_err_t mediaservo_field_push_close(mediaservo_field_push_t* s);
 
 /* -- Common -- */
 
-/* Details of the last error (thread-safe). */
+/* Details of the last error of the calling thread (per-thread, not process-wide). */
 mediaservo_err_t mediaservo_field_last_error(char* buf, size_t len);
 
 /* Details of the last error (deprecated alias, kept additive-only). */

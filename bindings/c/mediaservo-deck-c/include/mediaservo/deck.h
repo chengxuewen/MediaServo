@@ -119,7 +119,7 @@ mediaservo_err_t mediaservo_deck_player_close(mediaservo_deck_player_t* p);
 
 /* -- Common -- */
 
-/* Details of the last error (thread-safe). */
+/* Details of the last error of the calling thread (per-thread, not process-wide). */
 mediaservo_err_t mediaservo_deck_last_error(char* buf, size_t len);
 
 /* SDK version (MAJOR.MINOR.PATCH). */

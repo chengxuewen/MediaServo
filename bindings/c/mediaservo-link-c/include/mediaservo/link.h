@@ -157,7 +157,7 @@ mediaservo_err_t mediaservo_link_bus_close(mediaservo_link_bus_t *b);
 
 /* -- Common -- */
 
-/* Details of the last error (thread-safe). */
+/* Details of the last error of the calling thread (per-thread, not process-wide). */
 mediaservo_err_t mediaservo_link_last_error(char *buf, size_t len);
 
 /* SDK version (MAJOR.MINOR.PATCH). */
