@@ -19,6 +19,17 @@ teams); for development process details, consult git log directly. Newest versio
 
 ### Fixed
 
+- [server] 多路并发（7–8 路）进房时 server 挂死——进程存活、不再 accept、caddy 502 `dial tcp
+  ... i/o timeout`，只能人工重启（实测 4.7–27 分钟）。根因：`SfuManager`/signaling 的 DashMap
+  守卫在 `.await` 期间被持有，parking_lot 分片锁是线程级的，2 核容器的 tokio 工作线程被依次
+  睡死，运行时停转。8 处改为「锁内取克隆句柄 → 放锁 → await」（`sfu.rs` 6 处：produce /
+  consume / data-produce / data-consume / transport-connect / stats 遍历；`signaling.rs` 2 处：
+  join 期缓存重放、floor 队列查询），建房改 `entry()` 原子插入（并发输家丢弃自己的 Router），
+  消费侧删除 `CONS-TRACE`/`CONS-DUMP` 两个调试 RPC（每消费者少 3 次 worker 往返），部署层
+  `RUST_LOG=info,mediasoup=error`（worker 告警约 120MB/天，信号改由流统计面承担），新增
+  20 秒运行时装死看门狗（`abort()` → oxmgr `restart_policy=always` 拉起；**oxmgr 5 分钟内只给
+  3 次自动重启，之后判 crash loop 停机待人工**，故它覆盖"偶发停转"，不覆盖"重启即停转"）与「`async fn` 内
+  不得裸取 DashMap」静态门（`tests/guard_across_await.rs`，含别名绕过的自校验）。
 - [floor] A13 producer-block (P6-2): with floor enabled, producers in rooms
   missing from the designation table started PAUSED (the produce path consults
   the floor gate unconditionally) — a silent media-block in any non-seeded room

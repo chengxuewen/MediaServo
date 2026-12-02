@@ -26,7 +26,9 @@ services:
       - "${SSH_PORT:-2222}:22"                         # ssh maintenance (2222 avoids the CentOS host sshd)
       - "${SFU_PORT:-20000}:20000/udp"                 # SFU media (single-port mux)
     environment:
-      RUST_LOG: info
+      # 2026-12-01: worker WARN (mediasoup, ~120 MB/day) is silenced; business logs stay at info.
+      # SRTP/stream-health signal moves to the stream stats surface (sfu_stats), not the log.
+      RUST_LOG: ${RUST_LOG:-info,mediasoup=error}
       # Single brand source: the entrypoint paths and the volume mounts below
       # resolve the same value.
       MEDIASERVO_BRAND: ${MEDIASERVO_BRAND:-mediaservo}
