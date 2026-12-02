@@ -23,17 +23,26 @@ teams); for development process details, consult git log directly. Newest versio
   (and the bus cap) have always been 4 MiB. The manual, the header and `kMaxFrameBytes` now
   state the same number, and the `recv()` buffer is allocated uninitialised (one allocation,
   no 4 MiB memset). `recv()` behaviour is otherwise unchanged.
-- [server] 多路并发（7–8 路）进房时 server 挂死——进程存活、不再 accept、caddy 502 `dial tcp
-  ... i/o timeout`，只能人工重启（实测 4.7–27 分钟）。根因：`SfuManager`/signaling 的 DashMap
-  守卫在 `.await` 期间被持有，parking_lot 分片锁是线程级的，2 核容器的 tokio 工作线程被依次
-  睡死，运行时停转。8 处改为「锁内取克隆句柄 → 放锁 → await」（`sfu.rs` 6 处：produce /
-  consume / data-produce / data-consume / transport-connect / stats 遍历；`signaling.rs` 2 处：
-  join 期缓存重放、floor 队列查询），建房改 `entry()` 原子插入（并发输家丢弃自己的 Router），
-  消费侧删除 `CONS-TRACE`/`CONS-DUMP` 两个调试 RPC（每消费者少 3 次 worker 往返），部署层
-  `RUST_LOG=info,mediasoup=error`（worker 告警约 120MB/天，信号改由流统计面承担），新增
-  20 秒运行时装死看门狗（`abort()` → oxmgr `restart_policy=always` 拉起；**oxmgr 5 分钟内只给
-  3 次自动重启，之后判 crash loop 停机待人工**，故它覆盖"偶发停转"，不覆盖"重启即停转"）与「`async fn` 内
-  不得裸取 DashMap」静态门（`tests/guard_across_await.rs`，含别名绕过的自校验）。
+- [server] The server hung under 7-8 concurrent room joins (process alive, no
+  longer accepting, caddy 502 `dial tcp ... i/o timeout`, manual restart only;
+  measured 4.7-27 minutes). Root cause: `SfuManager`/signaling held DashMap
+  guards across `.await`; parking_lot shard locks are thread-level, so on a
+  2-core container the tokio workers were slept out one after another and the
+  runtime stalled. Eight sites now clone the handle under the lock, drop it,
+  then await (`sfu.rs` x6: produce / consume / data-produce / data-consume /
+  transport-connect / stats iteration; `signaling.rs` x2: join-time cache
+  replay, floor queue lookup); room creation uses an atomic `entry()` insert
+  (concurrent losers drop their own Router); the consumer side drops the
+  `CONS-TRACE`/`CONS-DUMP` debug RPCs (3 fewer worker round-trips per
+  consumer); the deploy layer sets `RUST_LOG=info,mediasoup=error` (worker
+  warnings cost about 120MB/day; the signal moves to the stream-stats surface);
+  a new 20 s runtime hang watchdog calls `abort()` so oxmgr's
+  `restart_policy=always` restarts the process, and a static gate forbids a
+  bare DashMap guard across an `async fn` await (`tests/guard_across_await.rs`,
+  including a self-check for alias bypasses). Note oxmgr allows only 3
+  auto-restarts within 5 minutes before declaring a crash loop and stopping
+  for manual attention, so the watchdog covers an occasional stall, not a
+  stall that repeats on every restart.
 - [floor] A13 producer-block (P6-2): with floor enabled, producers in rooms
   missing from the designation table started PAUSED (the produce path consults
   the floor gate unconditionally) — a silent media-block in any non-seeded room

@@ -1259,7 +1259,7 @@ mod imp {
             // PIT-76: request a keyframe right after consume -- bypasses the libwebrtc 99s GOP (the x-google-
             // max-keyframe-interval injection has no effect on the software VP8 encoder; still 99s in practice).
             // mediasoup request_key_frame -> the producer side sends a keyframe request -> the encoder emits an IDR immediately.
-            // (Order kept as before the fix: request, then register. No media-plane trace/dump anymore -- 裁决 4:
+            // (Order kept as before the fix: request, then register. No media-plane trace/dump anymore -- ruling 4:
             // CONS-TRACE / CONS-DUMP were 2 worker RPCs + a per-packet callback per consumer.)
             if protocol_kind == protocol::MediaKind::Video {
                 match consumer.request_key_frame().await {
