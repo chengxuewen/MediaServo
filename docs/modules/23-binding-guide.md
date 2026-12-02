@@ -101,9 +101,9 @@ Run: `export MEDIASERVO_LIB_DIR=$PWD/target/debug && python3 app.py`
 | struct_size | Every cross-FFI config struct starts with `size_t struct_size` (R3; the caller fills sizeof) |
 | Lifecycle | Handles are single-thread-owned; any API call after close is UB; close is idempotent |
 | Callbacks | Fired only on the pump thread; calling close inside a callback is forbidden; pointers/event strings are valid only inside the callback (copy if you need to keep them) |
-| Errors | `mediaservo_<sdk>_last_error(buf, len)` is thread-safe; 0 = ok, <0 = error code |
+| Errors | `mediaservo_<sdk>_last_error(buf, len)` returns the calling thread's last error (per-thread since sdk-dx S1); 0 = ok, <0 = error code |
 | Version | `mediaservo_<sdk>_version(buf, len)` → MAJOR.MINOR.PATCH |
-| Compatibility | Within a MAJOR, additive-only (D241); header changes = ABI changes, must pass `abi-drift` |
+| Compatibility | Within a MAJOR, additive-only (D241); header changes = ABI changes. `abi-drift` compares exported **names** against the `.so` and declared **return types** against `scripts/abi-signatures.txt` (`--update-baseline` after an intentional change); parameter types and semantics are still reviewed by hand |
 
 ## Verified Capabilities (2026-08-18)
 

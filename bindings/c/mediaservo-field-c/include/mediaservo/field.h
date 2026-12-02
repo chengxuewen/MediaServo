@@ -86,7 +86,7 @@ mediaservo_err_t mediaservo_field_push_close(mediaservo_field_push_t* s);
 mediaservo_err_t mediaservo_field_last_error(char* buf, size_t len);
 
 /* Details of the last error (deprecated alias, kept additive-only). */
-mediaservo_err_t mediaservo_last_error(char* buf, size_t len);
+MEDIASERVO_DEPRECATED mediaservo_err_t mediaservo_last_error(char* buf, size_t len);
 
 /* SDK version (MAJOR.MINOR.PATCH). */
 mediaservo_err_t mediaservo_field_version(char* buf, size_t len);

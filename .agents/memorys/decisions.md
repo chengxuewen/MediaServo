@@ -113,6 +113,7 @@
 | D301 | 原型验证策略改为分层触发（定向单跑 + 收口全量）（2026-11-26，用户裁） |
 | D302 | C49 双语面政策——门只管该管的面 (2026-11-27, user-adjudicated one by one, adjudication-walkthrough) |
 | D303 | 版本统一列车 + 契约平面独立 + 产物身份派生 (2026-12-02, Q1–Q8 + 面板 P1–P11) |
+| D304 | SDK 错误通道线程局部 + 回调注册返回错误码 (2026-12-02, 用户逐项裁定 1–6) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1136,3 +1137,11 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **Consequences**: 只改一个交付面也要 bump 全仓版本（`host` 未改则 bindings 版本同样跟随；因全仓无 `cargo publish`、无外部消费者按 crate 版本选依赖，无实际影响）；"本次只发 server"靠 CHANGELOG 段落声明，而不是靠版本号差异表达。每次 bump 仍需手改两处**有门覆盖**的字面量（`.env.example` 的 `TAG` 模板、Dockerfile 的 ARG 兜底），漏改即门红，但门不能免除这次编辑。
 - **Gate discipline (bottom line #2)**: 新增 `mediaservo-gates release-pins`，五条断言（crate 无字面量 / 模板 `TAG` / Dockerfile 默认值 / e2e 无硬编码 / bindings 副本）挂三处：`all-gates.sh`、`ci.yml`、`package image`（在 `docker save` 之前，失败不产出 tar）。先红探针：模板改旧、crate 改回字面量，各自必须指名失败。
 - **执行锚**: `docs/plans/release-pin-drift/PLAN.md`（批次 D303 → B1 统一源 → B2 产物派生 → B3 门 → B4 发布身份 → B5 交付侧自证）。
+
+## D304: SDK 错误通道线程局部化 + 回调注册返回错误码 (2026-12-02, 用户逐项裁定 1–6)
+
+- **Context**: 四个 C 绑定 crate 的 `last_error` 是进程级 `static Mutex<Option<String>>`（link `lib.rs:73` / deck `:52` / field `:48` / client `errors.rs:27`）；头文件自称 thread-safe 只挡数据竞争，两个线程同时失败会互相覆盖。`mediaservo_link_signal_on_event` 声明为 `void`（`link.h:88`），实现却有 4 条静默失败路径（null / closed / cb 锁 / pump 锁），首次注册还要起线程——注册失败调用方无从得知。
+- **Decision**: ① 错误槽改 `thread_local!`（签名不变；异步线程不得写 `last_error`，规则入计划）；② `mediaservo_link_signal_on_event` 返回 `mediaservo_err_t`：NULL → `INVALID_ARG`、已关闭 → `STATE`（与同 crate 的 `signal_send` 一致）、锁或起线程失败 → `INTERNAL`；C++ 包装 `Result<void>`，Python 抛 `LinkError`。`void` → `int` 对已编译调用方二进制兼容，只影响取函数地址的源码用户。
+- **Unchanged**: 句柄级错误槽（client 的 `session_last_error` / `session_error`，K3）继续承担"单线程多对象"的精确归因；`field` 的 `stop_video_frames` 仍是 `void`（文档定义为幂等 no-op）。
+- **Consequences**: 注册失败时 C 侧可能已保存回调（泵未起），C++ 包装刻意不回滚该对象以避免悬垂指针，统一在 `close()` 释放；`mediaservo_link_signal_on_event` 的泵线程改用 `Builder::spawn`（失败返回 `INTERNAL`，不再 panic 后被 `catch_unwind` 吞掉）。
+- **执行锚**: `docs/plans/sdk-dx-hardening/PLAN.md` S1 / S2。

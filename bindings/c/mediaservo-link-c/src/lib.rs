@@ -30,7 +30,7 @@
 //!
 //! mediaservo_err_t mediaservo_link_signal_connect(const mediaservo_link_signal_config_t* cfg, mediaservo_link_signal_t** out);
 //! mediaservo_err_t mediaservo_link_signal_send(mediaservo_link_signal_t* s, const char* msg_json, size_t len);
-//! void     mediaservo_link_signal_on_event(mediaservo_link_signal_t* s, mediaservo_link_event_cb cb, void* user);
+//! mediaservo_err_t mediaservo_link_signal_on_event(mediaservo_link_signal_t* s, mediaservo_link_event_cb cb, void* user);
 //! mediaservo_err_t mediaservo_link_signal_close(mediaservo_link_signal_t* s);
 //! mediaservo_err_t mediaservo_link_bus_attach(const char* endpoint, const char* token_pem,
 //!                             const char* vk_pem, mediaservo_link_bus_t** out);
@@ -406,44 +406,53 @@ pub extern "C" fn mediaservo_link_signal_on_event(
     s: *mut mediaservo_link_signal_t,
     cb: Option<mediaservo_link_event_cb>, // NULL = unregister (FFI-safe NPO)
     user: *mut c_void,
-) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| -> c_int {
         if s.is_null() {
             set_last_error("mediaservo_link_signal_on_event: null handle");
-            return;
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
         }
         let handle = unsafe { &*s };
         if handle.closed.load(Ordering::SeqCst) {
             set_last_error("mediaservo_link_signal_on_event: session closed");
-            return;
+            return MEDIASERVO_LINK_ERR_STATE; // same convention as signal_send on a closed session
         }
-        {
-            let mut guard = match handle.cb.lock() {
-                Ok(g) => g,
-                Err(_) => {
-                    set_last_error("mediaservo_link_signal_on_event: lock poisoned");
-                    return;
-                }
-            };
-            *guard = cb.map(|cb| (cb, user)); // NULL callback = unregister
+        match handle.cb.lock() {
+            Ok(mut guard) => *guard = cb.map(|cb| (cb, user)), // NULL callback = unregister
+            Err(_) => {
+                set_last_error("mediaservo_link_signal_on_event: callback lock poisoned");
+                return MEDIASERVO_LINK_ERR_INTERNAL;
+            }
         }
         // Start the event pump on first registration (R2).
         let mut pump_guard = match handle.pump.lock() {
             Ok(g) => g,
             Err(_) => {
-                set_last_error("mediaservo_link_signal_on_event: lock poisoned");
-                return;
+                set_last_error("mediaservo_link_signal_on_event: pump lock poisoned");
+                return MEDIASERVO_LINK_ERR_INTERNAL;
             }
         };
         if pump_guard.is_none() {
             // NonNull<T> is Send when T: Send (mediaservo_link_signal_t already has unsafe impl Send).
             // Raw pointers are not Send: pass as usize (value semantics, address move only).
             let raw = s as usize;
-            let join =
-                std::thread::spawn(move || signal_pump(raw as *mut mediaservo_link_signal_t));
+            // Builder (not thread::spawn): a failed spawn must be reported, not swallowed by the
+            // catch_unwind above (the caller would otherwise believe the callback is live).
+            let join = match std::thread::Builder::new()
+                .name("ms-link-signal-pump".into())
+                .spawn(move || signal_pump(raw as *mut mediaservo_link_signal_t))
+            {
+                Ok(join) => join,
+                Err(e) => {
+                    set_last_error(format!("mediaservo_link_signal_on_event: spawn pump: {e}"));
+                    return MEDIASERVO_LINK_ERR_INTERNAL;
+                }
+            };
             *pump_guard = Some(join);
         }
-    }));
+        MEDIASERVO_OK
+    }))
+    .unwrap_or(MEDIASERVO_LINK_ERR_INTERNAL)
 }
 
 /// Close the signaling session and release the handle (idempotent).
@@ -1457,9 +1466,78 @@ mod tests {
     }
 
     #[test]
-    fn on_event_null_handle_noop() {
+    fn on_event_null_and_closed_report_failure() {
         let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        mediaservo_link_signal_on_event(ptr::null_mut(), None, ptr::null_mut());
+        // sdk-dx S2: registration used to be `void` and failed silently.
+        assert_eq!(
+            mediaservo_link_signal_on_event(ptr::null_mut(), None, ptr::null_mut()),
+            MEDIASERVO_LINK_ERR_INVALID_ARG
+        );
+        let s = signal_handle(true);
+        assert_eq!(
+            mediaservo_link_signal_on_event(s, None, ptr::null_mut()),
+            MEDIASERVO_LINK_ERR_STATE
+        );
+        assert_eq!(mediaservo_link_signal_close(s), MEDIASERVO_OK);
+    }
+
+    extern "C" fn count_event(
+        _s: *mut mediaservo_link_signal_t,
+        _json: *const c_char,
+        user: *mut c_void,
+    ) {
+        unsafe { (*(user as *mut std::sync::atomic::AtomicUsize)).fetch_add(1, Ordering::SeqCst) };
+    }
+
+    /// Poison a mutex on purpose (panic while holding its guard). The panic hook is silenced so the
+    /// expected panic does not look like a test failure; TEST_LOCK serializes this crate's tests.
+    fn poison<T>(m: &std::sync::Mutex<T>) {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = m.lock().unwrap();
+            panic!("poison on purpose");
+        }));
+        std::panic::set_hook(prev);
+    }
+
+    /// sdk-dx S2: the two reachable INTERNAL branches (poisoned callback / pump lock). A real
+    /// spawn failure needs an OS-level fault and stays a code-review-only path (adjudication 2=B).
+    #[test]
+    fn on_event_reports_internal_on_poisoned_locks() {
+        let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let s = signal_handle(false);
+        poison(&unsafe { &*s }.cb);
+        assert_eq!(
+            mediaservo_link_signal_on_event(s, None, ptr::null_mut()),
+            MEDIASERVO_LINK_ERR_INTERNAL
+        );
+        assert_eq!(mediaservo_link_signal_close(s), MEDIASERVO_OK);
+
+        let s = signal_handle(false);
+        poison(&unsafe { &*s }.pump);
+        assert_eq!(
+            mediaservo_link_signal_on_event(s, None, ptr::null_mut()),
+            MEDIASERVO_LINK_ERR_INTERNAL
+        );
+        assert_eq!(mediaservo_link_signal_close(s), MEDIASERVO_OK);
+    }
+
+    /// sdk-dx S2: the success path must return OK, not just "some error" — the previous `void`
+    /// signature meant a regression here could only be found by hand.
+    #[test]
+    fn on_event_on_live_handle_returns_ok() {
+        let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let s = signal_handle(false);
+        let hits = Box::into_raw(Box::new(std::sync::atomic::AtomicUsize::new(0)));
+        let rc = mediaservo_link_signal_on_event(s, Some(count_event), hits as *mut c_void);
+        assert_eq!(rc, MEDIASERVO_OK);
+        // close joins the pump, so the synthesized "connected" event has been delivered by now.
+        assert_eq!(mediaservo_link_signal_close(s), MEDIASERVO_OK);
+        let n = unsafe { (*hits).load(Ordering::SeqCst) };
+        drop(unsafe { Box::from_raw(hits) });
+        assert!(n >= 1, "the pump should synthesize the connected event");
     }
 
     #[test]

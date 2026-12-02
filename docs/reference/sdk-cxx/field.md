@@ -130,7 +130,7 @@ Signatures copied verbatim from the header (line numbers = field.h). Error conve
 | `mediaservo_err_t mediaservo_field_push_start_video_frames(mediaservo_field_push_t* s)` | L75 | Starts the built-in frame generation (Squares + timestamp watermark). publish_video first; a repeat call = ERR_STATE |
 | `void mediaservo_field_push_stop_video_frames(mediaservo_field_push_t* s)` | L78 | Stops frame generation (**idempotent**; void with no error channel; a null handle is a silent no-op, lib.rs:328-330) |
 | `mediaservo_err_t mediaservo_field_push_close(mediaservo_field_push_t* s)` | L81 | Closes the session **and frees the handle** (null gives OK, lib.rs:350; a second call on the same pointer = UB, see §8-1) |
-| `mediaservo_err_t mediaservo_field_last_error(char* buf, size_t len)` | L86 | The most recent error details (process-level, §6.2; an empty string when no error) |
+| `mediaservo_err_t mediaservo_field_last_error(char* buf, size_t len)` | L86 | The calling thread's most recent error details (§6.2; empty string when no error) |
 | `mediaservo_err_t mediaservo_last_error(char* buf, size_t len)` | L89 | A **deprecated alias** of the above (kept additive-only; do not use in new code) |
 | `mediaservo_err_t mediaservo_field_version(char* buf, size_t len)` | L92 | The SDK version MAJOR.MINOR.PATCH (= the crate version, currently 0.1.1) |
 
@@ -303,14 +303,13 @@ publish/start=INVALID_ARG+"closed", stop no-op, close idempotent OK), and move s
 3. **One exception only**: misusing `value()/error()` throws `tl::bad_expected_access<Error>` —
    a programming-error signal, not a runtime error channel (consistent with livekit's Result pattern, field.hpp:8-9).
 
-### 6.2 last_error = Process-Global (not thread-local, not per-handle)
+### 6.2 last_error = per-thread (not per-handle)
 
-Implemented as `static LAST_ERROR: Mutex<Option<String>>` (lib.rs:48). **Thread-safe** means concurrent
-reads/writes do not data-race (the Mutex serializes); but the semantics are **the most recent error in the
-whole process**: under multi-thread/multi-handle, what thread A reads may be the error thread B just wrote.
-The reliable pattern: read the message **immediately** on the same thread after a failure (the cxx layer's
-make_error is exactly this shape). The Rust test face therefore serializes the whole file (TEST_LOCK,
-lib.rs:424-429) — consumers likewise should not rely on last_error for concurrent attribution.
+Implemented as a `thread_local!` slot (sdk-dx S1; it used to be one process-wide `static LAST_ERROR:
+Mutex<Option<String>>`). Each thread sees **its own** last failure; two threads never overwrite each other.
+Within one thread the slot is shared by every handle, so "most recent failure on this thread" is the exact
+semantics — read the message **immediately** after the failing call (the cxx layer's make_error is exactly
+this shape), and use the return code for attribution when several handles are driven from one thread.
 
 ### 6.3 The struct_size ABI Gate (R3)
 
@@ -399,8 +398,8 @@ when the sdk-client package assembles, field's h/hpp/pc/.so are explicitly strip
    attach a real video source — the Rust escape hatch is `video_sender()` + `write_raw_i420_with_ts`
    (session.rs:306-309, the host-streamer consumption form); C/C++ consumers needing real frames should
    evaluate using the host binary directly or file a C-face parameter-extension request.
-5. **last_error is process-global** (§6.2): with multiple handles/threads failing concurrently, error details
-   overwrite each other; the code return value itself is reliable; treat the message as diagnostic only.
+5. **last_error is per-thread, not per-handle** (§6.2): threads do not overwrite each other, but several
+   handles on one thread share the slot; prefer the return code for attribution.
 6. **One tokio runtime per handle (2 worker threads)**: multi-stream push = multiple handles = linear thread
    growth; imperceptible for the vehicle-side single-session scenario, but watch it in dense gateway
    scenarios (the upgrade path = a shared runtime; not chartered).

@@ -72,7 +72,7 @@ extern "C" {
 #define MEDIASERVO_CLIENT_ERR_LOGIN         (-2)   /* login request/parse failure */
 #define MEDIASERVO_CLIENT_ERR_UNAUTHORIZED  (-3)   /* InvalidCredentials / AuthRejected(4003/4010/4011) /
                                                        RestRejected (a non-2xx on the REST discovery surface) */
-#define MEDIASERVO_CLIENT_ERR_DENIED        (-4)   /* ControlDenied（server 4012） */
+#define MEDIASERVO_CLIENT_ERR_DENIED        (-4)   /* ControlDenied (server 4012) */
 #define MEDIASERVO_CLIENT_ERR_TIMEOUT       (-5)   /* Timeout{what} */
 #define MEDIASERVO_CLIENT_ERR_SIGNAL        (-6)   /* Signal/LinkError (WS connect/disconnect/send-recv) */
 #define MEDIASERVO_CLIENT_ERR_PROTOCOL      (-7)   /* ProtocolTooLow / ProtocolUnsupported / 4101 */

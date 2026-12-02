@@ -94,7 +94,7 @@ class PushConfig:
     keyframe_interval: int = 2
 
 
-class PushSession:
+class PushSession(_ffi._Closable):
     """Push session (mirrors C++ mediaservo::field::PushSession). Default construction = closed."""
 
     def __init__(self, h=None):

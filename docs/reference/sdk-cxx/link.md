@@ -134,7 +134,7 @@ sequenceDiagram
 | `SignalSession(SignalSession&&)` / `operator=(SignalSession&&)` | Defaulted; after a move the source object = closed |
 | `explicit operator bool() const noexcept` | Whether a live session is held |
 | `Result<void> send(const std::string& json)` | Sends one signaling message (JSON; SignalingMessage type tags are snake_case). An empty string → C-side `INVALID_ARG`; JSON parse failure → `SEND`; a closed object → `Error{INVALID_ARG,"closed"}` |
-| `void on_event(std::function<void(const std::string&)> cb)` | Registers the event callback (any time after connect; re-registering replaces; callbacks fire on the internal pump thread, the event string is valid only inside the callback — copy to keep; calling any method of this object inside a callback is forbidden). A closed object = no-op |
+| `Result<void> on_event(std::function<void(const std::string&)> cb)` | Registers the event callback (any time after connect; re-registering replaces; callbacks fire on the internal pump thread, the event string is valid only inside the callback — copy to keep; calling any method of this object inside a callback is forbidden). Registration can fail: a closed wrapper → `Error{INVALID_ARG,"closed"}`; the C side refusing (closed session / pump-spawn failure) → `STATE` / `INTERNAL` |
 | `Result<void> close() noexcept` | Closes the session and releases the handle (idempotent; the callback objects are released only after the event pump joins) |
 
 ### 4.3 `class Bus` (move-only RAII)
@@ -164,7 +164,7 @@ sequenceDiagram
 ```c
 mediaservo_err_t mediaservo_link_signal_connect(const mediaservo_link_signal_config_t* cfg, mediaservo_link_signal_t** out);
 mediaservo_err_t mediaservo_link_signal_send(mediaservo_link_signal_t* s, const char* msg_json, size_t len);
-void             mediaservo_link_signal_on_event(mediaservo_link_signal_t* s, mediaservo_link_event_cb cb, void* user);
+mediaservo_err_t mediaservo_link_signal_on_event(mediaservo_link_signal_t* s, mediaservo_link_event_cb cb, void* user);
 mediaservo_err_t mediaservo_link_signal_close(mediaservo_link_signal_t* s);
 mediaservo_err_t mediaservo_link_bus_attach(const char* endpoint, const char* token_pem, const char* vk_pem, mediaservo_link_bus_t** out);
 mediaservo_err_t mediaservo_link_bus_publish(mediaservo_link_bus_t* b, const char* topic, const uint8_t* payload, size_t len, const mediaservo_frame_meta_t* meta);
@@ -299,10 +299,10 @@ st.close();                    // wakes another thread's blocked recv → CLOSED
 
 ### 6.2 The last_error Channel
 
-- C face: after every `<0` return, `mediaservo_link_last_error(buf, len)` reads the details; implemented as a
-  **process-global `static LAST_ERROR` (Mutex)** — the header's "thread-safe" means reads/writes don't race,
-  **not per-thread semantics**; concurrent callers overwrite each other (the C unit test serializes the whole
-  file with TEST_LOCK for this reason, the PIT-205 family).
+- C face: after every `<0` return, `mediaservo_link_last_error(buf, len)` reads the details of the **calling
+  thread's** last failure (a `thread_local!` slot since sdk-dx S1; it used to be one process-wide `Mutex`).
+  Two threads do not overwrite each other; within one thread, several handles still share the slot, so read the
+  message (or the returned code) immediately after the failing call. Async/pump-thread failures never write it.
 - C++ face: `detail::make_error` copies the message into `Error` **immediately** after each failed C call;
   just consume `result.error().message` — there is no need, and it would be wrong, to call last_error again.
 
@@ -414,9 +414,9 @@ independent version sources); the soname MAJOR (`.so.0`) = the ABI generation, a
 9. **An empty SignalConfig string = a missing required field**: if any of url/psk/room is empty → cxx turns
    it into NULL → `INVALID_ARG` (fails fast, no network); an empty role is the only legal optional empty
    value (defaults to Host). Role is case-sensitive; only `Host/Pusher/Client/Puller` are valid.
-10. **last_error is process-global**: when multiple threads call the link C ABI concurrently, error details
-    overwrite each other (§6.2). The C++ consumption face has no such issue (Error is copied immediately);
-    pure-C consumers needing precise error attribution must serialize themselves or trust only return codes.
+10. **last_error is per-thread, not per-handle**: two threads do not overwrite each other (§6.2), but two
+    handles driven from one thread share that thread's slot, so attribution needs the return code (and the
+    message read immediately). The C++ consumption face has no such issue (Error is copied immediately).
 
 ### Header vs Older Doc/Comment Divergences (found in this round's name-by-name cross-check)
 
@@ -426,8 +426,7 @@ independent version sources); the soname MAJOR (`.so.0`) = the ABI generation, a
   harmless; suggest cleaning it up (this doc doesn't change code).
 - `link.h` doesn't document `signal_on_event(cb=NULL)`'s deregistration behavior (it is documented in
   lib.rs + unit-tested).
-- `link.h`'s last_error comment "thread-safe" is easy to misread as per-thread (it's actually a process-global
-  under a lock, §6.2).
+- `link.h`'s last_error comment said "thread-safe" until sdk-dx S1; it now says per-thread explicitly (§6.2).
 - `test_link.cpp`'s header comment compiles the example with `-std=c++17` while `scripts/test-cxx.sh` actually
   runs `-std=c++11` — test-cxx.sh is authoritative (the C++11 baseline is the delivery contract).
 - The bus positive chain now has real C/C++ code: `examples/sdk/c/framebus_stats.c`,

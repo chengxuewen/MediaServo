@@ -188,6 +188,34 @@ if [ "$FAIL" = 0 ]; then
         FAIL_MSG "probe: kMaxFrameBytes+1 was accepted or failed with an unexpected code (cap drifted)"
 fi
 
+NOTE "Python: real handle + with (attach_file closes on block exit, normal and exception)"
+if [ "$FAIL" = 0 ]; then
+    py_out=$(env "MEDIASERVO_LIB_DIR=$LIBDIR" PYTHONPATH="$ROOT/bindings/python/mediaservo" \
+        TOKEN="$TOKEN" python3 - 2>&1 <<'PY'
+import os
+from mediaservo import link
+
+bus = link.Bus.attach_file(os.environ["TOKEN"])
+assert bus._h is not None, "attach_file returned a closed handle"
+with bus:
+    pass
+assert bus._h is None, "with did not close the handle on the normal path"
+
+bus = link.Bus.attach_file(os.environ["TOKEN"])
+try:
+    with bus:
+        raise RuntimeError("boom")
+except RuntimeError:
+    pass
+assert bus._h is None, "with did not close the handle on the exception path"
+print("[py] attach_file + with ok")
+PY
+)
+    echo "$py_out"
+    echo "$py_out" | grep -q '^\[py\] attach_file + with ok$' ||
+        FAIL_MSG "Python with-leg failed (see output above)"
+fi
+
 NOTE "real capturer frames (host-capturer -> FrameBus, same wire path)"
 rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
 cargo test -q -p mediaservo-host --test capturer_framebus || FAIL_MSG "capturer_framebus (real capturer frames)"

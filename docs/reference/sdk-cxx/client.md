@@ -305,7 +305,8 @@ code gives "unknown error code").
 - **New code**: on a session-handle-shaped failure read `mediaservo_client_session_error` (the machine-readable
   code/wire_code/retryable) + `mediaservo_client_session_last_error` (text). The cxx layer's
   `detail::make_error(code, h)` already goes this way automatically.
-- **⊘ Global**: `mediaservo_client_last_error` (process-level, thread-safe) stays one cycle as a backstop —
+- **⊘ Global**: `mediaservo_client_last_error` (per-thread since sdk-dx S1; it used to be process-level)
+  stays one cycle as a backstop —
   buffer-overflow (the needed contract) class failures go **only** to the return code + the global slot,
   never the handle slot.
 - Free functions (login/list_rooms/version) and cxx guard paths have no handle → read the global slot,

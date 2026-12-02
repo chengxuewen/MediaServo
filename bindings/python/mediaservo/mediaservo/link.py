@@ -17,8 +17,8 @@ from ._ffi import MediaServoError, cstr
 
 __all__ = [
     "LinkError", "SignalConfig", "SignalSession", "Bus", "Stream", "FrameMeta", "version",
-    "ERR_OK", "ERR_INVALID_ARG", "ERR_CONNECT", "ERR_SEND", "ERR_BUS",
-    "ERR_STATE", "ERR_INTERNAL", "ERR_CLOSED",
+    "ERR_OK", "ERR_INVALID_ARG", "ERR_CONNECT", "ERR_SEND", "ERR_BUS", "ERR_STATE", "ERR_INTERNAL",
+    "ERR_CLOSED", "ROLE_HOST", "ROLE_PUSHER", "ROLE_CLIENT", "ROLE_PULLER",
 ]
 
 # Error codes (link.h)
@@ -29,6 +29,12 @@ ERR_SEND = -3
 ERR_BUS = -4
 ERR_STATE = -5
 ERR_INTERNAL = -6
+
+# Accepted role spellings (sdk-dx S3: named constants instead of bare strings).
+ROLE_HOST = "Host"
+ROLE_PUSHER = "Pusher"
+ROLE_CLIENT = "Client"
+ROLE_PULLER = "Puller"
 ERR_CLOSED = -7
 
 
@@ -75,13 +81,17 @@ _signal_send = _api(
     [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t],
 )
 _signal_on_event = _api(
-    "mediaservo_link_signal_on_event", None,
+    "mediaservo_link_signal_on_event", ctypes.c_int,
     [ctypes.c_void_p, _EVENT_CB_TYPE, ctypes.c_void_p],
 )
 _signal_close = _api("mediaservo_link_signal_close", ctypes.c_int, [ctypes.c_void_p])
 _bus_attach = _api(
     "mediaservo_link_bus_attach", ctypes.c_int,
     [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)],
+)
+_bus_attach_file = _api(
+    "mediaservo_link_bus_attach_file", ctypes.c_int,
+    [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)],
 )
 _bus_publish = _api(
     "mediaservo_link_bus_publish", ctypes.c_int,
@@ -159,7 +169,7 @@ class FrameMeta:
         )
 
 
-class SignalSession:
+class SignalSession(_ffi._Closable):
     """Signaling session (mirrors C++ mediaservo::link::SignalSession). Default construction = closed."""
 
     def __init__(self, h=None):
@@ -197,10 +207,9 @@ class SignalSession:
         """Register the event callback (any time after connect; re-registration replaces; fires on the pump thread).
 
         callback(event_json: str) -> None; calling any method on this object from within the callback is forbidden.
-        Closed session: no-op (C++ parity).
+        Raises LinkError when the session is closed or the C side cannot start its pump.
         """
-        if not self._h:
-            return
+        self._require_open()
 
         def _trampoline(_h, event_json, _user):
             try:
@@ -209,7 +218,9 @@ class SignalSession:
                 traceback.print_exc()  # pump-thread exceptions must never cross the C boundary (UB)
 
         self._cb_ref = _EVENT_CB_TYPE(_trampoline)  # H3: keep the reference to prevent GC
-        _signal_on_event(self._h, self._cb_ref, None)
+        rc = _signal_on_event(self._h, self._cb_ref, None)
+        if rc != ERR_OK:
+            raise LinkError(rc, _last_error())
 
     def close(self) -> None:
         """Close the session and release the handle (idempotent; the C close joins the event pump before the callback reference is released)."""
@@ -230,7 +241,7 @@ class SignalSession:
             pass
 
 
-class Bus:
+class Bus(_ffi._Closable):
     """Frame bus (mirrors C++ mediaservo::link::Bus). Default construction = closed."""
 
     def __init__(self, h=None):
@@ -241,6 +252,15 @@ class Bus:
         """Attach the frame bus (signature verification + ACL + iceoryx2 node, blocking). endpoint is reserved for Phase 1 (empty string is fine)."""
         out = ctypes.c_void_p()
         rc = _bus_attach(cstr(endpoint), cstr(token_pem), cstr(vk_pem), ctypes.byref(out))
+        if rc != ERR_OK:
+            raise LinkError(rc, _last_error())
+        return cls(out.value)
+
+    @classmethod
+    def attach_file(cls, token_path: str) -> "Bus":
+        """Attach from a self-describing MSTK token file (verifying key embedded; no separate vk PEM)."""
+        out = ctypes.c_void_p()
+        rc = _bus_attach_file(cstr(token_path), ctypes.byref(out))
         if rc != ERR_OK:
             raise LinkError(rc, _last_error())
         return cls(out.value)
@@ -284,7 +304,7 @@ class Bus:
             pass
 
 
-class Stream:
+class Stream(_ffi._Closable):
     """Frame stream (mirrors C++ mediaservo::link::Stream). Default construction = closed."""
 
     # ponytail: single 16MiB buffer covers 4K I420 (12.4MiB); the C ABI cannot detect truncation,

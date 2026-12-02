@@ -13,6 +13,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bindings", "python", "mediaservo"))  # dev mode (batch ③: repo layout examples/py -> package root)
 
 import mediaservo
+from mediaservo import link
 from mediaservo.link import SignalConfig, SignalSession
 
 
@@ -29,7 +30,7 @@ def main() -> int:
     seconds = float(sys.argv[4]) if len(sys.argv) > 4 else 5.0
 
     print("mediaservo-link %s" % mediaservo.link.version())
-    cfg = SignalConfig(url=url, psk=psk, room=room, role="Pusher")  # empty role = Host
+    cfg = SignalConfig(url=url, psk=psk, room=room, role=link.ROLE_PUSHER)  # empty role = Host
 
     # Connect signaling and create the session (blocking; raises LinkError on failure)
     session = SignalSession.connect(cfg)

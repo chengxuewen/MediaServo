@@ -65,6 +65,13 @@ typedef struct mediaservo_link_signal_config_t {
 #define MEDIASERVO_LINK_SIGNAL_CONFIG_DEFAULT                                                      \
     {sizeof(mediaservo_link_signal_config_t), NULL, NULL, NULL, NULL}
 
+/* Accepted role spellings (two aliases per role; NULL/empty = Host). Use these instead of literals:
+ * a typo in a bare string only shows up at runtime, a typo in a macro name fails to compile. */
+#define MEDIASERVO_LINK_ROLE_HOST "Host"
+#define MEDIASERVO_LINK_ROLE_PUSHER "Pusher"
+#define MEDIASERVO_LINK_ROLE_CLIENT "Client"
+#define MEDIASERVO_LINK_ROLE_PULLER "Puller"
+
 /* -- opaque handle -- */
 typedef struct mediaservo_link_signal_t mediaservo_link_signal_t;
 typedef struct mediaservo_link_bus_t mediaservo_link_bus_t;
@@ -84,9 +91,12 @@ mediaservo_err_t mediaservo_link_signal_connect(const mediaservo_link_signal_con
 mediaservo_err_t mediaservo_link_signal_send(mediaservo_link_signal_t *s, const char *msg_json,
                                              size_t len);
 
-/* Register the event callback (any time after connect; re-registration replaces; the first registration starts the event pump). */
-void mediaservo_link_signal_on_event(mediaservo_link_signal_t *s, mediaservo_link_event_cb cb,
-                                     void *user);
+/* Register the event callback (any time after connect; re-registration replaces; the first registration
+ * starts the event pump). Registration can fail: INVALID_ARG (s is NULL), STATE (session already closed,
+ * same convention as signal_send), INTERNAL (internal lock or pump-thread spawn failure). NULL callback =
+ * unregister. */
+mediaservo_err_t mediaservo_link_signal_on_event(mediaservo_link_signal_t *s,
+                                                 mediaservo_link_event_cb cb, void *user);
 
 /* Close the session and release the handle (idempotent; memory is freed only after joining the event pump). */
 mediaservo_err_t mediaservo_link_signal_close(mediaservo_link_signal_t *s);

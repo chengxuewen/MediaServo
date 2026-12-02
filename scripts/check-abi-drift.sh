@@ -7,6 +7,23 @@ cd "$(dirname "$0")/.."
 
 export PATH="$HOME/.pixi/bin:$PATH"
 FAIL=0
+BASELINE="scripts/abi-signatures.txt"
+
+# Signature surface = "<return type> <name>" for every declared function. readelf only knows
+# names, so this can only be compared against the committed baseline — that is exactly the
+# blind spot the name-set comparison has (a `void` -> `int` change used to pass unnoticed).
+sig_lines() {
+    local sdk=$1 hdr="bindings/c/mediaservo-$1-c/include/mediaservo/$1.h"
+    grep -oE "^(mediaservo_err_t|void|int) mediaservo_${sdk}_[a-z_]+" "$hdr" | sort -u
+}
+
+if [ "${1:-}" = "--update-baseline" ]; then
+    : >"$BASELINE"
+    for sdk in field link deck client; do sig_lines "$sdk" >>"$BASELINE"; done
+    echo "baseline written: $BASELINE ($(wc -l <"$BASELINE") declarations) — review the diff before committing"
+    exit 0
+fi
+[ -f "$BASELINE" ] || { echo "FAIL: $BASELINE missing (run $0 --update-baseline)" >&2; exit 2; }
 
 for sdk in field link deck client; do
     SYM="mediaservo_${sdk}_"
@@ -32,5 +49,16 @@ for sdk in field link deck client; do
         echo "$sdk: $(printf '%s\n' "$declared" | wc -l) declared == $(printf '%s\n' "$exported" | wc -l) exported OK"
     fi
 done
+
+# -- Signature drift: compare "<ret> <name>" against the committed baseline ---------------
+current=$(mktemp)
+trap 'rm -f "$current"' EXIT
+for sdk in field link deck client; do sig_lines "$sdk" >>"$current"; done
+if ! sig_diff=$(diff -u "$BASELINE" "$current"); then
+    FAIL=1
+    echo "== SIGNATURE DRIFT (return type / declaration set) =="
+    echo "$sig_diff" | grep -E '^[-+][^-+]' | sed 's/^/  /'
+    echo "  (intentional change? run: bash scripts/check-abi-drift.sh --update-baseline, then review the diff)"
+fi
 
 [ "$FAIL" -eq 0 ] && echo "ABI DRIFT CHECK PASS" || { echo "ABI DRIFT CHECK FAIL"; exit 1; }

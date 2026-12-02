@@ -33,6 +33,12 @@
 | `sdk-cxx/client.md` | Cockpit/consumer side (S6 batch-1b 28-symbol form; Consumer RAII, negotiation/control DC/e-stop signing surface) |
 | `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 
+### 🧭 SDK selection & contracts — root
+
+| Document | Content |
+|----------|---------|
+| `sdk-selection.md` | **Start here for SDK work** — which family to use (field/client/link/deck), language coverage (Python `client` = `login`/`exchange` only), the buffer contract (`needed` for data, truncation allowed for strings), frame ownership idioms, per-thread error channel, C++/Python ergonomics |
+
 ### Other living references (root)
 | Document | Content |
 |----------|---------|

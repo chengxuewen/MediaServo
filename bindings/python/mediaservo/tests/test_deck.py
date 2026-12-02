@@ -75,6 +75,16 @@ class DeckFfiSafetyTest(unittest.TestCase):
             self.assertEqual(fn.argtypes, argtypes, name)
             self.assertIsNotNone(argtypes, name + " missing argtypes")
 
+    def test_context_manager_closes_and_propagates(self):
+        obj = deck.CameraSource()
+        calls = []
+        obj.close = lambda: calls.append(1)
+        with self.assertRaises(RuntimeError):
+            with obj as same:
+                self.assertIs(same, obj)
+                raise RuntimeError("boom")
+        self.assertEqual(calls, [1])
+
 
 if __name__ == "__main__":
     unittest.main()

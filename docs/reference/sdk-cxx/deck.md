@@ -303,13 +303,13 @@ Rust `DeckError` → C codes are mapped by the call domain (`map_deck_err` in li
 
 ### 6.2 The last_error Channel
 
-- `mediaservo_deck_last_error(buf, len)` is thread-safe; returns an empty string when there is no error;
-  overlong values are truncated + NUL.
-- **A process-global single slot** (`static LAST_ERROR`): any thread's any failing call overwrites it. Under
-  concurrent consumption (or concurrent test cases) "call first, read the error later" is not an atomic pair —
-  the deck-c tests themselves serialize with a file-local `TEST_LOCK` for exactly this reason (a note in
-  lib.rs's test module; the same family as link-c/field-c). Consumers writing tests that concurrently assert
-  last_error must serialize themselves.
+- `mediaservo_deck_last_error(buf, len)` returns the **calling thread's** last error (a `thread_local!` slot
+  since sdk-dx S1; it used to be one process-wide `Mutex`); empty string when there is no error; overlong
+  values are truncated + NUL.
+- Two threads do not overwrite each other. Within one thread the slot is still shared by every handle, so
+  "call first, read the error later" is not atomic across other calls on the same thread — read immediately
+  after the failure, and prefer the return code for attribution. (The file-local `TEST_LOCK` in the deck-c
+  test module predates S1 and stays for the remaining shared test fixtures.)
 
 ### 6.3 The struct_size Compatibility Gate
 

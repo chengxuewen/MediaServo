@@ -189,7 +189,7 @@ def _make_frame_trampoline(cb):
     return _FRAME_CB_TYPE(_trampoline)
 
 
-class CameraSource:
+class CameraSource(_ffi._Closable):
     """Camera capture (mirrors C++ mediaservo::deck::CameraSource). Default construction = closed."""
 
     def __init__(self, h=None):
@@ -260,7 +260,7 @@ class CameraSource:
             pass
 
 
-class Recorder:
+class Recorder(_ffi._Closable):
     """Recorder (mirrors C++ mediaservo::deck::Recorder). Default construction = closed."""
 
     def __init__(self, h=None):
@@ -311,7 +311,7 @@ class Recorder:
             pass
 
 
-class Player:
+class Player(_ffi._Closable):
     """Player (mirrors C++ mediaservo::deck::Player). Default construction = closed."""
 
     def __init__(self, h=None):

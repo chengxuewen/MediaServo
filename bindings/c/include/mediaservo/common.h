@@ -78,6 +78,17 @@ typedef struct mediaservo_frame_t {
     const uint8_t *data_v;
 } mediaservo_frame_t;
 
+/* -- Deprecation marker ------------------------------------------------------------
+ * Public C APIs are never removed in one step: mark them here, keep them working for a
+ * release cycle, then delete. Only comments do not count as deprecation. */
+#if defined(__GNUC__) || defined(__clang__)
+#define MEDIASERVO_DEPRECATED __attribute__((deprecated))
+#elif defined(_MSC_VER)
+#define MEDIASERVO_DEPRECATED __declspec(deprecated)
+#else
+#define MEDIASERVO_DEPRECATED
+#endif
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

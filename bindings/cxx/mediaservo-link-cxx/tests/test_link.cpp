@@ -54,8 +54,11 @@ static void test_closed_signal_error_path() {
     assert(send.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
     assert(send.error().message == "closed");
 
-    s.on_event([](const std::string &) {}); // closed no-op, no crash
-    assert(s.close().has_value());          // idempotent
+    auto ev = s.on_event([](const std::string &) {}); // sdk-dx S2: no longer a silent no-op
+    assert(!ev.has_value());
+    assert(ev.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
+    assert(ev.error().message == "closed");
+    assert(s.close().has_value()); // idempotent
     assert(s.close().has_value());
 }
 
@@ -146,6 +149,14 @@ static_assert(std::is_move_constructible<mediaservo::link::Stream>::value,
 static_assert(mediaservo::link::kMaxFrameBytes == 4u * 1024u * 1024u,
               "kMaxFrameBytes must mirror MAX_FRAME_BYTES (framebus.rs)");
 
+// sdk-dx S3: role spellings are named constants, so a typo fails to compile instead of at runtime.
+static void test_role_names() {
+    assert(std::string(mediaservo::link::role_name(mediaservo::link::Role::Host)) == "Host");
+    assert(std::string(mediaservo::link::role_name(mediaservo::link::Role::Remote)) == "Client");
+    assert(std::string(MEDIASERVO_LINK_ROLE_PUSHER) == "Pusher");
+    assert(std::string(MEDIASERVO_LINK_ROLE_PULLER) == "Puller");
+}
+
 int main() {
     test_version();
     test_signal_connect_error_path();
@@ -155,5 +166,6 @@ int main() {
     test_closed_bus_error_path();
     test_closed_stream_error_path();
     test_move_semantics();
+    test_role_names();
     return 0;
 }

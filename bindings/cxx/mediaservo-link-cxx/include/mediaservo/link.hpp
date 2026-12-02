@@ -10,6 +10,10 @@
  *     wrapper and released by close(), which joins that thread first.
  *   - The error channel is Result (not exceptions); misusing value()/error() throws
  *     tl::bad_expected_access<Error>.
+ *
+ * Single header on purpose: `#include <mediaservo/link.hpp>` is the published contract (the
+ * install table and every reference page cite this path), so it stays one file even past the
+ * usual module-size threshold.
  */
 #ifndef MEDIASERVO_LINK_HPP
 #define MEDIASERVO_LINK_HPP
@@ -91,9 +95,18 @@ struct SignalConfig {
     std::string url;
     std::string psk;
     std::string room;
-    /// "Host"/"Pusher" → Host, "Client"/"Puller" → Remote; empty string = Host.
+    /// MEDIASERVO_LINK_ROLE_* spelling (Role::Host → "Host", Role::Remote → "Client" via
+    /// role_name()); empty string = Host.
     std::string role;
 };
+
+/// Signaling role, mirroring the accepted `SignalConfig::role` spellings.
+enum class Role : std::uint8_t { Host, Remote };
+
+/// C-side spelling for `SignalConfig::role`.
+inline const char *role_name(Role role) noexcept {
+    return role == Role::Remote ? MEDIASERVO_LINK_ROLE_CLIENT : MEDIASERVO_LINK_ROLE_HOST;
+}
 
 /// Signaling session (move-only RAII; the destructor closes automatically; default construction =
 /// closed).
@@ -133,15 +146,25 @@ public:
     /// Register the event callback (any time after connect; re-registration replaces; the callback
     /// fires on the internal pump thread). The event string is valid only inside the callback
     /// (copy it to keep it); calling any method on this object from within the callback is
-    /// forbidden.
-    void on_event(std::function<void(const std::string &)> cb) {
+    /// forbidden. Returns an error when the C side refuses (closed session, internal lock or
+    /// pump-spawn failure).
+    Result<void> on_event(std::function<void(const std::string &)> cb) {
         if (!h_)
-            return; // closed: no-op
+            return Result<void>(tl::unexpect, detail::closed_error());
         // std::list: insertion never invalidates references to existing elements, so the pointer
         // handed to the C side stays valid for the life of this session. Do not switch this to a
         // contiguous container (vector/deque) — a reallocation would dangle the C-side pointer.
         cbs_.emplace_back(std::move(cb));
-        mediaservo_link_signal_on_event(h_.get(), &SignalSession::trampoline, &cbs_.back());
+        int rc =
+            mediaservo_link_signal_on_event(h_.get(), &SignalSession::trampoline, &cbs_.back());
+        if (rc != MEDIASERVO_OK) {
+            // Deliberately NOT popped: the C side stores the callback before the pump step can
+            // fail, so removing it here would leave a dangling pointer. It is released at close();
+            // a caller that retries a permanently failing registration grows this list by one entry
+            // per attempt (bounded by the retry count, not unbounded).
+            return Result<void>(tl::unexpect, detail::make_error(rc));
+        }
+        return Result<void>();
     }
 
     /// Close the session and release the handle (idempotent; callback objects are freed only after

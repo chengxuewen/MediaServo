@@ -43,6 +43,26 @@ class LinkErrorPathTest(unittest.TestCase):
             st.recv()
         self.assertEqual(cm.exception.code, link.ERR_STATE)
 
+    def test_on_event_propagates_c_side_failure(self):
+        # sdk-dx S2: the C side can refuse registration even with an open handle (pump/lock failure).
+        s = link.SignalSession(h=1)  # fake non-null handle; the C call is monkeypatched below
+        original = link._signal_on_event
+        link._signal_on_event = lambda *_args: link.ERR_INTERNAL
+        try:
+            with self.assertRaises(link.LinkError) as cm:
+                s.on_event(lambda _event: None)
+            self.assertEqual(cm.exception.code, link.ERR_INTERNAL)
+        finally:
+            link._signal_on_event = original
+            s._h = None  # the fake handle must never reach the real close() (it would free address 1)
+
+    def test_on_event_on_closed_session_raises(self):
+        # sdk-dx S2: registration used to be a silent no-op on a closed session.
+        s = link.SignalSession()
+        with self.assertRaises(link.LinkError) as cm:
+            s.on_event(lambda _event: None)
+        self.assertEqual(cm.exception.code, link.ERR_STATE)
+
     def test_struct_size_invalid_arg(self):
                 # R3: struct_size first field must be >= sizeof(known struct); setting 1 manually → INVALID_ARG
         cfg = _ffi.mediaservo_link_signal_config_t()
@@ -85,6 +105,31 @@ class LinkFfiSafetyTest(unittest.TestCase):
             self.assertEqual(fn.restype, restype, name)
             self.assertEqual(fn.argtypes, argtypes, name)
             self.assertIsNotNone(argtypes, name + " missing argtypes")
+
+    def test_context_manager_does_not_mask_block_exception(self):
+        # A failing close must not replace the exception that unwound the block (sdk-dx review S5).
+        s = link.SignalSession()
+
+        def boom():
+            raise RuntimeError("close failed")
+
+        s.close = boom
+        with self.assertRaises(KeyError):
+            with s:
+                raise KeyError("original")
+        with self.assertRaises(RuntimeError):  # a clean block still surfaces the close error
+            with s:
+                pass
+
+    def test_context_manager_closes_and_propagates(self):
+        obj = link.SignalSession()
+        calls = []
+        obj.close = lambda: calls.append(1)
+        with self.assertRaises(RuntimeError):
+            with obj as same:
+                self.assertIs(same, obj)
+                raise RuntimeError("boom")
+        self.assertEqual(calls, [1])
 
 
 if __name__ == "__main__":

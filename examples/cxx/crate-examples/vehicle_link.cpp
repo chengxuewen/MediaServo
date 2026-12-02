@@ -25,26 +25,30 @@ int main() {
     cfg.url = url;
     cfg.psk = psk;
     cfg.room = room;
-    cfg.role = "Pusher"; // the vehicle-side push role
+    cfg.role = MEDIASERVO_LINK_ROLE_PUSHER;  // the vehicle-side push role
 
     // Register the event callback before connecting? — the callback can be registered any time after connect;
     // on first registration the pump re-synthesizes the {"type":"connected"} event (the C ABI contract).
     auto result = SignalSession::connect(cfg);
     if (!result) {
-        std::cerr << "connect failed: code=" << result.error().code
-                  << " msg=" << result.error().message << "\n";
+        std::cerr << "connect failed: code=" << result.error().code << " msg=" << result.error().message << "\n";
         return 1;
     }
     auto session = std::move(result).value();
 
-    session.on_event([](const std::string& event_json) {
-        std::cout << "event: " << event_json << "\n"; // the event string is valid only inside the callback (already copied)
+    auto registered = session.on_event([](const std::string& event_json) {
+        std::cout << "event: " << event_json
+                  << "\n";  // the event string is valid only inside the callback (already copied)
     });
+    if (!registered) {  // registration is fallible since sdk-dx S2
+        std::cerr << "on_event failed: code=" << registered.error().code << " msg=" << registered.error().message
+                  << "\n";
+        return 1;
+    }
 
     auto sent = session.send("{\"type\":\"get_status\"}");
     if (!sent) {
-        std::cerr << "send failed: code=" << sent.error().code
-                  << " msg=" << sent.error().message << "\n";
+        std::cerr << "send failed: code=" << sent.error().code << " msg=" << sent.error().message << "\n";
         return 1;
     }
 

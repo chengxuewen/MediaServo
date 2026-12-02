@@ -31,6 +31,27 @@ __all__ = [
 ]
 
 
+class _Closable:
+    """Context-manager protocol shared by every handle class (sdk-dx S4).
+
+    Entering returns the handle itself; exiting always closes it and never swallows the
+    exception that unwound the block.
+    """
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        # A failing close must not replace the exception that unwound the block: only surface the
+        # close error when the block itself was clean.
+        try:
+            self.close()
+        except Exception:
+            if exc_type is None:
+                raise
+        return False
+
+
 class MediaServoError(Exception):
     """SDK call failed (code is the corresponding header-declared MEDIASERVO_<SDK>_ERR_* value, message read from last_error)."""
 

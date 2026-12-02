@@ -5,7 +5,23 @@ teams); for development process details, consult git log directly. Newest versio
 
 ## [Unreleased]
 
+### Changed
+
+- [sdk-field] `mediaservo_link_signal_on_event` now returns `mediaservo_err_t` instead of `void`:
+  registration can fail (NULL handle → `INVALID_ARG`, closed session → `STATE`, internal lock or
+  pump-thread spawn failure → `INTERNAL`). Existing compiled callers are unaffected (they ignore
+  the return register); source users that took the function's address must update the type. The
+  C++ wrapper's `SignalSession::on_event` returns `Result<void>` (a closed wrapper still yields
+  `INVALID_ARG "closed"`), and the Python binding raises `LinkError` instead of silently doing
+  nothing on a closed session. Packaging note: a binary built against the new header but loaded
+  against an older `libmediaservo_link.so` reads an undefined return value from `on_event` — ship
+  header and library together (the ABI name-set check cannot see this).
+
 ### Deprecated
+
+- [sdk-field] The bare `mediaservo_last_error()` alias is deprecated (`MEDIASERVO_DEPRECATED`,
+  now a new `common.h` macro); use `mediaservo_field_last_error()`. It keeps working for one
+  release cycle and has no in-repo callers.
 
 - [room-model] Legacy room-id forms are deprecated (PLAN §4c, five-surface warning;
   removal after P6, warns only this round). `audio-<id>` prefix inference now resolves
@@ -61,6 +77,19 @@ teams); for development process details, consult git log directly. Newest versio
   tree's configure gates on (PIT-189 live incident, 2026-11-05).
 
 ### Added
+
+- [sdk-field] Python's `link.Bus` gains `attach_file(token_path)`, the same MSTK token-file
+  entry C and C++ already had (no need to split the token and verifying key by hand). It is
+  also covered end to end: the SDK e2e attaches a real handle and asserts that `with` closes it
+  on both the normal and the exception path.
+
+- [sdk-field] Signaling roles are named constants instead of bare strings: `MEDIASERVO_LINK_ROLE_HOST`
+  / `_PUSHER` / `_CLIENT` / `_PULLER` (C), `mediaservo::link::Role` + `role_name()` (C++) and
+  `link.ROLE_*` (Python). A typo now fails to compile instead of failing at connect time; the
+  accepted strings and `NULL`/empty = Host are unchanged.
+- [sdk-field] The Python handle classes (`CameraSource`, `Recorder`, `Player`, `PushSession`,
+  `SignalSession`, `Bus`, `Stream`) support `with`: the block exit closes the handle and does not
+  swallow an exception that unwound it. `close()` stays idempotent and explicit.
 
 - [sdk-field] The C++ frame-bus wrapper can publish from caller memory and receive into it:
   `Bus::publish(topic, data, len, meta)` (no intermediate vector; `data` NULL iff `len == 0`)
