@@ -21,8 +21,10 @@ release; copying that folder IS the handover):
 |---|---|
 | `msrtc-server-<tag>.tar` | `docker save` image archive (dual tags: `<tag>` + `latest`) |
 | `SHA256SUMS` | sha256 manifest of the tar (handover reconciliation) |
+| `MANIFEST` | artifact identity: tag, tar sha256, image Id, build/packaging revisions — `verify-deploy.sh` needs it, do not drop it |
 | `docker-compose.yml` | production compose (single container: service + gateway + process manager) |
 | `.env.example` | four-variable contract template (copy to `.env` and fill) |
+| `verify-deploy.sh` | post-upgrade self-check: package tag + image Id vs what is actually running |
 | `DEPLOY-MANUAL.md` | this manual |
 | `OPS-MANUAL.md` | site operations manual (day-2: verify/logs/backup/upgrade/troubleshooting) |
 
@@ -105,6 +107,10 @@ cp .env.example .env
 vi .env
 ```
 
+`cp .env.example .env` applies to the **deploy folder** on the site. If you are a
+maintainer rehearsing a drill, do it in a *copy* of the delivered folder: a `.env`
+left in the delivered set is site secrets, and packaging refuses to run over it.
+
 Required `.env` values:
 
 ```ini
@@ -118,6 +124,9 @@ SSH_PORT=2222                      # host-side ssh maintenance port
 # 3) Start the stack (bare docker compose; no CLI/pixi dependency)
 docker compose --env-file .env up -d
 docker compose --env-file .env ps        # expect healthy
+
+# 4) Prove you are on this package's build (not the previous one)
+bash ./verify-deploy.sh                  # PASS prints the tag + image Id; FAIL names the mismatch
 ```
 
 ### 3.1 Multi-NIC Hard Rule
@@ -133,6 +142,8 @@ is the bottom line.
 ## 4. Deployment Verification
 
 ```bash
+# Which build is actually running (package tag + image Id vs the container)
+bash ./verify-deploy.sh
 # Health (composite probe on 8080: gateway + routing + service)
 curl --noproxy '*' -f http://<IP>:8080/health
 # admin / voice content check (via 8080)
@@ -240,11 +251,15 @@ before raising it.
 ## 7. Rollback Drill (image + configuration level)
 
 ```bash
-# The previous release's tar stays on site (delivery keeps one version back)
-docker load -i msrtc-server-<old-tag>.tar
+# The previous release's SET stays on site (its own folder, marked SUPERSEDED);
+# only the tar moves, and .env stays in the CURRENT deploy folder.
+docker load -i ../msrtc-server-image-<old-tag>/msrtc-server-<old-tag>.tar
 sed -i 's/^TAG=.*/TAG=<old-tag>/' .env       # re-pin the old tag
 docker compose --env-file .env up -d         # recreates onto the old image; volumes untouched
 curl --noproxy '*' -f http://<IP>:8080/health
+# NOTE: do not run verify-deploy.sh after a rollback — it proves "the package in
+# this folder is running" (expected tag comes from .env.example), so a correct
+# rollback to an older tag is supposed to FAIL it.
 # admin login still works after rollback (accounts.yaml persists in the named
 # volume and survives version changes)
 ```
@@ -256,6 +271,9 @@ curl --noproxy '*' -f http://<IP>:8080/health
 > site: only the delivery tar, no external image pulls). Ports and IPs in the
 > table are drill-environment values (isolated offsets); the site uses the
 > standard ports from §2.2.
+>
+> The file names below are **that run's** tag (`0.1.3`). Run the commands with
+> your own package's tag — the one on the folder you were handed.
 
 | # | Action | Result |
 |---|---|---|

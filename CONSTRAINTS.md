@@ -18,7 +18,7 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
   gates are not retrofitted.
 
 <!-- BEGIN:ci-gates -->
-## Gate list (generated from `scripts/all-gates.sh`; 39 sites)
+## Gate list (generated from `scripts/all-gates.sh`; 54 sites)
 
 1. `build mediaservo-gates`
 2. `agent single source`
@@ -39,24 +39,39 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
 17. `changelog markers (F11-X)`
 18. `wire changelog pairing (G3)`
 19. `bindings version parity`
-20. `crate literal versions`
-21. `crate lanes reconciliation`
-22. `python retirement closure`
-23. `entry contract (E1-E3+golden)`
-24. `shellcheck mediaservo.sh (warning+)`
-25. `shellcheck parent shell (warning+)`
-26. `check --workspace`
-27. `clippy -D --workspace`
-28. `server stub --all-targets`
-29. `test --workspace (lib)`
-30. `openapi validate`
-31. `build-c cdylibs`
-32. `test-cxx`
-33. `abi drift+client`
-34. `delivery smoke`
-35. `gui example`
-36. `gstreamer`
-37. `mediasoup`
-38. `tracked-file leaks`
-39. `leaks self-test`
+20. `release pins (D303)`
+21. `crate literal versions`
+22. `crate lanes reconciliation`
+23. `python retirement closure`
+24. `entry contract (E1-E3+golden)`
+25. `shellcheck mediaservo.sh (warning+)`
+26. `shellcheck verify-deploy.sh`
+27. `shellcheck parent shell (warning+)`
+28. `verify-deploy self-test`
+29. `check --workspace`
+30. `frame meta layout`
+31. `viewer x11 gate`
+32. `clippy -D --workspace`
+33. `server stub --all-targets`
+34. `test --workspace (lib)`
+35. `v1 fuzz (frame_v1)`
+36. `openapi validate`
+37. `build-c cdylibs`
+38. `test-cxx`
+39. `abi drift+client`
+40. `delivery smoke`
+41. `deploy host e2e`
+42. `package e2e`
+43. `sdk examples (B1)`
+44. `link compat matrix`
+45. `auth multiuser`
+46. `multipublish bench`
+47. `gui example`
+48. `viewer dummy`
+49. `viewer ui layout`
+50. `framebus tools (G4)`
+51. `gstreamer`
+52. `mediasoup`
+53. `tracked-file leaks`
+54. `leaks self-test`
 <!-- END:ci-gates -->

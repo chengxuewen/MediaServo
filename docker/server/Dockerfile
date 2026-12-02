@@ -8,7 +8,7 @@
 # caddy lives in-container under oxmgr (R12, compose proxy retires).
 #
 # Build (context = this submodule root; dual build-contexts from the parent workspace):
-#   docker build -f docker/server/Dockerfile -t mediaservo-server:0.1.3 \
+#   docker build -f docker/server/Dockerfile -t mediaservo-server:<ver> \
 #     --build-arg GIT_REV="$(git rev-parse HEAD)" \
 #     --build-context wrapcache=../../3rdparty/mediasoup-worker \
 #     --build-context oxmgrpkg=../../3rdparty/oxmgr .
@@ -95,12 +95,16 @@ RUN rm -f /opt/${BRAND}/etc/server.yaml /opt/${BRAND}/etc/.env \
 # ---- stage 2: runtime (R20 debian:bookworm-slim) ----
 FROM debian:bookworm-slim
 ARG GIT_REV=unknown
+# OCI label version. Default only — `build image prod` injects
+# --build-arg MEDIASERVO_VERSION=<tag> (C43/D303: the workspace version is the
+# single source), and `mediaservo-gates release-pins` fails when this drifts.
+ARG MEDIASERVO_VERSION=0.1.4
 # Switchable apt mirror (P2-H7 parity with docker/builder/Dockerfile): cn bakes tuna
 # (deb.debian.org throttles mainland pulls to a stall, measured); upstream
 # leaves stock (CI posture). bookworm uses deb822 debian.sources.
 ARG MIRROR=cn
 LABEL org.opencontainers.image.title="mediaservo-server" \
-      org.opencontainers.image.version="0.1.3" \
+      org.opencontainers.image.version="${MEDIASERVO_VERSION}" \
       org.opencontainers.image.revision="${GIT_REV}" \
       org.opencontainers.image.description="MediaServo deploy-tree production image (server + caddy + oxmgr PID1)"
 ENV DEBIAN_FRONTEND=noninteractive

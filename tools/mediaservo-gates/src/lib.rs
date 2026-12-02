@@ -13,6 +13,7 @@
 //! | `lanes`    | gate-lanes.py          | stdout `OK: crate lanes reconciled (N lanes == M crates/* members)` | stderr `FAIL: <block/member rule>`; stdout `FAIL: {e}` per reconciliation error |
 //! | `openapi`  | gate-openapi.py        | stdout `openapi ok: {N} paths`   | stderr: parse/assert message (python: traceback)   |
 //! | `parity`   | gate-parity.py         | stdout `bindings parity ok ({v})`| stderr: one `{path} != {v}` line per stale copy    |
+//! | `release-pins` | (new, D303)        | stdout `release pins ok ({v})`   | stderr: one line per undriven version pin          |
 //!
 //! Path anchors: the python faces read repo-root-relative paths (gate-lanes.py
 //! anchored on `__file__`'s parent-parent; the others on the process cwd).
@@ -31,13 +32,14 @@ pub mod config_validate;
 pub mod lanes;
 pub mod openapi;
 pub mod parity;
+pub mod release_pins;
 
 /// Dispatch `mediaservo-gates <sub> [--root <dir>] [--self-test(lanes)]`.
 /// Returns the process exit code (0 pass / 1 fail — table in the module doc).
 pub fn run(args: &[String]) -> i32 {
     let Some(sub) = args.first() else {
         eprintln!(
-            "usage: mediaservo-gates <changelog|config-validate|lanes|openapi|parity> [--root <dir>]"
+            "usage: mediaservo-gates <changelog|config-validate|lanes|openapi|parity|release-pins> [--root <dir>]"
         );
         return 1;
     };
@@ -49,6 +51,7 @@ pub fn run(args: &[String]) -> i32 {
         "lanes" => lanes::check(std::path::Path::new(&root), self_test),
         "openapi" => openapi::check(std::path::Path::new(&root)),
         "parity" => parity::check(std::path::Path::new(&root)),
+        "release-pins" => release_pins::check(std::path::Path::new(&root)),
         other => {
             eprintln!("unknown subcommand: {other}");
             1

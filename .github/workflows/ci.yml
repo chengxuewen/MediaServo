@@ -23,15 +23,20 @@ jobs:
         # the former inline copy had drifted in L-numbering (absolute vs section-relative).
         run: cargo run --quiet -p mediaservo-gates -- changelog
       - name: Bindings version parity (C43③ three hand copies, anti-drift)
-        # SR6 P3: Rust face = the executed gate (gate-parity.py retired). Truth stays
-        # the sdk-field delivery-domain version via cargo metadata (F12), one source.
+        # SR6 P3: Rust face = the executed gate (gate-parity.py retired). Truth = the
+        # workspace version via cargo metadata (D303: the four delivery crates inherit it;
+        # F12/N1 "truth = field" superseded), one source.
         run: cargo run --quiet -p mediaservo-gates -- parity
       - name: Version uniformity gate (C43 — crate version single source = workspace; no self-carried literals)
         run: |
-          if grep -l '^version = "' crates/*/Cargo.toml | grep -vE "mediaservo-(host|server|field|client)/Cargo.toml"; then
+          if grep -l '^version = "' crates/*/Cargo.toml; then
             echo "FAIL: a crate carries its own version literal — bump will miss it; use version.workspace = true" && exit 1
           fi
           echo "OK: every crate inherits [workspace.package] version"
+      - name: Release pins (D303 — every version pin derived or gated)
+        # The class that shipped a 0.1.4 set with TAG=0.1.3: template TAG, Dockerfile
+        # ARG default, e2e default, bindings copies — all must equal the workspace version.
+        run: cargo run --quiet -p mediaservo-gates -- release-pins
       - name: Changelog currency gate (C43⑥/D280 — workspace version must appear in CHANGELOG.md)
         run: |
           ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)

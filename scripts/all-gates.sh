@@ -76,7 +76,8 @@ gate "fmt --check (incremental)"  bash -c '
 gate "changelog markers (F11-X)"  target/debug/mediaservo-gates changelog
 gate "wire changelog pairing (G3)"  bash scripts/gate-wire-changelog.sh
 gate "bindings version parity"    target/debug/mediaservo-gates parity
-gate "crate literal versions"     bash -c '! git grep -l "^version = \"" -- "crates/*/Cargo.toml" | grep -vE "mediaservo-(host|server|field|client)/Cargo.toml" | grep -q .'
+gate "release pins (D303)"        target/debug/mediaservo-gates release-pins
+gate "crate literal versions"     bash -c '! git grep -l "^version = \"" -- "crates/*/Cargo.toml" | grep -q .'
 gate "crate lanes reconciliation" target/debug/mediaservo-gates lanes
 if [ -f "$PWD/../../scripts/gate-py-retirement.sh" ]; then # SR6 P4: tracked .py minus the allowlist = 0, permanently (checker spans both repos = parent-owned)
     gate "python retirement closure"  bash "$PWD/../../scripts/gate-py-retirement.sh" --final
@@ -90,6 +91,7 @@ SC_BIN="$(command -v shellcheck || true)"
 [ -z "$SC_BIN" ] && SC_BIN="$PWD/.pixi/envs/default/bin/shellcheck"
 if [ -x "$SC_BIN" ]; then
     gate "shellcheck mediaservo.sh (warning+)"  "$SC_BIN" -S warning mediaservo.sh
+    gate "shellcheck verify-deploy.sh"  "$SC_BIN" -S warning scripts/verify-deploy.sh
     if [ -f "$PWD/../../msrtc.sh" ]; then # parent shell colocated (same standalone-checkout pattern as py-retirement above)
         gate "shellcheck parent shell (warning+)"  "$SC_BIN" -S warning "$PWD/../../msrtc.sh"
     else
@@ -98,6 +100,7 @@ if [ -x "$SC_BIN" ]; then
 else
     SKIP "shellcheck" "pixi default env not installed (pixi install -e default)"
 fi
+gate "verify-deploy self-test"  bash scripts/verify-deploy.sh --self-test
 
 # ── compile surface ──
 gate "check --workspace"          cargo check --workspace

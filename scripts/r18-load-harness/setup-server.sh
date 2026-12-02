@@ -4,10 +4,14 @@
 # the live dev stack (listen 19800 / SFU 21000 / web 18080). Writes the PSK to
 # r18-psk.txt next to this script for the driver.
 #
-# Usage: IMAGE=msrtc-server:0.1.3 bash setup-server.sh
+# Usage: IMAGE=<brand>-server:<ver> bash setup-server.sh   (default: workspace version)
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-IMAGE="${IMAGE:-msrtc-server:0.1.3}"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# Default = workspace version (D303 single source) — a stale pin here would point
+# at a build that no longer exists.
+IMAGE="${IMAGE:-msrtc-server:$(sed -n '/\[workspace.package\]/,/^\[/p' "$REPO_ROOT/Cargo.toml" | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' | head -1)}"
+[ -n "${IMAGE##*:}" ] || { echo "FAIL: cannot derive the version from $REPO_ROOT/Cargo.toml — pass IMAGE=<brand>-server:<ver>" >&2; exit 1; }
 NAME="${NAME:-msrtc-r18}"
 VOL="${NAME}-etc"
 PSK=$(openssl rand -hex 32); JWT=$(openssl rand -hex 32)
@@ -15,8 +19,13 @@ echo "$PSK" > "$SCRIPT_DIR/r18-psk.txt"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker volume rm "$VOL" >/dev/null 2>&1 || true
 docker volume create "$VOL" >/dev/null
-docker run --rm -v "$VOL:/etc/msrtc" -e PSK="$PSK" -e JWT="$JWT" --entrypoint sh "$IMAGE" -c '
-cat > /etc/msrtc/server.yaml <<EOF
+# Brand-agnostic tree (0.1.3 = /opt/msrtc, 0.1.4 default brand = /opt/mediaservo):
+# pre-seeding the wrong path lets `init` generate defaults (listen 9800) and collide with a live stack.
+TREE="$(docker run --rm --entrypoint sh "$IMAGE" -c 'for d in /opt/*/; do [ -x "${d}bin/$(basename "$d")-server" ] && echo "${d%/}" && exit 0; done; exit 1' || true)"
+[ -n "$TREE" ] || { echo "FAIL: cannot locate the server tree inside $IMAGE"; exit 1; }
+echo "tree=$TREE"
+docker run --rm -v "$VOL:$TREE/etc" -e PSK="$PSK" -e JWT="$JWT" -e TREE="$TREE" --entrypoint sh "$IMAGE" -c '
+cat > "$TREE/etc/server.yaml" <<EOF
 version: 1
 listen:
   host: "0.0.0.0"
@@ -36,11 +45,12 @@ sfu:
 web:
   port: 18080
 EOF
-chown 1000:1000 /etc/msrtc/server.yaml; chmod 600 /etc/msrtc/server.yaml'
+chown 1000:1000 "$TREE/etc/server.yaml"; chmod 600 "$TREE/etc/server.yaml"'
 docker run -d --name "$NAME" --network host \
+  ${DOCKER_CPUS:+--cpus=$DOCKER_CPUS} ${DOCKER_MEM:+--memory=$DOCKER_MEM} \
   -e MEDIASERVO_SFU_ANNOUNCED_IP=127.0.0.1 -e MEDIASERVO_SFU_PORT=21000 \
   -e MEDIASERVO_ADMIN_PASSWORD=r18-load-pass -e RUST_LOG=info \
-  -v "$VOL:/opt/msrtc/etc" "$IMAGE" >/dev/null
+  -v "$VOL:$TREE/etc" "$IMAGE" >/dev/null
 for i in $(seq 1 24); do sleep 5; H=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 4 http://127.0.0.1:18080/health 2>/dev/null||true); [ "$H" = 200 ] && break; done
 echo "health=$H container=$NAME WS=ws://127.0.0.1:19800/ws"
 [ "$H" = 200 ] || { echo "FAIL: server not healthy"; exit 1; }

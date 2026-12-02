@@ -34,7 +34,7 @@ ROOMS=1 PER_ROOM=2 STEADY=20 BURST=5 bash scripts/r18-load-harness/run.sh
 
 依赖：pixi node（或 PATH node）+ ffmpeg + playwright chromium
 （`~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome`，`CHROME` env 可覆盖）
-+ 生产镜像（`IMAGE` env，默认 `msrtc-server:0.1.3`）。`run.sh` 自动 npm install
++ 生产镜像（`IMAGE` env；默认 `msrtc-server:<workspace 版本>`，由 `setup-server.sh` 从 `Cargo.toml` 派生）。`run.sh` 自动 npm install
 （npmmirror）+ 生成 fake.y4m + esbuild bundle + 起 server + 跑 driver。
 
 产物 `r18-result.json`：config / steadyStats / burstStats / dockerStatsPeakMiB /

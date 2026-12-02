@@ -628,7 +628,7 @@ Container image build (container-build-rework R1; supersedes build server
 auto-wire as build contexts when present.
   prod   docker/server/Dockerfile -> ${brand}-server:<ver> (+latest); tree-packaged
          production image (server + caddy + oxmgr PID1, bookworm-slim).
-         --tag TAG   image tag (default: mediaservo-server crate version)
+         --tag TAG   image tag (default: workspace version — C43/D303 single source)
   dev    docker/builder/Dockerfile -> ${brand}-builder:v1; native toolchain image
          for the ssh-resident dev container (mediaservo dev up). FIXED tag —
          three-point contract (docker/server/Dockerfile FROM / dev up / here); manual
@@ -638,8 +638,8 @@ auto-wire as build contexts when present.
          out/server/bin (first *-server) > upstream mediaservo (standalone).
   --mirror cn|upstream   apt/cargo/pip mirror posture (default cn; upstream=CI)
 Examples:
-  mediaservo build image prod                 # mediaservo-server:0.1.3
-  mediaservo build image prod --tag 0.1.4     # explicit tag
+  mediaservo build image prod                 # mediaservo-server:<tag>
+  mediaservo build image prod --tag <ver>     # explicit tag
   mediaservo build image dev && mediaservo dev up
 BIEOF
                 return 0 ;;
@@ -650,10 +650,16 @@ BIEOF
     _ms_check docker "install docker and start the daemon"
     local brand t0 image
     brand="$(_ms_image_brand)"   # env (parent injects) > out-tree derivation > mediaservo
+    _ms_require_tag "$brand" "brand" || return 2
     t0=$(date +%s)
     if [ "$face" = prod ]; then
-        [ -n "$tag" ] || tag=$(_ms_crate_version mediaservo-server)
+        [ -n "$tag" ] || tag=$(_ms_workspace_version)
+        _ms_require_tag "$tag" "build image prod" || return 1
         image="${brand}-server:${tag}"
+        # D303/B4: "sha" or "sha-dirty" (one rule, see _ms_rev — untracked files count
+        # because the docker context is $ROOT; gitignored ones do not). The release
+        # gate, not this build, is what refuses -dirty.
+        local git_rev; git_rev="$(_ms_rev "$ROOT")"
         local bctx=() wrap="$ROOT/../../3rdparty/mediasoup-worker" ox="$ROOT/../../3rdparty/oxmgr"
         [ -d "$wrap" ] && bctx+=(--build-context "wrapcache=$(cd "$wrap" && pwd -P)") \
             || echo "WARN: pinned wrap layer $wrap absent — the worker's meson wraps resolve online (CI posture; mainland stalls likely)" >&2
@@ -662,9 +668,10 @@ BIEOF
             return 1
         fi
         bctx+=(--build-context "oxmgrpkg=$(cd "$ox" && pwd -P)")
-        echo "\$ docker build -f docker/server/Dockerfile -t $image --build-arg MIRROR=$mirror --build-arg BRAND=$brand --build-arg BUILDER_IMAGE=${brand}-builder:v1 ${bctx[*]:-} ."
+        echo "\$ docker build -f docker/server/Dockerfile -t $image --build-arg MEDIASERVO_VERSION=$tag --build-arg GIT_REV=$git_rev --build-arg MIRROR=$mirror --build-arg BRAND=$brand --build-arg BUILDER_IMAGE=${brand}-builder:v1 ${bctx[*]:-} ."
         docker build -f docker/server/Dockerfile -t "$image" \
-            --build-arg "GIT_REV=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)" \
+            --build-arg "MEDIASERVO_VERSION=$tag" \
+            --build-arg "GIT_REV=$git_rev" \
             --build-arg "MIRROR=$mirror" \
             --build-arg "BRAND=$brand" \
             --build-arg "BUILDER_IMAGE=${brand}-builder:v1" \
@@ -813,6 +820,16 @@ _ms_examples_is_lib() {  # $1=name → prints 0/1; rc1 when the example is unkno
 _ms_workspace_version() {
     # [workspace.package] version — the C43 single source (no tomllib needed)
     sed -n '/\[workspace.package\]/,/^\[/p' "$ROOT/Cargo.toml" | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' | head -1
+}
+_ms_require_tag() {  # <value> <what>: empty or image-name-hostile names fail loudly, not at docker
+    [ -n "$1" ] || { echo "ERROR: $2: value is empty — Cargo.toml [workspace.package] unreadable?" >&2; return 1; }
+    case "$1" in
+        [A-Za-z0-9]*) ;;
+        *) echo "ERROR: $2: '$1' must start with a letter or digit (docker image-name rule)" >&2; return 1 ;;
+    esac
+    case "$1" in
+        *[!A-Za-z0-9._-]*) echo "ERROR: $2: '$1' has characters outside [A-Za-z0-9._-] (breaks image names and sed)" >&2; return 1 ;;
+    esac
 }
 _ms_ensure_dev_cdylibs() {  # $1=out_dir $2=major
     # CMake configure can leave the dev-tree unversioned cargo outputs absent
@@ -1039,7 +1056,7 @@ _ms_target_crate() {  # F12: delivery target -> version-source crate
         sdk-client) echo mediaservo-client ;;
     esac
 }
-_ms_crate_version() {  # $1=crate dir name; [package] version, workspace-inherited falls back
+_ms_crate_version() {  # $1=crate dir name; [package] version, else the workspace one (D303: the four delivery crates all take the else path now)
     local f="$ROOT/crates/$1/Cargo.toml" v
     v=$(sed -n '/^\[package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p;}' "$f" 2>/dev/null | head -1)
     if [ -n "$v" ]; then echo "$v"; else _ms_workspace_version; fi
@@ -1047,6 +1064,21 @@ _ms_crate_version() {  # $1=crate dir name; [package] version, workspace-inherit
 _ms_git_out() {  # read-only git query: any failure (no git/shallow/timeout) -> rc1,
     # never raises — the degraded surface of the release-integrity guard.
     (cd "$ROOT" && timeout 10 git "$@" 2>/dev/null)
+}
+_ms_rev() {  # <dir> [path]: "<sha>" or "<sha>-dirty"; "unknown" when git is unavailable
+    local rev dirty
+    rev="$(_ms_t git -C "$1" rev-parse HEAD 2>/dev/null || echo unknown)"
+    if [ -n "${2:-}" ]; then
+        dirty="$(_ms_t git -C "$1" status --porcelain -- "$2" 2>/dev/null)" || dirty=__unknown__
+    else
+        dirty="$(_ms_t git -C "$1" status --porcelain 2>/dev/null)" || dirty=__unknown__
+    fi
+    if [ "$rev" != unknown ] && [ "$dirty" = __unknown__ ]; then printf 'unknown'; return 0; fi
+    [ -z "$dirty" ] || rev="$rev-dirty"
+    printf '%s' "$rev"
+}
+_ms_t() {  # timeout(1) is GNU; macOS has it only via coreutils — degrade, never fail
+    if command -v timeout >/dev/null 2>&1; then timeout 10 "$@"; else "$@"; fi
 }
 _ms_cpack_stage_sdk() {  # $1=staging $2=target $3=brand — L1/L2 halves
     local src="${MSRTC_OUT_ROOT:-$ROOT/out}/bindings" pkg bdir
@@ -1181,6 +1213,42 @@ _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
     [ $rc = 0 ] || exit $rc
 }
 # =============================================================================
+# D303/Q4 -- one set per tag; every older sibling set gets a SUPERSEDED marker
+# ("newest wins"). Nothing is ever deleted: the old tar IS the offline rollback.
+# =============================================================================
+_ms_semver() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; }
+_ms_mark_superseded() {  # <dist> <brand> <tag just packaged>
+    local dist="$1" brand="$2" newest="$3" d t max
+    local -a tags=()
+    _ms_semver "$newest" || {
+        echo "WARN: tag '$newest' is not semver — SUPERSEDED marks skipped (cannot order sets)" >&2
+        return 0
+    }
+    for d in "$dist/$brand"-server-image-*; do
+        [ -d "$d" ] || continue
+        t="${d##*/}"; t="${t#"$brand"-server-image-}"
+        _ms_semver "$t" || { echo "WARN: skipping non-semver set '$t'" >&2; continue; }
+        # A set is "complete" only when its SHA256SUMS exists too: with the atomic save
+    # below, an interrupted run leaves either a `.tmp` or a tar without a manifest.
+        [ -f "$d/$brand-server-$t.tar" ] && [ -f "$d/SHA256SUMS" ] \
+            || { echo "WARN: skipping incomplete set '$t' (tar or SHA256SUMS missing)" >&2; continue; }
+        tags+=("$t")
+    done
+    [ ${#tags[@]} -gt 0 ] || return 0   # nothing complete to order (the current set is always in here)
+    if printf '2\n1\n' | sort -V >/dev/null 2>&1; then
+        max="$(printf '%s\n' "${tags[@]}" | sort -V | tail -n1)"
+    else
+        echo "WARN: sort -V unavailable — falling back to plain string order for SUPERSEDED" >&2
+        max="$(printf '%s\n' "${tags[@]}" | sort | tail -n1)"
+    fi
+    for t in "${tags[@]}"; do
+        d="$dist/$brand-server-image-$t"
+        if [ "$t" = "$max" ]; then rm -f "$d/SUPERSEDED"
+        else printf 'superseded by %s (newest in this dist)\n' "$max" > "$d/SUPERSEDED"; fi
+    done
+}
+
+# =============================================================================
 # B3.6 (container-build-rework) -- package image: offline site artifact set.
 # docker save (dual tag version+latest) + sha256 manifest + compose + .env
 # template + site runbook. Site: docker load -> cp .env.example .env (fill) ->
@@ -1190,6 +1258,7 @@ _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
 _ms_package_image() {
     local dist="" tag="" brand
     brand="$(_ms_image_brand)"   # env (parent injects) > out-tree derivation > mediaservo
+    _ms_require_tag "$brand" "brand" || return 2
     while [ $# -gt 0 ]; do
         case "$1" in
             --dist) dist="${2:?package image --dist needs a value}"; shift 2 ;;
@@ -1202,16 +1271,21 @@ usage: mediaservo package image [--dist DIR] [--tag TAG] [--brand NAME]
 Offline site artifact set (container-build-rework B3.6):
   <brand>-server-<tag>.tar   docker save image (dual tag: <tag> + latest)
   SHA256SUMS                 sha256 manifest of the tarball
+  MANIFEST                   artifact identity: tag, tar sha256, image Id, git
+                             sha/dirty, parent sha/dirty, builder image Id, time
   docker-compose.yml         prod compose (tree image, R12/R15/R16)
   .env.example               four-var contract template (fill -> .env)
+  verify-deploy.sh           self-check: package tag vs .env TAG vs running image
   DEPLOY-MANUAL.md           deployment engineer manual (install/tuning/drill)
   OPS-MANUAL.md              ops manual (load/up/verify/day-2/troubleshoot/rollback)
   --dist DIR   parent output directory (default <out-root>/packages — the
                workspace root when the parent shell injects MSRTC_OUT_ROOT,
                else this repo's own out/); the set lands in
                <dist>/<brand>-server-image-<tag>/ (one folder per tag — hand
-               that folder to the site as-is)
-  --tag TAG    image tag (default: running container tag, else crate version)
+               that folder to the site as-is; older sets carry a SUPERSEDED
+               marker — "newest" means the highest version number, not the
+               newest file)
+  --tag TAG    image tag (default: workspace version — C43/D303 single source)
   --brand NAME image brand (default MEDIASERVO_BRAND or mediaservo)
 Site: docker load -i <tar> && cp .env.example .env (fill) && docker compose --env-file .env up -d
 PIEOF
@@ -1220,27 +1294,54 @@ PIEOF
         esac
     done
     [ -n "$dist" ] || dist="${MSRTC_OUT_ROOT:-$ROOT/out}/packages"
-    if [ -z "$tag" ]; then
-        tag=$(docker inspect "${brand}-server-1" --format '{{.Config.Image}}' 2>/dev/null | sed 's/.*://' || true)
-    fi
-    [ -n "$tag" ] || tag=$(_ms_crate_version mediaservo-server)
+    # D303/Q7: the default tag comes from the tree only. "Snapshot whatever is
+    # running" is an explicit --tag, not a default: docker inspect matches stopped
+    # containers too, and a stale tag would refresh an old folder in place.
+    [ -n "$tag" ] || tag=$(_ms_workspace_version)
+    _ms_require_tag "$tag" "package image" || return 1
     local image="${brand}-server:${tag}"
     docker image inspect "$image" >/dev/null 2>&1 || { echo "Error: image $image absent — build it first (docker/server/Dockerfile / build image prod)" >&2; return 1; }
+    # D303/Q1: the same gate on the release path — a drifted pin must stop the run
+    # before `docker save` writes 250MB (R5=A: reuse the config-validate precedent).
+    if ! (cd "$ROOT" && cargo build -q -p mediaservo-gates); then
+        echo "Error: cannot build mediaservo-gates (release-pins face) — cargo available / pixi activated?" >&2
+        return 1
+    fi
+    "$ROOT/target/debug/mediaservo-gates" release-pins --root "$ROOT" || return 1
     mkdir -p "$dist"
     # One wrapper dir per artifact set: the multi-file image set isolates inside
     # --dist — no mixing with the native release tarballs (host/server/sdk land
     # flat in the same out/packages) and no cross-tag collisions (SHA256SUMS
     # always matches its own set; re-runs of the same tag refresh in place).
     local abs; abs="$(cd "$dist" && pwd)/${brand}-server-image-${tag}"
-    mkdir -p "$abs"
     local tar="${brand}-server-${tag}.tar"
+    # D303/Q2: refuse before docker save (never write 250MB and then stop), and
+    # never delete the file — it may be the only copy of the site's PSK / admin
+    # password. A drill belongs in a COPY of the set (see DEPLOY-MANUAL).
+    if [ -f "$abs/.env" ]; then
+        echo "ERROR: $abs/.env is site secrets and is never part of the artifact set." >&2
+        echo "       Move it away, or drill in a copy of this folder, then re-run." >&2
+        return 1
+    fi
+    mkdir -p "$abs"
     # dual tag (version pin + latest floating; rollback = re-pin the old tag)
     docker tag "$image" "${brand}-server:latest"
     echo "\$ docker save $image ${brand}-server:latest -> $abs/$tar"
-    docker save -o "$abs/$tar" "$image" "${brand}-server:latest" || return $?
+    # Atomic replace: a failed/interrupted save must never clobber the previous
+    # good tar (that tar is the site's only offline rollback copy).
+    docker save -o "$abs/$tar.tmp" "$image" "${brand}-server:latest" \
+        || { rm -f "$abs/$tar.tmp"; return 1; }
+    mv -f "$abs/$tar.tmp" "$abs/$tar"
     (cd "$abs" && sha256sum "$tar" > SHA256SUMS) || return $?
     cp "$ROOT/docker-compose.yml" "$abs/docker-compose.yml"
     cp "$ROOT/.env.example" "$abs/.env.example"
+    # The shipped pin must match the tag this set was built for. Copying the tracked
+    # template alone let a 0.1.4 package ship `TAG=0.1.3` (the site then loads the tar
+    # under 0.1.4 and compose looks for an image that is not in it -- or, if the old tag
+    # is still loaded, silently runs the previous build). Stamp it, never trust the template.
+    sed -i "s/^TAG=.*/TAG=${tag}/" "$abs/.env.example"
+    grep -qxF "TAG=${tag}" "$abs/.env.example" \
+        || { echo "ERROR: .env.example TAG stamp failed (expected TAG=${tag})" >&2; return 1; }
     # Two role-facing manuals ship with the set (English; brand-rendered below):
     # DEPLOY-MANUAL = deployment engineer (install/tuning/firewall/offline drill);
     # OPS-MANUAL = day-2 operations (load/up/verify/logs/backup/troubleshoot/rollback).
@@ -1251,6 +1352,10 @@ PIEOF
     if [ -f "$ROOT/docs/modules/35-container-ops-manual.md" ]; then
         cp "$ROOT/docs/modules/35-container-ops-manual.md" "$abs/OPS-MANUAL.md"
     else _miss="$_miss 35-container-ops-manual.md"; fi
+    if [ -f "$ROOT/scripts/verify-deploy.sh" ]; then
+        cp "$ROOT/scripts/verify-deploy.sh" "$abs/verify-deploy.sh"
+        chmod +x "$abs/verify-deploy.sh"
+    else _miss="$_miss scripts/verify-deploy.sh"; fi
     [ -z "$_miss" ] || echo "WARN: manual(s) absent — artifact set incomplete:$_miss" >&2
     # Brand-render the delivery text artifacts so the set matches the packaged
     # image's brand. Two source authorings, two render directions:
@@ -1264,15 +1369,55 @@ PIEOF
             [ -f "$abs/$_f" ] && sed -i "s/mediaservo/${brand}/g" "$abs/$_f"
         done
     fi
+    # Never ship a filled .env: the set is "hand this folder to the site as-is", and a
+    # leftover site-drill .env carries the bootstrap admin password + PSK. The packaging
+    # only ever writes .env.example; the refuse check above already ran before docker save.
     if [ "$brand" != msrtc ]; then
         for _f in DEPLOY-MANUAL.md OPS-MANUAL.md; do
             [ -f "$abs/$_f" ] && sed -i "s/msrtc/${brand}/g" "$abs/$_f"
         done
     fi
+    # D303/B4: artifact identity. The tag is mutable; the tar sha256 and the image
+    # Id are not. Parent fields exist because the build consumes pinned 3rdparty
+    # trees OUTSIDE this submodule (--build-context) — the submodule sha alone
+    # cannot reproduce the image.
+    local image_id image_revision tar_sha rev git_sha sub_dirty parent_sha parent_dirty builder_id
+    image_id="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || echo unknown)"
+    # The revision the IMAGE claims it was built from (Dockerfile label) — the
+    # tree state below is "what the packager saw", not necessarily build time.
+    image_revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image" 2>/dev/null || echo unknown)"
+    tar_sha="$(awk '{print $1}' "$abs/SHA256SUMS")"
+    rev="$(_ms_rev "$ROOT")"
+    git_sha="${rev%-dirty}"; sub_dirty=false; [ "$rev" = "$git_sha" ] || sub_dirty=true
+    if [ "$git_sha" = unknown ]; then sub_dirty=unknown; fi
+    rev="$(_ms_rev "$ROOT/../.." 3rdparty)"
+    parent_sha="${rev%-dirty}"; parent_dirty=false; [ "$rev" = "$parent_sha" ] || parent_dirty=true
+    if [ "$parent_sha" = unknown ]; then parent_dirty=unknown; fi
+    # image_revision is the BUILD-time commit; git_sha/dirty is the packager's tree.
+    # A mismatch means this tar was not built from the tree being packaged.
+    if [ "$image_revision" != "$git_sha" ] && [ "$image_revision" != "$git_sha-dirty" ]; then
+        echo "WARN: image revision ($image_revision) != packaging tree ($git_sha) — this tar may not be built from the current tree" >&2
+    fi
+    builder_id="$(docker image inspect --format '{{.Id}}' "${brand}-builder:v1" 2>/dev/null || echo unknown)"
+    {
+        echo "tag=$tag"
+        echo "tar=$tar"
+        echo "tar_sha256=$tar_sha"
+        echo "image_id=$image_id"
+        echo "image_revision=$image_revision"
+        echo "git_sha=$git_sha"
+        echo "dirty=$sub_dirty"
+        echo "parent_sha=$parent_sha"
+        echo "parent_dirty=$parent_dirty"
+        echo "builder_image_id=$builder_id"
+        echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } > "$abs/MANIFEST"
+    _ms_mark_superseded "$dist" "$brand" "$tag"
     echo "✓ packaged image artifact set: $abs"
     echo "  image:    $image (+ latest), $(( $(stat -c%s "$abs/$tar") / 1024 / 1024 )) MiB tar"
-    echo "  manifest: SHA256SUMS"
+    echo "  manifest: SHA256SUMS + MANIFEST"
     echo "  manuals:  DEPLOY-MANUAL.md (deploy) + OPS-MANUAL.md (ops)"
+    echo "  verify:   ./verify-deploy.sh"
     echo "  site:     docker load -i $tar && cp .env.example .env (fill) && docker compose --env-file .env up -d"
 }
 

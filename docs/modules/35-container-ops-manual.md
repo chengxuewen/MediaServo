@@ -11,14 +11,16 @@
 ## 0. What Is in the Package
 
 The deliverable is **one directory** (named `msrtc-server-image-<tag>/`,
-containing these 6 items):
+containing these 8 items):
 
 | File | Description |
 |---|---|
 | `msrtc-server-<tag>.tar` | image archive (`docker save`; dual tags `<tag>` + `latest`) |
 | `SHA256SUMS` | sha256 manifest of the tar (handover reconciliation) |
+| `MANIFEST` | artifact identity (tag, tar sha256, image Id) — **required by `verify-deploy.sh`** |
 | `docker-compose.yml` | production compose (single container: server + caddy + oxmgr) |
 | `.env.example` | configuration template (copy to `.env` and fill) |
+| `verify-deploy.sh` | post-upgrade self-check (package tag + image Id vs the running container) |
 | `DEPLOY-MANUAL.md` | **deployment engineer manual** (install/tuning/firewall/offline drill/credentials) |
 | `OPS-MANUAL.md` | this manual (**day-2 operations**) |
 
@@ -131,6 +133,9 @@ the host 21000 → media breaks (signaling fine, black screen).
 ```bash
 IP=127.0.0.1; P=8080   # replace with the site IP/port
 
+# Which build is actually running (package tag + image Id vs the container)
+bash ./verify-deploy.sh
+
 # Health (composite probe: gateway + routing + service)
 curl --noproxy '*' -f http://$IP:$P/health
 
@@ -191,20 +196,30 @@ docker compose --env-file .env up -d        # recreate after a config change
 ## 7. Upgrade and Rollback
 
 ```bash
-# Upgrade: load the new tar -> bump TAG in .env -> recreate
-docker load -i msrtc-server-<new-tag>.tar
+# Upgrade: the new SET is a sibling folder -> load its tar -> bump TAG in the
+# CURRENT .env -> recreate
+docker load -i ../msrtc-server-image-<new-tag>/msrtc-server-<new-tag>.tar
 sed -i 's/^TAG=.*/TAG=<new-tag>/' .env
 docker compose --env-file .env up -d
 curl --noproxy '*' -f http://<IP>:8080/health
+bash ./verify-deploy.sh              # FAIL here = you loaded the new tar but did not switch TAG
 docker image prune -f               # optional: reclaim superseded image layers
 
-# Rollback: keep the previous tar -> re-pin the old TAG -> recreate (volumes untouched)
-docker load -i msrtc-server-<old-tag>.tar
+# Rollback: load the previous SET (its own folder, marked SUPERSEDED) -> re-pin
+# the old TAG in the CURRENT .env -> recreate (volumes untouched)
+docker load -i ../msrtc-server-image-<old-tag>/msrtc-server-<old-tag>.tar
 sed -i 's/^TAG=.*/TAG=<old-tag>/' .env
 docker compose --env-file .env up -d
+# verify-deploy.sh will FAIL after a correct rollback (its expected tag is the
+# package in THIS folder) — that is not a rollback failure.
 # admin login still works after rollback (the account table persists in the
 # named volume)
 ```
+
+> Artifact identity: `MANIFEST` carries two different facts. `image_revision` is
+> the commit the **image** was built from; `git_sha`/`dirty` describe the tree
+> the **packager** saw. If they differ, this tar predates that tree — rebuild
+> from the final commit rather than shipping it.
 
 > PSK note: upgrades/rollbacks never touch the volumes, so the signaling PSK
 > only ever changes when the data volume is recreated (`down -v`, a
@@ -270,6 +285,7 @@ docker load -i msrtc-server-<tag>.tar            # load
 cp .env.example .env && vi .env                  # configure
 docker compose --env-file .env up -d             # start
 docker compose --env-file .env ps                # status
+bash ./verify-deploy.sh                          # running build == this package?
 curl --noproxy '*' -f http://<IP>:8080/health    # health
 docker compose --env-file .env exec server sh -c 'tail -50 /opt/msrtc/run/logs/*.out.log'  # logs
 docker compose --env-file .env stop              # graceful stop

@@ -6,7 +6,7 @@
 #
 # Usage: bash run.sh            # full Small tier (ROOMS=10 PER_ROOM=2 STEADY=600 BURST=120)
 #        ROOMS=1 PER_ROOM=2 STEADY=20 BURST=5 bash run.sh   # quick smoke
-# Env: IMAGE (default msrtc-server:0.1.3), ROOMS, PER_ROOM, STEADY, BURST, BITRATE, FPS.
+# Env: IMAGE (default: workspace version from Cargo.toml — never point this at a pre-fix build: a PASS there means nothing), ROOMS, PER_ROOM, STEADY, BURST, BITRATE, FPS.
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -28,14 +28,23 @@ fi
 # bundle the browser peer client
 ./node_modules/.bin/esbuild load-client.js --bundle --format=iife --platform=browser --target=chrome120 --outfile=load.bundle.js
 
-# server (host networking) + driver
-IMAGE="${IMAGE:-msrtc-server:0.1.3}" bash setup-server.sh
-PSK="$(cat r18-psk.txt)" \
-WS_URL="ws://127.0.0.1:19800/ws" \
-CONTAINER="${NAME:-msrtc-r18}" \
-ROOMS="${ROOMS:-10}" PER_ROOM="${PER_ROOM:-2}" \
-STEADY="${STEADY:-600}" BURST="${BURST:-120}" \
-BITRATE="${BITRATE:-2000000}" FPS="${FPS:-30}" \
-OUT="${OUT:-r18-result.json}" \
-node driver.mjs
-echo "=== result: $SCRIPT_DIR/${OUT:-r18-result.json}"
+# server (host networking) + driver. ROUNDS>1 restarts the container per round (acceptance:
+# 3 rounds, the stall was load-history dependent). A failing round aborts (set -e).
+ROUNDS="${ROUNDS:-1}"
+JOIN="${JOIN:-staged}"
+OUT_NAME="${OUT:-r18-result.json}"
+for round in $(seq 1 "$ROUNDS"); do
+  echo "=== round $round/$ROUNDS (JOIN=$JOIN)"
+  IMAGE="${IMAGE:-}" bash setup-server.sh
+  PSK="$(cat r18-psk.txt)" \
+  WS_URL="ws://127.0.0.1:19800/ws" \
+  CONTAINER="${NAME:-msrtc-r18}" \
+  JOIN="$JOIN" \
+  ROOMS="${ROOMS:-10}" PER_ROOM="${PER_ROOM:-2}" \
+  STEADY="${STEADY:-600}" BURST="${BURST:-120}" \
+  BITRATE="${BITRATE:-2000000}" FPS="${FPS:-30}" \
+  OUT="$OUT_NAME" \
+  node driver.mjs
+  cp "$OUT_NAME" "round-$round-$(basename "$OUT_NAME")"
+done
+echo "=== result: $SCRIPT_DIR/${OUT_NAME} (+ round-N-${OUT_NAME})"

@@ -25,7 +25,10 @@ export TMPDIR="$(pwd)/.smoke-tmp"
 mkdir -p "$TMPDIR"
 
 BRAND="${MEDIASERVO_BRAND:-mediaservo}"
-TAG="${TAG:-0.1.3}"
+# Default tag = workspace version (C43/D303 single source) — never a literal that
+# can go stale. Same extraction as mediaservo.sh `_ms_workspace_version`.
+TAG="${TAG:-$(sed -n '/\[workspace.package\]/,/^\[/p' Cargo.toml | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' | head -1)}"
+[ -n "$TAG" ] || { echo "ERROR: cannot derive workspace version from Cargo.toml — pass TAG=<tag>" >&2; exit 2; }
 IMAGE="$BRAND-server:$TAG"
 PROJECT="smoke-$$-$RANDOM"
 WEB_PORT="${WEB_PORT:-18080}"
