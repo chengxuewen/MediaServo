@@ -147,6 +147,11 @@ jobs:
           for l in field link deck client; do ln -sf libmediaservo_$l.so libmediaservo_$l.so.0; done
       - name: C++ header-only tests
         run: LD_LIBRARY_PATH=$PWD/target/debug bash scripts/test-cxx.sh
+      - name: SDK header format (clang-format 23.1.x; pinned 23.1.5 in CI)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cf-venv"
+          "$RUNNER_TEMP/cf-venv/bin/pip" install --quiet clang-format==23.1.5
+          CLANG_FORMAT="$RUNNER_TEMP/cf-venv/bin/clang-format" bash scripts/check-cxx-format.sh
       - name: C ABI symbol checks
         run: bash scripts/check-abi-drift.sh && bash scripts/check-abi-client.sh
 

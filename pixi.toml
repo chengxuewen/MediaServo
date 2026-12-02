@@ -37,6 +37,7 @@ compilers = ">=1.0,<2"
 clang = ">=15,<20"
 llvm = ">=15,<20"
 libclang = ">=15,<20"
+clang-format = ">=23.1,<23.2"  # SDK header format gate; CI pins 23.1.5 (byte-identical output, sdk-header-quality)
 meson = ">=1.1.0,<2"
 ninja = ">=1.11,<2"
 openssl = ">=3,<4"

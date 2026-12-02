@@ -37,19 +37,20 @@ typedef struct mediaservo_frame_meta_t {
     uint64_t seq;
     uint32_t width;
     uint32_t height;
-    uint8_t  format;        /* 0=unknown, 1=I420, 2=NV12, 3=RGBA, 4=JSON payload */
-    uint8_t  version;       /* wire major (v0=0, v1=1); the 36B prefix is frozen for all majors */
-    uint8_t  is_keyframe;   /* 0/1 */
-    uint8_t  reserved;      /* must be 0 */
-    uint64_t ts_mono_ns;    /* monotonic clock ns */
-    uint64_t ts_epoch_ns;   /* wall-clock ns */
+    uint8_t format;       /* 0=unknown, 1=I420, 2=NV12, 3=RGBA, 4=JSON payload */
+    uint8_t version;      /* wire major (v0=0, v1=1); the 36B prefix is frozen for all majors */
+    uint8_t is_keyframe;  /* 0/1 */
+    uint8_t reserved;     /* must be 0 */
+    uint64_t ts_mono_ns;  /* monotonic clock ns */
+    uint64_t ts_epoch_ns; /* wall-clock ns */
 } mediaservo_frame_meta_t;
 #pragma pack(pop)
 
 /* Compile-time layout assertions (C/C++ portable; avoids the C11 _Static_assert dependency).
  * The 36B prefix is frozen for every wire major (PLAN §1.9.4); a field move/rename must update this block intentionally. */
-#define MEDIASERVO_FRAME_META_OFFSET_CHECK(name, field, expected) \
-    typedef char mediaservo_frame_meta_offset_##name[(offsetof(mediaservo_frame_meta_t, field) == (expected)) ? 1 : -1]
+#define MEDIASERVO_FRAME_META_OFFSET_CHECK(name, field, expected)                                  \
+    typedef char mediaservo_frame_meta_offset_##name                                               \
+        [(offsetof(mediaservo_frame_meta_t, field) == (expected)) ? 1 : -1]
 typedef char mediaservo_frame_meta_size_check[(sizeof(mediaservo_frame_meta_t) == 36) ? 1 : -1];
 MEDIASERVO_FRAME_META_OFFSET_CHECK(seq, seq, 0);
 MEDIASERVO_FRAME_META_OFFSET_CHECK(width, width, 8);
@@ -68,13 +69,13 @@ MEDIASERVO_FRAME_META_OFFSET_CHECK(ts_epoch_ns, ts_epoch_ns, 28);
 typedef struct mediaservo_frame_t {
     uint32_t width;
     uint32_t height;
-    uint64_t pts_us;        /* presentation timestamp µs */
+    uint64_t pts_us; /* presentation timestamp µs */
     uint32_t stride_y;
     uint32_t stride_u;
     uint32_t stride_v;
-    const uint8_t* data_y;
-    const uint8_t* data_u;
-    const uint8_t* data_v;
+    const uint8_t *data_y;
+    const uint8_t *data_u;
+    const uint8_t *data_v;
 } mediaservo_frame_t;
 
 #ifdef __cplusplus

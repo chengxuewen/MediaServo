@@ -107,7 +107,7 @@ sequenceDiagram
     Note over SUB: Subscribe must precede publish<br/>(new subscribers don't replay history)
     PUB->>X: publish(topic, payload, meta)  ACL check + loan + send
     X-->>SUB: frame (latest-frame overwrite semantics)
-    SUB->>SUB: stream.recv()  blocks → Frame{meta,data}
+    SUB->>SUB: stream.recv()  blocks → Frame{meta,data} (or recv_into(dst,cap) → FrameView, no copy)
     SUB->>SUB: stream.close() (wakes a blocked recv → CLOSED)
     PUB->>PUB: bus.close() (shuts down all streams)
     SUB->>SUB: bus.close()
@@ -119,6 +119,7 @@ sequenceDiagram
 
 | Signature (verbatim from link.hpp) | Semantics |
 |-------------------------------------|-----------|
+| `constexpr std::size_t kMaxFrameBytes = 4u * 1024u * 1024u` | The bus frame cap, mirroring `MAX_FRAME_BYTES` (crates/mediaservo-link/src/bus/framebus.rs). The publish side rejects anything larger, so this is the correct capacity for `recv()` / `recv_into()` |
 | `inline Result<std::string> version()` | The SDK version `MAJOR.MINOR.PATCH` (= the mediaservo-link crate version) |
 | `struct SignalConfig { std::string url; std::string psk; std::string room; std::string role; }` | `role`: `"Host"/"Pusher"` → Host, `"Client"/"Puller"` → Remote; **empty string = Host** (equivalent to NULL on the C side) |
 
@@ -130,7 +131,7 @@ sequenceDiagram
 | `SignalSession() noexcept = default` | Default construction = already closed |
 | `~SignalSession()` | The destructor performs `(void)close()` automatically |
 | `SignalSession(const SignalSession&) = delete` / `operator=(const SignalSession&) = delete` | Non-copyable |
-| `SignalSession(SignalSession&& other) noexcept` / `operator=(SignalSession&&)` | After a move the source object = closed |
+| `SignalSession(SignalSession&&)` / `operator=(SignalSession&&)` | Defaulted; after a move the source object = closed |
 | `explicit operator bool() const noexcept` | Whether a live session is held |
 | `Result<void> send(const std::string& json)` | Sends one signaling message (JSON; SignalingMessage type tags are snake_case). An empty string → C-side `INVALID_ARG`; JSON parse failure → `SEND`; a closed object → `Error{INVALID_ARG,"closed"}` |
 | `void on_event(std::function<void(const std::string&)> cb)` | Registers the event callback (any time after connect; re-registering replaces; callbacks fire on the internal pump thread, the event string is valid only inside the callback — copy to keep; calling any method of this object inside a callback is forbidden). A closed object = no-op |
@@ -143,6 +144,7 @@ sequenceDiagram
 | `static Result<Bus> attach(const std::string& endpoint, const std::string& token_pem, const std::string& vk_pem)` | Attaches the frame bus (verify + ACL + an iceoryx2 node; blocking). `endpoint` is reserved for Phase 1 (**an empty string is fine but the argument must be passed** — the C++ face takes a `std::string`; a C-side NULL is rejected). `token_pem` = the Ed25519 capability token **as a JWT string** (implementation: `CapabilityToken::from_raw`; the name is misleading); `vk_pem` = the Ed25519 verifying key PEM. Verify/node-creation failure → `BUS` |
 | `Bus() noexcept = default` / `~Bus()` / copy deleted / both moves / `explicit operator bool()` | Same conventions as SignalSession |
 | `Result<void> publish(const std::string& topic, const std::vector<uint8_t>& payload, const mediaservo_frame_meta_t& meta)` | Publishes a frame (ACL check + SHM loan + send; blocking). An empty payload passes `NULL + len==0` on the C side (a pure-metadata frame is legal). meta.version ≠ WIRE_VERSION(=0) → C-side `INVALID_ARG` ("invalid meta") |
+| `Result<void> publish(const std::string& topic, const void* data, std::size_t len, const mediaservo_frame_meta_t& meta)` | Same as above but publishes **from caller memory** (no copy into an intermediate vector). `data` may be NULL if and only if `len == 0`. Over `kMaxFrameBytes` → `BUS` |
 | `Result<class Stream> subscribe(const std::string& topic)` | Subscribes to a topic, creating a frame stream (blocking). Failure → `BUS` |
 | `Result<void> close() noexcept` | Closes the bus (idempotent; shuts down all streams; stream recvs return CLOSED) |
 
@@ -151,8 +153,10 @@ sequenceDiagram
 | Signature (verbatim) | Semantics |
 |----------------------|-----------|
 | `struct Frame { mediaservo_frame_meta_t meta{}; std::vector<uint8_t> data; }` | One frame (metadata + a payload copy) |
+| `struct FrameView { mediaservo_frame_meta_t meta; const std::uint8_t* data; std::size_t len; }` | Borrowed, never owning. From `on_frame` it is valid only inside the callback; from `recv_into` it borrows the caller buffer |
 | `Stream() noexcept = default` / `~Stream()` / copy deleted / both moves / `explicit operator bool()` | Same conventions; constructible only by `Bus::subscribe` (a private constructor, `friend class Bus`) |
-| `Result<Frame> recv()` | Blocks taking a frame (metadata + a payload copy). The internal single buffer is **16 MiB** (covers 4K I420 = 12.4 MiB); the C ABI cannot detect truncation, so larger frames silently truncate to the cap. After shutdown → `CLOSED`; a closed object → `Error{INVALID_ARG,"closed"}` |
+| `Result<Frame> recv()` | Blocks taking a frame (metadata + a payload copy). The internal single buffer is **`kMaxFrameBytes` (4 MiB)**, allocated once on first use, never zero-initialised. After shutdown → `CLOSED`; a closed object → `Error{INVALID_ARG,"closed"}` |
+| `Result<FrameView> recv_into(std::uint8_t* dst, std::size_t cap)` | Blocks taking a frame **directly into caller memory** (zero allocation, zero copy). The returned view borrows `dst` and stays valid until that buffer is reused or freed. Pass `cap = kMaxFrameBytes`; a smaller cap silently truncates (the C ABI reports bytes copied, not the frame size) |
 | `Result<void> close() noexcept` | Closes the frame stream (idempotent; wakes a blocked recv so it returns CLOSED) |
 
 ### 4.5 The C ABI Face (link.h, 12 functions; the C++ layer maps one-to-one)
@@ -404,10 +408,9 @@ independent version sources); the soname MAJOR (`.so.0`) = the ABI generation, a
    an empty lambda only replaces, never deregisters). Old callback objects from re-registration stay alive
    until close (the pump thread may be executing them; prevents UAF) — high-frequency re-registration
    accumulates (bounded by the registration count).
-8. **Silent truncation of large frames**: the C++ `recv()` uses a fixed 16 MiB buffer; when the C face's
-   `cap` is insufficient it truncates to cap **without error** (meta is known only after receiving a frame;
-   the ABI cannot detect truncation). Frames over 4K I420 need a bigger buffer (not yet configurable on the
-   C++ face).
+8. **Silent truncation**: the C ABI reports the bytes copied, not the frame size, so `recv_into(dst, cap)`
+   truncates to `cap` **without error** when the cap is too small. The bus itself rejects frames over
+   `kMaxFrameBytes` (4 MiB), so passing `kMaxFrameBytes` as the cap never truncates; `recv()` already does.
 9. **An empty SignalConfig string = a missing required field**: if any of url/psk/room is empty → cxx turns
    it into NULL → `INVALID_ARG` (fails fast, no network); an empty role is the only legal optional empty
    value (defaults to Host). Role is case-sensitive; only `Host/Pusher/Client/Puller` are valid.

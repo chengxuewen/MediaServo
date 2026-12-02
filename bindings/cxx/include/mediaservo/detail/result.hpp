@@ -44,8 +44,7 @@ struct Error {
 
 /// Native tl::expected API (has_value()/value()/error()/value_or(), no operator bool).
 /// Result<void> is just tl::expected<void, Error> (the alias instantiates directly for T=void; no specialization needed).
-template <typename T>
-using Result = tl::expected<T, Error>;
+template <typename T> using Result = tl::expected<T, Error>;
 
 } // namespace mediaservo
 

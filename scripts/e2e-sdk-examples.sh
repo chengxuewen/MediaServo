@@ -100,6 +100,94 @@ NOTE "v1 frames + v1 topic dialect (C and C++)"
 run_case "$TMP/framebus_stats_c" "camera/v1/sdk" 1 "c-v1"
 run_case "$TMP/framebus_stats_cxx" "camera/v1/sdk" 1 "cxx-v1"
 
+NOTE "C++ API surface: publish(ptr,len) + recv_into truncation + frame-cap guard"
+rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
+cat >"$TMP/link_api_probe.cpp" <<'CPP'
+// Probe for the two additive C++ APIs and the kMaxFrameBytes / MAX_FRAME_BYTES agreement.
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+#include "mediaservo/link.hpp"
+
+int main(int argc, char** argv) {
+    // argv: <token> <subscribe topic> <publish topic>
+    if (argc < 4) return 2;
+    auto bus = mediaservo::link::Bus::attach_file(argv[1]);
+    if (!bus) {
+        std::fprintf(stderr, "attach: %s\n", bus.error().message.c_str());
+        return 3;
+    }
+    auto sub = bus.value().subscribe(argv[2]);
+    if (!sub) {
+        std::fprintf(stderr, "subscribe: %s\n", sub.error().message.c_str());
+        return 4;
+    }
+
+    // recv_into with a deliberately small cap: the documented contract is "copies cap bytes".
+    std::uint8_t small[4096];
+    auto view = sub.value().recv_into(small, sizeof(small));
+    if (!view) {
+        std::fprintf(stderr, "recv_into: %s\n", view.error().message.c_str());
+        return 5;
+    }
+
+    // recv(): the owning path returns the whole frame.
+    auto frame = sub.value().recv();
+    if (!frame) {
+        std::fprintf(stderr, "recv: %s\n", frame.error().message.c_str());
+        return 6;
+    }
+
+    // publish from caller memory (no intermediate vector).
+    std::vector<std::uint8_t> payload(1024, 0xAB);
+    mediaservo_frame_meta_t meta{};
+    meta.width = 16;
+    meta.height = 16;
+    meta.format = 1; // I420
+    auto pub = bus.value().publish(argv[3], payload.data(), payload.size(), meta);
+    if (!pub) {
+        std::fprintf(stderr, "publish: %s\n", pub.error().message.c_str());
+        return 7;
+    }
+
+    // One byte over the published cap must be rejected by the bus (guards cross-language drift).
+    std::uint8_t* big =
+        static_cast<std::uint8_t*>(std::malloc(mediaservo::link::kMaxFrameBytes + 1));
+    auto over = bus.value().publish(argv[3], big, mediaservo::link::kMaxFrameBytes + 1, meta);
+    const int over_code = over ? 0 : over.error().code;
+    std::free(big);
+
+    std::printf("[probe] recv_into_len=%lu recv_bytes=%lu pub=ok over_cap=%d\n",
+                static_cast<unsigned long>(view.value().len),
+                static_cast<unsigned long>(frame.value().data.size()), over_code);
+    return 0;
+}
+CPP
+c++ -std=c++11 -O2 -Wall -Wextra -Werror -I "$SDK/include" "$TMP/link_api_probe.cpp" \
+    -L "$LIBDIR" -lmediaservo_link -o "$TMP/link_api_probe" || FAIL_MSG "C++ API probe compile"
+
+if [ "$FAIL" = 0 ]; then
+    rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
+    "$PUB" "camera/sdk/e2e" 3110400 30 0 >"$TMP/pub-probe.log" 2>&1 &
+    PUB_PID=$!
+    sleep 1
+    probe_out=$(env "$RUNTIME_PATH_VAR=$LIBDIR" timeout 30 "$TMP/link_api_probe" "$TOKEN" \
+        "camera/sdk/e2e" "vision/e2e/io" 2>"$TMP/probe.err" || true)
+    kill "$PUB_PID" 2>/dev/null || true
+    wait "$PUB_PID" 2>/dev/null || true
+    PUB_PID=
+    echo "$probe_out"
+    echo "$probe_out" | grep -q '^\[probe\] recv_into_len=4096 ' ||
+        FAIL_MSG "probe: recv_into did not stop at the caller cap (stderr: $(tail -1 "$TMP/probe.err"))"
+    echo "$probe_out" | grep -q ' recv_bytes=3110400 ' ||
+        FAIL_MSG "probe: recv() did not return the full frame"
+    echo "$probe_out" | grep -q ' pub=ok ' || FAIL_MSG "probe: publish(ptr,len) failed"
+    echo "$probe_out" | grep -q ' over_cap=-4$' ||
+        FAIL_MSG "probe: kMaxFrameBytes+1 was accepted or failed with an unexpected code (cap drifted)"
+fi
+
 NOTE "real capturer frames (host-capturer -> FrameBus, same wire path)"
 rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
 cargo test -q -p mediaservo-host --test capturer_framebus || FAIL_MSG "capturer_framebus (real capturer frames)"

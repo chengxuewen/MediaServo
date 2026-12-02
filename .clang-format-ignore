@@ -1,0 +1,13 @@
+# Files exempt from the SDK header format gate (scripts/check-cxx-format.sh).
+# Each entry is a debt item, not a permanent exemption: a binding leaves this list
+# in the round that reformats it. Patterns are relative to this file.
+#
+# This round (sdk-header-quality) only takes over link.h / link.hpp.
+bindings/c/mediaservo-client-c/include/mediaservo/client.h
+bindings/c/mediaservo-deck-c/include/mediaservo/deck.h
+bindings/c/mediaservo-field-c/include/mediaservo/field.h
+bindings/cxx/mediaservo-client-cxx/include/mediaservo/client.hpp
+bindings/cxx/mediaservo-deck-cxx/include/mediaservo/deck.hpp
+bindings/cxx/mediaservo-field-cxx/include/mediaservo/field.hpp
+# Vendored third-party single header (never reformatted to our style).
+bindings/cxx/include/mediaservo/3rdparty/**

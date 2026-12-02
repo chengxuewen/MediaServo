@@ -153,6 +153,7 @@ else
 fi
 
 # leaked-tracked gate pair runs BEFORE the summary so its verdict appears in it
+gate "cxx header format"       bash scripts/check-cxx-format.sh
 gate "tracked-file leaks"      bash scripts/check-leaks.sh
 gate "leaks self-test"         bash scripts/check-leaks.sh --self-test
 

@@ -4,8 +4,10 @@
 //           -o /tmp/opencode/test_link_cxx
 
 #include <cassert>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "mediaservo/link.hpp"
@@ -34,7 +36,7 @@ static void test_result_misuse_throws() {
     bool threw = false;
     try {
         (void)r.value();
-    } catch (const tl::bad_expected_access<mediaservo::Error>&) {
+    } catch (const tl::bad_expected_access<mediaservo::Error> &) {
         threw = true;
     }
     assert(threw && "value() on error must throw bad_expected_access");
@@ -52,8 +54,8 @@ static void test_closed_signal_error_path() {
     assert(send.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
     assert(send.error().message == "closed");
 
-    s.on_event([](const std::string&) {}); // closed no-op, no crash
-    assert(s.close().has_value()); // idempotent
+    s.on_event([](const std::string &) {}); // closed no-op, no crash
+    assert(s.close().has_value());          // idempotent
     assert(s.close().has_value());
 }
 
@@ -75,6 +77,11 @@ static void test_closed_bus_error_path() {
     assert(p.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
     assert(p.error().message == "closed");
 
+    auto ptr_pub = b.publish("camera/0", static_cast<const void *>(nullptr), 0, meta);
+    assert(!ptr_pub.has_value());
+    assert(ptr_pub.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
+    assert(ptr_pub.error().message == "closed");
+
     auto sub = b.subscribe("camera/0");
     assert(!sub.has_value());
     assert(sub.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
@@ -85,12 +92,18 @@ static void test_closed_bus_error_path() {
 
 static void test_closed_stream_error_path() {
     mediaservo::link::Stream st; // default construction = closed
-    assert(!st); // Stream is a handle class (operator bool)
+    assert(!st);                 // Stream is a handle class (operator bool)
 
     auto f = st.recv();
     assert(!f.has_value());
     assert(f.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
     assert(f.error().message == "closed");
+    std::uint8_t dst[8];
+    auto v = st.recv_into(dst, sizeof(dst));
+    assert(!v.has_value());
+    assert(v.error().code == MEDIASERVO_LINK_ERR_INVALID_ARG);
+    assert(v.error().message == "closed");
+
     assert(st.callback_errors() == 0); // ruling 12 counter, visible for logging
 
     assert(st.close().has_value());
@@ -119,6 +132,19 @@ static void test_move_semantics() {
     assert(!s1 && !s2);
     (void)s2.close();
 }
+
+// Compile-time contract: the wrappers stay move-only and the frame cap stays published.
+static_assert(!std::is_copy_constructible<Bus>::value, "Bus must stay move-only");
+static_assert(std::is_move_constructible<Bus>::value, "Bus must stay movable");
+static_assert(!std::is_copy_constructible<SignalSession>::value,
+              "SignalSession must stay move-only");
+static_assert(std::is_move_constructible<SignalSession>::value, "SignalSession must stay movable");
+static_assert(!std::is_copy_constructible<mediaservo::link::Stream>::value,
+              "Stream must stay move-only");
+static_assert(std::is_move_constructible<mediaservo::link::Stream>::value,
+              "Stream must stay movable");
+static_assert(mediaservo::link::kMaxFrameBytes == 4u * 1024u * 1024u,
+              "kMaxFrameBytes must mirror MAX_FRAME_BYTES (framebus.rs)");
 
 int main() {
     test_version();

@@ -19,6 +19,10 @@ teams); for development process details, consult git log directly. Newest versio
 
 ### Fixed
 
+- [sdk-field] The link C++ manual claimed `recv()` used a 16 MiB internal buffer; the code
+  (and the bus cap) have always been 4 MiB. The manual, the header and `kMaxFrameBytes` now
+  state the same number, and the `recv()` buffer is allocated uninitialised (one allocation,
+  no 4 MiB memset). `recv()` behaviour is otherwise unchanged.
 - [server] 多路并发（7–8 路）进房时 server 挂死——进程存活、不再 accept、caddy 502 `dial tcp
   ... i/o timeout`，只能人工重启（实测 4.7–27 分钟）。根因：`SfuManager`/signaling 的 DashMap
   守卫在 `.await` 期间被持有，parking_lot 分片锁是线程级的，2 核容器的 tokio 工作线程被依次
@@ -49,6 +53,12 @@ teams); for development process details, consult git log directly. Newest versio
 
 ### Added
 
+- [sdk-field] The C++ frame-bus wrapper can publish from caller memory and receive into it:
+  `Bus::publish(topic, data, len, meta)` (no intermediate vector; `data` NULL iff `len == 0`)
+  and `Stream::recv_into(dst, cap)` (zero allocation, zero copy; the returned `FrameView`
+  borrows `dst`). `kMaxFrameBytes` (4 MiB) is now published so callers can size that buffer;
+  one byte over it is rejected by the bus with `BUS`, and the e2e gate pins that agreement.
+  Both entries are additive — existing `publish(vector)` / `recv()` keep their semantics.
 - [sdk-field] FrameBus wire v1, additive over the frozen v0 meta prefix: v1 appends a
   20-byte extension (wire major/minor, flags, plane descriptors for I420/NV12/RGBA,
   TLVs) and a v1 dialect topic `camera/v1/<id>`, so a v0 consumer keeps decoding a v1

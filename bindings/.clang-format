@@ -1,0 +1,13 @@
+# Public SDK headers under bindings/**/include follow this style.
+# Scope note: the gate (scripts/check-cxx-format.sh) walks the mediaservo headers
+# recursively; the other bindings are temporarily exempted in .clang-format-ignore
+# (they get their own round — see docs/plans/sdk-header-quality/PLAN.md).
+BasedOnStyle: LLVM
+Standard: c++11
+ColumnLimit: 100
+IndentWidth: 4
+AccessModifierOffset: -4
+ReflowComments: false
+SortIncludes: Never
+IncludeBlocks: Preserve
+AllowShortFunctionsOnASingleLine: Empty

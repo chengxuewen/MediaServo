@@ -184,7 +184,9 @@ function(mediaservo_setup_bindings)
         "${_root}/bindings/cxx/mediaservo-link-cxx/include/"
         "${_root}/bindings/cxx/mediaservo-deck-cxx/include/"
         "${_root}/bindings/cxx/mediaservo-client-cxx/include/"
-        DESTINATION include)
+        DESTINATION include
+        # Formatting configuration is a repo tool, not an SDK artifact (sdk-header-quality).
+        PATTERN ".clang-format*" EXCLUDE)
 
     # -- renderers: delivery manifests into the build tree (python stages these) --
     set(_gen "${CMAKE_CURRENT_BINARY_DIR}/mediaservo-bindings-manifest")
