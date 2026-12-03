@@ -36,8 +36,8 @@ pub struct QoeSnapshot {
     pub jitter_ms: u32,
     /// RTT ms (candidate-pair currentRoundTripTime; 0 when the backend has no source)
     pub rtt_ms: u32,
-    /// R2/T1.3: end-to-end capture->arrival ms (packet-trailer pipeline; 0 =
-    /// no source / stale / stalled -- the defensive fold never invents a value).
+    /// R2/T1.3: capture -> decoded-frame delivery ms (sampled in the decoded-frame
+    /// callback; 0 = no source / stale / stalled -- the fold never invents a value).
     pub e2e_latency_ms: u32,
     /// B2/A: whether `e2e_latency_ms` is a fresh, sane sample. False = no source,
     /// stale, clock skew (arrival before capture) or absurd (> 9999 ms); callers
