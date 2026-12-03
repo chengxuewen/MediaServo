@@ -17,3 +17,13 @@ linker = "/usr/bin/gcc"
 # conda bin/ld (GCC14 ld, 搜 conda sysroot) → 可执行链接的 tegra 传递依赖解析失败。
 # -B/usr/bin/ 强制用系统 binutils (as/ld) → 原生找到 /usr/lib/aarch64-linux-gnu + tegra (PIT-85)。
 rustflags = ["-C", "link-arg=-B/usr/bin/"]
+
+# conda's gcc activation exports MESON_ARGS=-Dbuildtype=release. mediasoup-sys
+# appends that value next to its own --buildtype=<debug|release>, and meson 1.x
+# rejects the duplicate ("Got argument buildtype as both -Dbuildtype and
+# --buildtype"). An empty value is falsy in mediasoup's tasks.py, so forcing it
+# empty here is equivalent to unsetting it -- for every cargo invocation,
+# including plain `cargo` and rust-analyzer (the two paths that do not pass
+# through mediaservo.sh / all-gates.sh, which already unset it).
+[env]
+MESON_ARGS = { value = "", force = true }

@@ -274,6 +274,7 @@
 | PIT-266 | 开新轮次前先取 N-编号全局最大值——N-32 已被占用，误用即撞号 (2026-11-26) |
 | PIT-267 | 端口被残留 harness 占用 / Firefox profile 锁 → ECONNREFUSED 或整跑挂起，先清场再跑 (2026-11-26) |
 | PIT-268 | bridge 强制 PATH 前缀 → 系统旧工具胜出，新版被挡住 (2026-12-03) |
+| PIT-269 | conda MESON_ARGS → mediasoup-sys 重复 buildtype；换 meson 版本后旧 build 目录也炸 (2026-12-03) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2556,3 +2557,9 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
   不要在根因未清时逐个打靶。
 - **同族**: 与父仓 PIT-273（引用数值前核对主语）无关，但与「CI 环境恰好掩盖了缺陷」同型。
 
+## PIT-269: conda 注入 MESON_ARGS → mediasoup-sys 重复 buildtype；换 meson 版本后旧 build 目录也会炸 (2026-12-03)
+- **症状**: `pixi run cargo check --workspace` 报 `Got argument buildtype as both -Dbuildtype and --buildtype. Pick one.`，而 `-p mediaservo-server` 能过（同一个依赖、不同的 build 目录）。清目录重来后又变成 `Build directory has been generated with Meson version 1.11.2, which is incompatible with the current version 1.12.0`。
+- **根因**: pixi 的 conda gcc 激活脚本导出 `MESON_ARGS=-Dbuildtype=release`；`mediasoup-sys` 的 `tasks.py` 把它与自己的 `--buildtype=<MEDIASOUP_BUILDTYPE>` 一起拼进 `meson setup`。入口脚本（`mediaservo.sh:768` 的 `env -u`、`all-gates.sh:12` 的 `unset`）已经处理，但裸 `cargo` / IDE / `pixi run cargo` 不经过它们。第二个报错是旧 `target/` 里跨 meson 版本的 build 目录残留。
+- **解法**: `.cargo/config.toml` 加 `[env] MESON_ARGS = { value = "", force = true }`（空串在 `tasks.py` 的 `if os.getenv(...)` 里等价于未设置）；环境升级换了 meson 版本后 `rm -rf target/debug/build/mediasoup-sys-*/out` 再构建。
+- **验证**: `pixi run cargo check -p mediaservo-server` 通过（1m13s）；`pixi run cargo check --workspace` 通过。
+- **禁止**: 用裸 `cargo` 的失败判断“仓库编译坏了”（先看是否走了 pixi/入口脚本）；遇到 meson 版本冲突时不要 `--reconfigure`，直接清掉 `mediasoup-sys-*/out`。

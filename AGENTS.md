@@ -50,7 +50,7 @@ MediaServo/
 |------|----------|-------|
 | Project overview | `README.md` | Feature scope, architecture positioning, tech stack |
 | Agent config | `.opencode/opencode.json` | instructions, MCP, LSP |
-| Model tiers | `.opencode/agent-model-tiers.md` | Five-tier model mapping, provider selection |
+| Model choice | role frontmatter (`model:`) + `.opencode/opencode.json` | Per-role model; the five-tier doc was retired (D305) |
 | Language rules | `.agents/rules/{lang}/` | Per-language rules |
 | Common rules | `.agents/rules/common/` | Security, coding style, testing, Git workflow |
 | Architecture doc | `docs/architecture.md` | Overall architecture design |
@@ -210,7 +210,12 @@ _Project has entered the code implementation phase. Current state:_
 ### conventions (last 10)
 
 ### status (last 6)
-- agent-subagent-layer R2
+- 2026-10-30: CLI Batch 1
+- 2026-10-30: CLI Batch 2
+- 2026-11-02: full-gate portability
+- 2026-11-02: delivery smoke fix
+- 2026-11-05: examples-ide-unification (four bands on the PolyOrch faces)
+- repo-audit
 <!-- END:agents-memory -->
 
 <!-- BEGIN:rules-index -->
