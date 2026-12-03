@@ -5,7 +5,7 @@
  * Probes cost CPU (per-tile worker + decoded-frame read), so concurrency is bounded:
  * non-focused tiles acquire a slot only while under budget; the focused (zoomed)
  * tile is always granted priority. When the wall exceeds budget, non-focused tiles
- * fall back to no probe (LAT shows '—') — "超预算退到只挂聚焦路".
+ * fall back to no probe (LAT shows '—') — "over budget degrades to the focused path only".
  *
  * maxSlots is lab-measured (9/16-tile CPU run); DEFAULT_MAX_PROBES is the conservative
  * starting value, refined by the V7 measurement.

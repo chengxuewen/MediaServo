@@ -1246,7 +1246,7 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
 /// idempotent and the matrix is code — see PLAN §1.13).
 fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
     let mut dir: Option<PathBuf> = None;
-    while let Some(arg) = args.next() {
+    for arg in args {
         if arg.starts_with("--") {
             eprintln!("token renew takes no flags (the dir is positional): {arg}");
             eprintln!("{TOKEN_USAGE}");

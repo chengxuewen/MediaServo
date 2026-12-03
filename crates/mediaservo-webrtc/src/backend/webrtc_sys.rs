@@ -1647,17 +1647,16 @@ impl TrackWriteBackend for WebrtcSysTrack {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         let handler = self.packet_trailer.lock().unwrap().clone();
-        let trailer_live = handler.as_ref().map_or(false, |h| h.enabled());
+        let trailer_live = handler.as_ref().is_some_and(|h| h.enabled());
         if trailer_live
             && !self
                 .packet_trailer_set
                 .load(std::sync::atomic::Ordering::Acquire)
+            && let Some(h) = handler.as_ref()
         {
-            if let Some(h) = handler.as_ref() {
-                source.set_packet_trailer_handler(h.clone());
-                self.packet_trailer_set
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
+            source.set_packet_trailer_handler(h.clone());
+            self.packet_trailer_set
+                .store(true, std::sync::atomic::Ordering::Release);
         }
         let metadata = vt::FrameMetadata {
             has_packet_trailer: trailer_live,
