@@ -794,8 +794,16 @@ _ms_scrubbed_path() {
     printf '%s' "$PATH" | tr ':' '\n' | grep -v '/\.pixi/envs/' | paste -sd: -
 }
 _ms_bridge_env() {  # prints the PATH=... assignment arg for the _MS_STRIP_ENV prefix
+    # The strip's job is to drop conda/pixi contamination (_MS_STRIP_ENV vars +
+    # the .pixi/envs PATH entries) -- it is NOT the place to decide which system
+    # tool wins. The old `PATH=/usr/bin:$sp` forced the distro package ahead of
+    # the FHS system tier, so a host with a newer /usr/local/bin/cmake (3.31)
+    # still resolved the distro one (/usr/bin, 3.16 on Ubuntu 20.04) and every
+    # `cmake_minimum_required(3.24+)` face died. Keep the order the host already
+    # declares: /usr/local before /usr/bin, exactly as FHS intends.
+    # (2026-12-02: build bindings pulled in the example face and died on 3.16.3)
     local sp; sp=$(_ms_scrubbed_path)
-    if [ -n "$sp" ]; then echo "PATH=/usr/bin:$sp"; else echo "PATH=/usr/bin"; fi
+    if [ -n "$sp" ]; then echo "PATH=$sp"; else echo "PATH=/usr/local/bin:/usr/bin:/bin"; fi
 }
 _ms_examples_is_lib() {  # $1=name → prints 0/1; rc1 when the example is unknown (cxx band)
     # SDK tools live at examples/sdk/cxx/<name> (outside the G4 glob), target = shipped bin name.
