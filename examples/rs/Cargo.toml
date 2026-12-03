@@ -46,6 +46,9 @@ capture-v4l2 = ["mediaservo-media/capture-v4l2"]
 name = "basic"
 path = "basic.rs"
 [[example]]
+name = "qoe_probe"
+path = "qoe_probe.rs"
+[[example]]
 name = "pull_observe"
 path = "pull_observe.rs"
 [[example]]

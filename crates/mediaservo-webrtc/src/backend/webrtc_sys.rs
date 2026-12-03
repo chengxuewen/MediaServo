@@ -25,6 +25,31 @@ use crate::peer_connection::{
 use crate::sdp::{RTCSdpType, RTCSessionDescription};
 use crate::track::{RTCAudioTrackConfig, TrackKind, TrackReceiver};
 
+// B2 spike / field diagnostic: dump ONE raw `RTCStatsReport::ToJson()` sample.
+// Off by default (env-gated), one shot per process. `MEDIASERVO_STATS_DUMP_PATH`
+// selects the file (default /tmp/mediaservo-stats.json).
+static STATS_DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn maybe_dump_raw_stats(json: &str) {
+    if std::env::var_os("MEDIASERVO_STATS_DUMP").is_none() {
+        return;
+    }
+    // The first QoE tick can land before the inbound-rtp row exists; wait for a
+    // report that actually carries the media stats.
+    if !json.contains("\"inbound-rtp\"") {
+        return;
+    }
+    if STATS_DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let path = std::env::var("MEDIASERVO_STATS_DUMP_PATH")
+        .unwrap_or_else(|_| "/tmp/mediaservo-stats.json".to_string());
+    match std::fs::write(&path, json) {
+        Ok(()) => tracing::info!("raw getStats report dumped to {path}"),
+        Err(e) => tracing::warn!("raw getStats dump failed: {e}"),
+    }
+}
+
 // ── WebrtcSysPc ──
 
 #[derive(Clone)]
@@ -1010,6 +1035,7 @@ impl PcBackend for WebrtcSysPc {
             }
         });
         let json = rx.recv_timeout(std::time::Duration::from_millis(200)).ok()?;
+        maybe_dump_raw_stats(&json);
         let arr = serde_json::from_str::<Vec<serde_json::Value>>(&json).ok()?;
         // the RTT convention (measured 2026-10-10): when client is an ICE-lite passive end
         // currentRoundTripTime is always 0 (no request sent, no response counted) -- the proven usable truth =
