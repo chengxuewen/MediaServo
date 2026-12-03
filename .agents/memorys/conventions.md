@@ -867,3 +867,21 @@ Checks:
 本就不该全量注入。处置：两者移出 instructions、改挂 `references`（按需读取），
 instructions 降至 16,952 tokens。修订后的判据是**按性质分**而非按总额卡：
 rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史（进 references）。
+
+## C65: `_MS_STRIP_ENV` bridge 只去污染，不决定系统工具优先级 (2026-12-03)
+- **约束**: `_ms_bridge_env()` 的产物 PATH **不得**把某个固定目录强插到最前（原实现
+  `PATH=/usr/bin:$sp` 即违规）。bridge 的职责是把 conda/pixi 污染挡在 cmake 子进程外
+  （`_MS_STRIP_ENV` 的 `-u CC/CXX/...` 变量 + `_ms_scrubbed_path` 剔除 `.pixi/envs` 条目），
+  **保持宿主原有的目录顺序**即可。
+- **为什么**: 强插 `/usr/bin` 会把发行版包置于 FHS 系统级安装（`/usr/local/bin`）之前——
+  与惯例相反。Ubuntu 20.04 的 `/usr/bin/cmake` 是 3.16.3，而 `cmake/gui-deps/build.cmake`
+  要 ≥3.24、根 `CMakeLists.txt` 要 ≥3.25；宿主 `/usr/local/bin/cmake` 3.31 完全够用，
+  却被这个前缀挡住，导致 gui-deps/examples 全面失败。
+- **检查**: `grep -n 'echo "PATH=' mediaservo.sh` —— 不得出现 `PATH=<固定目录>:` 形式的强插；
+  验证命令：`env PATH="$(_ms_scrubbed_path)" bash -c 'command -v cmake'` 应解析到宿主期望的那个
+  （在装了新版 `/usr/local/bin/cmake` 的机器上即为它）。
+- **先例**: 2026-12-03 `build:deploy bindings` 在 Ubuntu 20.04 上死在
+  `CMake 3.24 or higher is required. You are running version 3.16.3`，且连带
+  `_ms_ensure_tools` 失败、`set -e` 杀掉整个 bindings 构建。去掉前缀后
+  `build:deploy bindings` rc=0，FrameBus 工具与 SDL3 一并构建成功。
+

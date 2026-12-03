@@ -18,7 +18,7 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
   gates are not retrofitted.
 
 <!-- BEGIN:ci-gates -->
-## Gate list (generated from `scripts/all-gates.sh`; 54 sites)
+## Gate list (generated from `scripts/all-gates.sh`; 55 sites)
 
 1. `build mediaservo-gates`
 2. `agent single source`
@@ -72,6 +72,7 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
 50. `framebus tools (G4)`
 51. `gstreamer`
 52. `mediasoup`
-53. `tracked-file leaks`
-54. `leaks self-test`
+53. `cxx header format`
+54. `tracked-file leaks`
+55. `leaks self-test`
 <!-- END:ci-gates -->

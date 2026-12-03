@@ -436,3 +436,38 @@
 - 2026-11-30: parent memory limit raised 58 -> 96 KiB (user ruling A; `check_memory_ownership.py` LIMIT + docstring). Context: the archive pass moved 45,500 B of dated history out of the parent status.md and 1,912 B of PIT-148..239 out of pitfalls.md (byte-identical, pointers left), taking the parent active ledger from 133,202 to 86,059 B; the remaining 26.7 KB is current material (PIT-240+ 45,925, conventions 23,257, decisions 10,042), so cutting further would have traded recent lessons for a green light. Gate now reads `MEMORY-OWNERSHIP ✓ active 86059 B <= 98304 B` and parent `ci` is 5/5.
 - 2026-11-30: memory ledgers gained generated section indexes, plus a gate that keeps them honest. `pitfalls.md` (270 sections), `decisions.md` (107) and `conventions.md` (57) now open with a `| ID | Section |` block between `memory-index` markers; every line was an addition (git diff --numstat shows 275/112/62 insertions, 0 deletions) and the section bodies were not touched. New gate `scripts/agents/check_memory_index.py` wired into `check_guards.py`: an active ledger over 100 KiB must carry the block, and a present block must have exactly one row per `## ` heading. Negative proven by deleting one row from conventions.md (`index rows 56 != sections 57`) and restoring it. Rationale from the sizing study: resident context is already only 1.0-1.7% of the window (39-67 KB), while pitfalls is 253 KB over 270 sections, so the remaining cost is retrieval precision, not tokens -- indexes beat more slimming.
 - 2026-11-30: governance-adoption closed (ruling 15, option A: G3 not adopted, evidence banked). The plan is delivered: G1 (daily canary + heartbeat) and G4 (rule split + references fix) shipped; G3's eight lab findings stand (3/3 negatives, 8/8 sensitive paths, 5/5 bypass attempts, self-protection on three vectors, ledger redaction across five secret shapes, adapter contract for execute.before / tool.execute.before, 0 deny-review over 27 hook-level positives), while the three gaps that would decide real use -- a live opencode session (gateway models unavailable), three working days, and a Windows host (O6) -- are unobtainable here. Those seven acceptance items are deferred to O10 with explicit reopen conditions; nothing was deleted. Note the distinction recorded in the plan: not adopting is "cannot complete this evaluation on this machine", not "the tool failed".
+
+## 2026-12-03: e2e stash 合并 + bridge PATH 修复（未提交）
+
+### e2e 管线落地（父仓 D63 裁决，本次在子仓执行）
+- `stash@{0} "stats"`（base `8b688d7a`）合入当前 HEAD `63d6b2c4`（远程领先 216 提交）：
+  **10 源码文件 +251/−15**，逐文件 `git apply` 全部干净落在（文本冲突 0）。
+- 补丁与 stash 原内容**逐字节一致**（正文 266 行对 266 行），说明 216 提交的新基座未造成偏移。
+- `pixi.lock` **刻意排除**：stash 里那份被 `pixi 0.67.2`（读不了 v7 锁）重写过，
+  平台段从 4 个掉到 1 个（`osx-64`/`osx-arm64`/`linux-aarch64` 丢失，包数 84→80）——
+  属工具副作用而非有意的依赖变更，保留 HEAD 版本。
+- 验证：`cargo check -p mediaservo-client -p mediaservo-webrtc` rc=0；
+  `cargo test -p mediaservo-client --lib` **38/38**（含新增 `e2e_fold_defenses` 4 断言）；
+  `cargo test -p mediaservo-webrtc --lib` **53/53**。
+- bindings 重建：`out/bindings/lib/libmediaservo_client.so.0.1.4`（174MB），
+  `include/mediaservo/client.h` 尾部追加 `e2e_latency_ms`（ABI additive-only 纪律保持）。
+
+### bridge PATH 修复（C65 / PIT-268）
+- `_ms_bridge_env()` 去掉 `PATH=/usr/bin:$sp` 的强制前缀。
+- 触发场景：Ubuntu 20.04 的 `/usr/bin/cmake` 3.16.3 挡死 gui-deps(≥3.24) 与根 CMakeLists(≥3.25)，
+  而 `/usr/local/bin/cmake` 3.31.12 被前缀挡住。
+- 修复后 `./mediaservo.sh build:deploy bindings` **rc=0**，FrameBus stats/top 与 SDL3 一并构建成功。
+
+### 未决（明确记录，未修）
+- **`_ms_ensure_viewer` 的 `set -e` 缺陷**: `_ms_ensure_tools 1 "$release" || return 1`
+  （`mediaservo.sh:891`）在 supply 判断**之前**执行且 required=1；三个调用点
+  （`:921` 无兜底受 set -e 影响、`:413` `|| return 1`、`:1172` `|| exit 1`）的注释都写着
+  「optional / WARN / never fatal」——注释与代码矛盾。本次因工具能造出来而未触发，换机器可能复现。
+- **`pixi 0.67.2` vs lock v7**: 每次 `pixi run` 都把 `pixi.lock` 从 v7 重写成 v6 并删平台段。
+  本轮已多次 `git checkout -- pixi.lock` 还原。根治需升级 pixi 或让远程用 v6 生成。
+- **接收端时钟域**: `webrtc_sys.rs:1930` 用裸 `SystemTime::now()` 取到达时刻，发送端用
+  `ts_base_us`（SystemTime 锚 + `Instant::elapsed()` 单调增量，PIT-63 刻意设计）。跨主机依赖
+  NTP 对齐（代码注释已声明假设），跨机漂移会直接反映成 e2e 偏差。
+- **高频路径取锁**: `webrtc_sys.rs:1926` 每个解码帧取一次 `video_trailer_rx` 全局锁。
+  30fps 下为未争用取锁（纳秒级），无实测数据支撑优化，父仓裁决 4/A 记录待办不改。
+

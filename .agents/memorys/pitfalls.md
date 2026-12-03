@@ -2534,3 +2534,24 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 
 **验证**: `pgrep -af ui-harness` 无输出；随后单 case `H9ONLY=<case>` 5–7s 内 `HARNESS ALL GREEN`。
 
+## PIT-268: bridge 强制 PATH 前缀 → 系统旧工具胜出，新版被挡住 (2026-12-03)
+- **症状**: `./mediaservo.sh build bindings` 在 Ubuntu 20.04 上报
+  `CMake 3.24 or higher is required. You are running version 3.16.3`，
+  紧接着 `Error: mediaservo-framebus-stats missing ... after auto-build (G4)`，
+  整个 bindings 构建被 `set -e` 杀掉。而同一台机器上 `/usr/local/bin/cmake` 是 3.31.12、
+  pixi 环境里是 3.31.8，**两个都够用**。
+- **根因**: `_ms_bridge_env()` 输出 `PATH=/usr/bin:$sp`，把 `/usr/bin` 强行插到最前。
+  宿主 PATH 本身把 `/usr/local/bin`（第 16 位）排在 `/usr/bin`（第 18 位）之前——FHS 惯例。
+  这个前缀把惯例反转，于是解析到发行版的 3.16.3。
+  **bridge 的本职只是隔离 conda/pixi 污染，不该决定系统工具优先级。**
+- **加重因素**: 这个问题只在「发行版 cmake 太旧」的机器上暴露。远程 CI 用 `ubuntu-latest`
+  + `apt install cmake`（Ubuntu 24.04 → 3.28+），所以 CI 全程绿灯，缺陷从未被发现。
+- **解法**: 去掉固定目录前缀，`PATH=$sp`（空时用 `PATH=/usr/local/bin:/usr/bin:/bin`）。
+  `_ms_scrubbed_path()` 的 `.pixi/envs` 剔除逻辑保持不变。
+- **验证**: `env PATH="$(_ms_scrubbed_path)" bash -c 'command -v cmake; cmake --version'`
+  应命中宿主期望版本；`./mediaservo.sh build:deploy bindings` 应 rc=0。
+- **连带教训**: 修好后 FrameBus 工具与 SDL3 都自动构建成功，**原本看似独立的
+  `_ms_ensure_viewer` + `set -e` 致命性问题并未触发**——说明先修根因能顺带消掉一批下游症状，
+  不要在根因未清时逐个打靶。
+- **同族**: 与父仓 PIT-273（引用数值前核对主语）无关，但与「CI 环境恰好掩盖了缺陷」同型。
+
