@@ -116,6 +116,7 @@
 | D304 | SDK 错误通道线程局部 + 回调注册返回错误码 (2026-12-02, 用户逐项裁定 1–6) |
 | D305 | 模型分层退役，agent 统一到网关现存 id (2026-12-03) |
 | D306 | 生成物一律不入库；生成器负责产出、门负责口径 (2026-12-03) |
+| D307 | 审计后续四项裁决（编译门调用方式、book 边界、脚本可执行位、状态归档） (2026-12-03) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1159,3 +1160,9 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **Context**: 宿主投影（`.codebuddy/`、`.qoder/`、`.omo/`、`.opencode/agents/`、`.mcp.json`）曾被当作仓库内容入库；其中大量是符号链接，在 native Windows 上会检出成文本文件，等于交付一份坏掉的角色/技能面。pre-commit 用 `generated_tracked` 清单自动暂存生成物，掩盖了漂移。
 - **Decision**: ① 上述路径全部不跟踪，`.gitignore` 固定忽略，`bootstrap` 由 `agents sync` 生成；`.opencode/opencode.json` 与 `AGENTS.md`/`SKILL.md`/`CONSTRAINTS.md` 例外（合并式手写配置 / 人读文档）。② 生成器建链接加 `target_is_directory`，无符号链接权限时降级为副本（copy2 / copytree），`check` 按 (relpath,size,mtime) 比对副本。③ `sync` 内部跑到不动点：AGENTS.md 目录树按写前状态渲染，宿主目录增删会留下过期树。④ `generated` 清单删除，改由 `check_generated_tracked.py` 从 `hosts` 推导，断言每条投影 tracked XOR ignored。
 - **Consequences**: 未跑 bootstrap 的检出不是可用工作区（该约束写进 bootstrap 与 `.gitignore` 注释）；pre-commit 只 sync 不暂存；Windows 上是副本形态，源改动后需重新 sync；`:opencode/opencode.json` 的合并语义（手写键 + 生成段）成为长期约束。
+
+## D307: 审计后续四项裁决（编译门调用方式、book 边界、脚本可执行位、状态归档）(2026-12-03, 用户逐项裁定)
+
+- **Context**: Full #5 审计留下一个“编译门本机未证”的洞和三条低危项；根因排查发现“meson buildtype 冲突”其实是环境变量与上游 build.rs 的参数冲突。
+- **Decision**: ① 编译门走 `pixi run cargo ...`（裸 cargo 缺 `LIBCLANG_PATH`）；workspace 仍红，唯一阻塞是 `MESON_ARGS=-Dbuildtype=release`（conda 激活脚本注入）与 `mediasoup-sys 0.14.1` 的 `--buildtype debug` 冲突，修法另行裁决。② book 域 6 的边界接受：toc 源解析已守，构建后 SUMMARY 结构不在静态门内。③ 三个 `.sh` 恢复可执行位，`report_2d.sh` 由 repo-audit 2D 小节引用（7 行全 PASS），库文件 `e2e-trap-lib.sh` 保持不可执行并在头部注明。④ `status.md` 的 112 行旧记录逐字移入 `status-archived.md`（95646 → 47115 B）。
+- **Consequences**: 本机审计应使用 `pixi run` 而非裸 `cargo`；`MESON_ARGS` 未处理前 `cargo check --workspace` 持续失败（唯一阻塞）；状态台账回到阈值安全区。
