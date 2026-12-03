@@ -12,6 +12,7 @@ import { Device } from 'mediasoup-client';
 import type { Consumer, Transport as MsTransport } from 'mediasoup-client/types';
 import type { DtlsParameters as MsDtlsParameters, RtpParameters } from 'mediasoup-client/types';
 import { avgDecodeMs as computeAvgDecodeMs, playoutMs as computePlayoutMs, rttMs } from '../stats-math';
+import { findAnchor, latencySamples, summarize } from '../trailer-latency';
 
 // RFC 8285 extmap that carries the absolute capture time; Chrome gates it to
 // "stopped" by default, so the receiver must opt in to negotiate it.
@@ -103,6 +104,9 @@ type StatusCallback = (status: 'connecting' | 'connected' | 'playing' | 'stalled
 type MetricsCallback = (metrics: StreamMetrics) => void;
 /// F2: consecutive zero-growth ticks (2s/tick) before declaring 'source offline' — ~6s, conservative for the slowest-fps stream and never earlier than any signaling self-heal.
 const STALL_TICKS = 3;
+// S5 (ruling 20④): LAT above this is shown as-is but flagged anomalous (weak-net),
+// never erased to '—'. Heuristic threshold for "large"; refine with V6 weaknet runs.
+const E2E_ANOMALY_MS = 300;
 /// W2: first-frame round watchdog — 30s without a first frame counts as a failed round; restartStream gets at most 3 rounds, then 'source offline' waiting.
 const PLAY_WATCHDOG_MS = 30000;
 const PLAY_ROUNDS_MAX = 3;
@@ -149,6 +153,13 @@ export interface StreamMetrics {
   /** V60/B1: average decode time (ms/frame), same definition as the native
    *  QoE `avg_decode_ms`; undefined until the second sample. */
   avgDecodeMs?: number;
+  /** S5 (ruling 24B): unified-trailer end-to-end latency, capture -> decoded
+   *  delivery (ms). undefined when no valid sample (show '—', never 0). */
+  e2eMs?: number;
+  /** S5: true when e2eMs is a fresh valid sample; false → '—'. */
+  e2eValid?: boolean;
+  /** S5 (ruling 20④): weak-net/anomaly flag — value shown as-is, marked, not erased. */
+  e2eAnomaly?: boolean;
 }
 
 export class SfuConsumerClient {
@@ -243,6 +254,11 @@ export class SfuConsumerClient {
   private presenceDelegate: ((data: string) => void) | null = null;
   /** B4 probe: optional sink for the negotiated abs-capture-time extension. */
   private captureTimeProbe: ((ms: number) => void) | null = null;
+  // S5: unified-trailer LAT inputs. trailerFrames from the probe worker (rtp -> capture us);
+  // mstpSamples from MediaStreamTrackProcessor decoded delivery. Bounded ring buffers.
+  private trailerFrames: { rtp: number; captureUs: bigint }[] = [];
+  private mstpSamples: { ts: number; at: number }[] = [];
+  private mstpStop: (() => void) | null = null;
   /** P4-5: TURN/STUN servers injected into the transport-window PCs (scoped
    *  patch, see withIceServers). Empty/undefined = LAN default, no patching. */
   private iceServers: RTCIceServer[] | undefined = undefined;
@@ -572,7 +588,10 @@ export class SfuConsumerClient {
       // single-consumer pointer (metrics/watchdog/onTrack compatibility).
       this.consumers.set(producerId, { consumer, kind, label });
       if (!this.consumer) this.consumer = consumer;
-      if (kind === 'video') this.attachCaptureProbe(consumer);
+      if (kind === 'video') {
+        this.attachCaptureProbe(consumer);
+        if (this.captureTimeProbe) this.attachMstp(consumer.track);
+      }
       this.clearPlayWatchdog();
       this.playRounds = 0;
       this.waitingForProducer = false;
@@ -798,15 +817,52 @@ export class SfuConsumerClient {
     };`;
     const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
     worker.onerror = (e) => console.info('[captureProbe] worker-error', e.message);
-    worker.onmessage = (e: MessageEvent<number | { kind: string }>) => {
-      if (typeof e.data === 'number') sink(e.data);
-      else console.info('[captureProbe]', JSON.stringify(e.data));
+    worker.onmessage = (e: MessageEvent<number | { kind: string; rtp?: number; trailerUs?: string | null }>) => {
+      if (typeof e.data === 'number') { sink(e.data); return; }
+      const d = e.data;
+      if (d.kind === 'frame' && typeof d.rtp === 'number' && d.trailerUs != null) {
+        this.trailerFrames.push({ rtp: d.rtp, captureUs: BigInt(d.trailerUs) });
+        if (this.trailerFrames.length > 600) this.trailerFrames.shift();
+      } else {
+        console.info('[captureProbe]', JSON.stringify(d));
+      }
     };
     try {
       receiver.transform = new Ctor(worker);
       console.info('[captureProbe] attached', Boolean(receiver.transform));
     } catch (e) {
       console.info('[captureProbe] error', String(e));
+    }
+  }
+
+  // S5: decoded-frame delivery endpoint via MediaStreamTrackProcessor (before draw).
+  // Coexists with the rendered video (tees the track); bounded ring buffer.
+  private attachMstp(track: MediaStreamTrack): void {
+    // Reset any prior stream's MSTP + buffers (stream swap), independent of metrics ticks.
+    if (this.mstpStop) { this.mstpStop(); this.mstpStop = null; }
+    this.trailerFrames = [];
+    this.mstpSamples = [];
+    const MSTP = (globalThis as unknown as {
+      MediaStreamTrackProcessor?: new (init: { track: MediaStreamTrack }) => { readable: ReadableStream };
+    }).MediaStreamTrackProcessor;
+    if (!MSTP) return;
+    try {
+      const proc = new MSTP({ track });
+      const reader = proc.readable.getReader();
+      let stopped = false;
+      this.mstpStop = () => { stopped = true; reader.cancel().catch(() => {}); };
+      (async () => {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done || stopped) break;
+          const f = value as { timestamp: number; close: () => void };
+          this.mstpSamples.push({ ts: f.timestamp, at: performance.now() });
+          if (this.mstpSamples.length > 600) this.mstpSamples.shift();
+          f.close();
+        }
+      })().catch(() => {});
+    } catch (e) {
+      console.info('[mstp] attach failed', String(e));
     }
   }
 
@@ -923,6 +979,25 @@ export class SfuConsumerClient {
         };
         if (playout !== undefined) patch.playoutMs = playout;
         if (avgDecode !== undefined) patch.avgDecodeMs = avgDecode;
+        // S5: unified-trailer LAT (capture -> decoded delivery), rtp anchor join (S3).
+        if (this.captureTimeProbe && this.trailerFrames.length > 0 && this.mstpSamples.length > 0) {
+          const anchor = findAnchor(this.trailerFrames.map((f) => f.rtp), this.mstpSamples.map((m) => m.ts));
+          if (anchor) {
+            const sum = summarize(latencySamples(
+              this.mstpSamples.map((m) => m.at),
+              this.trailerFrames.map((f) => f.captureUs),
+              performance.timeOrigin,
+              anchor,
+            ));
+            if (sum.p50 != null) {
+              patch.e2eMs = sum.p50;
+              patch.e2eValid = true;
+              patch.e2eAnomaly = sum.p50 > E2E_ANOMALY_MS; // weak-net large value: show as-is, flag (ruling 20④)
+            } else {
+              patch.e2eValid = false;
+            }
+          }
+        }
         this.emitMetrics(patch);
         // F2: freshness verdict — STALL_TICKS consecutive zero-growth ticks → 'stalled' (source offline); growth resumes → 'playing'.
         if (this.playingSeen) {
@@ -1107,6 +1182,9 @@ export class SfuConsumerClient {
     this.closed = true;  // PIT-50: set the flag first to prevent onclose reconnect
     if (this.playTimer) { clearTimeout(this.playTimer); this.playTimer = null; } // W2: tear down the watchdog on unmount (prevents ghost rounds)
     this.stopMetrics();
+    if (this.mstpStop) { this.mstpStop(); this.mstpStop = null; }
+    this.trailerFrames = [];
+    this.mstpSamples = [];
     this.transport?.close();
     this.transport = null;
     this.device = null;

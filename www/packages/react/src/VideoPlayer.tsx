@@ -309,6 +309,7 @@ export default function VideoPlayer({ roomId, serverUrl, token, streamLabel, onC
             <div><label>Host resolution</label><span>{metrics.hostResolution || '—'}</span></div>
             <div><label>Avg encode time</label><span>{metrics.avgEncodeMs != null ? `${metrics.avgEncodeMs.toFixed(1)}ms/frame` : '—'}</span></div>
             <div><label>Avg decode</label><span>{metrics.avgDecodeMs != null ? `${metrics.avgDecodeMs.toFixed(1)}ms/frame` : '—'}</span></div>
+            <div><label>Buffer (jitter)</label><span>{metrics.playoutMs != null ? `${metrics.playoutMs.toFixed(1)}ms` : '—'}</span></div>
             <div><label>CPU/GPU</label><span>—</span></div>
           </div>
           <button className="vp-stats-close" onClick={() => setShowStats(false)}><X size={14} /></button>
@@ -346,8 +347,8 @@ function MiniStatsCard({ status, metrics, onExpand }: {
         ['RES', resShort(metrics.resolution), 'Decoded resolution'],
         ['BIT', fmtBit(metrics.bitrate), 'Incoming bitrate'],
         ['JIT', `${metrics.jitter} ms`, 'RTP jitter'],
-        ['LAT', metrics.playoutMs != null ? `${Math.round(metrics.playoutMs)}ms` : '—',
-          'Player buffer: average time a frame waits in the jitter buffer (excludes network)'],
+        ['LAT', metrics.e2eValid && metrics.e2eMs != null ? `${Math.round(metrics.e2eMs)}ms${metrics.e2eAnomaly ? ' ⚠' : ''}` : '—',
+          'End-to-end: capture to decoded frame delivery (unified trailer). ⚠ = weak-net anomaly, value shown as-is'],
         ['RTT', `${metrics.rtt} ms`, 'Network round-trip to the SFU'],
         ['DEC', metrics.avgDecodeMs != null ? `${metrics.avgDecodeMs.toFixed(1)}ms` : '—',
           'Average decode time per frame'],
