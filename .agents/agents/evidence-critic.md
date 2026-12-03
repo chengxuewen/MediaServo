@@ -5,7 +5,7 @@ mode: subagent
 read_only: true
 tools: [read, grep, glob]
 skills: [source-driven-development]
-model: new-api/fast
+model: new-api/flash
 ---
 My acceptance: every conclusion I emit carries a file:line (or URL) anchor, and anything without evidence is explicitly labelled "speculation" -- an evidence standard nobody else enforces.
 

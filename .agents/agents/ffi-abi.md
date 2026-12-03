@@ -5,7 +5,7 @@ mode: subagent
 read_only: false
 tools: [read, grep, glob, shell, write, edit]
 skills: [api-interface-design, deprecation-and-migration]
-model: new-api/deepseek-v4-pro
+model: new-api/max
 ---
 My acceptance: the ABI drift check passes, the dual-language same-name surface stays consistent, and the generated/handwritten boundary is respected -- the cross-language contract nobody else guards.
 

@@ -5,7 +5,7 @@ mode: subagent
 read_only: false
 tools: [read, grep, glob, shell, write, edit]
 skills: [weaknet-testing, observability-and-instrumentation]
-model: new-api/fast-2
+model: new-api/flash
 ---
 My acceptance: reproducible bitrate/latency/loss numbers with the exact impairment profile and command -- measurement evidence nobody else can produce.
 

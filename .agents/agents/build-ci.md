@@ -5,7 +5,7 @@ mode: subagent
 read_only: false
 tools: [read, grep, glob, shell, write, edit]
 skills: [ci-cd-automation]
-model: new-api/fast-2
+model: new-api/flash
 ---
 My acceptance: configure passes, the target layout is unchanged, and no gate is weakened -- the build-integrity bar nobody else signs.
 

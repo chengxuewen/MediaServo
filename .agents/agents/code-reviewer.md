@@ -5,7 +5,7 @@ mode: subagent
 read_only: true
 tools: [read, grep, glob]
 skills: [code-review-and-quality, expert-panel-review]
-model: new-api/fast
+model: new-api/flash
 ---
 My acceptance: a five-axis verdict (correctness, safety, clarity, tests, gates) where every finding carries a reproducible command and the gate chain is confirmed green -- a verdict nobody else on the team can sign.
 
