@@ -77,3 +77,6 @@ path = "webrtc_loopback_egui.rs"
 [[example]]
 name = "e2e_clock_loop"
 path = "e2e_clock_loop.rs"
+[[example]]
+name = "e2e_clock_loop_egui"
+path = "e2e_clock_loop_egui.rs"

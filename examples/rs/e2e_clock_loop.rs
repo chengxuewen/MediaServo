@@ -7,6 +7,7 @@
 //!
 //! Reuses: PushSession (field), RoomSession/consumer.frames (client), the built-in
 //! TimestampOverlay(DateTime) watermark (== trailer user_timestamp), BitmapFont glyphs.
+//! Shared readback core: clock_loop/core.rs (also used by e2e_clock_loop_egui).
 //!
 //! Prereq: a mediaservo server running. Driven by scripts/e2e-clock-loop.sh.
 //! ```bash
@@ -15,96 +16,17 @@
 //!   cargo run -p examples --example e2e_clock_loop
 //! ```
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[path = "clock_loop/core.rs"]
+mod core;
+
+use std::time::Duration;
 
 use mediaservo_client::{auth::login, config::http_base_from_signaling, ClientConfig, RoomSession};
 use mediaservo_common::protocol::PeerRole;
 use mediaservo_field::{PublishOptions, PushConfig, PushSession};
 use mediaservo_media::pipeline::generator::BitmapFont;
 
-fn now_us() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0)
-}
-
-fn env_parse<T: std::str::FromStr>(key: &str, default: T) -> T {
-    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
-}
-
-/// Howard Hinnant days_from_civil: UTC civil date -> days since 1970-01-01.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-const GW: usize = 6; // glyph width px (BitmapFont::new() default scale_x=1 -> 6*1)
-const GH: usize = 10; // glyph height px (default scale_y=1 -> 10*1)
-const OX: usize = 4; // TopLeft anchor
-const OY: usize = 4;
-/// Digit cell indices in "YYYY-MM-DD HH:MM:SS.mmm" (separators are fixed by format).
-const DIGIT_CELLS: [usize; 17] = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22];
-
-/// Pre-render the 10 digit glyph masks (binary) once.
-fn digit_templates(font: &BitmapFont) -> [[u8; GW * GH]; 10] {
-    let mut t = [[0u8; GW * GH]; 10];
-    for d in 0..10u8 {
-        let mut buf = [0u8; GW * GH];
-        font.draw_glyph(&mut buf, GW, char::from(b'0' + d), 0, 0, GW as u32, GH as u32);
-        for i in 0..GW * GH {
-            t[d as usize][i] = if buf[i] > 0 { 1 } else { 0 };
-        }
-    }
-    t
-}
-
-/// Read the burned DateTime line from the decoded Y plane -> UTC epoch ms.
-/// Only the 17 digit cells are recognized; separators are assumed from the format.
-fn read_datetime_ms(y: &[u8], stride: usize, width: u32, height: u32, t: &[[u8; GW * GH]; 10]) -> Option<i64> {
-    if (width as usize) < OX + 23 * GW || (height as usize) < OY + GH {
-        return None;
-    }
-    let mut digits = [0u8; 17];
-    for (k, &cell) in DIGIT_CELLS.iter().enumerate() {
-        let cx = OX + cell * GW;
-        // binary mask of this cell (glyph strokes are 240; threshold isolates them)
-        let mut mask = [0u8; GW * GH];
-        for py in 0..GH {
-            for px in 0..GW {
-                let v = y[(OY + py) * stride + (cx + px)];
-                mask[py * GW + px] = if v > 200 { 1 } else { 0 };
-            }
-        }
-        let mut best = 0usize;
-        let mut best_score = usize::MAX;
-        for d in 0..10 {
-            let score: usize = mask.iter().zip(t[d].iter()).map(|(a, b)| (*a ^ *b) as usize).sum();
-            if score < best_score {
-                best_score = score;
-                best = d;
-            }
-        }
-        digits[k] = best as u8;
-    }
-    let num = |a: usize, b: usize| -> i64 {
-        let mut v = 0i64;
-        for i in a..=b {
-            v = v * 10 + digits[i] as i64;
-        }
-        v
-    };
-    let (year, month, day) = (num(0, 3), num(4, 5), num(6, 7));
-    let (hour, min, sec, ms) = (num(8, 9), num(10, 11), num(12, 13), num(14, 16));
-    if !(1970..2100).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day)
-        || hour > 23 || min > 59 || sec > 60 || ms > 999
-    {
-        return None;
-    }
-    Some(days_from_civil(year, month, day) * 86_400_000 + hour * 3_600_000 + min * 60_000 + sec * 1000 + ms)
-}
+use core::{digit_templates, env_parse, now_us, read_datetime_ms};
 
 #[tokio::main]
 async fn main() {
@@ -199,7 +121,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             if std::env::var_os("CLOCK_DEBUG").is_some() && attempts == 0 && queue.is_empty() {
                 let st = f.width as usize;
                 let (mut mx, mut sum, mut n) = (0u8, 0u64, 0u64);
-                for py in OY..OY + GH { for px in OX..OX + 23 * GW {
+                for py in core::OY..core::OY + core::GH { for px in core::OX..core::OX + 23 * core::GW {
                     if (py * st + px) < f.data.len() { let v = f.data[py * st + px]; mx = mx.max(v); sum += v as u64; n += 1; }
                 } }
                 eprintln!("[clock-debug] w={} h={} data_len={} text_region max={} avg={}", f.width, f.height, f.data.len(), mx, if n > 0 { sum / n } else { 0 });
@@ -219,9 +141,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         e2e_samples[((e2e_samples.len() - 1) as f64 * q) as usize]
     };
     let decode_rate = if attempts > 0 { valid as f64 / attempts as f64 } else { 0.0 };
-    // trailer-based e2e (QoE, sampled at decoded-frame callback) for side-by-side comparison.
-    // burned e2e is sampled later (example read), so burned - trailer = the client delivery
-    // path delay (frames channel + read); a small positive gap confirms a consistent source.
     let mut tr: Vec<i64> = trailer.lock().unwrap_or_else(|e| e.into_inner())
         .iter().filter(|(_, v)| *v).map(|(e, _)| *e as i64).collect();
     tr.sort_unstable();
