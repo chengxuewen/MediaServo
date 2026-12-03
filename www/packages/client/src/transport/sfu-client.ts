@@ -628,6 +628,15 @@ export class SfuConsumerClient {
   private emitMetrics(partial: Partial<StreamMetrics>): void {
     this.mergedMetrics = { ...(this.mergedMetrics ?? { rtt: 0, packetLoss: 0, fps: 0, bitrate: 0, jitter: 0, resolution: '' }), ...partial };
     this.onMetrics(this.mergedMetrics);
+    // V6 field logging (opt-in msr_latency_log=1): structured JSON for offline weaknet analysis.
+    if (typeof localStorage !== 'undefined' && localStorage.getItem('msr_latency_log') === '1') {
+      const m = this.mergedMetrics;
+      console.info('[latency-log]', JSON.stringify({
+        kind: 'web_metrics', ts: Date.now(), room: this.roomId,
+        e2e_ms: m.e2eMs ?? null, e2e_valid: m.e2eValid ?? false, e2e_anomaly: m.e2eAnomaly ?? false,
+        rtt_ms: m.rtt, loss_pct: m.packetLoss, jitter_ms: m.jitter, fps: m.fps, kbps: m.bitrate, res: m.resolution,
+      }));
+    }
   }
 
   handleMessage(data: string): void {

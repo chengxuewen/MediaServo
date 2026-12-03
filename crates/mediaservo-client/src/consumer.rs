@@ -48,6 +48,13 @@ pub struct QoeSnapshot {
     pub epoch: u32,
 }
 
+/// V6 field logging gate (opt-in via MEDIASERVO_LATENCY_LOG): structured JSON QoE
+/// logs for offline weaknet analysis. Resolved once.
+fn latency_log_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MEDIASERVO_LATENCY_LOG").is_some())
+}
+
 /// R2/T1.3: E2E sample defensive fold (the TRRO 6600904ms lesson): clamp to a
 /// sane max, drop stale samples (freshness window), and freeze on stall (no new
 /// sample keeps the last good value). Pure -> unit-testable.
@@ -318,6 +325,16 @@ impl Consumer {
                     .store(folded, std::sync::atomic::Ordering::Relaxed);
                 snap.e2e_latency_ms = folded;
                 snap.e2e_valid = valid;
+                // V6 field logging (opt-in MEDIASERVO_LATENCY_LOG): structured JSON QoE
+                // for offline weaknet analysis (real on-device impairment, no root needed).
+                if latency_log_enabled() {
+                    tracing::info!(
+                        target: "latency_log",
+                        "{{\"kind\":\"native_qoe\",\"ts_ms\":{now},\"e2e_ms\":{},\"e2e_valid\":{},\"rtt_ms\":{},\"jitter_ms\":{},\"loss_pct\":{},\"decode_ms\":{},\"fps\":{},\"kbps\":{},\"res\":\"{}x{}\"}}",
+                        snap.e2e_latency_ms, snap.e2e_valid, snap.rtt_ms, snap.jitter_ms,
+                        snap.lost_percent, snap.avg_decode_ms, snap.fps, snap.kbps, snap.width, snap.height
+                    );
+                }
                 cb(snap);
             }
         })
