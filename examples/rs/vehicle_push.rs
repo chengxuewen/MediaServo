@@ -19,8 +19,8 @@ async fn main() {
     let room = format!("vehicle-{}", std::process::id());
 
     let mut cfg = PushConfig::new(url, psk, room);
-    cfg.width = 1280;
-    cfg.height = 720;
+    cfg.width = std::env::var("SFU_E2E_WIDTH").ok().and_then(|v| v.parse().ok()).unwrap_or(1280);
+    cfg.height = std::env::var("SFU_E2E_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(720);
     cfg.framerate = 30;
     cfg.bitrate_kbps = 2000;
     cfg.keyframe_interval = 2;
@@ -31,7 +31,10 @@ async fn main() {
     println!("connected to room {}", cfg.room);
 
     // 3. Publish the video track (SFU negotiation: transport→answer→Connect→Produce)
-    let opts = PublishOptions::default(); // VP8 / auto backend
+    let mut opts = PublishOptions::default(); // VP8 / auto backend by default
+    if let Ok(codec) = std::env::var("SFU_E2E_CODEC") {
+        opts.codec = codec;
+    }
     let track = session.publish_video(&cfg, &opts).await.expect("publish failed");
     println!("video published: track={track}");
 
@@ -39,8 +42,13 @@ async fn main() {
     session.start_video_frames(&cfg).expect("start frames failed");
     println!("frames running ({}x{}@{}fps)", cfg.width, cfg.height, cfg.framerate);
 
-    // 5. Monitor events + run for 30s
-    let run = tokio::time::timeout(Duration::from_secs(30), async {
+    // 5. Monitor events + run for 30s (SFU_E2E_RUN_SECS overrides; the B0
+    // browser-decode gate needs a longer sustained run than 30s).
+    let run_secs = std::env::var("SFU_E2E_RUN_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30);
+    let run = tokio::time::timeout(Duration::from_secs(run_secs), async {
         while let Some(ev) = events.recv().await {
             match ev {
                 SessionEvent::TrackPublished { track } => {
