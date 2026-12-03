@@ -3,7 +3,39 @@
 This file records behavior changes aimed at consumers (deployment, ops, cockpit/vehicle-side
 teams); for development process details, consult git log directly. Newest version first.
 
-## [Unreleased]
+## v0.1.5 (unreleased)
+
+### Added
+
+- [sdk-client] Receive-side end-to-end latency reaches the client QoE snapshot:
+  `e2e_latency_ms` (capture -> arrival). The sender stamps the anchored monotonic
+  capture clock as `user_timestamp`; the receiver binds a packet-trailer reader when
+  the track is added and looks the decoded frame's RTP timestamp up against that
+  stamp. `fold_e2e_sample` clamps at 9999 ms, drops samples older than 5 s and
+  freezes on stall, so 0 means "no source / stale / stalled". Both hosts must be
+  NTP-aligned. C and C++ headers append the field at the tail of the snapshot
+  (additive-only, no ABI name-set change).
+
+- [sdk-field] Python's `link.Bus` gains `attach_file(token_path)`, the same MSTK token-file
+  entry C and C++ already had (no need to split the token and verifying key by hand). It is
+  also covered end to end: the SDK e2e attaches a real handle and asserts that `with` closes it
+  on both the normal and the exception path.
+
+- [sdk-field] Signaling roles are named constants instead of bare strings: `MEDIASERVO_LINK_ROLE_HOST`
+  / `_PUSHER` / `_CLIENT` / `_PULLER` (C), `mediaservo::link::Role` + `role_name()` (C++) and
+  `link.ROLE_*` (Python). A typo now fails to compile instead of failing at connect time; the
+  accepted strings and `NULL`/empty = Host are unchanged.
+
+- [sdk-field] The Python handle classes (`CameraSource`, `Recorder`, `Player`, `PushSession`,
+  `SignalSession`, `Bus`, `Stream`) support `with`: the block exit closes the handle and does not
+  swallow an exception that unwound it. `close()` stays idempotent and explicit.
+
+- [sdk-field] The C++ frame-bus wrapper can publish from caller memory and receive into it:
+  `Bus::publish(topic, data, len, meta)` (no intermediate vector; `data` NULL iff `len == 0`)
+  and `Stream::recv_into(dst, cap)` (zero allocation, zero copy; the returned `FrameView`
+  borrows `dst`). `kMaxFrameBytes` (4 MiB) is now published so callers can size that buffer;
+  one byte over it is rejected by the bus with `BUS`, and the e2e gate pins that agreement.
+  Both entries are additive — existing `publish(vector)` / `recv()` keep their semantics.
 
 ### Changed
 
@@ -23,6 +55,24 @@ teams); for development process details, consult git log directly. Newest versio
   now a new `common.h` macro); use `mediaservo_field_last_error()`. It keeps working for one
   release cycle and has no in-repo callers.
 
+### Fixed
+
+- [build] `build:deploy bindings` no longer dies on Ubuntu 20.04's cmake 3.16:
+  the strip bridge used to force `/usr/bin` ahead of the host's PATH, overriding
+  `/usr/local/bin/cmake` (3.31) and failing every `cmake_minimum_required(3.24+)`
+  face. The strip now only removes conda/pixi entries and keeps the system order
+  the host declares. Verified: the bindings deploy build exits 0 and the FrameBus
+  tools and SDL3 build alongside.
+
+- [sdk-field] The link C++ manual claimed `recv()` used a 16 MiB internal buffer; the code
+  (and the bus cap) have always been 4 MiB. The manual, the header and `kMaxFrameBytes` now
+  state the same number, and the `recv()` buffer is allocated uninitialised (one allocation,
+  no 4 MiB memset). `recv()` behaviour is otherwise unchanged.
+
+## v0.1.4 (2026-12-02)
+
+### Deprecated
+
 - [room-model] Legacy room-id forms are deprecated (PLAN §4c, five-surface warning;
   removal after P6, warns only this round). `audio-<id>` prefix inference now resolves
   to `kind=meet, video=false` (a full-duplex voice conference, RM6 — not `talk`), and the
@@ -35,10 +85,6 @@ teams); for development process details, consult git log directly. Newest versio
 
 ### Fixed
 
-- [sdk-field] The link C++ manual claimed `recv()` used a 16 MiB internal buffer; the code
-  (and the bus cap) have always been 4 MiB. The manual, the header and `kMaxFrameBytes` now
-  state the same number, and the `recv()` buffer is allocated uninitialised (one allocation,
-  no 4 MiB memset). `recv()` behaviour is otherwise unchanged.
 - [server] The server hung under 7-8 concurrent room joins (process alive, no
   longer accepting, caddy 502 `dial tcp ... i/o timeout`, manual restart only;
   measured 4.7-27 minutes). Root cause: `SfuManager`/signaling held DashMap
@@ -59,17 +105,20 @@ teams); for development process details, consult git log directly. Newest versio
   auto-restarts within 5 minutes before declaring a crash loop and stopping
   for manual attention, so the watchdog covers an occasional stall, not a
   stall that repeats on every restart.
+
 - [floor] A13 producer-block (P6-2): with floor enabled, producers in rooms
   missing from the designation table started PAUSED (the produce path consults
   the floor gate unconditionally) — a silent media-block in any non-seeded room
   (meet/view/user-created). A designation-table miss now means never-gated
   (non-talk media is untouched by intercom); the dev compose no longer
   mis-seeds `audio-p0` as a floor talk room.
+
 - The IDE bootstrap settings no longer prepend the pixi bin directory to
   the configure PATH: PolyOrch 0.9.2 delivers cargo/rustc through the explicit
   injection contract (`cmake.configureSettings`) instead, so an IDE configure
   keeps a clean PATH and environment-constitution gates such as the cxx band's
   F25 no longer skip the whole band (D51, user-adjudicated A'').
+
 - IDE/CLI clean (`cmake --build --target clean`) no longer deletes the shared
   cargo artifacts under `target/` (the top-level libmediaservo_*.so): PolyOrch
   0.9.1 moves the lane rules to a build-tree stamp (the artifact stays off
@@ -78,47 +127,33 @@ teams); for development process details, consult git log directly. Newest versio
 
 ### Added
 
-- [sdk-field] Python's `link.Bus` gains `attach_file(token_path)`, the same MSTK token-file
-  entry C and C++ already had (no need to split the token and verifying key by hand). It is
-  also covered end to end: the SDK e2e attaches a real handle and asserts that `with` closes it
-  on both the normal and the exception path.
-
-- [sdk-field] Signaling roles are named constants instead of bare strings: `MEDIASERVO_LINK_ROLE_HOST`
-  / `_PUSHER` / `_CLIENT` / `_PULLER` (C), `mediaservo::link::Role` + `role_name()` (C++) and
-  `link.ROLE_*` (Python). A typo now fails to compile instead of failing at connect time; the
-  accepted strings and `NULL`/empty = Host are unchanged.
-- [sdk-field] The Python handle classes (`CameraSource`, `Recorder`, `Player`, `PushSession`,
-  `SignalSession`, `Bus`, `Stream`) support `with`: the block exit closes the handle and does not
-  swallow an exception that unwound it. `close()` stays idempotent and explicit.
-
-- [sdk-field] The C++ frame-bus wrapper can publish from caller memory and receive into it:
-  `Bus::publish(topic, data, len, meta)` (no intermediate vector; `data` NULL iff `len == 0`)
-  and `Stream::recv_into(dst, cap)` (zero allocation, zero copy; the returned `FrameView`
-  borrows `dst`). `kMaxFrameBytes` (4 MiB) is now published so callers can size that buffer;
-  one byte over it is rejected by the bus with `BUS`, and the e2e gate pins that agreement.
-  Both entries are additive — existing `publish(vector)` / `recv()` keep their semantics.
 - [sdk-field] FrameBus wire v1, additive over the frozen v0 meta prefix: v1 appends a
   20-byte extension (wire major/minor, flags, plane descriptors for I420/NV12/RGBA,
   TLVs) and a v1 dialect topic `camera/v1/<id>`, so a v0 consumer keeps decoding a v1
   publisher. One capture can publish the v0 and v1 topics from the same frames
   (`wire.legacy_v0` turns the pair off); a subscriber pins the wire major through its
   token. Malformed v1 frames are rejected whole, never partially parsed.
+
 - [sdk-field] C/C++ FrameBus surface grows additive entries — `mediaservo_link_bus_attach_file`,
   `attach_local`, `attach_auth`, `mediaservo_link_bus_wire_major`, `mediaservo_link_list_topics`,
   `mediaservo_link_stream_on_frame` (+ C++ `Bus`/`Stream` RAII wrappers). The callback form
   stops after three consecutive callback errors instead of spinning.
+
 - [sdk-field] Local bus auth: before any shared-memory attach the client checks the bus
   socket's peer uid (`SO_PEERCRED`) against the configured consumers, optionally shared
   through a socket group for multi-user boxes; denied peers get a typed error, not a hang.
+
 - [host] `host token issue --all` now issues the v0+v1 credential pairs a capture publisher
   and a pusher subscriber need; `host link` writes/inspects the bus drop-ins and
   `host link check` validates the wiring. Window capture publishes `camera/<id>` and
   `camera/v1/<id>` side by side.
+
 - [deploy] The SDK field package ships the FrameBus debugging surface when the build machine has
   the X11 dev headers: `bin/mediaservo-framebus-viewer` (imgui topic list + video tiles, prebuilt
   with the SDL3/ImGui license files) and the C/C++ console examples. Without those headers the
   package carries the console/TUI tools only (a WARN names the rebuild command). The host tree
   installs the runtime `libmediaservo_link.so` plus a brand-named viewer when it is built.
+
 - [gui-deps] One supply decision for every GUI command:
   `MEDIASERVO_GUI_SUPPLY` / `--supply auto|system|pixi` resolves to
   `supply=system|pixi|none` with a printed reason (system headers first, then
@@ -126,18 +161,21 @@ teams); for development process details, consult git log directly. Newest versio
   `deploy` / `package` read that one answer instead of probing headers
   themselves. `--provider` stays as the low-level escape; `supply=none` is a
   normal answer (skip with a WARN, refuse only an explicit viewer build).
+
 - [gui-deps] The pixi provider lane is wired end to end: `build gui-deps
   --supply pixi` installs into `<anchor>/sdl3-pixi/` from the `gui-deps`
   environment (system compilers, no `.pixi` path in the output binaries), and
   `build example framebus_viewer --supply pixi` builds the viewer against that
   tree. The examples configure records the provider, so switching between the
   system and pixi trees reconfigures instead of importing the wrong SDL.
+
 - [sdk-field] FrameBus telemetry moved to its own namespace: the streamer publishes
   `telemetry/stream/<stream-id>` instead of `stats/stream-<id>`, the ACL grant is
   `telemetry/*`, and the data-flow monitor subscribes the same name. Tokens issued
   before the rename migrate in place with the new `host token renew [<dir>]`
   (same signing key, re-signed claims, per-token diff line, idempotent; covers the
   ROS token and custom topic grants that `token issue --all` skips).
+
 - [sdk-field] The viewer's message/telemetry pane is now always visible when a topic
   cannot be read: the right pane is a container child, the bottom slice is reserved for
   messages *or* subscribe errors (140px), and the auto-discovered credential prefers
@@ -146,16 +184,19 @@ teams); for development process details, consult git log directly. Newest versio
   `scripts/e2e-viewer-ui.sh` renders the viewer headless and asserts the video-tile,
   message-table and error bands all contain text pixels (wired into `all-gates --full`
   and CI).
+
 - [sdk-field] The FrameBus viewer's right pane is split: video sources get a wall
   that picks a 1/2/4/6/9 grid with 16:9 tiles, while `telemetry/*` and `vision/*`
   topics land in a compact message table (wire/format/fps/bytes) instead of an empty
   video tile. Subscribe errors and status share the bottom row, so checking a
   telemetry topic no longer costs a 260px blank box.
+
 - [sdk-field] The debug tools default to the video source plane: `framebus-stats` /
   `framebus-top` subscribe `camera/*` (v0 + v1) when no `--topic` is given, the
   viewer checks those topics on startup, and frames marked `FORMAT_JSON` (telemetry,
   vision results) never enter the video stats — the tools print one
   `[bus] skipped N non-video topic(s)` line instead.
+
 - [gui-deps] One desktop profile only: the headless SDL build is retired (`build gui-deps
   --profile headless` errors; `MEDIASERVO_ALLOW_HEADLESS_VIEWER` and `MEDIASERVO_REQUIRE_VIEWER`
   are dead and only warn), and the install tree converges to `<anchor>/sdl3[-<provider>]/` with
@@ -164,6 +205,7 @@ teams); for development process details, consult git log directly. Newest versio
   `build example framebus_viewer` fails. The viewer reports `profile=desktop x11=yes|no` from
   SDL's runtime driver list, so a binary that cannot open a window is never staged. The host
   runtime `libmediaservo_link.so` now follows any FrameBus tool, not the viewer.
+
 - [sdk-field] `framebus-stats` and `framebus-top` need no arguments: they run the same
   credential discovery as the viewer (env -> instance dir -> cwd -> executable dir,
   printed as `using <path>`) and subscribe to every topic the token may read. Topics
@@ -171,29 +213,35 @@ teams); for development process details, consult git log directly. Newest versio
   so a shared bus full of other consumers' topics stays readable. The discovery
   cascade now lives in `examples/sdk/common/link_discovery.hpp` (one copy for all
   three tools).
+
 - [sdk-field] FrameBus debug tools ship in the host and SDK packages: `framebus-stats` (line
   output, script-friendly) and `framebus-top` (ANSI dashboard; without a TTY it prints the same
   `[stats]` lines). Both link the C ABI only — no SDL/X11 — and are installed as
   `<brand>-framebus-*` in a host tree and under their fixed names in the SDK.
+
 - [admin] Floor REST (P4-1): `GET /api/admin/floor/:room` (snapshot + policy)
   and `POST .../force-release|mute|mode` behind the admin/dispatcher gate.
   Every mutation reuses the floor wire path (one audit line, media-first
   reconcile, room broadcasts — no side door); force-release audits
   `force_release` with the ADMIN actor (never misattributed to the holder).
+
 - [admin] `AdminEvent::floor_changed` push (P4-2): one event per floor mutation
   on the admin events WS (< 1 s), carrying room_id/generation/summary —
   consoles refresh immediately; the 5 s poll stays as a fallback.
+
 - [rooms] Managed-room store (P4-3, O20/RM12): `GET/POST /api/admin/managed-rooms`
   + `GET/PUT/DELETE /:id` backed by `rooms.yaml` (atomic tmp+fsync+rename
   write-back, refuse-on-corrupt startup, one audit line per mutation). The
   configured kind AND video flag override id inference at runtime (no restart
   — a managed `meet` with `video: false` IS the voice domain). The collection
   lives at `managed-rooms`, NOT `/rooms` (that path is the runtime room list).
+
 - [turn] `GET /api/admin/ice-servers` (P4-5): coturn short-term credentials
   (`use-auth-secret`, HMAC-SHA1, draft-uberti) from
   `config.turn {secret, uris, ttl_secs}`; empty secret = TURN disabled (LAN
   default). `SfuMicProducer`/`SfuConsumerClient` accept `iceServers` (scoped
   injection over the transport window).
+
 - [floor] WS-level O22 negative verification + r3-K3 disconnect injection: a new
   `floor_ws_e2e` integration suite drives a live WS client — an undesignated room
   answers exactly one 4032 per floor command with ZERO `floor_*` frames in the
@@ -202,6 +250,7 @@ teams); for development process details, consult git log directly. Newest versio
   Disconnect now injects `FloorEvent::Leave` before the registry unregister —
   the floor releases and the head is promoted immediately on a hard disconnect
   (previously it lingered until the max_hold timeout).
+
 - [room-model] O19 producer-label convention + bitrate clamp: the canonical
   producer-label set for `view`-room camera views is `front / left / right /
   rear / ambient` (`mediaservo_common::room::PRODUCER_LABELS`) — the consumer
@@ -210,6 +259,7 @@ teams); for development process details, consult git log directly. Newest versio
   Produce-time bitrate caps are enforced server-side: each RTP encoding's
   `maxBitrate` is clamped to video 2.5 Mbps / audio 64 kbps (absent values get
   the cap; explicit lower values are kept).
+
 - [floor] §3.4 media-first reconcile (O23): after every floor decision the media
   plane is reconciled BEFORE anything is announced — resume the granted sessions'
   producers; only on resume success is the grant broadcast (pauses stay async
@@ -221,10 +271,12 @@ teams); for development process details, consult git log directly. Newest versio
   paused unless their session is already granted. The reconcile success arms the
   §3.2 media watchdog: a grantee whose media never confirms within
   `media_grace_secs` (2 s) is released (`MediaDown`) and the head is promoted.
+
 - [floor] §3.3 role-scoped snapshots (D12/D16): `floor_state` for admin/dispatcher
   includes the pending queue; operator/viewer (field scopes) get a snapshot with
   the `queue` key omitted entirely (mirrors the reference wire contract). Join and
   resync both scope by the session role.
+
 - [floor] §3.2 timers: `FloorLimits` grows to the §3.2 field set (`max_hold_secs` 45,
   `media_grace_secs` 2 — arming needs the media plane and lands with the O23
   reconcile rewrite, `rate_limit_per_min` 30, `priority_ceiling` 100). A per-server
@@ -234,6 +286,7 @@ teams); for development process details, consult git log directly. Newest versio
   one-minute window; over the room's `rate_limit_per_min` -> private
   `FloorDenied{RateLimited}` + audit), and the effective request ceiling is now the
   lower of the sender's role cap and the room cap.
+
 - [floor] §3.5 authz: floor commands are kind-gated to designated `talk` rooms
   (`MEDIASERVO_FLOOR_ROOMS`, comma-separated room ids, seeds the designation set;
   P4 `rooms.yaml` takes over the seeding, the gate reads the same set). A non-talk
@@ -245,8 +298,10 @@ teams); for development process details, consult git log directly. Newest versio
   now answer 4032 instead of dropping silently. Every floor mutation emits one
   `AuditEvent::FloorAction` line; registration additionally requires the
   designation, so joining an undesignated room no longer spawns floor state.
+
 - [protocol] `SIGNALING_PROTOCOL_VERSION` 3 -> 4: eleven additive floor-control
   variants (dialect 4; `MIN_SUPPORTED` stays 1; `PROTOCOL_MIN_FLOOR = 4`).
+
 - examples c band CMake-ized (`examples/c/CMakeLists.txt`, ruling 3=B): deck/field/link
   build as `mediaservo-example-<dir>` against the `mediaservo::<sdk>` link faces;
   the e2e gcc path is unchanged. All four example language bands (c/cxx/py/rs) now
@@ -259,6 +314,7 @@ teams); for development process details, consult git log directly. Newest versio
   Requires PolyOrch >= 0.9.0 (per-tree region slicing: two trees against one
   source never erase each other's debug rows; cross-tree duplicates dedup
   skip-on-name).
+
 - [examples] top-level examples/ aggregator with language bands (plan
   directory-artifacts-convergence batch ①): the cxx island moved from
   bindings/cxx/examples to examples/cxx (band root stays standalone-configurable);
@@ -266,16 +322,19 @@ teams); for development process details, consult git log directly. Newest versio
   dir+prefix==target==artifact — targets/artifacts carry the mediaservo-example-
   brand (dir names unchanged); IDE run buttons pinned WORKING_DIRECTORY to the
   repo root (imgui.ini lands there regardless of binaryDir)
+
 - [examples] batch ②: crate-embedded usage material consolidated to the top-level
   tree — C examples per domain under examples/c/{deck,field,link}/ and C++ demos +
   the standalone ros2_node project under examples/cxx/crate-examples/ (one level
   deeper than the G4 glob by design); e2e-bindings and the sdk-cxx/field-guide doc
   paths follow the move; no new CMake targets (material, not lanes)
+
 - [examples] batch ③: python usage examples relocated from
   bindings/python/mediaservo/examples/ to examples/py/ (never wheel content — the
   pywheel staging rm stays defensive; CLI gains `run example py/<name>`); fixes two
   latent NameErrors carried from the old location (missing `import os` in
   vehicle_push.py / vehicle_signal.py dev-mode path lines)
+
 - [examples] batch ④: Rust usage examples converge into one workspace-member
   package examples/rs (8 [[example]] lanes, C-D6=B all-converge ruling); the crates
   keep no example slots, and what the old in-crate position gave for free
@@ -284,6 +343,7 @@ teams); for development process details, consult git log directly. Newest versio
   mounts, run buttons (GUI flavor for the display trio), ALL aggregate, clean through
   polyorch_rust_clean(PACKAGE examples), double-FATAL disk<->table registry audit, and
   a ctest roster limited to the server-free self-terminating square-gen
+
 - [examples] batch ④ fix: the `viewer` lane had been dead since it was written — it
   hard-coded `NativeTransform` while its own `#![cfg(feature = "backend-yuv-sys")]`
   demanded the other backend, and `required-features = ["backend-native"]` cannot be
@@ -292,19 +352,23 @@ teams); for development process details, consult git log directly. Newest versio
   through media's backend-agnostic `ActiveTransform` alias: no lane carries
   required-features, viewer builds, and the change stays inside examples/ (zero SDK
   surface touched)
+
 - [examples] batch ④ CLI: `run|build example rs/<name>` take the cargo track, `test
   example [<band/>name]` routes to the right ctest roster (cxx: core, rs: example_<name>),
   `list example` prints all three bands; the cxx band's F25 probe now skips only its own
   band (no cache flip), so an activated shell no longer drops the sibling rs face.
   Duration note: the rs face compiles into the build tree's isolated .cargo-target (a
   cold cache is ~450 crate units); the ALL aggregate is the expensive leg
+
 - [deploy] deploy-guard two modes: refuse (default, unchanged) and teardown
   (host face stop-first: unit -> daemon -> family, CWD-scoped to the target
   prefix); host IDE target runs teardown; single-writer flock per deploy
   binaryDir; guard lock anchored to the script dir
+
 - [deploy] parent-root msrtc-deploy-{server,host,bindings} buttons (msrtc
   brand + parent out/ pinned at the callsite); submodule defaults now land in
   the submodule's own out/ (W1)
+
 - [gui-deps] sr8 third-party dependency face consumer lane (plan
   polyorch-sr8-thirdparty-face P3-P5; supplier = PolyOrch D50): GUI deps now
   ride the PolyOrch thirdparty verbs -- cmake/gui-deps/ (recipes + patches) is
@@ -322,6 +386,7 @@ teams); for development process details, consult git log directly. Newest versio
   test-gui-x11 pins the desktop compile gate (explicit X11 dev group, the
   error-handler compile asserted from the build log; compile gate, never a
   window run)
+
 - [gui-deps] sr8 P7c ecosystem intake leg (dev-only; plan
   polyorch-sr8-thirdparty-face P7c; supplier = PolyOrch D50 P7a/P7b):
   `./mediaservo.sh build gui-deps --ecosystem vcpkg|conan --pkg NAME
@@ -341,7 +406,9 @@ teams); for development process details, consult git log directly. Newest versio
   branch, O-13), the default gui-deps path is byte-identical, and no CI leg is
   added (network + duration; conditional on a real migration need). fmt is the
   proof library, not a shipped dependency.
+
 ### Fixed
+
 - [gui-deps] sr8 P7c hygiene pass (adversarial self-review O1/O2/N1/N2 +
   supplier-side O3/N4): the ecosystem work anchor moves under the F10
   umbrella (build/3rdparty-ecosystem -> build/3rdparty/ecosystem; the pack
@@ -357,8 +424,10 @@ teams); for development process details, consult git log directly. Newest versio
   PASS under POLYORCH_TEST_E2E=1, both legs reuse offline from the new
   anchor (pack hit, zero tool calls), the two-axis refusal still rc=2, and a
   probe shows the BINARY_CACHE warning firing before the tool rung.
+
 - [deploy] deploy host stop arm routed through the CWD-scoped helper (the
   inline unscoped pkill could kill same-named processes of another prefix)
+
 - [deploy] deploy target lock anchored to the script dir; missing flock is
   fatal (fail-closed); HOST_BIN_NAME empty-brand form corrected to the
   upstream CLI name
