@@ -98,7 +98,7 @@ ARG GIT_REV=unknown
 # OCI label version. Default only — `build image prod` injects
 # --build-arg MEDIASERVO_VERSION=<tag> (C43/D303: the workspace version is the
 # single source), and `mediaservo-gates release-pins` fails when this drifts.
-ARG MEDIASERVO_VERSION=0.1.4
+ARG MEDIASERVO_VERSION=0.1.5
 # Switchable apt mirror (P2-H7 parity with docker/builder/Dockerfile): cn bakes tuna
 # (deb.debian.org throttles mainland pulls to a stall, measured); upstream
 # leaves stock (CI posture). bookworm uses deb822 debian.sources.

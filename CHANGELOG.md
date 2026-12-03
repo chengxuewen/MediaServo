@@ -3,7 +3,7 @@
 This file records behavior changes aimed at consumers (deployment, ops, cockpit/vehicle-side
 teams); for development process details, consult git log directly. Newest version first.
 
-## v0.1.5 (unreleased)
+## v0.1.5 (2026-12-03)
 
 ### Added
 
