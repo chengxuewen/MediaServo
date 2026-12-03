@@ -756,7 +756,23 @@ export class SfuConsumerClient {
       console.warn('SfuClient: capture probe unavailable', Ctor ? 'receiver' : 'RTCRtpScriptTransform');
       return;
     }
-    const code = `self.onrtctransform = (event) => {
+    const code = `function parseTrailer(buf) {
+      try {
+        const u = new Uint8Array(buf); const n = u.length;
+        if (n < 5) return null;
+        if (u[n-4]!==0x4C||u[n-3]!==0x4B||u[n-2]!==0x54||u[n-1]!==0x53) return null;
+        const tl = u[n-5]^0xFF; if (tl < 5 || tl > n) return null;
+        const start = n - tl, end = n - 5; let pos = start, ts = null;
+        while (pos + 2 <= end) {
+          const tag = u[pos]^0xFF, len = u[pos+1]^0xFF; pos += 2;
+          if (pos + len > end) break;
+          if (tag===0x01 && len===8) { let v=0n; for (let i=0;i<8;i++) v=(v<<8n)|BigInt(u[pos+i]^0xFF); ts=v; }
+          pos += len;
+        }
+        return ts;
+      } catch (e) { return null; }
+    }
+    self.onrtctransform = (event) => {
       self.postMessage({ kind: 'transform' });
       try {
         const transformer = event.transformer;
@@ -770,6 +786,8 @@ export class SfuConsumerClient {
                 self.postMessage({ kind: 'first', keys: Object.keys(meta || {}), captureTime: meta && meta.captureTime });
               }
               if (meta && typeof meta.captureTime === 'number') self.postMessage(meta.captureTime);
+              const ts = parseTrailer(frame.data);
+              self.postMessage({ kind: 'frame', rtp: meta && meta.rtpTimestamp, cap: meta && meta.captureTime, trailerUs: ts === null ? null : ts.toString() });
             } catch (e) { self.postMessage({ kind: 'error', message: String(e) }); }
             controller.enqueue(frame);
           }
