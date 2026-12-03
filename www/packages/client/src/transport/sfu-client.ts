@@ -769,7 +769,9 @@ export class SfuConsumerClient {
                 first = false;
                 self.postMessage({ kind: 'first', keys: Object.keys(meta || {}), captureTime: meta && meta.captureTime });
               }
-              if (meta && typeof meta.captureTime === 'number') self.postMessage(meta.captureTime);
+              if (meta && typeof meta.captureTime === 'number') {
+                self.postMessage({ kind: 'time', captureTime: meta.captureTime, receiveTime: meta.receiveTime });
+              }
             } catch (e) { self.postMessage({ kind: 'error', message: String(e) }); }
             controller.enqueue(frame);
           }
@@ -780,9 +782,12 @@ export class SfuConsumerClient {
     };`;
     const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
     worker.onerror = (e) => console.info('[captureProbe] worker-error', e.message);
-    worker.onmessage = (e: MessageEvent<number | { kind: string }>) => {
+    worker.onmessage = (e: MessageEvent<number | { kind: string; captureTime?: number; receiveTime?: number }>) => {
       if (typeof e.data === 'number') sink(e.data);
-      else console.info('[captureProbe]', JSON.stringify(e.data));
+      else if (e.data.kind === 'time' && typeof e.data.captureTime === 'number') {
+        sink(e.data.captureTime);
+        console.info('[captureMeta]', JSON.stringify(e.data));
+      } else console.info('[captureProbe]', JSON.stringify(e.data));
     };
     try {
       receiver.transform = new Ctor(worker);
