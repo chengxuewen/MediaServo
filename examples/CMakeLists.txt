@@ -36,7 +36,7 @@
 # (return(), no cache flip) — a dirty shell costs the cxx buttons, never the rs face.
 # Pure-cargo rs users never touch CMake at all.
 get_filename_component(_EX_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)   # the submodule repo root
-set(_rs_items basic pull_observe push_observe vehicle_push square-gen square-gen-egui viewer webrtc_loopback_egui)
+set(_rs_items basic pull_observe push_observe vehicle_push square-gen square-gen-egui viewer webrtc_loopback_egui e2e_clock_loop)
 
 # disk<->table two-way audit (registry = the Cargo.toml [[example]] list; drift here
 # is build-time red for cargo, configure-time FATAL for the CMake face — VE discipline)

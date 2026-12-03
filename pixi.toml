@@ -64,6 +64,7 @@ abi-drift = "bash scripts/check-abi-drift.sh"
 # Binding-layer live e2e (positive-path regression across three languages; needs server)
 e2e-bindings = "bash scripts/e2e-bindings.sh"
 e2e-compat = "bash scripts/e2e-compat.sh"  # four-quadrant compat e2e; needs a live server cluster
+e2e-clock-loop = "bash scripts/e2e-clock-loop.sh"  # S2-Native closed-loop ground-truth; self-contained server
 
 # mediaservo-server — Docker build (mediasoup C++ Worker needs Linux + meson)
 check-server = "sh -c 'scripts/docker-cargo.sh check -p mediaservo-server --features sfu-mediasoup'"
