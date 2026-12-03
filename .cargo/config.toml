@@ -26,4 +26,8 @@ rustflags = ["-C", "link-arg=-B/usr/bin/"]
 # including plain `cargo` and rust-analyzer (the two paths that do not pass
 # through mediaservo.sh / all-gates.sh, which already unset it).
 [env]
+# MESON must be cleared too: mediasoup's tasks.py skips its pip-managed
+# meson==1.11.2 + ninja when $MESON is set, but still points $NINJA at that
+# pip path -- a fresh configure then fails with "Could not detect Ninja".
+MESON = { value = "", force = true }
 MESON_ARGS = { value = "", force = true }
