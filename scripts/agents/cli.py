@@ -18,9 +18,38 @@ import argparse
 import copy
 import os
 import re
+import shutil
 import sys
 
 import common
+
+
+def _tree_signature(root):
+    """(relpath -> size/mtime) map, so a materialized copy can be compared."""
+    sig = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            st = os.lstat(full)
+            sig[os.path.relpath(full, root)] = (st.st_size, st.st_mtime_ns)
+        for name in dirnames:
+            sig[os.path.relpath(os.path.join(dirpath, name), root) + "/"] = ("dir",)
+    return sig
+
+
+def _same_path(src, dst):
+    """True when dst already mirrors src (copy form, native-Windows fallback)."""
+    try:
+        if os.path.isdir(src):
+            return os.path.isdir(dst) and not os.path.islink(dst) \
+                and _tree_signature(src) == _tree_signature(dst)
+        if not os.path.isfile(dst) or os.path.islink(dst):
+            return False
+        a, b = os.stat(src), os.stat(dst)
+        return (a.st_size, a.st_mtime_ns) == (b.st_size, b.st_mtime_ns)
+    except OSError:
+        return False
 
 SKILL_BEGIN = "<!-- BEGIN:skill-registry -->"
 SKILL_END = "<!-- END:skill-registry -->"
@@ -941,20 +970,27 @@ def run(command, source, target_root, targets_path):
             # exists() covers both agent files and skill directories (B7).
             child_rendered = os.path.exists(link_to)
             if command == "check":
-                if not os.path.islink(path):
-                    if child_rendered:
-                        print(" [ FIX ] %s (missing link)" % path)
+                if not child_rendered:
+                    print(" [ WARN] %s (link target absent)" % path)
+                elif os.path.islink(path):
+                    if os.readlink(path) != rel_target:
+                        print(" [ FIX ] %s (link drift)" % path)
                         worst = max(worst, common.EXIT_FINDINGS)
-                    else:
-                        print(" [ WARN] %s (link target absent)" % path)
-                elif os.readlink(path) != rel_target:
-                    print(" [ FIX ] %s (link drift)" % path)
-                    worst = max(worst, common.EXIT_FINDINGS)
-                elif not os.path.exists(path):
-                    print(" [ FIX ] %s (dangling link)" % path)
+                    elif not os.path.exists(path):
+                        print(" [ FIX ] %s (dangling link)" % path)
+                        worst = max(worst, common.EXIT_FINDINGS)
+                elif os.path.isdir(path):
+                    # native Windows without symlink privilege: copy form
+                    if not _same_path(link_to, path):
+                        print(" [ FIX ] %s (copy drift)" % path)
+                        worst = max(worst, common.EXIT_FINDINGS)
+                else:
+                    print(" [ FIX ] %s (missing link)" % path)
                     worst = max(worst, common.EXIT_FINDINGS)
                 continue
             if os.path.islink(path) and os.readlink(path) == rel_target and os.path.exists(path):
+                continue
+            if not os.path.islink(path) and _same_path(link_to, path):
                 continue
             if not child_rendered:
                 # Submodule absent / child not synced: downgrade to warn so a
@@ -962,10 +998,21 @@ def run(command, source, target_root, targets_path):
                 print(" [ WARN] %s (run sync in submodule first)" % path)
                 continue
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            if os.path.islink(path) or os.path.exists(path):
+            if os.path.islink(path) or os.path.isfile(path):
                 os.remove(path)
-            os.symlink(rel_target, path)  # link-only: never write_text (no write-through)
-            print(" [ LINK] %s -> %s" % (path, rel_target))
+            elif os.path.isdir(path):
+                shutil.rmtree(path)
+            try:
+                # POSIX ignores target_is_directory; Windows needs it.
+                os.symlink(rel_target, path, target_is_directory=os.path.isdir(link_to))
+                print(" [ LINK] %s -> %s" % (path, rel_target))
+            except (OSError, NotImplementedError):
+                # native Windows without the symlink privilege: materialize a copy
+                if os.path.isdir(link_to):
+                    shutil.copytree(link_to, path)
+                else:
+                    shutil.copy2(link_to, path)
+                print(" [ COPY] %s <- %s" % (path, link_to))
             wrote += 1
             tally[art[0]] = tally.get(art[0], 0) + 1
             continue
@@ -975,7 +1022,9 @@ def run(command, source, target_root, targets_path):
             target_dir, keep = art[1], art[2]
             stale = sorted(
                 name for name in os.listdir(target_dir)
-                if os.path.islink(os.path.join(target_dir, name)) and name not in keep
+                if name not in keep
+                and (os.path.islink(os.path.join(target_dir, name))
+                     or os.path.isdir(os.path.join(target_dir, name)))
             ) if os.path.isdir(target_dir) else []
             if command == "check":
                 for name in stale:
@@ -983,8 +1032,12 @@ def run(command, source, target_root, targets_path):
                     worst = max(worst, common.EXIT_FINDINGS)
                 continue
             for name in stale:
-                os.remove(os.path.join(target_dir, name))
-                print(" [ PRUNE] %s" % os.path.join(target_dir, name))
+                stale_path = os.path.join(target_dir, name)
+                if os.path.islink(stale_path) or os.path.isfile(stale_path):
+                    os.remove(stale_path)
+                else:
+                    shutil.rmtree(stale_path)
+                print(" [ PRUNE] %s" % stale_path)
                 wrote += 1
             continue
         if art[0] == "prune_tree":
