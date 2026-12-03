@@ -870,7 +870,7 @@ def expected_for(art):
     raise ValueError(kind)
 
 
-def _run_pass(command, source, target_root, targets_path, summary=True):
+def _run_pass(command, source, target_root, targets_path, summary=True, total=None):
     if not os.path.isdir(source):
         # P mode (parent pointing at an uninitialized submodule): degrade to a
         # warning so a fresh clone never blocks the parent's commit (M-6).
@@ -1112,9 +1112,17 @@ def _run_pass(command, source, target_root, targets_path, summary=True):
         wrote += 1
         tally[art[0]] = tally.get(art[0], 0) + 1
 
+    if total is not None:
+        total["wrote"] = total.get("wrote", 0) + wrote
+        merged = total.setdefault("tally", {})
+        for key, value in tally.items():
+            merged[key] = merged.get(key, 0) + value
     if command == "sync" and summary:
-        if wrote:
-            print("GATE-AGENTS ✓ applied %d change(s) -- %s" % (wrote, _fmt_tally(tally)))
+        shown_wrote = total["wrote"] if total is not None else wrote
+        shown_tally = total["tally"] if total is not None else tally
+        if shown_wrote:
+            print("GATE-AGENTS ✓ applied %d change(s) -- %s"
+                  % (shown_wrote, _fmt_tally(shown_tally)))
         else:
             print("GATE-AGENTS ✓ already in sync (0 writes)")
         print("  " + _surface_line(source, target_root, cfg))
@@ -1132,10 +1140,11 @@ def run(command, source, target_root, targets_path):
     # before this pass writes anything, so a pass that creates or prunes a host
     # directory leaves a stale tree behind. A second pass reaches the fixed
     # point (first pass quiet: its summary would describe a transient state).
+    total = {"wrote": 0, "tally": {}}
     rc = _run_pass(command, source, target_root, targets_path,
-                   summary=command != "sync")
+                   summary=command != "sync", total=total)
     if command == "sync" and rc == common.EXIT_OK:
-        rc = _run_pass(command, source, target_root, targets_path)
+        rc = _run_pass(command, source, target_root, targets_path, total=total)
     return rc
 
 

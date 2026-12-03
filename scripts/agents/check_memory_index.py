@@ -46,8 +46,8 @@ def main():
         if not has_block:
             continue
         block = text[text.index(BEGIN):text.index(END)]
-        rows = [l for l in block.split("\n")
-                if l.startswith("| ") and not l.startswith("| ID |")]
+        rows = [line for line in block.split("\n")
+                if line.startswith("| ") and not line.startswith("| ID |")]
         heads = len(re.findall(r"^## ", text, re.M))
         checked += 1
         if len(rows) != heads:

@@ -29,6 +29,10 @@ Develop:
   test | e2e <suite>         workspace test run / end-to-end lane
   config show|validate|set   resolved configuration
 
+Agent tooling (standalone; same generator the parent shell wraps):
+  agents <sync|check|status> materialize/verify host layers from .agents/
+  mcp <status|setup|sync|index|pins>  MCP server registry
+
 Housekeeping:
   clean [--logs] [--dry-run] build-tree clean; --logs drops logs, keeps state
 
