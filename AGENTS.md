@@ -15,7 +15,6 @@ MediaServo/
 ├── .devcontainer/
 ├── .githooks/
 ├── .github/
-├── .omo/
 ├── .opencode/  # OpenCode configuration (plugins, MCP, LSP, instructions)
 ├── .qoder/
 ├── .vscode/
