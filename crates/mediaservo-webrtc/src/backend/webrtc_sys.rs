@@ -444,6 +444,27 @@ impl PcBackend for WebrtcSysPc {
 
         *self.local_sdp.lock().unwrap() = Some(desc.sdp.clone());
 
+        // S1a diagnostic: dump negotiated extmap/direction lines (env-gated, no behavior change).
+        if std::env::var_os("MEDIASERVO_SDP_EXTMAP_DUMP").is_some() {
+            let ty = match desc.sdp_type {
+                RTCSdpType::Offer => "offer",
+                RTCSdpType::Answer => "answer",
+                RTCSdpType::PrAnswer => "pranswer",
+                RTCSdpType::Rollback => "rollback",
+            };
+            for line in desc.sdp.lines() {
+                let t = line.trim();
+                if t.starts_with("a=extmap:")
+                    || t.starts_with("m=")
+                    || t.starts_with("a=sendonly")
+                    || t.starts_with("a=recvonly")
+                    || t.starts_with("a=sendrecv")
+                {
+                    tracing::info!("[sdp-extmap] local {ty} {t}");
+                }
+            }
+        }
+
         _result
     }
 
@@ -460,6 +481,27 @@ impl PcBackend for WebrtcSysPc {
 
         let sd = webrtc_sys::jsep::ffi::create_session_description(sdp_type, desc.sdp.clone())
             .map_err(|e| RTCError::Sdp(e.what().to_owned()))?;
+
+        // S1a diagnostic: dump remote extmap/direction lines (env-gated, no behavior change).
+        if std::env::var_os("MEDIASERVO_SDP_EXTMAP_DUMP").is_some() {
+            let ty = match desc.sdp_type {
+                RTCSdpType::Offer => "offer",
+                RTCSdpType::Answer => "answer",
+                RTCSdpType::PrAnswer => "pranswer",
+                RTCSdpType::Rollback => "rollback",
+            };
+            for line in desc.sdp.lines() {
+                let t = line.trim();
+                if t.starts_with("a=extmap:")
+                    || t.starts_with("m=")
+                    || t.starts_with("a=sendonly")
+                    || t.starts_with("a=recvonly")
+                    || t.starts_with("a=sendrecv")
+                {
+                    tracing::info!("[sdp-extmap] remote {ty} {t}");
+                }
+            }
+        }
 
         self.pc.set_remote_description(sd, ctx, |ctx, error| {
             let tx: tokio::sync::oneshot::Sender<Result<(), RTCError>> = extract_tx(ctx);

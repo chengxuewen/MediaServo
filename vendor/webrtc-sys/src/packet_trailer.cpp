@@ -15,6 +15,7 @@
  */
 
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -313,17 +314,43 @@ void PacketTrailerTransformer::TransformReceive(
   const bool is_av1 = av1::IsAv1Frame(*frame);
   std::vector<uint8_t> stripped_data;
 
-  // B4b precheck: does libwebrtc populate abs-capture-time on incoming frames?
-  // Env-gated diagnostic; prints the first few frames and never changes behavior.
+  // S1a diagnostic: scan many frames (abs-capture-time is sent periodically, ~1/s,
+  // not per frame). Env-gated; counts how often each receive-side accessor is
+  // populated and never changes behavior.
   if (std::getenv("MEDIASERVO_CAPTURE_TIME_PROBE") != nullptr) {
-    static std::atomic<int> probe_hits{0};
-    int hit = probe_hits.fetch_add(1, std::memory_order_relaxed);
-    if (hit < 5) {
-      auto capture = frame->CaptureTime();
+    static std::atomic<int> total{0};
+    static std::atomic<int> n_capture{0};
+    static std::atomic<int> n_header{0};
+    static std::atomic<int> n_offset{0};
+    static std::atomic<int> printed{0};
+    auto capture = frame->CaptureTime();
+    auto offset = frame->SenderCaptureTimeOffset();
+    bool has_header = false;
+    uint64_t header_val = 0;
+    if (auto* vf = dynamic_cast<webrtc::TransformableVideoFrameInterface*>(frame.get())) {
+      const auto& abs = vf->header().absolute_capture_time;
+      if (abs.has_value()) {
+        has_header = true;
+        header_val = abs->absolute_capture_timestamp;
+      }
+    }
+    int t = total.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (capture.has_value()) n_capture.fetch_add(1, std::memory_order_relaxed);
+    if (has_header) n_header.fetch_add(1, std::memory_order_relaxed);
+    if (offset.has_value()) n_offset.fetch_add(1, std::memory_order_relaxed);
+    if ((capture.has_value() || has_header || offset.has_value()) &&
+        printed.fetch_add(1, std::memory_order_relaxed) < 3) {
       std::fprintf(stderr,
-                   "[capture-probe] rtp_ts=%u capture_time=%s\n",
+                   "[capture-probe] HIT rtp_ts=%u capture_time=%s header_abs=%s offset=%s\n",
                    rtp_timestamp,
-                   capture.has_value() ? std::to_string(capture->us()).c_str() : "none");
+                   capture.has_value() ? std::to_string(capture->us()).c_str() : "none",
+                   has_header ? std::to_string(header_val).c_str() : "none",
+                   offset.has_value() ? std::to_string(offset->us()).c_str() : "none");
+    }
+    if (t % 150 == 0) {
+      std::fprintf(stderr,
+                   "[capture-probe] summary frames=%d capture=%d header=%d offset=%d\n",
+                   t, n_capture.load(), n_header.load(), n_offset.load());
     }
   }
 
