@@ -283,6 +283,7 @@
 | PIT-275 | 探针/MSTP 生命周期误绑 metrics tick 重置 → reader 被取消 (2026-12-03) |
 | PIT-276 | 共享预算 acquire/release 须按 owner 配平（多实例/reconnect 泄漏） (2026-12-03) |
 | PIT-277 | “默认开” tracing 日志仍被 RUST_LOG 过滤；恒捕获用 stderr (2026-12-03) |
+| PIT-278 | web insertable-streams LAT 在 insecure context（HTTP+LAN IP）静默失效；localhost 同机 lab 双重掩盖 (2026-12-03) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2627,3 +2628,11 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 要恒捕获的字段日志走 **stderr（`eprintln!`）**，不依赖 tracing 过滤；opt-out 用独立 env（`MEDIASERVO_LATENCY_LOG=0`）。
 - **验证**: 无任何 env/RUST_LOG → stderr 直出 JSON；`=0` → 0 条。
 - **禁止**: 把"必须被采集"的日志只挂在 info 级 tracing 上。
+
+## PIT-278: web insertable-streams LAT 在 insecure context 静默失效；localhost 同机 lab 双重掩盖 (2026-12-03)
+- **症状**: 部署 monitor（caddy 纯 HTTP `:8080`，Mac 浏览器访问 `http://<LAN IP>:8080/monitor`）**所有 tile LAT `—`**，但 FPS/BIT/JIT/RTT/DEC/LOSS 全正常；lab（`127.0.0.1`）同一份 bundle LAT 12–48ms 正常。
+- **根因**: web LAT 依赖两个"读原始媒体帧"的浏览器 API——insertable streams（`encodedInsertableStreams`/`RTCRtpScriptTransform` 剥 LKTS 包尾）+ `MediaStreamTrackProcessor`（解码交付）。浏览器把这类 API 限定 **secure context**（HTTPS / localhost 回环豁免 / file://）。`http://<LAN IP>` = insecure → Chromium 拒绝 `encodedInsertableStreams` → mediasoup-client `new RTCPeerConnection({...})` 抛错 → sfu-client restartStream 捕获为 `device not supported`（console ×25）→ 探针根本没启动 → `trailerFrames`/`mstpSamples` 空 → `e2eValid` 不置 true → LAT `—`。`getStats` 是聚合统计、不拿原始帧，不受限 → 其它格正常。**lab 全跑 127.0.0.1（回环=secure）+ 浏览器与发端同机（无跨机 skew）→ 双重掩盖**。
+- **解法**: 部署侧上 HTTPS（caddy `tls internal` 自签需信任 / 正式域名自动 TLS）或访问走 localhost 隧道（`ssh -L`）；产品侧 insecure context 时 LAT 格给"需 HTTPS"提示而非静默 `—`（**挂账待修**）。**native SDK 不受此限**：走 webrtc_sys C++ libwebrtc 包层 `new_packet_trailer_receiver`（on_track）读包尾 → `fold_e2e_sample` → QoE，非浏览器 JS、无 secure context 概念（qoe_probe 实测 e2e=15–16ms valid）。
+- **验证**: 同部署实例 A/B **只换 origin**：`http://192.168.2.125:8080` → `isSecureContext=false` + 10 路全 LAT `—` + console `device not supported`×25；`http://127.0.0.1:8080` → `isSecureContext=true` + LAT 40–48ms + 探针 `attached true`/`transform`/`first` 帧流。证据 `docs/plans/web-stat-latency/evidence/s8-securectx/`（ab-result.json + lan-console.json + 截图 + repro.cjs）。
+- **禁止**: 用 localhost 同机 lab 的通过，给"浏览器原始帧测量"类功能下"部署可用"结论；须验真实部署 origin（secure context）+ 跨机时钟。
+- **同族**: 跨机时钟 skew 是**第二坑**（LAT=收端墙钟−发端采集墙钟，`performance.timeOrigin` 桥接；裁决 23/D308，NTP/PTP）——修好 secure context 后才暴露；native fold 对负偏/absurd/陈旧置 `e2e_valid=false`。

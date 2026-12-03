@@ -901,3 +901,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 依赖某类型的默认参数（字形尺寸/缩放等）时，读 `impl Default`/`new()` 的实际值，**不要**拿某个用 `with_scale(...)`/特例构造的测试断言当默认。
 - **检查**: `grep -n "impl Default" <file>` 核对；本次 `BitmapFont::new()` 默认 scale=1→6×10，误用测试的 12×30 导致读回全失败。
 - **来源**: S2-Native 字形读回 decode=0，根因是默认字形尺寸假设错（6×10 非 12×30）。
+
+## C69: 浏览器原始帧/跨机墙钟测量类 lab 须覆盖真实部署条件（secure context + 跨机），不能只 localhost 同机 (2026-12-03)
+- **约束**: 凡依赖浏览器"原始媒体帧"API（insertable streams / `MediaStreamTrackProcessor` / `RTCRtpScriptTransform`）或跨机墙钟差的测量功能，lab 验证须覆盖**真实部署条件**：① origin 的 secure context（HTTPS 或 LAN IP HTTP，**不能只 localhost**——回环豁免会掩盖 insecure 失效）② 跨机时钟（浏览器与发端不同机，同机会掩盖 clock skew）。localhost 同机一次掩盖两个部署坑。
+- **检查**: A/B 对照**只换 origin**（LAN IP vs localhost）读 `window.isSecureContext` + 功能输出；跨机场景查 NTP/PTP 同步。本次 monitor LAT：LAN IP 全 `—`、localhost 40–48ms（PIT-278）。
+- **来源**: web-stat-latency S8，部署 monitor LAT 全 `—` 根因 insecure context，lab localhost 同机双重掩盖。
