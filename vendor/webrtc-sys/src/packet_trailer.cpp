@@ -14,6 +14,11 @@
  * limitations under the License.
  */
 
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
 #include "livekit/packet_trailer.h"
 
 #include <chrono>
@@ -307,6 +312,20 @@ void PacketTrailerTransformer::TransformReceive(
   auto data = frame->GetData();
   const bool is_av1 = av1::IsAv1Frame(*frame);
   std::vector<uint8_t> stripped_data;
+
+  // B4b precheck: does libwebrtc populate abs-capture-time on incoming frames?
+  // Env-gated diagnostic; prints the first few frames and never changes behavior.
+  if (std::getenv("MEDIASERVO_CAPTURE_TIME_PROBE") != nullptr) {
+    static std::atomic<int> probe_hits{0};
+    int hit = probe_hits.fetch_add(1, std::memory_order_relaxed);
+    if (hit < 5) {
+      auto capture = frame->CaptureTime();
+      std::fprintf(stderr,
+                   "[capture-probe] rtp_ts=%u capture_time=%s\n",
+                   rtp_timestamp,
+                   capture.has_value() ? std::to_string(capture->us()).c_str() : "none");
+    }
+  }
 
   auto meta = ExtractTrailer(data, stripped_data, is_av1);
   PacketTrailerMetadata timing_meta{0, 0, ssrc};
