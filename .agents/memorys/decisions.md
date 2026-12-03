@@ -114,6 +114,8 @@
 | D302 | C49 双语面政策——门只管该管的面 (2026-11-27, user-adjudicated one by one, adjudication-walkthrough) |
 | D303 | 版本统一列车 + 契约平面独立 + 产物身份派生 (2026-12-02, Q1–Q8 + 面板 P1–P11) |
 | D304 | SDK 错误通道线程局部 + 回调注册返回错误码 (2026-12-02, 用户逐项裁定 1–6) |
+| D305 | 模型分层退役，agent 统一到网关现存 id (2026-12-03) |
+| D306 | 生成物一律不入库；生成器负责产出、门负责口径 (2026-12-03) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1145,3 +1147,15 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **Unchanged**: 句柄级错误槽（client 的 `session_last_error` / `session_error`，K3）继续承担"单线程多对象"的精确归因；`field` 的 `stop_video_frames` 仍是 `void`（文档定义为幂等 no-op）。
 - **Consequences**: 注册失败时 C 侧可能已保存回调（泵未起），C++ 包装刻意不回滚该对象以避免悬垂指针，统一在 `close()` 释放；`mediaservo_link_signal_on_event` 的泵线程改用 `Builder::spawn`（失败返回 `INTERNAL`，不再 panic 后被 `catch_unwind` 吞掉）。
 - **执行锚**: `docs/plans/sdk-dx-hardening/PLAN.md` S1 / S2。
+
+## D305: 模型分层退役，agent 统一到网关现存 id (2026-12-03)
+
+- **Context**: 网关只剩 `flash / plus / max` 三项，agent frontmatter 仍写着 `deepseek-v4-pro / fast / fast-2 / vision-2`；`.opencode/agent-model-tiers.md` 描述的五层映射（premium-max / premium / fast / vision / lite）已无对应模型。
+- **Decision**: 统一映射 `deepseek-v4-pro → new-api/max`、`fast` 与 `fast-2 → new-api/flash`、`vision-2 → new-api/plus`（`flash` 只收文本，ui-ux 读截图必须用带 image 的 plus/max）；两仓 `opencode.json` 的默认 `model` 改为 `max`；分层文档删除，模型以 agent frontmatter + `opencode.json` 为唯一依据。
+- **Consequences**: 新角色不再按“层”命名模型，换模型就是改 frontmatter 一行、再 `agents sync` 投影到三宿主；`max`/`flash` 的实际额度与限流未测，若不可用只需改回 `plus`。
+
+## D306: 生成物一律不入库；生成器负责产出、门负责口径 (2026-12-03, 用户逐项裁定)
+
+- **Context**: 宿主投影（`.codebuddy/`、`.qoder/`、`.omo/`、`.opencode/agents/`、`.mcp.json`）曾被当作仓库内容入库；其中大量是符号链接，在 native Windows 上会检出成文本文件，等于交付一份坏掉的角色/技能面。pre-commit 用 `generated_tracked` 清单自动暂存生成物，掩盖了漂移。
+- **Decision**: ① 上述路径全部不跟踪，`.gitignore` 固定忽略，`bootstrap` 由 `agents sync` 生成；`.opencode/opencode.json` 与 `AGENTS.md`/`SKILL.md`/`CONSTRAINTS.md` 例外（合并式手写配置 / 人读文档）。② 生成器建链接加 `target_is_directory`，无符号链接权限时降级为副本（copy2 / copytree），`check` 按 (relpath,size,mtime) 比对副本。③ `sync` 内部跑到不动点：AGENTS.md 目录树按写前状态渲染，宿主目录增删会留下过期树。④ `generated` 清单删除，改由 `check_generated_tracked.py` 从 `hosts` 推导，断言每条投影 tracked XOR ignored。
+- **Consequences**: 未跑 bootstrap 的检出不是可用工作区（该约束写进 bootstrap 与 `.gitignore` 注释）；pre-commit 只 sync 不暂存；Windows 上是副本形态，源改动后需重新 sync；`:opencode/opencode.json` 的合并语义（手写键 + 生成段）成为长期约束。
