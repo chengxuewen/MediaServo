@@ -13,6 +13,9 @@ use mediaservo_field::{PublishOptions, PushConfig, PushSession, SessionEvent};
 
 #[tokio::main]
 async fn main() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
     // 1. Configure (vehicle side: camera resolution/fps/bitrate)
     let url = std::env::var("SFU_E2E_WS_URL").unwrap_or_else(|_| "ws://127.0.0.1:9800/ws".into());
     let psk = std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| "mediaservo-dev".into());

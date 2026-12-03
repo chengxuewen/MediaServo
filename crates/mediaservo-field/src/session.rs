@@ -213,6 +213,7 @@ impl PushSession {
             .create_answer(&mediaservo_webrtc::RTCAnswerOptions)
             .await
             .map_err(|e| FieldError::WebRtc(format!("create answer: {e}")))?;
+        tracing::info!("PushSession answer SDP:\n{}", answer.sdp);
         pc.set_local_description(&answer)
             .await
             .map_err(|e| FieldError::WebRtc(format!("set local description: {e}")))?;

@@ -237,6 +237,8 @@ export class SfuConsumerClient {
    * page could not list anybody but itself. This hook gives them an exit.
    */
   private presenceDelegate: ((data: string) => void) | null = null;
+  /** B4 probe: optional sink for the negotiated abs-capture-time extension. */
+  private captureTimeProbe: ((ms: number) => void) | null = null;
   /** P4-5: TURN/STUN servers injected into the transport-window PCs (scoped
    *  patch, see withIceServers). Empty/undefined = LAN default, no patching. */
   private iceServers: RTCIceServer[] | undefined = undefined;
@@ -269,6 +271,9 @@ export class SfuConsumerClient {
       onFloorFrame?: (data: string) => boolean;
       /** Roster/presence frames (identity included only for dispatch scope). */
       onPresence?: (data: string) => void;
+      /** B4 probe: read the negotiated abs-capture-time extension from encoded
+       *  video frames (RTCRtpScriptTransform). Enabled only by a debug flag. */
+      onCaptureTime?: (ms: number) => void;
     },
   ) {
     this.onTrack = callbacks.onTrack;
@@ -276,6 +281,7 @@ export class SfuConsumerClient {
     this.onMetrics = callbacks.onMetrics;
     this.floorDelegate = options?.onFloorFrame ?? null;
     this.presenceDelegate = options?.onPresence ?? null;
+    this.captureTimeProbe = options?.onCaptureTime ?? null;
     if (options?.labels?.length) this.labels = new Set(options.labels);
     else if (options?.expectedLabel) this.labels = new Set([options.expectedLabel]);
     if (options?.isolatedLabels?.length) this.isolatedLabels = new Set(options.isolatedLabels);
@@ -551,6 +557,7 @@ export class SfuConsumerClient {
       // single-consumer pointer (metrics/watchdog/onTrack compatibility).
       this.consumers.set(producerId, { consumer, kind, label });
       if (!this.consumer) this.consumer = consumer;
+      if (kind === 'video') this.attachCaptureProbe(consumer);
       this.clearPlayWatchdog();
       this.playRounds = 0;
       this.waitingForProducer = false;
@@ -717,6 +724,56 @@ export class SfuConsumerClient {
       }
     } catch (err) {
       console.warn('SfuClient: message handling failed', err);
+    }
+  }
+
+  /** B4 probe: attach an encoded-frame transform that reports abs-capture-time.
+   *  Read-only pass-through; the transform never mutates the frame. */
+  private attachCaptureProbe(consumer: Consumer): void {
+    const sink = this.captureTimeProbe;
+    if (!sink) return;
+    console.info('[captureProbe] attach');
+    const Ctor = (globalThis as unknown as {
+      RTCRtpScriptTransform?: new (worker: Worker) => unknown;
+    }).RTCRtpScriptTransform;
+    const receiver = (consumer as unknown as { rtpReceiver?: { transform?: unknown } }).rtpReceiver;
+    if (!Ctor || !receiver) {
+      console.warn('SfuClient: capture probe unavailable', Ctor ? 'receiver' : 'RTCRtpScriptTransform');
+      return;
+    }
+    const code = `self.onrtctransform = (event) => {
+      self.postMessage({ kind: 'transform' });
+      try {
+        const transformer = event.transformer;
+        let first = true;
+        transformer.readable.pipeThrough(new TransformStream({
+          transform(frame, controller) {
+            try {
+              const meta = frame.getMetadata();
+              if (first) {
+                first = false;
+                self.postMessage({ kind: 'first', keys: Object.keys(meta || {}), captureTime: meta && meta.captureTime });
+              }
+              if (meta && typeof meta.captureTime === 'number') self.postMessage(meta.captureTime);
+            } catch (e) { self.postMessage({ kind: 'error', message: String(e) }); }
+            controller.enqueue(frame);
+          }
+        })).pipeTo(transformer.writable).catch((e) => self.postMessage({ kind: 'pipe-error', message: String(e) }));
+      } catch (e) {
+        self.postMessage({ kind: 'handler-error', message: String(e) });
+      }
+    };`;
+    const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    worker.onerror = (e) => console.info('[captureProbe] worker-error', e.message);
+    worker.onmessage = (e: MessageEvent<number | { kind: string }>) => {
+      if (typeof e.data === 'number') sink(e.data);
+      else console.info('[captureProbe]', JSON.stringify(e.data));
+    };
+    try {
+      receiver.transform = new Ctor(worker);
+      console.info('[captureProbe] attached', Boolean(receiver.transform));
+    } catch (e) {
+      console.info('[captureProbe] error', String(e));
     }
   }
 
