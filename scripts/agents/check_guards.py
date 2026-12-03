@@ -12,6 +12,7 @@ CHECKS = [
     ("agent-lint", [sys.executable, os.path.join(HERE, "agent_lint.py")]),
     ("rules-lint", [sys.executable, os.path.join(HERE, "rules_lint.py")]),
     ("check-quotas", [sys.executable, os.path.join(HERE, "check_quotas.py")]),
+    ("generated-tracked", [sys.executable, os.path.join(HERE, "check_generated_tracked.py")]),
     ("memory-index", [sys.executable, os.path.join(HERE, "check_memory_index.py")]),
     ("gate-mcp", [sys.executable, os.path.join(HERE, "gate_mcp.py")]),
     ("scripts-lint", [sys.executable, os.path.join(HERE, "scripts_lint.py")]),

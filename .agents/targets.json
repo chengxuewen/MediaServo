@@ -7,19 +7,6 @@
     "opencode"
   ],
   "opencode_dialect": "v2",
-  "generated": [
-    ".mcp.json",
-    "SKILL.md",
-    "CONSTRAINTS.md",
-    "AGENTS.md",
-    ".codebuddy/agents",
-    ".qoder/agents",
-    ".opencode/agents",
-    ".codebuddy/skills",
-    ".codebuddy/rules",
-    ".qoder/skills",
-    ".qoder/rules/constraints.md"
-  ],
   "hosts": [
     {
       "label": "opencode",

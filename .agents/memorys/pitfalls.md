@@ -273,6 +273,7 @@
 | PIT-265 | 相对路径脚本必须绑定工作目录——从父仓根跑子仓脚本必 FileNotFoundError (2026-11-26) |
 | PIT-266 | 开新轮次前先取 N-编号全局最大值——N-32 已被占用，误用即撞号 (2026-11-26) |
 | PIT-267 | 端口被残留 harness 占用 / Firefox profile 锁 → ECONNREFUSED 或整跑挂起，先清场再跑 (2026-11-26) |
+| PIT-268 | bridge 强制 PATH 前缀 → 系统旧工具胜出，新版被挡住 (2026-12-03) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)

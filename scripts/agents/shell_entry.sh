@@ -61,6 +61,8 @@ case "$CMD" in
         FAIL=0
         echo "[ci] 1/5 agent layers"
         bash "$SELF" agents check || FAIL=1
+        python3 "${MEDIASERVO_ROOT}/scripts/agents/check_generated_tracked.py" \
+            --root "${SHELL_ROOT}" || FAIL=1
         echo "[ci] 2/5 python retirement"
         bash "${SHELL_ROOT}/scripts/gate-py-retirement.sh" --final || FAIL=1
         echo "[ci] 3/5 pinned cache"
