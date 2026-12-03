@@ -68,7 +68,9 @@ describe('BoardStore (T3)', () => {
     store = makeStore(['r1', 'r2']);
     expect(FakeWS.instances).toHaveLength(2);
     const ws = lastWS();
-    expect(ws.url.endsWith('/ws')).toBe(true);
+    // V59 added the observe flag to the signaling URL; the old endsWith('/ws') was stale.
+    expect(ws.url).toContain('/ws');
+    expect(ws.url).toContain('observe=1');
     expect(ws.protocols).toEqual(['test-token']); // PIT-49: raw JWT subprotocol
     ws.open();
     const join = ws.sent.map((s) => JSON.parse(s) as Record<string, unknown>).find((m) => m.type === 'room_join');

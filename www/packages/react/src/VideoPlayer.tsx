@@ -302,6 +302,7 @@ export default function VideoPlayer({ roomId, serverUrl, token, streamLabel, onC
             <div><label>Host FPS</label><span>{metrics.hostFps ? `${metrics.hostFps}fps` : '—'}</span></div>
             <div><label>Host resolution</label><span>{metrics.hostResolution || '—'}</span></div>
             <div><label>Avg encode time</label><span>{metrics.avgEncodeMs != null ? `${metrics.avgEncodeMs.toFixed(1)}ms/frame` : '—'}</span></div>
+            <div><label>Avg decode</label><span>{metrics.avgDecodeMs != null ? `${metrics.avgDecodeMs.toFixed(1)}ms/frame` : '—'}</span></div>
             <div><label>CPU/GPU</label><span>—</span></div>
           </div>
           <button className="vp-stats-close" onClick={() => setShowStats(false)}><X size={14} /></button>
@@ -314,6 +315,8 @@ export default function VideoPlayer({ roomId, serverUrl, token, streamLabel, onC
 // clearly-simulated metrics object so the card renders its real 8-cell layout.
 const SIMULATED_METRICS: StreamMetrics = {
   rtt: 12, packetLoss: 0, fps: 15, bitrate: 252, jitter: 7, resolution: '1920x1080',
+  // B1: keep the demo card complete (both are real fields now)
+  playoutMs: 84, avgDecodeMs: 2.6,
 };
 
 function MiniStatsCard({ status, metrics, onExpand }: {
@@ -331,24 +334,26 @@ function MiniStatsCard({ status, metrics, onExpand }: {
   };
   const live = status === 'playing';
   const offline = status === 'stalled'; // link alive but media not growing — gray badge
-  const cells: Array<[string, string]> | null = metrics && (live || offline)
+  const cells: Array<[string, string, string]> | null = metrics && (live || offline)
     ? [
-        ['FPS', `${metrics.fps}`],
-        ['RES', resShort(metrics.resolution)],
-        ['BIT', fmtBit(metrics.bitrate)],
-        ['JIT', `${metrics.jitter} ms`],
-        ['LAT', `${metrics.rtt} ms`],
-        ['RTT', `${metrics.rtt} ms`],
-        ['DEC', '—'],
-        ['LOSS', `${metrics.packetLoss}%`],
+        ['FPS', `${metrics.fps}`, 'Decoded frames per second'],
+        ['RES', resShort(metrics.resolution), 'Decoded resolution'],
+        ['BIT', fmtBit(metrics.bitrate), 'Incoming bitrate'],
+        ['JIT', `${metrics.jitter} ms`, 'RTP jitter'],
+        ['LAT', metrics.playoutMs != null ? `${Math.round(metrics.playoutMs)}ms` : '—',
+          'Player buffer: average time a frame waits in the jitter buffer (excludes network)'],
+        ['RTT', `${metrics.rtt} ms`, 'Network round-trip to the SFU'],
+        ['DEC', metrics.avgDecodeMs != null ? `${metrics.avgDecodeMs.toFixed(1)}ms` : '—',
+          'Average decode time per frame'],
+        ['LOSS', `${metrics.packetLoss}%`, 'Packet loss'],
       ]
     : null;
   return (
     <div className="vp-mini-stats" onClick={(e) => { e.stopPropagation(); onExpand(); }} title={status === 'stalled' ? 'Source offline (waiting for the stream to recover or media stopped updating; click for details)' : 'Click for detailed stats'}>
       {cells ? (
         <div className="ms-grid">
-          {cells.map(([k, v]) => (
-            <div key={k} className="ms-cell"><span className="ms-k">{k}</span><span className="ms-v">{v}</span></div>
+          {cells.map(([k, v, t]) => (
+            <div key={k} className="ms-cell" title={t}><span className="ms-k">{k}</span><span className="ms-v">{v}</span></div>
           ))}
         </div>
       ) : (

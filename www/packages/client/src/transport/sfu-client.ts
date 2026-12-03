@@ -11,6 +11,7 @@
 import { Device } from 'mediasoup-client';
 import type { Consumer, Transport as MsTransport } from 'mediasoup-client/types';
 import type { DtlsParameters as MsDtlsParameters, RtpParameters } from 'mediasoup-client/types';
+import { avgDecodeMs as computeAvgDecodeMs, playoutMs as computePlayoutMs, rttMs } from '../stats-math';
 
 // ── server wire (snake_case SignalingMessage) ↔ mediasoup-client (camel) mapping pure functions ──
 // Single convergence point (design §3): vitest replays the P1.1 message wire shapes directly.
@@ -138,6 +139,12 @@ export interface StreamMetrics {
   hostFps?: number;                 // Host outbound fps
   hostResolution?: string;          // Host encode resolution
   avgEncodeMs?: number;             // v3 (encode-time-stats T4): Host average encode time per frame (ms/frame)
+  /** V60/B1: average time a frame waits in the jitter buffer (ms/emitted frame).
+   *  Excludes network transit; undefined until the second sample. */
+  playoutMs?: number;
+  /** V60/B1: average decode time (ms/frame), same definition as the native
+   *  QoE `avg_decode_ms`; undefined until the second sample. */
+  avgDecodeMs?: number;
 }
 
 export class SfuConsumerClient {
@@ -156,6 +163,12 @@ export class SfuConsumerClient {
   private mergedMetrics: StreamMetrics | null = null;
   // bitrate delta computation: treating cumulative bytesReceived as an instantaneous value was the unit-error root cause
   private lastBytes = 0;
+  // V60/B1: cumulative baselines for the playout/decode deltas. Reset with the
+  // stream lifecycle so a swap never carries the previous stream's counters.
+  private lastDecodeTime = 0;
+  private lastFramesDecoded = 0;
+  private lastJbDelay = 0;
+  private lastJbEmitted = 0;
   private mutedTicks = 0; // H1: consecutive muted tick counter (2s tick)
   // F2: media freshness watchdog (second pillar of the double guarantee — no fake LIVE even if signaling is fully lost)
   private playingSeen = false;
@@ -724,13 +737,22 @@ export class SfuConsumerClient {
       try {
         const stats = await transport.getStats();
         let rtt = 0, packetsLost = 0, packetsReceived = 0, fps = 0, bitrate = 0, jitter = 0;
+        let playout: number | undefined, avgDecode: number | undefined;
         let width = 0, height = 0, decoderImpl: string | undefined, decoderCodec: string | undefined;
         let growing = false; // F2: any byte growth this tick is a media-freshness signal
         const pendingInbound: (RTCInboundRtpStreamStats & { decoderImplementation?: string })[] = [];
+        let pair: {
+          currentRoundTripTime?: number;
+          totalRoundTripTime?: number;
+          responsesReceived?: number;
+          nominated?: boolean;
+        } | null = null;
 
         stats.forEach((report) => {
           if (report.type === 'candidate-pair' && report.state === 'succeeded') {
-            rtt = Math.round((report as unknown as { currentRoundTripTime?: number }).currentRoundTripTime ?? 0 * 1000) || 0;
+            // Prefer the nominated pair; otherwise keep the first succeeded one.
+            const p = report as unknown as typeof pair;
+            if (p && (!pair || p.nominated === true)) pair = p;
           }
           // v2 (decoder fix): headless shell inbound-rtp lacks the decoderImplementation field →
           // fall back to the codec report mimeType (the format the browser actually decodes)
@@ -758,6 +780,7 @@ export class SfuConsumerClient {
           if (cLive && !rLive) { r = cand; continue; }
           if (cLive === rLive && (cand.bytesReceived || 0) > (r.bytesReceived || 0)) r = cand;
         }
+        if (pair) rtt = rttMs(pair);
         if (r) {
           packetsLost = r.packetsLost || 0;
           packetsReceived = r.packetsReceived || 0;
@@ -776,18 +799,41 @@ export class SfuConsumerClient {
           width = r.frameWidth || 0;
           height = r.frameHeight || 0;
           decoderImpl = r.decoderImplementation || undefined;
+          // V60/B1: playout and decode deltas share this tick. Both are
+          // "undefined on the first window" by construction (no baseline yet).
+          const decodeTime = (r as RTCInboundRtpStreamStats & { totalDecodeTime?: number }).totalDecodeTime;
+          const decoded = r.framesDecoded || 0;
+          const jbDelay = (r as RTCInboundRtpStreamStats & { jitterBufferDelay?: number }).jitterBufferDelay;
+          const jbEmitted = (r as RTCInboundRtpStreamStats & { jitterBufferEmittedCount?: number }).jitterBufferEmittedCount;
+          if (typeof decodeTime === 'number') {
+            const v = computeAvgDecodeMs(this.lastDecodeTime, this.lastFramesDecoded, decodeTime, decoded);
+            if (v !== undefined) avgDecode = v;
+            this.lastDecodeTime = decodeTime;
+            this.lastFramesDecoded = decoded;
+          }
+          if (typeof jbDelay === 'number' && typeof jbEmitted === 'number') {
+            const v = computePlayoutMs(this.lastJbDelay, this.lastJbEmitted, jbDelay, jbEmitted);
+            if (v !== undefined) playout = v;
+            this.lastJbDelay = jbDelay;
+            this.lastJbEmitted = jbEmitted;
+          }
         }
 
-        this.emitMetrics({
+        const patch: Partial<StreamMetrics> = {
           rtt,
-          packetLoss: packetsReceived > 0 ? Math.round((packetsLost / (packetsLost + packetsReceived)) * 10000) / 100 : 0,
+          packetLoss: packetsReceived > 0
+            ? Math.max(0, Math.round((packetsLost / (packetsLost + packetsReceived)) * 10000) / 100)
+            : 0,
           fps,
           bitrate,
           jitter,
           resolution: width && height ? `${width}x${height}` : 'unknown',
           decoderImplementation: decoderImpl,
           decoderCodec,
-        });
+        };
+        if (playout !== undefined) patch.playoutMs = playout;
+        if (avgDecode !== undefined) patch.avgDecodeMs = avgDecode;
+        this.emitMetrics(patch);
         // F2: freshness verdict — STALL_TICKS consecutive zero-growth ticks → 'stalled' (source offline); growth resumes → 'playing'.
         if (this.playingSeen) {
           if (growing) {
@@ -833,11 +879,25 @@ export class SfuConsumerClient {
     await this.restartStream();
   }
 
+  /** V60/B1: a new stream starts with fresh cumulative baselines. The old
+   *  lastBytes/lastTs were never reset with the stream lifecycle — a restart
+   *  could carry the previous producer's counters into the first window. */
+  private resetMetricBaselines(): void {
+    this.lastBytes = 0;
+    this.lastTs = 0;
+    this.lastDecodeTime = 0;
+    this.lastFramesDecoded = 0;
+    this.lastJbDelay = 0;
+    this.lastJbEmitted = 0;
+    this.mergedMetrics = null;
+  }
+
   private stopMetrics(): void {
     if (this.metricsTimer) {
       clearInterval(this.metricsTimer);
       this.metricsTimer = null;
     }
+    this.resetMetricBaselines();
   }
 
   /**
