@@ -2562,7 +2562,7 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **症状**: 三种形态依次出现——① `Got argument buildtype as both -Dbuildtype and --buildtype. Pick one.`；清目录后 ② `Build directory has been generated with Meson version 1.11.2, incompatible with the current version 1.12.0`；再清后 ③ `ERROR: Could not detect Ninja v1.8.2 or newer`。
 - **根因**: pixi 的 conda gcc 激活脚本导出 `MESON_ARGS=-Dbuildtype=release`；`mediasoup-sys` 的 `tasks.py` 把它与自己的 `--buildtype=<MEDIASOUP_BUILDTYPE>` 一起拼进 `meson setup`。入口脚本（`mediaservo.sh:768` 的 `env -u`、`all-gates.sh:12` 的 `unset`）已经处理，但裸 `cargo` / IDE / `pixi run cargo` 不经过它们。第二个报错是旧 `target/` 里跨 meson 版本的 build 目录残留。
 - **解法**: `.cargo/config.toml` 的 `[env]` 同时清空 **`MESON` 和 `MESON_ARGS`**（都 `force = true`；空串在 `tasks.py` 的 `os.getenv(...) or ...` 与 `if os.getenv(...)` 里等价于未设置）。只清 `MESON_ARGS` 会留下 conda 的 meson 1.12：`tasks.py:118` 看到 `$MESON` 存在就跳过 pip 安装，却仍把 `NINJA` 指向 `{PIP_MESON_NINJA_DIR}/bin/ninja`（不存在）→ 形态③。环境升级换了 meson 版本后还要 `rm -rf target/debug/build/mediasoup-sys-*/out`。
-- **验证**: `pixi run cargo check -p mediaservo-server` 通过（1m13s）；`pixi run cargo check --workspace` 通过（3m51s，0 error）；`clippy --workspace -- -D warnings` 通过（先修了 webrtc_sys 的 `map_or`/嵌套 if 与 host 的 `while let` 两处 1.97 新 lint）。
+- **验证**: `pixi run cargo check -p mediaservo-server` 通过（1m13s）；`pixi run cargo check --workspace` 通过（3m51s，0 error）；`clippy --workspace -- -D warnings` 通过（先修了 webrtc_sys 的 `map_or`/嵌套 if 与 host 的 `while let` 两处 1.97 新 lint）；`cargo test --workspace --lib` 通过（15 个 test binary 全绿，0 failed）。
 - **禁止**: 用裸 `cargo` 的失败判断“仓库编译坏了”（先看是否走了 pixi/入口脚本）；遇到 meson 版本冲突时不要 `--reconfigure`，直接清掉 `mediasoup-sys-*/out`。
 
 ## PIT-270: 脚本化批量改动的“假成功”——锚点不匹配/断言被吞，文件其实没变 (2026-12-03)
