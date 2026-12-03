@@ -13,6 +13,10 @@ import type { Consumer, Transport as MsTransport } from 'mediasoup-client/types'
 import type { DtlsParameters as MsDtlsParameters, RtpParameters } from 'mediasoup-client/types';
 import { avgDecodeMs as computeAvgDecodeMs, playoutMs as computePlayoutMs, rttMs } from '../stats-math';
 
+// RFC 8285 extmap that carries the absolute capture time; Chrome gates it to
+// "stopped" by default, so the receiver must opt in to negotiate it.
+const ABS_CAPTURE_TIME_URI = 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time';
+
 // ── server wire (snake_case SignalingMessage) ↔ mediasoup-client (camel) mapping pure functions ──
 // Single convergence point (design §3): vitest replays the P1.1 message wire shapes directly.
 
@@ -376,7 +380,13 @@ export class SfuConsumerClient {
 
     // Core-swap step one: pull router caps from the P1.1 server surface → Device.load (official negotiation order, C18;
     // the old hardcoded-PT videoRtpCapabilities surface dies here). Failures share the negotiation-failure path → round engine.
-    this.device = new Device();
+    // The probe forces abs-capture-time: Chrome knows it but defaults it to
+    // "stopped", so the offer omits it and no capture time ever arrives.
+    this.device = new Device(
+      this.captureTimeProbe
+        ? { forcedRtpExtensions: { [ABS_CAPTURE_TIME_URI]: true } as never }
+        : undefined,
+    );
     try {
       const caps = await this.rpcRouterRtpCapabilities();
       await this.device.load({ routerRtpCapabilities: caps as never });
@@ -450,6 +460,11 @@ export class SfuConsumerClient {
         iceCandidates: mapIceCandidates(sfuResult.ice_candidates ?? []) as never,
         dtlsParameters: mapDtlsParameters(sfuResult.dtls_parameters),
         // sctpParameters omitted — P1 has no browser SFU-DC (the control plane joins with the P2 host-controller migration).
+        // Chromium 151 still needs the legacy flag for a receiver script
+        // transform to receive frames (measured; the probe is opt-in).
+        ...(this.captureTimeProbe
+          ? { additionalSettings: { encodedInsertableStreams: true } as never }
+          : {}),
       }),
     );
     // PIT-64 observability surface (headless debugging): expose the transport under the debug switch.
