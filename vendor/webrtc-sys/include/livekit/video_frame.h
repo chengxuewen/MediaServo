@@ -58,6 +58,9 @@ class VideoFrameBuilder {
   // TODO(theomonnom): other setters?
   void set_video_frame_buffer(const VideoFrameBuffer& buffer);
   void set_timestamp_us(int64_t timestamp_us);
+  // B3: the capture/NTP time is what libwebrtc writes into the negotiated
+  // abs-capture-time RTP header extension (Unix-epoch milliseconds).
+  void set_ntp_time_ms(int64_t ntp_time_ms);
   void set_rotation(VideoRotation rotation);
   void set_id(uint16_t id);
   std::unique_ptr<VideoFrame> build();

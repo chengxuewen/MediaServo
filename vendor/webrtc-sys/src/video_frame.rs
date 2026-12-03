@@ -50,6 +50,7 @@ pub mod ffi {
         type VideoFrameBuilder;
         fn new_video_frame_builder() -> UniquePtr<VideoFrameBuilder>;
         fn set_timestamp_us(self: Pin<&mut VideoFrameBuilder>, timestamp_us: i64);
+        fn set_ntp_time_ms(self: Pin<&mut VideoFrameBuilder>, ntp_time_ms: i64);
         fn set_rotation(self: Pin<&mut VideoFrameBuilder>, rotation: VideoRotation);
         fn set_id(self: Pin<&mut VideoFrameBuilder>, id: u16);
         fn set_video_frame_buffer(self: Pin<&mut VideoFrameBuilder>, buffer: &VideoFrameBuffer);

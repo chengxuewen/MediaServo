@@ -1585,6 +1585,10 @@ impl TrackWriteBackend for WebrtcSysTrack {
         let ts_us =
             ts_us.unwrap_or_else(|| self.ts_base_us + self.ts_anchor.elapsed().as_micros() as i64);
         builder.pin_mut().set_timestamp_us(ts_us);
+        // B3: stamp the capture/NTP time so libwebrtc writes the negotiated
+        // abs-capture-time header extension (Unix-epoch ms; same clock as the
+        // packet trailer's user_timestamp).
+        builder.pin_mut().set_ntp_time_ms(ts_us / 1000);
         builder.pin_mut().set_video_frame_buffer(
             // SAFETY: i420 → yuv8 → yuv → vfb upcast chain
             unsafe { &*vfb::yuv_to_vfb(vfb::yuv8_to_yuv(vfb::i420_to_yuv8(&*i420))) },

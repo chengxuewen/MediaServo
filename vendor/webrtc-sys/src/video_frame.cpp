@@ -67,6 +67,10 @@ void VideoFrameBuilder::set_timestamp_us(int64_t timestamp_us) {
   builder_.set_timestamp_us(timestamp_us);
 }
 
+void VideoFrameBuilder::set_ntp_time_ms(int64_t ntp_time_ms) {
+  builder_.set_ntp_time_ms(ntp_time_ms);
+}
+
 void VideoFrameBuilder::set_rotation(VideoRotation rotation) {
   builder_.set_rotation(static_cast<webrtc::VideoRotation>(rotation));
 }
