@@ -870,7 +870,7 @@ def expected_for(art):
     raise ValueError(kind)
 
 
-def run(command, source, target_root, targets_path):
+def _run_pass(command, source, target_root, targets_path, summary=True):
     if not os.path.isdir(source):
         # P mode (parent pointing at an uninitialized submodule): degrade to a
         # warning so a fresh clone never blocks the parent's commit (M-6).
@@ -1112,7 +1112,7 @@ def run(command, source, target_root, targets_path):
         wrote += 1
         tally[art[0]] = tally.get(art[0], 0) + 1
 
-    if command == "sync":
+    if command == "sync" and summary:
         if wrote:
             print("GATE-AGENTS ✓ applied %d change(s) -- %s" % (wrote, _fmt_tally(tally)))
         else:
@@ -1125,6 +1125,18 @@ def run(command, source, target_root, targets_path):
         else:
             print("GATE-AGENTS ✗ findings -- run: agents sync")
     return worst
+
+
+def run(command, source, target_root, targets_path):
+    # The AGENTS.md structure tree is rendered from the directory listing taken
+    # before this pass writes anything, so a pass that creates or prunes a host
+    # directory leaves a stale tree behind. A second pass reaches the fixed
+    # point (first pass quiet: its summary would describe a transient state).
+    rc = _run_pass(command, source, target_root, targets_path,
+                   summary=command != "sync")
+    if command == "sync" and rc == common.EXIT_OK:
+        rc = _run_pass(command, source, target_root, targets_path)
+    return rc
 
 
 def main(argv):
