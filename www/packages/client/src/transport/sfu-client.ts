@@ -628,8 +628,9 @@ export class SfuConsumerClient {
   private emitMetrics(partial: Partial<StreamMetrics>): void {
     this.mergedMetrics = { ...(this.mergedMetrics ?? { rtt: 0, packetLoss: 0, fps: 0, bitrate: 0, jitter: 0, resolution: '' }), ...partial };
     this.onMetrics(this.mergedMetrics);
-    // V6 field logging (opt-in msr_latency_log=1): structured JSON for offline weaknet analysis.
-    if (typeof localStorage !== 'undefined' && localStorage.getItem('msr_latency_log') === '1') {
+    // V6 field logging: DEFAULT ON (opt-out msr_latency_log='0') so field weaknet
+    // capture is never forgotten. Structured JSON for offline analysis.
+    if (typeof localStorage === 'undefined' || localStorage.getItem('msr_latency_log') !== '0') {
       const m = this.mergedMetrics;
       console.info('[latency-log]', JSON.stringify({
         kind: 'web_metrics', ts: Date.now(), room: this.roomId,
