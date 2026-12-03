@@ -8,13 +8,14 @@ teams); for development process details, consult git log directly. Newest versio
 ### Added
 
 - [sdk-client] Receive-side end-to-end latency reaches the client QoE snapshot:
-  `e2e_latency_ms` (capture -> arrival). The sender stamps the anchored monotonic
-  capture clock as `user_timestamp`; the receiver binds a packet-trailer reader when
-  the track is added and looks the decoded frame's RTP timestamp up against that
-  stamp. `fold_e2e_sample` clamps at 9999 ms, drops samples older than 5 s and
-  freezes on stall, so 0 means "no source / stale / stalled". Both hosts must be
-  NTP-aligned. C and C++ headers append the field at the tail of the snapshot
-  (additive-only, no ABI name-set change).
+  `e2e_latency_ms` (capture -> arrival) plus `e2e_valid`. The sender stamps the
+  anchored capture clock as `user_timestamp`; the receiver binds a packet-trailer
+  reader when the track is added and looks the decoded frame's RTP timestamp up
+  against that stamp. `fold_e2e_sample` accepts only fresh (<5 s) and sane
+  (<=9999 ms) samples: no sample, a stall, arrival before capture (clock skew) or
+  an absurd value leaves the last value in place but sets `e2e_valid = 0` — show
+  n/a, never 0 ms. Both hosts must be NTP-aligned. C and C++ headers append the
+  fields at the tail of the snapshot (additive-only, no ABI name-set change).
 
 - [sdk-field] Python's `link.Bus` gains `attach_file(token_path)`, the same MSTK token-file
   entry C and C++ already had (no need to split the token and verifying key by hand). It is

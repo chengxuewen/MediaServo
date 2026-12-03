@@ -121,7 +121,7 @@ pub trait PcHandle: Send + Sync + 'static {
         None
     }
     /// R2/T1.3: receive-side trailer E2E (arrival_us, e2e_us). [consumer.rs on_qoe tick]
-    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+    fn trailer_e2e_us(&self) -> Option<(u64, u64, bool)> {
         None
     }
     /// Create a data channel. [session.rs:377, 741]

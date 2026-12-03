@@ -39,6 +39,10 @@ pub struct QoeSnapshot {
     /// R2/T1.3: end-to-end capture->arrival ms (packet-trailer pipeline; 0 =
     /// no source / stale / stalled -- the defensive fold never invents a value).
     pub e2e_latency_ms: u32,
+    /// B2/A: whether `e2e_latency_ms` is a fresh, sane sample. False = no source,
+    /// stale, clock skew (arrival before capture) or absurd (> 9999 ms); callers
+    /// must show n/a rather than 0.
+    pub e2e_valid: bool,
     pub width: u32,
     pub height: u32,
     pub epoch: u32,
@@ -49,20 +53,26 @@ pub struct QoeSnapshot {
 /// sample keeps the last good value). Pure -> unit-testable.
 pub(crate) fn fold_e2e_sample(
     last_ms: u32,
-    sample: Option<(u64, u64)>, // (arrival_us, e2e_us)
+    sample: Option<(u64, u64, bool)>, // (arrival_us, e2e_us, sample_valid)
     now_ms: u64,
-) -> u32 {
-    const MAX_MS: u64 = 9_999; // clamp (the VIDEO_FRAME_LATENCY_MAX convention)
+) -> (u32, bool) {
+    const MAX_MS: u64 = 9_999; // sane upper bound (the TRRO-6600904 lesson)
     const FRESH_US: u64 = 5_000_000; // 5s freshness window (same order as the 3s FrameLoss bar)
-    let Some((arrival_us, e2e_us)) = sample else {
-        return last_ms; // no sample (stall / no trailer source) -> freeze
+    let Some((arrival_us, e2e_us, sample_valid)) = sample else {
+        return (last_ms, false); // no sample (stall / no trailer source) -> freeze, invalid
     };
+    if !sample_valid {
+        return (last_ms, false); // clock skew: arrival before capture
+    }
     let now_us = now_ms.saturating_mul(1000);
     if now_us.saturating_sub(arrival_us) > FRESH_US {
-        return last_ms; // stale sample -> freeze
+        return (last_ms, false); // stale sample -> freeze, invalid
     }
     let ms = e2e_us.saturating_add(500) / 1000;
-    ms.min(MAX_MS) as u32
+    if ms > MAX_MS {
+        return (last_ms, false); // absurd -> invalid, never a clamped lie
+    }
+    (ms as u32, true)
 }
 
 /// The differential state machine (exclusive within the slot -- plan §2.2).
@@ -109,7 +119,8 @@ impl QoeDiffer {
             avg_decode_ms,
             jitter_ms: (stats.jitter * 1000.0).round() as u32,
             rtt_ms: 0, // connection_stats sampled at the tick fills this (keeps the diff signature testable)
-            e2e_latency_ms: 0, // trailer_e2e_us folded at the tick (clamp/freshness/freeze)
+            e2e_latency_ms: 0, // trailer_e2e_us folded at the tick (clamp/freshness/validity)
+            e2e_valid: false, // set by the tick after the fold
             width: stats.frame_width,
             height: stats.frame_height,
             epoch: self.epoch,
@@ -302,10 +313,11 @@ impl Consumer {
                     .clone()
                     .and_then(|pc| pc.trailer_e2e_us());
                 let last = slot.last_e2e_ms.load(std::sync::atomic::Ordering::Relaxed);
-                let folded = fold_e2e_sample(last, e2e_sample, now);
+                let (folded, valid) = fold_e2e_sample(last, e2e_sample, now);
                 slot.last_e2e_ms
                     .store(folded, std::sync::atomic::Ordering::Relaxed);
                 snap.e2e_latency_ms = folded;
+                snap.e2e_valid = valid;
                 cb(snap);
             }
         })
@@ -327,13 +339,15 @@ mod qoe_tests {
     #[test]
     fn e2e_fold_defenses() {
         // normal: fresh 120ms sample passes through (+0.5 rounding)
-        assert_eq!(fold_e2e_sample(0, Some((1_000_000, 120_000)), 1_100), 120);
-        // clamp: absurd 30s e2e caps at 9999 (the TRRO-6600904 lesson, sanitized)
-        assert_eq!(fold_e2e_sample(0, Some((1_000_000, 30_000_000)), 1_100), 9_999);
-        // stale: sample older than 5s keeps the last good value (freeze)
-        assert_eq!(fold_e2e_sample(777, Some((1_000_000, 120_000)), 7_000), 777);
-        // stall: no sample keeps the last good value (freeze)
-        assert_eq!(fold_e2e_sample(777, None, 1_100), 777);
+        assert_eq!(fold_e2e_sample(0, Some((1_000_000, 120_000, true)), 1_100), (120, true));
+        // absurd 30s sample: invalid (do not present a clamped lie)
+        assert_eq!(fold_e2e_sample(0, Some((1_000_000, 30_000_000, true)), 1_100), (0, false));
+        // stale: sample older than 5s keeps the last good value but marks it invalid
+        assert_eq!(fold_e2e_sample(777, Some((1_000_000, 120_000, true)), 7_000), (777, false));
+        // stall: no sample keeps the last good value (freeze, invalid)
+        assert_eq!(fold_e2e_sample(777, None, 1_100), (777, false));
+        // clock skew: arrival before capture is flagged, never presented as 0
+        assert_eq!(fold_e2e_sample(777, Some((1_000_000, 5_000, false)), 1_100), (777, false));
     }
 
     fn stats_of(bytes: u64, fps: f64, lost: u64, received: u64, decoded: u64) -> VideoStreamStats {

@@ -116,7 +116,7 @@ impl PcHandle for SysPc {
         mediaservo_webrtc::traits::PeerConnectionApi::connection_stats(&self.pc)
     }
 
-    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+    fn trailer_e2e_us(&self) -> Option<(u64, u64, bool)> {
         // R2/T1.3: same forwarding pattern as connection_stats.
         mediaservo_webrtc::traits::PeerConnectionApi::trailer_e2e_us(&self.pc)
     }

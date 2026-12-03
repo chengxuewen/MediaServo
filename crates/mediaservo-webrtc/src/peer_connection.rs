@@ -287,9 +287,9 @@ impl crate::traits::PeerConnectionApi for RTCPeerConnection {
         self.backend.connection_stats()
     }
 
-    /// R2/T1.3: receive-side trailer E2E (arrival_us, e2e_us) -- forwarded to the
-    /// backend (webrtc_sys fills it from the on_frame trailer lookup).
-    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+    /// R2/T1.3 + B2/A: receive-side trailer E2E `(arrival_us, e2e_us, valid)` --
+    /// forwarded to the backend (webrtc_sys fills it from the on_frame lookup).
+    fn trailer_e2e_us(&self) -> Option<(u64, u64, bool)> {
         self.backend.trailer_e2e_us()
     }
 

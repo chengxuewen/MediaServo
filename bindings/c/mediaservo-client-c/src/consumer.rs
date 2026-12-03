@@ -43,6 +43,8 @@ pub struct mediaservo_client_qoe_snapshot_t {
     pub epoch: u32,
     /// R2/T1.3: capture->arrival ms (0 = no source / stale / stalled).
     pub e2e_latency_ms: u32,
+    /// B2/A: 1 = fresh & sane; 0 = no source / stale / skew / absurd.
+    pub e2e_valid: u32,
 }
 
 /// QOE callback C function pointer.
@@ -278,6 +280,7 @@ pub extern "C" fn mediaservo_client_consumer_on_qoe(
                 height: snap.height,
                 epoch: snap.epoch,
                 e2e_latency_ms: snap.e2e_latency_ms,
+                e2e_valid: u32::from(snap.e2e_valid),
             };
             cb_cb(&c_snap, ctx.0);
         };

@@ -313,6 +313,7 @@ typedef struct mediaservo_client_qoe_snapshot {
     uint32_t height;
     uint32_t epoch;          /* renegotiation-breakpoint generation (for identification only, not for business decisions) */
     uint32_t e2e_latency_ms; /* R2/T1.3: capture->arrival ms (packet-trailer pipeline; 0 = no source / stale / stalled; appended at the tail, additive-only) */
+    uint32_t e2e_valid;      /* B2/A: 1 = fresh & sane sample; 0 = no source/stale/clock-skew/absurd (show n/a, never 0) */
 } mediaservo_client_qoe_snapshot_t;
 
 typedef void (*mediaservo_client_qoe_cb)(const mediaservo_client_qoe_snapshot_t* snap, void* user);

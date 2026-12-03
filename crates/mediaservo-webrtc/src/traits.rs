@@ -162,9 +162,11 @@ pub trait PeerConnectionApi: Send + Sync + 'static {
         None
     }
 
-    /// R2/T1.3: latest receive-side packet-trailer E2E sample (arrival_us, e2e_us).
+    /// R2/T1.3 + B2/A: latest receive-side packet-trailer E2E sample
+    /// `(arrival_us, e2e_us, valid)`. `valid=false` means the local clock was
+    /// before the capture stamp (skew) — the caller must not present 0 as a value.
     /// None = backend without the trailer pipeline / no sample yet.
-    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+    fn trailer_e2e_us(&self) -> Option<(u64, u64, bool)> {
         None
     }
 

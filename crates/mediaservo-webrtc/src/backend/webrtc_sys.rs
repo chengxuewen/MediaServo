@@ -29,6 +29,7 @@ use crate::track::{RTCAudioTrackConfig, TrackKind, TrackReceiver};
 // Off by default (env-gated), one shot per process. `MEDIASERVO_STATS_DUMP_PATH`
 // selects the file (default /tmp/mediaservo-stats.json).
 static STATS_DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FRAME_CLOCK_DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn maybe_dump_raw_stats(json: &str) {
     if std::env::var_os("MEDIASERVO_STATS_DUMP").is_none() {
@@ -1070,7 +1071,7 @@ impl PcBackend for WebrtcSysPc {
     }
 
     /// R2/T1.2: latest receive-side trailer E2E sample (arrival_us, e2e_us).
-    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+    fn trailer_e2e_us(&self) -> Option<(u64, u64, bool)> {
         *self.callbacks.trailer_e2e.lock().unwrap()
     }
 
@@ -1711,7 +1712,7 @@ pub(crate) struct ObserverCallbacks {
     pub video_trailer_rx:
         Mutex<Option<SharedPtr<webrtc_sys::packet_trailer::ffi::PacketTrailerHandler>>>,
     /// R2/T1.2: most recent receive-side E2E sample (arrival_us, e2e_us).
-    pub trailer_e2e: Mutex<Option<(u64, u64)>>,
+    pub trailer_e2e: Mutex<Option<(u64, u64, bool)>>,
 }
 
 /// A staged media track plus its optional packet-trailer slot (send-side timing).
@@ -1952,14 +1953,35 @@ impl webrtc_sys::peer_connection_factory::PeerConnectionObserver for RealObserve
                             let handler = self.callbacks.video_trailer_rx.lock().unwrap().clone();
                             if let Some(h) = handler {
                                 let ts = h.lookup_timestamp(frame.timestamp());
+                                // B2 probe: one frame, three clock domains. Which one does
+                                // libwebrtc's ntp_time_ms use? (remote NTP vs local NTP)
+                                if std::env::var_os("MEDIASERVO_FRAME_CLOCK_DUMP").is_some()
+                                    && !FRAME_CLOCK_DUMPED
+                                        .swap(true, std::sync::atomic::Ordering::Relaxed)
+                                {
+                                    let now_ms = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis() as u64)
+                                        .unwrap_or(0);
+                                    tracing::info!(
+                                        "b2 frame clock: rtp_ts={} ntp_time_ms={} trailer_us={} local_ms={}",
+                                        frame.timestamp(),
+                                        frame.ntp_time_ms(),
+                                        ts,
+                                        now_ms
+                                    );
+                                }
                                 if ts != 0 && ts != u64::MAX {
                                     let arrival_us = std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map(|d| d.as_micros() as u64)
                                         .unwrap_or(0);
                                     let e2e_us = arrival_us.saturating_sub(ts);
+                                    // B2/A: a negative sample = local clock before the
+                                    // capture stamp (skew); flag it, never present it as 0.
+                                    let valid = arrival_us >= ts;
                                     *self.callbacks.trailer_e2e.lock().unwrap() =
-                                        Some((arrival_us, e2e_us));
+                                        Some((arrival_us, e2e_us, valid));
                                 }
                             }
                         }

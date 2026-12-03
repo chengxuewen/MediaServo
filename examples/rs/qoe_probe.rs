@@ -14,6 +14,9 @@ use mediaservo_common::protocol::PeerRole;
 
 #[tokio::main]
 async fn main() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
     if let Err(e) = run().await {
         eprintln!("qoe_probe FAILED: {e:#}");
         std::process::exit(1);
@@ -54,7 +57,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Duration::from_secs(1),
         Box::new(|s| {
             println!(
-                "qoe fps={} kbps={} loss={:.2}% decoded={} decode_ms={} jitter={} rtt={} e2e={}",
+                "qoe fps={} kbps={} loss={:.2}% decoded={} decode_ms={} jitter={} rtt={} e2e={} valid={}",
                 s.fps,
                 s.kbps,
                 s.lost_percent,
@@ -62,7 +65,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 s.avg_decode_ms,
                 s.jitter_ms,
                 s.rtt_ms,
-                s.e2e_latency_ms
+                s.e2e_latency_ms,
+                s.e2e_valid
             );
         }),
     );
