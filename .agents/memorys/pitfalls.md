@@ -275,6 +275,7 @@
 | PIT-267 | 端口被残留 harness 占用 / Firefox profile 锁 → ECONNREFUSED 或整跑挂起，先清场再跑 (2026-11-26) |
 | PIT-268 | bridge 强制 PATH 前缀 → 系统旧工具胜出，新版被挡住 (2026-12-03) |
 | PIT-269 | conda MESON_ARGS → mediasoup-sys 重复 buildtype；换 meson 版本后旧 build 目录也炸 (2026-12-03) |
+| PIT-270 | 脚本化批量改动“假成功”——锚点不匹配/断言被吞，文件没变 (2026-12-03) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2561,5 +2562,12 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **症状**: 三种形态依次出现——① `Got argument buildtype as both -Dbuildtype and --buildtype. Pick one.`；清目录后 ② `Build directory has been generated with Meson version 1.11.2, incompatible with the current version 1.12.0`；再清后 ③ `ERROR: Could not detect Ninja v1.8.2 or newer`。
 - **根因**: pixi 的 conda gcc 激活脚本导出 `MESON_ARGS=-Dbuildtype=release`；`mediasoup-sys` 的 `tasks.py` 把它与自己的 `--buildtype=<MEDIASOUP_BUILDTYPE>` 一起拼进 `meson setup`。入口脚本（`mediaservo.sh:768` 的 `env -u`、`all-gates.sh:12` 的 `unset`）已经处理，但裸 `cargo` / IDE / `pixi run cargo` 不经过它们。第二个报错是旧 `target/` 里跨 meson 版本的 build 目录残留。
 - **解法**: `.cargo/config.toml` 的 `[env]` 同时清空 **`MESON` 和 `MESON_ARGS`**（都 `force = true`；空串在 `tasks.py` 的 `os.getenv(...) or ...` 与 `if os.getenv(...)` 里等价于未设置）。只清 `MESON_ARGS` 会留下 conda 的 meson 1.12：`tasks.py:118` 看到 `$MESON` 存在就跳过 pip 安装，却仍把 `NINJA` 指向 `{PIP_MESON_NINJA_DIR}/bin/ninja`（不存在）→ 形态③。环境升级换了 meson 版本后还要 `rm -rf target/debug/build/mediasoup-sys-*/out`。
-- **验证**: `pixi run cargo check -p mediaservo-server` 通过（1m13s）；`pixi run cargo check --workspace` 通过（3m51s，0 error）；`clippy --workspace -- -D warnings` 见下一行结论。
+- **验证**: `pixi run cargo check -p mediaservo-server` 通过（1m13s）；`pixi run cargo check --workspace` 通过（3m51s，0 error）；`clippy --workspace -- -D warnings` 通过（先修了 webrtc_sys 的 `map_or`/嵌套 if 与 host 的 `while let` 两处 1.97 新 lint）。
 - **禁止**: 用裸 `cargo` 的失败判断“仓库编译坏了”（先看是否走了 pixi/入口脚本）；遇到 meson 版本冲突时不要 `--reconfigure`，直接清掉 `mediasoup-sys-*/out`。
+
+## PIT-270: 脚本化批量改动的“假成功”——锚点不匹配/断言被吞，文件其实没变 (2026-12-03)
+- **症状**: 连续三次用 python 脚本改 `targets.json` 与 `.gitignore`，脚本“跑完、无报错”，但文件原样；后面 `grep -c` 才发现那一行还在。
+- **根因**: ① 断言/`s.index()` 在 heredoc 里抛异常，但宿主只回传 stdout，stderr 被吞，看起来像成功；② 同一语义在父仓/子仓是两种布局（父仓 `generated` 是单行数组，子仓是逐行数组），行级锚点只在其中一种里存在；③ 锚点少了前导点号（`"opencode/..."` vs `".opencode/..."`），`count==1` 从未成立。
+- **解法**: 改完立刻**换一个命令回读**（`grep -c`、`json.load` 打印实际值），不以“脚本无输出”当成功；下手前先 `grep -n` 探一次真实文本与布局；结构化 JSON 优先 `json.load` → 改 → `json.dump`（容忍重新排版），否则按该文件实际布局处理。
+- **验证**: 独立命令断言旧值消失、新值存在；JSON 另跑一次 `python -c 'json.load(open(p))'` 确认可解析。
+- **禁止**: 拿“退出码 0”当编辑成功的证据；一个 heredoc 里连改多文件却不逐项回读。

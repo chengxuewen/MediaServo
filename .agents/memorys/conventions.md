@@ -61,6 +61,7 @@
 | C63 | 改名/换默认值改动＝grep 归零＋计数一致＋合计=分项（三件套） (2026-11-26) |
 | C64 | MCP 活体预览＝复制到 `.cache/tmp/ba/live.html` 并带 `?v=N` 破缓存 (2026-11-26) |
 | C65 | `_MS_STRIP_ENV` bridge 只去污染，不决定系统工具优先级 (2026-12-03) |
+| C66 | `.gitignore` 与索引互斥（tracked XOR ignored），门 `check_generated_tracked.py` (2026-12-03) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -886,3 +887,7 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
   `_ms_ensure_tools` 失败、`set -e` 杀掉整个 bindings 构建。去掉前缀后
   `build:deploy bindings` rc=0，FrameBus 工具与 SDL3 一并构建成功。
 
+## C66: `.gitignore` 与索引必须互斥——被忽略的路径不得被跟踪 (2026-12-03)
+- **约束**: 每个生成物路径要么被 `.gitignore` 覆盖、要么在索引里，二者取一；禁止“已跟踪却也被忽略”（下一次 `git rm --cached` 会静默丢文件），也禁止“既没跟踪也没忽略”（每次 sync 后一堆 `??`）。
+- **检查**: `python3 scripts/agents/check_generated_tracked.py`（路径从 `hosts` 推导，断言 tracked XOR ignored）；父仓 `./msrtc.sh ci` 第 1 步会调用它。
+- **来源**: 2026-12-03 两个实例（子仓 `.opencode/opencode.json` 被忽略却已入库；父/子仓 `generated` 清单与事实相反），记于 D306。
