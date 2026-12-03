@@ -65,6 +65,10 @@ Develop:
   test | e2e <suite>         workspace test run / end-to-end lane
   config show|validate|set   resolved configuration
 
+Agent tooling (standalone; same generator the parent shell wraps):
+  agents <sync|check|status> materialize/verify host layers from .agents/
+  mcp <status|setup|sync|index|pins>  MCP server registry
+
 Housekeeping:
   clean [--logs] [--dry-run] build-tree clean; --logs drops logs, keeps state
 
@@ -89,6 +93,28 @@ HEOF
         # caught at retirement). Single source = root Cargo.toml [workspace.package].
         sed -n '/\[workspace.package\]/,/^\[/p' "$ROOT/Cargo.toml" | sed -n 's/^version *= *"\(.*\)"/\1/p' | head -1
         exit 0
+        ;;
+    agents)
+        # Untracked host projections are built here; cwd pinned so the default
+        # --source/--target-root land on the repo even when called from elsewhere.
+        shift || true
+        cd "$ROOT" || exit 2
+        exec python3 scripts/agents/cli.py "$@"
+        ;;
+    mcp)
+        shift || true
+        MCP_CMD="${1:-status}"
+        shift || true
+        case "$MCP_CMD" in
+            status|setup|sync|index)
+                [ "$#" -eq 0 ] || { echo "mcp: unexpected extra arguments: $*" >&2; exit 2; }
+                cd "$ROOT" || exit 2
+                exec python3 scripts/agents/mcp_cli.py "$MCP_CMD" ;;
+            pins)
+                [ "$#" -eq 0 ] || { echo "mcp: unexpected extra arguments: $*" >&2; exit 2; }
+                exec cat "$ROOT/scripts/agents/mcp-servers.json" ;;
+            *) echo "mcp: status|setup|sync|index|pins" >&2; exit 2 ;;
+        esac
         ;;
 esac
 if [ "${MEDIASERVO_NO_PIXI:-}" != 1 ]; then

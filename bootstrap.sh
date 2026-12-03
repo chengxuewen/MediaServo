@@ -37,7 +37,7 @@ if $pixi_needs_install; then
     bash "${BOOTSTRAP_DIR}/scripts/pixi-init.sh"
 else
     # Step 1: Only install project dependencies
-    echo "[1/2] Installing project dependencies..."
+    echo "[1/3] Installing project dependencies..."
     cd "${PROJECT_ROOT}"
     "${PIXI_BIN}" install --manifest-path "${PROJECT_ROOT}/pixi.toml" || true
 fi
@@ -45,8 +45,11 @@ fi
 echo ""
 
 # Step 2: Activate pixi environment
-echo "[2/2] Activating pixi environment..."
+echo "[2/3] Activating pixi environment..."
 source "${BOOTSTRAP_DIR}/scripts/pixi-shell.sh"
+echo ""
+echo "[3/3] Generating host layers (codebuddy/qoder/opencode, untracked)..."
+"${PIXI_BIN:-pixi}" run --manifest-path "${PROJECT_ROOT}/pixi.toml" agents sync
 
 END_TIME=$(date +%s)
 ELAPSED=$((END_TIME - START_TIME))

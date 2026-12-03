@@ -1,7 +1,0 @@
----
-description: Rust Hooks
-alwaysApply: false
----
-
-External rule -- read the true source when this applies.
-True source: `.agents/rules/rust/hooks.md`

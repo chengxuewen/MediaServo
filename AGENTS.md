@@ -18,7 +18,6 @@ MediaServo/
 ├── .omo/
 ├── .opencode/  # OpenCode configuration (plugins, MCP, LSP, instructions)
 ├── .qoder/
-├── .sisyphus/
 ├── .vscode/
 ├── PolyOrch/  # product-surface submodule (orchestration UI)
 ├── bindings/  # FFI bindings (python / c)
@@ -33,8 +32,8 @@ MediaServo/
 │   ├── mediaservo-media/  # Media pipeline: pipeline, broadcast, engine, transform
 │   ├── mediaservo-server/  # Server app (signaling+relay+monitoring)
 │   └── mediaservo-webrtc/  # WebRTC abstraction (stub / webrtc-rs / webrtc-sys)
-├── data/
 ├── deploy/  # deployment presets (oxmgr services)
+├── dist/
 ├── docker/  # container build + compose
 ├── docs/  # design docs (architecture + modules + reference + research)
 ├── examples/  # example programs (cxx / rs / py)
@@ -222,31 +221,23 @@ Paths are relative to this file's directory.
 
 | Rule | When to read |
 |------|--------------|
-| `.agents/rules/perl/coding-style.md` | perl work |
-| `.agents/rules/perl/hooks.md` | perl work |
-| `.agents/rules/perl/patterns.md` | perl work |
-| `.agents/rules/perl/security.md` | perl work |
-| `.agents/rules/perl/testing.md` | perl work |
-| `.agents/rules/golang/coding-style.md` | golang work |
-| `.agents/rules/golang/hooks.md` | golang work |
-| `.agents/rules/golang/patterns.md` | golang work |
-| `.agents/rules/golang/security.md` | golang work |
-| `.agents/rules/golang/testing.md` | golang work |
+| `.agents/rules/web/coding-style.md` | web work |
+| `.agents/rules/web/design-quality.md` | web work |
+| `.agents/rules/web/hooks.md` | web work |
+| `.agents/rules/web/patterns.md` | web work |
+| `.agents/rules/web/performance.md` | web work |
+| `.agents/rules/web/security.md` | web work |
+| `.agents/rules/web/testing.md` | web work |
 | `.agents/rules/java/coding-style.md` | java work |
 | `.agents/rules/java/hooks.md` | java work |
 | `.agents/rules/java/patterns.md` | java work |
 | `.agents/rules/java/security.md` | java work |
 | `.agents/rules/java/testing.md` | java work |
-| `.agents/rules/csharp/coding-style.md` | csharp work |
-| `.agents/rules/csharp/hooks.md` | csharp work |
-| `.agents/rules/csharp/patterns.md` | csharp work |
-| `.agents/rules/csharp/security.md` | csharp work |
-| `.agents/rules/csharp/testing.md` | csharp work |
-| `.agents/rules/typescript/coding-style.md` | typescript work |
-| `.agents/rules/typescript/hooks.md` | typescript work |
-| `.agents/rules/typescript/patterns.md` | typescript work |
-| `.agents/rules/typescript/security.md` | typescript work |
-| `.agents/rules/typescript/testing.md` | typescript work |
+| `.agents/rules/php/coding-style.md` | php work |
+| `.agents/rules/php/hooks.md` | php work |
+| `.agents/rules/php/patterns.md` | php work |
+| `.agents/rules/php/security.md` | php work |
+| `.agents/rules/php/testing.md` | php work |
 | `.agents/rules/kotlin/coding-style.md` | kotlin work |
 | `.agents/rules/kotlin/hooks.md` | kotlin work |
 | `.agents/rules/kotlin/patterns.md` | kotlin work |
@@ -262,6 +253,21 @@ Paths are relative to this file's directory.
 | `.agents/rules/dart/patterns.md` | dart work |
 | `.agents/rules/dart/security.md` | dart work |
 | `.agents/rules/dart/testing.md` | dart work |
+| `.agents/rules/python/coding-style.md` | python work |
+| `.agents/rules/python/hooks.md` | python work |
+| `.agents/rules/python/patterns.md` | python work |
+| `.agents/rules/python/security.md` | python work |
+| `.agents/rules/python/testing.md` | python work |
+| `.agents/rules/csharp/coding-style.md` | csharp work |
+| `.agents/rules/csharp/hooks.md` | csharp work |
+| `.agents/rules/csharp/patterns.md` | csharp work |
+| `.agents/rules/csharp/security.md` | csharp work |
+| `.agents/rules/csharp/testing.md` | csharp work |
+| `.agents/rules/typescript/coding-style.md` | typescript work |
+| `.agents/rules/typescript/hooks.md` | typescript work |
+| `.agents/rules/typescript/patterns.md` | typescript work |
+| `.agents/rules/typescript/security.md` | typescript work |
+| `.agents/rules/typescript/testing.md` | typescript work |
 | `.agents/rules/common/agents.md` | common work |
 | `.agents/rules/common/code-review.md` | common work |
 | `.agents/rules/common/coding-style.md` | common work |
@@ -279,31 +285,24 @@ Paths are relative to this file's directory.
 | `.agents/rules/common/security.md` | common work |
 | `.agents/rules/common/testing.md` | common work |
 | `.agents/rules/common/tool-routing.md` | common work |
-| `.agents/rules/rust/coding-style.md` | rust work |
-| `.agents/rules/rust/hooks.md` | rust work |
-| `.agents/rules/rust/patterns.md` | rust work |
-| `.agents/rules/rust/security.md` | rust work |
-| `.agents/rules/rust/testing.md` | rust work |
 | `.agents/rules/swift/coding-style.md` | swift work |
 | `.agents/rules/swift/hooks.md` | swift work |
 | `.agents/rules/swift/patterns.md` | swift work |
 | `.agents/rules/swift/security.md` | swift work |
 | `.agents/rules/swift/testing.md` | swift work |
-| `.agents/rules/web/coding-style.md` | web work |
-| `.agents/rules/web/design-quality.md` | web work |
-| `.agents/rules/web/hooks.md` | web work |
-| `.agents/rules/web/patterns.md` | web work |
-| `.agents/rules/web/performance.md` | web work |
-| `.agents/rules/web/security.md` | web work |
-| `.agents/rules/web/testing.md` | web work |
-| `.agents/rules/php/coding-style.md` | php work |
-| `.agents/rules/php/hooks.md` | php work |
-| `.agents/rules/php/patterns.md` | php work |
-| `.agents/rules/php/security.md` | php work |
-| `.agents/rules/php/testing.md` | php work |
-| `.agents/rules/python/coding-style.md` | python work |
-| `.agents/rules/python/hooks.md` | python work |
-| `.agents/rules/python/patterns.md` | python work |
-| `.agents/rules/python/security.md` | python work |
-| `.agents/rules/python/testing.md` | python work |
+| `.agents/rules/golang/coding-style.md` | golang work |
+| `.agents/rules/golang/hooks.md` | golang work |
+| `.agents/rules/golang/patterns.md` | golang work |
+| `.agents/rules/golang/security.md` | golang work |
+| `.agents/rules/golang/testing.md` | golang work |
+| `.agents/rules/perl/coding-style.md` | perl work |
+| `.agents/rules/perl/hooks.md` | perl work |
+| `.agents/rules/perl/patterns.md` | perl work |
+| `.agents/rules/perl/security.md` | perl work |
+| `.agents/rules/perl/testing.md` | perl work |
+| `.agents/rules/rust/coding-style.md` | rust work |
+| `.agents/rules/rust/hooks.md` | rust work |
+| `.agents/rules/rust/patterns.md` | rust work |
+| `.agents/rules/rust/security.md` | rust work |
+| `.agents/rules/rust/testing.md` | rust work |
 <!-- END:rules-index -->

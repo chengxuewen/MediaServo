@@ -19,13 +19,3 @@ fi
 
 "$PIXI" run agents sync
 "$PIXI" run agents check
-
-# Stage every tracked generated artefact from the ONE list in targets.json
-# (a hand-written add-list drifted in the donor repo; keep it data-driven).
-python3 - <<'PY' | while IFS= read -r path; do
-import json
-print("\n".join(json.load(open(".agents/targets.json"))["generated_tracked"]))
-PY
-    [ -n "$path" ] || continue
-    git add -- "$path" 2>/dev/null || true
-done

@@ -1,7 +1,0 @@
----
-description: Performance Optimization
-alwaysApply: false
----
-
-External rule -- read the true source when this applies.
-True source: `.agents/rules/common/performance.md`

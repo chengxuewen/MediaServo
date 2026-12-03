@@ -7,7 +7,7 @@
     "opencode"
   ],
   "opencode_dialect": "v2",
-  "generated_tracked": [
+  "generated": [
     ".mcp.json",
     "SKILL.md",
     "CONSTRAINTS.md",
