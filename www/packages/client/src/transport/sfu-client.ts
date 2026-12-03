@@ -13,6 +13,7 @@ import type { Consumer, Transport as MsTransport } from 'mediasoup-client/types'
 import type { DtlsParameters as MsDtlsParameters, RtpParameters } from 'mediasoup-client/types';
 import { avgDecodeMs as computeAvgDecodeMs, playoutMs as computePlayoutMs, rttMs } from '../stats-math';
 import { findAnchor, latencySamples, summarize } from '../trailer-latency';
+import { probeBudget } from '../probe-budget';
 
 // RFC 8285 extmap that carries the absolute capture time; Chrome gates it to
 // "stopped" by default, so the receiver must opt in to negotiate it.
@@ -259,6 +260,12 @@ export class SfuConsumerClient {
   private trailerFrames: { rtp: number; captureUs: bigint }[] = [];
   private mstpSamples: { ts: number; at: number }[] = [];
   private mstpStop: (() => void) | null = null;
+  private probeFocused = false;
+  private probeSlotHeld = false;
+  // V7 (ruling 19): LAT probe default-on for visible tiles, opt-out via msr_latency_off=1.
+  // Decoupled from the verbose captureTime logging flag (onCaptureTime).
+  private latencyEnabled = typeof localStorage === 'undefined' || localStorage.getItem('msr_latency_off') !== '1';
+  private get probeWanted(): boolean { return this.captureTimeProbe !== null || this.latencyEnabled; }
   /** P4-5: TURN/STUN servers injected into the transport-window PCs (scoped
    *  patch, see withIceServers). Empty/undefined = LAN default, no patching. */
   private iceServers: RTCIceServer[] | undefined = undefined;
@@ -294,6 +301,9 @@ export class SfuConsumerClient {
       /** B4 probe: read the negotiated abs-capture-time extension from encoded
        *  video frames (RTCRtpScriptTransform). Enabled only by a debug flag. */
       onCaptureTime?: (ms: number) => void;
+      /** S5/V7 (ruling 19): this tile is the focused/zoomed one -> reserved probe
+       *  priority; non-focused tiles fall back to no probe when over CPU budget. */
+      probeFocused?: boolean;
     },
   ) {
     this.onTrack = callbacks.onTrack;
@@ -302,6 +312,7 @@ export class SfuConsumerClient {
     this.floorDelegate = options?.onFloorFrame ?? null;
     this.presenceDelegate = options?.onPresence ?? null;
     this.captureTimeProbe = options?.onCaptureTime ?? null;
+    this.probeFocused = options?.probeFocused ?? false;
     if (options?.labels?.length) this.labels = new Set(options.labels);
     else if (options?.expectedLabel) this.labels = new Set([options.expectedLabel]);
     if (options?.isolatedLabels?.length) this.isolatedLabels = new Set(options.isolatedLabels);
@@ -399,7 +410,7 @@ export class SfuConsumerClient {
     // The probe forces abs-capture-time: Chrome knows it but defaults it to
     // "stopped", so the offer omits it and no capture time ever arrives.
     this.device = new Device(
-      this.captureTimeProbe
+      this.probeWanted
         ? { forcedRtpExtensions: { [ABS_CAPTURE_TIME_URI]: true } as never }
         : undefined,
     );
@@ -478,7 +489,7 @@ export class SfuConsumerClient {
         // sctpParameters omitted — P1 has no browser SFU-DC (the control plane joins with the P2 host-controller migration).
         // Chromium 151 still needs the legacy flag for a receiver script
         // transform to receive frames (measured; the probe is opt-in).
-        ...(this.captureTimeProbe
+        ...(this.probeWanted
           ? { additionalSettings: { encodedInsertableStreams: true } as never }
           : {}),
       }),
@@ -588,9 +599,13 @@ export class SfuConsumerClient {
       // single-consumer pointer (metrics/watchdog/onTrack compatibility).
       this.consumers.set(producerId, { consumer, kind, label });
       if (!this.consumer) this.consumer = consumer;
-      if (kind === 'video') {
-        this.attachCaptureProbe(consumer);
-        if (this.captureTimeProbe) this.attachMstp(consumer.track);
+      if (kind === 'video' && this.probeWanted) {
+        // V7 (ruling 19): bounded probe concurrency; focused tile has priority.
+        if (probeBudget.acquire(this.probeFocused)) {
+          this.probeSlotHeld = true;
+          this.attachCaptureProbe(consumer);
+          this.attachMstp(consumer.track);
+        }
       }
       this.clearPlayWatchdog();
       this.playRounds = 0;
@@ -764,8 +779,7 @@ export class SfuConsumerClient {
   /** B4 probe: attach an encoded-frame transform that reports abs-capture-time.
    *  Read-only pass-through; the transform never mutates the frame. */
   private attachCaptureProbe(consumer: Consumer): void {
-    const sink = this.captureTimeProbe;
-    if (!sink) return;
+    const sink = this.captureTimeProbe; // may be null: LAT probe runs without verbose logging
     console.info('[captureProbe] attach');
     const Ctor = (globalThis as unknown as {
       RTCRtpScriptTransform?: new (worker: Worker) => unknown;
@@ -818,7 +832,7 @@ export class SfuConsumerClient {
     const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
     worker.onerror = (e) => console.info('[captureProbe] worker-error', e.message);
     worker.onmessage = (e: MessageEvent<number | { kind: string; rtp?: number; trailerUs?: string | null }>) => {
-      if (typeof e.data === 'number') { sink(e.data); return; }
+      if (typeof e.data === 'number') { if (sink) sink(e.data); return; }
       const d = e.data;
       if (d.kind === 'frame' && typeof d.rtp === 'number' && d.trailerUs != null) {
         this.trailerFrames.push({ rtp: d.rtp, captureUs: BigInt(d.trailerUs) });
@@ -980,7 +994,7 @@ export class SfuConsumerClient {
         if (playout !== undefined) patch.playoutMs = playout;
         if (avgDecode !== undefined) patch.avgDecodeMs = avgDecode;
         // S5: unified-trailer LAT (capture -> decoded delivery), rtp anchor join (S3).
-        if (this.captureTimeProbe && this.trailerFrames.length > 0 && this.mstpSamples.length > 0) {
+        if (this.probeWanted && this.trailerFrames.length > 0 && this.mstpSamples.length > 0) {
           const anchor = findAnchor(this.trailerFrames.map((f) => f.rtp), this.mstpSamples.map((m) => m.ts));
           if (anchor) {
             const sum = summarize(latencySamples(
@@ -1183,6 +1197,7 @@ export class SfuConsumerClient {
     if (this.playTimer) { clearTimeout(this.playTimer); this.playTimer = null; } // W2: tear down the watchdog on unmount (prevents ghost rounds)
     this.stopMetrics();
     if (this.mstpStop) { this.mstpStop(); this.mstpStop = null; }
+    if (this.probeSlotHeld) { probeBudget.release(); this.probeSlotHeld = false; }
     this.trailerFrames = [];
     this.mstpSamples = [];
     this.transport?.close();

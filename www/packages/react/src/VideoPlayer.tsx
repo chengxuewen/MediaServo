@@ -152,8 +152,9 @@ export default function VideoPlayer({ roomId, serverUrl, token, streamLabel, onC
     const logT = (msg: string) => console.log(`[T+${Math.round(performance.now() - t0)}ms] [VideoPlayer] ${msg}`);
     // B4 probe: opt-in (localStorage flag) read of the negotiated abs-capture-time.
     const probeCapture = typeof localStorage !== 'undefined' && localStorage.getItem('msr_capture_probe') === '1';
-    const clientOpts: { expectedLabel?: string; onCaptureTime?: (ms: number) => void } = {};
+    const clientOpts: { expectedLabel?: string; onCaptureTime?: (ms: number) => void; probeFocused?: boolean } = {};
     if (streamLabel) clientOpts.expectedLabel = streamLabel;
+    clientOpts.probeFocused = zoomed || variant === 'modal';
     if (probeCapture) clientOpts.onCaptureTime = (ms) => console.info('[captureTime]', ms);
     if (probeCapture) console.info('[captureProbe] enabled');
     const client = new SfuConsumerClient(serverUrl, roomId, token, {
