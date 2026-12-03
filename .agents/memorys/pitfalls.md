@@ -276,6 +276,13 @@
 | PIT-268 | bridge 强制 PATH 前缀 → 系统旧工具胜出，新版被挡住 (2026-12-03) |
 | PIT-269 | conda MESON_ARGS → mediasoup-sys 重复 buildtype；换 meson 版本后旧 build 目录也炸 (2026-12-03) |
 | PIT-270 | 脚本化批量改动“假成功”——锚点不匹配/断言被吞，文件没变 (2026-12-03) |
+| PIT-271 | 周期信号探针只采前 N 帧 → 假阴性（abs-capture-time ~1/s） (2026-12-03) |
+| PIT-272 | 有界通道 + 读前 sleep 注入延迟 → 积压累积假 shift；用 due 延迟队列 (2026-12-03) |
+| PIT-273 | 最近邻时间配对抵消注入证伪；用流属性 rtp 锚点配对 (2026-12-03) |
+| PIT-274 | SFU simulcast 交付最低层；烧字/测试分辨率须 == 交付层 (2026-12-03) |
+| PIT-275 | 探针/MSTP 生命周期误绑 metrics tick 重置 → reader 被取消 (2026-12-03) |
+| PIT-276 | 共享预算 acquire/release 须按 owner 配平（多实例/reconnect 泄漏） (2026-12-03) |
+| PIT-277 | “默认开” tracing 日志仍被 RUST_LOG 过滤；恒捕获用 stderr (2026-12-03) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2571,3 +2578,52 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 改完立刻**换一个命令回读**（`grep -c`、`json.load` 打印实际值），不以“脚本无输出”当成功；下手前先 `grep -n` 探一次真实文本与布局；结构化 JSON 优先 `json.load` → 改 → `json.dump`（容忍重新排版），否则按该文件实际布局处理。
 - **验证**: 独立命令断言旧值消失、新值存在；JSON 另跑一次 `python -c 'json.load(open(p))'` 确认可解析。
 - **禁止**: 拿“退出码 0”当编辑成功的证据；一个 heredoc 里连改多文件却不逐项回读。
+
+## PIT-271: 周期信号探针只采前 N 帧 → 假阴性 (2026-12-03)
+- **症状**: 原生接收侧探 `abs-capture-time`，前 5 帧 `CaptureTime()` 全 none，几乎误判"libwebrtc 不填充"。
+- **根因**: 该扩展按规范**周期发送**（~1/s），不是每帧带；前 N 帧恰好都没带扩展 → 采样假象。
+- **解法**: 周期信号要**扫足够多帧并计数命中**（本次扫 450 帧统计 capture/header/offset 非零次数），而非打前几条就下结论。配合 SDP extmap dump 分清"没协商"与"没填充"。
+- **验证**: `MEDIASERVO_CAPTURE_TIME_PROBE=1` 扫 450 帧 `summary frames=450 capture=0 header=0 offset=0` + offer/answer 都带 extmap:5 → 定性"协商成功但接收侧不填充"。
+- **禁止**: 用前 N 帧的阴性结果给周期信号下"不可用"结论。
+
+## PIT-272: 有界通道 + 读前 sleep 注入延迟 → 积压累积假 shift (2026-12-03)
+- **症状**: 闭环延迟例子注入 100ms，实测 shift 跑到 389ms（应 ~100）。
+- **根因**: 在 `frames.recv()` 后、读前 `sleep(inject)`，有界 mpsc 通道在 sleep 期间积压，每帧排队延迟累积 → 越读越旧。
+- **解法**: 用**延迟队列**：每帧 `due = 到达时刻 + inject`，到点释放（`while front.due <= now`）， recv 循环不阻塞。每帧延迟恒为 inject、不累积。
+- **验证**: 注入 100ms → e2e p50 移位 100–103ms（±10）；attempts 不塌陷。
+- **禁止**: 用"读前 sleep"在有界通道上模拟恒定延迟。
+
+## PIT-273: 最近邻时间配对抵消注入证伪 (2026-12-03)
+- **症状**: Web 包尾路线 LAT 注入 100ms 后 p50 不变（假阴性），证伪失败。
+- **根因**: 交付时刻与采集戳用**最近邻时间**配对——延迟后的交付被配到**另一帧**的采集戳，差值抵消。
+- **解法**: 用**流属性锚点**配对：`ts_us = (1000/90)·rtp + b`，按帧序对齐 k 使 `var(ts−a·rtp)` 最小，逐帧配同一帧。b 与注入无关（跨基线/注入一致）。
+- **验证**: 锚点 b 基线/注入完全相同；注入 100ms → LAT shift 100.6ms。
+- **禁止**: 用时间最近邻给"采集→交付"配对做延迟证伪。
+
+## PIT-274: SFU simulcast 交付最低层；烧字/测试分辨率须 == 交付层 (2026-12-03)
+- **症状**: 原生烧毫秒字 1280×720 推流，收端字形读回 decode_rate=0。
+- **根因**: mediasoup simulcast 默认交付**最低层 320×180**，1280 上烧的 6×10 字缩到 ~1.5px 不可读。
+- **解法**: 烧字/像素级测试的**源分辨率须等于收端实际交付层**（本次定 320×180）；或显式选层。读回前先看 `frame.width/height`。
+- **验证**: 320×180 烧字==交付 → decode_rate 1.0；`[clock-debug] w=320 h=180`。
+- **禁止**: 假设收端分辨率==推流分辨率（simulcast 会降层）。
+
+## PIT-275: 探针/MSTP 生命周期误绑 metrics tick 重置 (2026-12-03)
+- **症状**: Web LAT 恒 `—`，诊断 `mstp=0`（MSTP 收不到帧）。
+- **根因**: `startMetrics()` 开头调 `stopMetrics()`，而 stopMetrics 里取消了刚在 `attachMstp` 启动的 reader → MSTP 立即被杀。
+- **解法**: 资源（MSTP/探针）生命周期**与 metrics tick 重置解耦**：独立 `teardownProbe()`，只在 stream swap/reconnect/close 调用，不在 stopMetrics。
+- **验证**: 解耦后 mstp=239、产品 LAT=12ms。
+- **禁止**: 把长生命周期资源的清理放进会被频繁调用的 metrics 重置路径。
+
+## PIT-276: 共享预算 acquire/release 须按 owner 配平 (2026-12-03)
+- **症状**: 复审发现多 producer/reconnect 后探针预算泄漏 → 全 tile 永久 `—`。
+- **根因**: 每个 video producer 都 `acquire` 预算槽，但 `probeSlotHeld` 是单 bool、close 只 release 一次；restartStream 不释放 → active 只增不减。
+- **解法**: **每 owner（客户端）一槽**：acquire 加 `!held` 守卫；`teardownProbe()` 在 restartStream/close 释放，acquire/release 按 owner 配平。
+- **验证**: 9 路全墙 8 探针+1 `—`（maxSlots=8 精确）；reconnect 路径释放后再 acquire。
+- **禁止**: 多实例共享计数预算却按单 bool 释放。
+
+## PIT-277: “默认开” tracing 日志仍被 RUST_LOG 过滤 (2026-12-03)
+- **症状**: 延迟日志改"默认开"后，裸跑（无 RUST_LOG）仍看不到日志。
+- **根因**: `tracing::info!` 受 subscriber 过滤；`EnvFilter::from_default_env()` 无 RUST_LOG 时默认 ERROR → info 被吞。"默认开门"≠"默认捕获"。
+- **解法**: 要恒捕获的字段日志走 **stderr（`eprintln!`）**，不依赖 tracing 过滤；opt-out 用独立 env（`MEDIASERVO_LATENCY_LOG=0`）。
+- **验证**: 无任何 env/RUST_LOG → stderr 直出 JSON；`=0` → 0 条。
+- **禁止**: 把"必须被采集"的日志只挂在 info 级 tracing 上。
