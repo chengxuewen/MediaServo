@@ -599,8 +599,9 @@ export class SfuConsumerClient {
       // single-consumer pointer (metrics/watchdog/onTrack compatibility).
       this.consumers.set(producerId, { consumer, kind, label });
       if (!this.consumer) this.consumer = consumer;
-      if (kind === 'video' && this.probeWanted) {
-        // V7 (ruling 19): bounded probe concurrency; focused tile has priority.
+      if (kind === 'video' && this.probeWanted && !this.probeSlotHeld) {
+        // V7 (ruling 19): one probe slot per client (metrics track the first stream);
+        // focused tile has priority. Guard prevents multi-producer/reconnect over-acquire.
         if (probeBudget.acquire(this.probeFocused)) {
           this.probeSlotHeld = true;
           this.attachCaptureProbe(consumer);
@@ -1079,6 +1080,15 @@ export class SfuConsumerClient {
     this.resetMetricBaselines();
   }
 
+  // S5/V7: tear down the LAT probe — stop MSTP, release the budget slot, clear buffers.
+  // Called on restartStream (reconnect/self-heal) and close so acquire/release stay balanced.
+  private teardownProbe(): void {
+    if (this.mstpStop) { this.mstpStop(); this.mstpStop = null; }
+    if (this.probeSlotHeld) { probeBudget.release(); this.probeSlotHeld = false; }
+    this.trailerFrames = [];
+    this.mstpSamples = [];
+  }
+
   /**
    * W1: unlimited backoff reconnect — under multi-host stress the server crash-revive cycle (oxmgr backoff can reach minutes) must never leave a permanent red banner.
    *  Only two exits: unmount (closed) / auth terminal.*/
@@ -1134,6 +1144,7 @@ export class SfuConsumerClient {
     this.restarting = true;
     try {
       this.stopMetrics();
+      this.teardownProbe();
       this.transport?.close();
       this.transport = null;
       this.device = null;
@@ -1196,10 +1207,7 @@ export class SfuConsumerClient {
     this.closed = true;  // PIT-50: set the flag first to prevent onclose reconnect
     if (this.playTimer) { clearTimeout(this.playTimer); this.playTimer = null; } // W2: tear down the watchdog on unmount (prevents ghost rounds)
     this.stopMetrics();
-    if (this.mstpStop) { this.mstpStop(); this.mstpStop = null; }
-    if (this.probeSlotHeld) { probeBudget.release(); this.probeSlotHeld = false; }
-    this.trailerFrames = [];
-    this.mstpSamples = [];
+    this.teardownProbe();
     this.transport?.close();
     this.transport = null;
     this.device = null;
