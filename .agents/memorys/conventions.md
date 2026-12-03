@@ -906,3 +906,13 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 凡依赖浏览器"原始媒体帧"API（insertable streams / `MediaStreamTrackProcessor` / `RTCRtpScriptTransform`）或跨机墙钟差的测量功能，lab 验证须覆盖**真实部署条件**：① origin 的 secure context（HTTPS 或 LAN IP HTTP，**不能只 localhost**——回环豁免会掩盖 insecure 失效）② 跨机时钟（浏览器与发端不同机，同机会掩盖 clock skew）。localhost 同机一次掩盖两个部署坑。
 - **检查**: A/B 对照**只换 origin**（LAN IP vs localhost）读 `window.isSecureContext` + 功能输出；跨机场景查 NTP/PTP 同步。本次 monitor LAT：LAN IP 全 `—`、localhost 40–48ms（PIT-278）。
 - **来源**: web-stat-latency S8，部署 monitor LAT 全 `—` 根因 insecure context，lab localhost 同机双重掩盖。
+
+## C70: 判浏览器/平台 API 可用性须验行为非 typeof（门控可能在功能层不在构造函数层） (2026-12-03)
+- **约束**: 判定某浏览器/平台 API 是否可用，**验行为，别只看 `typeof`**。secure-context 等门控可能落在**功能层**（帧投递 / transport 构造）而非构造函数层——insecure context 下 `typeof RTCRtpScriptTransform === 'function'` 仍成立，但 `encodedInsertableStreams` 不投递帧。从 typeof 推断功能会误判根因。
+- **检查**: 单变量 A/B（PIT-50）**只换待测条件**（如 origin secure/insecure）读功能输出。本次 monitor LAT：LAN IP（typeof=function 但 `isSecureContext=false`）全 `—`、localhost 40–48ms。
+- **来源**: web-stat-latency S8 排查，先误判"insecure→构造函数 undefined→guard return"，Playwright 实证构造函数仍在、门控在功能层（PIT-278）。
+
+## C71: 验部署实际产物 grep bundle 标记 + mtime vs 提交时间，别信版本标签（web/native 产物不同步） (2026-12-03)
+- **约束**: 验证部署**实际运行**的产物，须 `grep` bundle 内容标记 + 比对 mtime 与提交时间，**别信版本标签**。本仓 web dist 与 native 产物（`out/packages`/`out/bindings`）分别重建，版本标签滞后/不同步（`out/packages` 标 0.1.3 但 web monitor dist 已含 S5 包尾代码）。
+- **检查**: `grep -rl "<feature-marker>" out/server/web/**/assets/*.js` + `ls -la` mtime vs `git log -1 --format=%ci <commit>`。本次 monitor dist mtime 17:47 晚于 S5 提交 17:29 且含 `msr_latency_off`/`trailerFrames` → 排除"旧 bundle"假设。
+- **来源**: web-stat-latency S8，LAT 全 `—` 排查先疑旧 bundle，grep 部署 dist 实证含 S5 → 转向 secure-context 真因。
