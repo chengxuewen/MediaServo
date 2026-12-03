@@ -110,3 +110,22 @@ Key design: GStreamer and libwebrtc are coupled through the pure-byte `&[u8]` in
 - No GUI dependencies; suitable for embedded devices
 - Embedded Web config page (localhost)
 - Contains only the production SDK (capture, encode, push)
+
+## 3. Cross-machine clock constraint (e2e latency)
+
+The native playback latency `e2e_latency_ms` is computed as **receiver local wall clock
+minus the sender's capture NTP stamp** (`crates/mediaservo-webrtc/src/backend/webrtc_sys.rs`,
+decoded-frame callback). There is **no in-band clock-offset correction**.
+
+- **Deploy requirement (ruling 23 interim):** publisher and receiver hosts **must be
+  NTP/PTP-aligned**. Without sync, the clock skew is added directly to the reported
+  latency. Same-host lab runs are unaffected.
+- **Current guard:** a *negative* sample (receiver clock behind the capture stamp) is
+  flagged invalid (`e2e_valid = false` → UI shows `—`, never 0). A *positive* skew
+  (receiver clock fast) is **not** guarded — it inflates the value silently. Host clock
+  sync is therefore an operational prerequisite, not optional.
+- **Tail item (23B):** RTCP-SR-based offset estimation (W3C webrtc-stats#537) is planned
+  but gated on a probe proving the SR carries the capturer's clock through the SFU; until
+  then, NTP/PTP discipline is the only cross-machine guarantee.
+- The web receiver LAT (unified trailer) maps the sender wall-clock stamp into the
+  receiver `performance` domain; cross-machine web viewing inherits the same sync requirement.
