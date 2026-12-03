@@ -222,6 +222,8 @@ cite the gate; a class with no gate is a coverage hole fed to 3D.
 | scripts | `scripts/**` | bash -n / ast.parse / orphan detection | merge? missing gate? |
 | MCP | mcp.json + pins | pin drift, per-host projection | worth installing? permission scope? |
 
+*Mechanical collection is scripted: `scripts/agents/report_2d.sh` prints the per-asset table by running each asset's gate.*
+
 **Substrate six-dimension lens** (judgment overlay): cross-map the eight assets onto
 tool / memory / reasoning / policy / context / coordination. `memory` has no 2D home
 -> report the hole as a 3D candidate; widening to a ninth asset class is a design

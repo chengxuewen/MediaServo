@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # e2e-trap-lib.sh — hardened EXIT-trap cleanup shared by the brand/deploy/package e2e scripts.
+# Usage: source this file; it is a library, not an executable.
 #
 # Problem (PIT-192/PIT-235 family): the old traps did
 #     rm -rf "$TMP"; rm -rf /tmp/iceoryx2 /dev/shm/iox2_*; pkill -x oxmgr; pkill -x cp-agent
