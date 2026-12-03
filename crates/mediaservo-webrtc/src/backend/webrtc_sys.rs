@@ -595,9 +595,17 @@ impl PcBackend for WebrtcSysPc {
 
     /// Override: consume a staged media track and add it to libwebrtc.
     fn register_track(&self, _track_id: &str, _kind: TrackKind) -> Result<(), RTCError> {
+        use webrtc_sys::packet_trailer::ffi::new_packet_trailer_sender;
         let mut guard = self.callbacks.staged_media_tracks.lock().unwrap();
-        while let Some(media_track) = guard.pop() {
-            let _ = self.pc.add_track(media_track, &vec![]);
+        while let Some(staged) = guard.pop() {
+            let sender = self.pc.add_track(staged.track, &vec![]);
+            // R2/T1.1: bind a packet-trailer handler to the freshly registered
+            // video sender (capture-timestamp pipeline; audio stages None).
+            if let (Ok(sender), Some(slot)) = (&sender, staged.trailer.as_ref()) {
+                let handler = new_packet_trailer_sender(self.factory.clone(), sender.clone());
+                handler.set_enabled(true);
+                *slot.lock().unwrap() = Some(handler);
+            }
         }
         Ok(())
     }
@@ -713,8 +721,17 @@ impl PcBackend for WebrtcSysPc {
     ) -> Result<crate::rtp::RTCRtpTransceiver, RTCError> {
         use webrtc_sys::rtp_transceiver::ffi::RtpTransceiverDirection as SysDir;
         // take the media_track out of the staged queue (staged at create_track_sender time)
-        let media_track =
-            self.callbacks.staged_media_tracks.lock().unwrap().pop().ok_or_else(|| {
+        // R2/T1.1 note: the add_transceiver path consumes the track only -- the
+        // trailer slot (if staged) is not sender-bound here (main publish path is
+        // register_track); dropped with the popped entry.
+        let media_track = self
+            .callbacks
+            .staged_media_tracks
+            .lock()
+            .unwrap()
+            .pop()
+            .map(|staged| staged.track)
+            .ok_or_else(|| {
                 RTCError::Track("no staged media track for add_transceiver_with_track".into())
             })?;
         let sys_dir = match init.direction {
@@ -1026,6 +1043,11 @@ impl PcBackend for WebrtcSysPc {
         best
     }
 
+    /// R2/T1.2: latest receive-side trailer E2E sample (arrival_us, e2e_us).
+    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+        *self.callbacks.trailer_e2e.lock().unwrap()
+    }
+
     fn sender_get_stats(&self, track_id: &str) -> Vec<crate::stats::RTCStats> {
         for tc in self.pc.get_transceivers() {
             let t = &tc.ptr;
@@ -1169,7 +1191,21 @@ impl WebrtcSysPc {
         &self,
         track: cxx::SharedPtr<webrtc_sys::media_stream_track::ffi::MediaStreamTrack>,
     ) {
-        self.callbacks.staged_media_tracks.lock().unwrap().push(track);
+        self.stage_media_track_with_trailer(track, None);
+    }
+
+    /// Stage a media track with its packet-trailer slot (R2/T1.1): register_track
+    /// binds a sender-bound handler into the slot after add_track succeeds.
+    pub(crate) fn stage_media_track_with_trailer(
+        &self,
+        track: cxx::SharedPtr<webrtc_sys::media_stream_track::ffi::MediaStreamTrack>,
+        trailer: Option<TrailerSlot>,
+    ) {
+        self.callbacks
+            .staged_media_tracks
+            .lock()
+            .unwrap()
+            .push(StagedMedia { track, trailer });
     }
 
     pub(crate) async fn create_data_channel(
@@ -1328,6 +1364,13 @@ impl webrtc_sys::data_channel::DataChannelObserver for DcObserver {
 
 // ── WebrtcSysTrack ──
 
+/// Shared slot for the send-side packet-trailer handler (msrtc-e2e-latency R2/T1.1):
+/// created with the track, filled by WebrtcSysPc::register_track once add_track
+/// yields the RtpSender, read by push_frame (lazy source attach + metadata stamp).
+pub(crate) type TrailerSlot = std::sync::Arc<
+    std::sync::Mutex<Option<cxx::SharedPtr<webrtc_sys::packet_trailer::ffi::PacketTrailerHandler>>>,
+>;
+
 /// webrtc-sys media track backend.
 /// Holds a libwebrtc VideoTrackSource (raw I420 push) and/or an
 /// AudioTrackSource (PCM i16 push — H2; libwebrtc encodes to opus internally).
@@ -1339,6 +1382,10 @@ pub(crate) struct WebrtcSysTrack {
     // a fake clock (+33333us/each) disagrees with libwebrtc's time domain (the PIT-61 experiment history).
     ts_base_us: i64,
     ts_anchor: std::time::Instant,
+    // msrtc-e2e-latency R2/T1.1: send-side packet-trailer (capture-timestamp pipeline).
+    packet_trailer: TrailerSlot,
+    packet_trailer_set: std::sync::atomic::AtomicBool,
+    frame_seq: std::sync::atomic::AtomicU32,
 }
 
 impl WebrtcSysTrack {
@@ -1359,6 +1406,9 @@ impl Default for WebrtcSysTrack {
             audio_source: Mutex::new(None),
             ts_base_us,
             ts_anchor,
+            packet_trailer: TrailerSlot::default(),
+            packet_trailer_set: std::sync::atomic::AtomicBool::new(false),
+            frame_seq: std::sync::atomic::AtomicU32::new(0),
         }
     }
 }
@@ -1382,6 +1432,11 @@ impl Clone for WebrtcSysTrack {
             audio_source: Mutex::new(audio),
             ts_base_us,
             ts_anchor,
+            // R2/T1.1: the trailer slot is Arc-shared (same handler serves clones);
+            // each clone re-attaches to its source view once on first frame.
+            packet_trailer: self.packet_trailer.clone(),
+            packet_trailer_set: std::sync::atomic::AtomicBool::new(false),
+            frame_seq: std::sync::atomic::AtomicU32::new(0),
         }
     }
 }
@@ -1396,7 +1451,17 @@ impl WebrtcSysTrack {
             audio_source: Mutex::new(None),
             ts_base_us,
             ts_anchor,
+            packet_trailer: TrailerSlot::default(),
+            packet_trailer_set: std::sync::atomic::AtomicBool::new(false),
+            frame_seq: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    /// The track's packet-trailer slot (R2/T1.1): handed to
+    /// `stage_media_track_with_trailer` so `register_track` can bind the
+    /// sender-bound handler into it after `add_track`.
+    pub(crate) fn trailer_slot(&self) -> TrailerSlot {
+        self.packet_trailer.clone()
     }
     pub(crate) fn with_audio_source(
         source: SharedPtr<webrtc_sys::audio_track::ffi::AudioTrackSource>,
@@ -1407,6 +1472,9 @@ impl WebrtcSysTrack {
             audio_source: Mutex::new(Some(source)),
             ts_base_us,
             ts_anchor,
+            packet_trailer: TrailerSlot::default(),
+            packet_trailer_set: std::sync::atomic::AtomicBool::new(false),
+            frame_seq: std::sync::atomic::AtomicU32::new(0),
         }
     }
 }
@@ -1496,10 +1564,32 @@ impl TrackWriteBackend for WebrtcSysTrack {
         );
         let frame = builder.pin_mut().build();
 
+        // R2/T1.1: stamp real trailer metadata when the handler is live.
+        // store_frame_metadata runs C++-side inside on_captured_frame
+        // (the has_packet_trailer && packet_trailer_handler_ guard), so here we
+        // only (a) lazily attach the handler to the VideoTrackSource once and
+        // (b) stamp user_timestamp (the monotonic capture clock, us) + frame_id.
+        let frame_id = self
+            .frame_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let handler = self.packet_trailer.lock().unwrap().clone();
+        let trailer_live = handler.as_ref().map_or(false, |h| h.enabled());
+        if trailer_live
+            && !self
+                .packet_trailer_set
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            if let Some(h) = handler.as_ref() {
+                source.set_packet_trailer_handler(h.clone());
+                self.packet_trailer_set
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
         let metadata = vt::FrameMetadata {
-            has_packet_trailer: false,
-            user_timestamp: 0,
-            frame_id: 0,
+            has_packet_trailer: trailer_live,
+            user_timestamp: if trailer_live { ts_us as u64 } else { 0 },
+            frame_id,
             user_data: vec![],
         };
 
@@ -1586,13 +1676,30 @@ pub(crate) struct ObserverCallbacks {
     pub on_data_channel:
         Mutex<Option<Box<dyn Fn(crate::data_channel::RTCDataChannel) + Send + Sync + 'static>>>,
     /// Staged media tracks awaiting register_track consumption (webrtc-sys only).
-    pub staged_media_tracks:
-        Mutex<Vec<cxx::SharedPtr<webrtc_sys::media_stream_track::ffi::MediaStreamTrack>>>,
+    /// StagedMedia.trailer: the video track's packet-trailer slot
+    /// (msrtc-e2e-latency R2/T1.1 -- register_track binds a sender-bound handler
+    /// into it after add_track; audio stages None).
+    pub staged_media_tracks: Mutex<Vec<StagedMedia>>,
+    /// R2/T1.2: the receive-side packet-trailer handler (bound in on_add_track to
+    /// the incoming RtpReceiver; lookup_timestamp re-associates each decoded frame).
+    pub video_trailer_rx:
+        Mutex<Option<SharedPtr<webrtc_sys::packet_trailer::ffi::PacketTrailerHandler>>>,
+    /// R2/T1.2: most recent receive-side E2E sample (arrival_us, e2e_us).
+    pub trailer_e2e: Mutex<Option<(u64, u64)>>,
+}
+
+/// A staged media track plus its optional packet-trailer slot (send-side timing).
+pub(crate) struct StagedMedia {
+    pub track: cxx::SharedPtr<webrtc_sys::media_stream_track::ffi::MediaStreamTrack>,
+    pub trailer: Option<TrailerSlot>,
 }
 
 /// Real observer that forwards libwebrtc events to Rust callbacks.
 struct RealObserver {
     callbacks: Arc<ObserverCallbacks>,
+    // R2/T1.2: factory reference so on_add_track can build the receive-side
+    // packet-trailer handler (new_packet_trailer_receiver needs it).
+    factory: SharedPtr<webrtc_sys::peer_connection_factory::ffi::PeerConnectionFactory>,
 }
 
 impl webrtc_sys::peer_connection_factory::PeerConnectionObserver for RealObserver {
@@ -1721,7 +1828,9 @@ impl webrtc_sys::peer_connection_factory::PeerConnectionObserver for RealObserve
         _receiver: cxx::SharedPtr<webrtc_sys::rtp_receiver::ffi::RtpReceiver>,
         _streams: Vec<cxx::SharedPtr<webrtc_sys::media_stream::ffi::MediaStream>>,
     ) {
-        // ponytail: on_add_track falls through to on_track for unified handling
+        // ponytail: on_add_track falls through to on_track for unified handling.
+        // R2/T1.2: the receive-side trailer handler is bound in on_track (the callback
+        // libwebrtc actually delivers the receiver through), not here.
     }
 
     fn on_track(
@@ -1737,6 +1846,14 @@ impl webrtc_sys::peer_connection_factory::PeerConnectionObserver for RealObserve
             webrtc_sys::webrtc::ffi::MediaType::Video => TrackKind::Video,
             _ => TrackKind::Audio,
         };
+        // R2/T1.2 fix: libwebrtc delivers the receiver via on_track (on_add_track is
+        // an empty fall-through) -- bind the receive-side packet-trailer handler HERE.
+        if kind == TrackKind::Video {
+            use webrtc_sys::packet_trailer::ffi::new_packet_trailer_receiver;
+            let handler = new_packet_trailer_receiver(self.factory.clone(), receiver.clone());
+            handler.set_enabled(true);
+            *self.callbacks.video_trailer_rx.lock().unwrap() = Some(handler);
+        }
         let tr = TrackReceiver::new(track.id(), kind);
         tracing::debug!(
             "webrtc-sys on_track: track_id={} ptr=0x{:x} kind={:?}",
@@ -1788,6 +1905,9 @@ impl webrtc_sys::peer_connection_factory::PeerConnectionObserver for RealObserve
                     sink:
                         std::sync::Arc<std::sync::Mutex<Option<Box<dyn crate::track::FrameSink>>>>,
                     hits: std::sync::Arc<std::sync::atomic::AtomicU64>,
+                    // R2/T1.2: observer callbacks -- carries the receive-side
+                    // trailer handler slot + the latest E2E sample.
+                    callbacks: Arc<ObserverCallbacks>,
                 }
                 impl webrtc_sys::video_track::VideoSink for VideoSinkAdapter {
                     fn on_frame(&self, frame: cxx::UniquePtr<vff::VideoFrame>) {
@@ -1797,6 +1917,26 @@ impl webrtc_sys::peer_connection_factory::PeerConnectionObserver for RealObserve
                             frame.width(),
                             frame.height()
                         );
+                        // R2/T1.2: receive-side E2E sample. Decoded frames keep the RTP
+                        // timestamp (vendor video_frame.cpp timestamp()); the trailer
+                        // lookup maps it back to the sender's capture stamp (us).
+                        // Cross-clock assumption: both hosts NTP-aligned (plan V3);
+                        // the client tick applies clamp/freshness/stall defenses.
+                        {
+                            let handler = self.callbacks.video_trailer_rx.lock().unwrap().clone();
+                            if let Some(h) = handler {
+                                let ts = h.lookup_timestamp(frame.timestamp());
+                                if ts != 0 && ts != u64::MAX {
+                                    let arrival_us = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_micros() as u64)
+                                        .unwrap_or(0);
+                                    let e2e_us = arrival_us.saturating_sub(ts);
+                                    *self.callbacks.trailer_e2e.lock().unwrap() =
+                                        Some((arrival_us, e2e_us));
+                                }
+                            }
+                        }
                         if let Some(ref sink) = *self.sink.lock().unwrap() {
                             // FIX(frame-corruption P1): frame.width()/height() are the RENDER
                             // dimensions; the underlying buffer is the CODED one (H.264 pads to
@@ -1883,7 +2023,11 @@ impl webrtc_sys::peer_connection_factory::PeerConnectionObserver for RealObserve
                 }
 
                 let hits = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-                let adapter = VideoSinkAdapter { sink: sink_arc.clone(), hits: hits.clone() };
+                let adapter = VideoSinkAdapter {
+                    sink: sink_arc.clone(),
+                    hits: hits.clone(),
+                    callbacks: callbacks.clone(),
+                };
                 let wrapper =
                     webrtc_sys::video_track::VideoSinkWrapper::new(std::sync::Arc::new(adapter));
 
@@ -1991,9 +2135,11 @@ impl WebrtcSysFactory {
             on_ice_candidate: Mutex::new(None),
             on_data_channel: Mutex::new(None),
             staged_media_tracks: Mutex::new(Vec::new()),
+            video_trailer_rx: Mutex::new(None),
+            trailer_e2e: Mutex::new(None),
         });
         let observer = webrtc_sys::peer_connection_factory::PeerConnectionObserverWrapper::new(
-            Arc::new(RealObserver { callbacks: callbacks.clone() }),
+            Arc::new(RealObserver { callbacks: callbacks.clone(), factory: self.factory.clone() }),
         );
 
         // the C++ CreatePeerConnection first call carries full subsystem init (VAAPI DRM scan/PulseAudio/

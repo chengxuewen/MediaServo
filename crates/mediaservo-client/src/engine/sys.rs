@@ -116,6 +116,11 @@ impl PcHandle for SysPc {
         mediaservo_webrtc::traits::PeerConnectionApi::connection_stats(&self.pc)
     }
 
+    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+        // R2/T1.3: same forwarding pattern as connection_stats.
+        mediaservo_webrtc::traits::PeerConnectionApi::trailer_e2e_us(&self.pc)
+    }
+
     fn receiver_stats(&self, track_id: &str) -> Vec<RTCStats> {
         self.pc.receiver_get_stats(track_id)
     }

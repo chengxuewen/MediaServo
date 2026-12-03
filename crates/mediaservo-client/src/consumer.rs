@@ -36,9 +36,33 @@ pub struct QoeSnapshot {
     pub jitter_ms: u32,
     /// RTT ms (candidate-pair currentRoundTripTime; 0 when the backend has no source)
     pub rtt_ms: u32,
+    /// R2/T1.3: end-to-end capture->arrival ms (packet-trailer pipeline; 0 =
+    /// no source / stale / stalled -- the defensive fold never invents a value).
+    pub e2e_latency_ms: u32,
     pub width: u32,
     pub height: u32,
     pub epoch: u32,
+}
+
+/// R2/T1.3: E2E sample defensive fold (the TRRO 6600904ms lesson): clamp to a
+/// sane max, drop stale samples (freshness window), and freeze on stall (no new
+/// sample keeps the last good value). Pure -> unit-testable.
+pub(crate) fn fold_e2e_sample(
+    last_ms: u32,
+    sample: Option<(u64, u64)>, // (arrival_us, e2e_us)
+    now_ms: u64,
+) -> u32 {
+    const MAX_MS: u64 = 9_999; // clamp (the VIDEO_FRAME_LATENCY_MAX convention)
+    const FRESH_US: u64 = 5_000_000; // 5s freshness window (same order as the 3s FrameLoss bar)
+    let Some((arrival_us, e2e_us)) = sample else {
+        return last_ms; // no sample (stall / no trailer source) -> freeze
+    };
+    let now_us = now_ms.saturating_mul(1000);
+    if now_us.saturating_sub(arrival_us) > FRESH_US {
+        return last_ms; // stale sample -> freeze
+    }
+    let ms = e2e_us.saturating_add(500) / 1000;
+    ms.min(MAX_MS) as u32
 }
 
 /// The differential state machine (exclusive within the slot -- plan §2.2).
@@ -85,6 +109,7 @@ impl QoeDiffer {
             avg_decode_ms,
             jitter_ms: (stats.jitter * 1000.0).round() as u32,
             rtt_ms: 0, // connection_stats sampled at the tick fills this (keeps the diff signature testable)
+            e2e_latency_ms: 0, // trailer_e2e_us folded at the tick (clamp/freshness/freeze)
             width: stats.frame_width,
             height: stats.frame_height,
             epoch: self.epoch,
@@ -110,6 +135,8 @@ pub struct ConsumerSlot {
     pc: Mutex<Option<Arc<dyn PcHandle>>>,
     /// The QOE differential state (consumer-qoe-callback) -- bumps the epoch on pc swap.
     pub(crate) qoe_differ: Mutex<QoeDiffer>,
+    /// R2/T1.3: last folded E2E ms (the freeze anchor across ticks).
+    last_e2e_ms: std::sync::atomic::AtomicU32,
 }
 
 impl ConsumerSlot {
@@ -119,6 +146,7 @@ impl ConsumerSlot {
             frame_tx,
             pc: Mutex::new(None),
             qoe_differ: Mutex::new(QoeDiffer::default()),
+            last_e2e_ms: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -265,6 +293,19 @@ impl Consumer {
                 {
                     snap.rtt_ms = conn.rtt_ms.round() as u32;
                 }
+                // R2/T1.3: receive-side E2E with the defensive fold (clamp 9999 /
+                // 5s freshness / stall freeze; 0 = no source ever).
+                let e2e_sample = slot
+                    .pc
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .and_then(|pc| pc.trailer_e2e_us());
+                let last = slot.last_e2e_ms.load(std::sync::atomic::Ordering::Relaxed);
+                let folded = fold_e2e_sample(last, e2e_sample, now);
+                slot.last_e2e_ms
+                    .store(folded, std::sync::atomic::Ordering::Relaxed);
+                snap.e2e_latency_ms = folded;
                 cb(snap);
             }
         })
@@ -282,6 +323,18 @@ mod qoe_tests {
     use super::*;
     use crate::session::VideoStreamStats;
     use mediaservo_webrtc::stats::{RTCInboundRtpStreamStats, RTCStats};
+
+    #[test]
+    fn e2e_fold_defenses() {
+        // normal: fresh 120ms sample passes through (+0.5 rounding)
+        assert_eq!(fold_e2e_sample(0, Some((1_000_000, 120_000)), 1_100), 120);
+        // clamp: absurd 30s e2e caps at 9999 (the TRRO-6600904 lesson, sanitized)
+        assert_eq!(fold_e2e_sample(0, Some((1_000_000, 30_000_000)), 1_100), 9_999);
+        // stale: sample older than 5s keeps the last good value (freeze)
+        assert_eq!(fold_e2e_sample(777, Some((1_000_000, 120_000)), 7_000), 777);
+        // stall: no sample keeps the last good value (freeze)
+        assert_eq!(fold_e2e_sample(777, None, 1_100), 777);
+    }
 
     fn stats_of(bytes: u64, fps: f64, lost: u64, received: u64, decoded: u64) -> VideoStreamStats {
         VideoStreamStats {

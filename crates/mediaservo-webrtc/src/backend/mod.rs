@@ -60,6 +60,11 @@ pub(crate) trait PcBackend: Send + Sync + 'static {
     fn connection_stats(&self) -> Option<crate::stats::ConnectionStats> {
         None
     }
+    /// R2/T1.2: (arrival_us, e2e_us) of the latest receive-side packet-trailer
+    /// sample -- only webrtc_sys implements; the rest None.
+    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+        None
+    }
     /// the legacy add_transceiver (str, str) -- renamed in v2, avoiding a same-name clash with the W3C signature (zero callers)
     #[allow(dead_code)]
     fn add_transceiver_legacy(&self, _media_type: &str, _direction: &str) -> Result<(), RTCError> {

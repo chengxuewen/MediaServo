@@ -287,6 +287,12 @@ impl crate::traits::PeerConnectionApi for RTCPeerConnection {
         self.backend.connection_stats()
     }
 
+    /// R2/T1.3: receive-side trailer E2E (arrival_us, e2e_us) -- forwarded to the
+    /// backend (webrtc_sys fills it from the on_frame trailer lookup).
+    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+        self.backend.trailer_e2e_us()
+    }
+
     fn get_configuration(&self) -> RTCConfiguration {
         self.backend.pc_configuration()
     }
@@ -335,7 +341,12 @@ impl RTCPeerConnection {
             #[cfg(feature = "backend-webrtc-sys")]
             {
                 let (track_backend, media_track) = self.factory.create_video_track();
-                self.backend.stage_media_track(media_track);
+                // R2/T1.1: stage with the track's trailer slot so register_track
+                // can bind a sender-bound packet-trailer handler (E2E timing).
+                self.backend.stage_media_track_with_trailer(
+                    media_track,
+                    Some(track_backend.trailer_slot()),
+                );
                 return TrackSender {
                     id: track_id.to_string(),
                     kind,

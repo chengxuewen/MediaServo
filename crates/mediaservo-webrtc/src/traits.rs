@@ -162,6 +162,12 @@ pub trait PeerConnectionApi: Send + Sync + 'static {
         None
     }
 
+    /// R2/T1.3: latest receive-side packet-trailer E2E sample (arrival_us, e2e_us).
+    /// None = backend without the trailer pipeline / no sample yet.
+    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+        None
+    }
+
     /// W3C RTCRtpTransceiver.setCodecPreferences -- negotiate codec preferences (descending).
     /// the v2 field-proven revision: locate the transceiver by track_id (mid doesn't exist pre-negotiation -- the offerer scenario's core),
     /// the same sender.track().id() matching pattern as sender_get_parameters/request_key_frame.

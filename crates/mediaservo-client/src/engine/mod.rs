@@ -120,6 +120,10 @@ pub trait PcHandle: Send + Sync + 'static {
     fn connection_stats(&self) -> Option<mediaservo_webrtc::stats::ConnectionStats> {
         None
     }
+    /// R2/T1.3: receive-side trailer E2E (arrival_us, e2e_us). [consumer.rs on_qoe tick]
+    fn trailer_e2e_us(&self) -> Option<(u64, u64)> {
+        None
+    }
     /// Create a data channel. [session.rs:377, 741]
     async fn create_data_channel(
         &self,

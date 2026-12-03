@@ -415,6 +415,7 @@ public:
         uint32_t width;
         uint32_t height;
         uint32_t epoch;  // renegotiation-breakpoint generation (for identification only)
+        uint32_t e2e_latency_ms;  // R2/T1.3: capture->arrival ms (0 = no source / stale / stalled)
     };
 
     Result<void> on_qoe(std::chrono::milliseconds period,
@@ -432,7 +433,8 @@ public:
                 auto* fn = static_cast<std::function<void(const QoeSnapshot&)>*>(user);
                 QoeSnapshot q{snap->fps, snap->kbps, snap->lost_percent,
                               snap->decoded_total, snap->avg_decode_ms, snap->jitter_ms,
-                              snap->rtt_ms, snap->width, snap->height, snap->epoch};
+                              snap->rtt_ms, snap->width, snap->height, snap->epoch,
+                              snap->e2e_latency_ms};
                 (*fn)(q);
             },
             ctx);
