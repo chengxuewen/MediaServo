@@ -950,6 +950,24 @@ _ms_ensure_viewer() {  # $1=release(0/1); J4: the viewer is optional — never f
     return 0
 }
 
+_ms_sdk_finalize() {  # $1=sdk_root — merge manifest.d/*.json -> MANIFEST.json + SHA256SUMS (S4)
+    local root="$1" ver plat arch head complete=true leg f c d
+    ver="$(_ms_workspace_version)"; plat="$(uname -s | tr '[:upper:]' '[:lower:]')"; arch="$(uname -m)"
+    head="$(_ms_git_out rev-parse HEAD 2>/dev/null || echo unknown)"
+    local required="native python node web" present=""
+    for leg in $required; do [ -f "$root/manifest.d/$leg.json" ] && present="$present $leg" || complete=false; done
+    for f in "$root"/manifest.d/*.json; do
+        [ -e "$f" ] || continue
+        c=$(python3 -c "import json;print(json.load(open('$f'))['source_commit'])" 2>/dev/null)
+        d=$(python3 -c "import json;print(json.load(open('$f'))['source_dirty'])" 2>/dev/null)
+        [ "$c" = "$head" ] || complete=false
+        [ "$d" = "True" ] && complete=false
+    done
+    printf '{"version":"%s","platform":"%s","arch":"%s","complete":%s,"source_commit":"%s","legs":"%s","generated_at":"%s"}\n' \
+        "$ver" "$plat" "$arch" "$complete" "$head" "$(echo $present | tr ' ' ',')" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$root/MANIFEST.json"
+    ( cd "$root" && find . -type f ! -name SHA256SUMS -exec sha256sum {} + > SHA256SUMS )
+    echo "finalized: $root/MANIFEST.json complete=$complete (legs:$present)"
+}
 _ms_sdk_write_manifest_shard() {  # $1=sdk_root $2=leg — S4: per-leg manifest.d shard
     local root="$1" leg="$2" commit dirty=false ver plat arch ts
     commit="$(_ms_git_out rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -1007,7 +1025,10 @@ _ms_build_sdk() {  # $1=only $2=clean $3=clean_all $4=release
     fi
     case "$sdk_only" in
         native|native-all) _ms_build_sdk_native "$release" ;;
-        "") echo "build sdk: --only is required until all legs land (S1a: --only native)" >&2; exit 1 ;;
+        "") echo "[build sdk] no --only: building all available legs (native/python/node; web pending S2)"
+            _ms_build_sdk_native "$release" || exit $?
+            _ms_build_sdk_python "$release" || exit $?
+            _ms_build_sdk_node "$release" || exit $? ;;
         python) _ms_build_sdk_python "$release" ;;
         node) _ms_build_sdk_node "$release" ;;
         web) echo "build sdk --only web: not yet migrated (S2)" >&2; exit 1 ;;
@@ -1072,7 +1093,6 @@ _ms_deploy_sdk() {  # $1=only $2=release — install from staging into the versi
             _ms_sdk_refresh_window "$sdk_root"
             _ms_sdk_write_manifest_shard "$sdk_root" native
             echo "native deployed: $sdk_root" ;;
-        "") echo "deploy sdk: --only is required until all legs land (S1a: --only native)" >&2; exit 1 ;;
         python)
             local pystag="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk"
             [ -d "$pystag/python" ] || { echo "deploy sdk --only python: no staging — run 'build sdk --only python' first" >&2; exit 1; }
@@ -1087,7 +1107,9 @@ _ms_deploy_sdk() {  # $1=only $2=release — install from staging into the versi
             _ms_sdk_refresh_window "$sdk_root"
             _ms_sdk_write_manifest_shard "$sdk_root" node
             echo "node deployed: $sdk_root/node" ;;
-        *) echo "deploy sdk --only $sdk_only: not yet migrated (S2)" >&2; exit 1 ;;
+        "") for leg in native python node; do _ms_deploy_sdk "$leg" "$2" || exit $?; done; _ms_sdk_finalize "$sdk_root" ;;
+        web) echo "deploy sdk --only web: not yet migrated (S2)" >&2; exit 1 ;;
+        *) echo "deploy sdk: invalid --only '$sdk_only'" >&2; exit 2 ;;
     esac
 }
 _ms_build_bindings() {  # $1=release(0/1)
