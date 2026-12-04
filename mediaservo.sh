@@ -950,6 +950,16 @@ _ms_ensure_viewer() {  # $1=release(0/1); J4: the viewer is optional — never f
     return 0
 }
 
+_ms_sdk_write_manifest_shard() {  # $1=sdk_root $2=leg — S4: per-leg manifest.d shard
+    local root="$1" leg="$2" commit dirty=false ver plat arch ts
+    commit="$(_ms_git_out rev-parse HEAD 2>/dev/null || echo unknown)"
+    [ -n "$(_ms_git_out status --porcelain --untracked-files=no 2>/dev/null)" ] && dirty=true
+    ver="$(_ms_workspace_version)"; plat="$(uname -s | tr '[:upper:]' '[:lower:]')"; arch="$(uname -m)"
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mkdir -p "$root/manifest.d"
+    printf '{"leg":"%s","version":"%s","platform":"%s","arch":"%s","source_commit":"%s","source_dirty":%s,"generated_at":"%s"}\n' \
+        "$leg" "$ver" "$plat" "$arch" "$commit" "$dirty" "$ts" > "$root/manifest.d/$leg.json"
+}
 _ms_sdk_refresh_window() {  # $1=sdk_root — per-entry refresh of the out/bindings window (R22)
     local root="${1:-}"
     local win="${MSRTC_OUT_ROOT:-$ROOT/out}/bindings"
@@ -1060,6 +1070,7 @@ _ms_deploy_sdk() {  # $1=only $2=release — install from staging into the versi
             [ -d "$staging" ] || { echo "deploy sdk --only native: no staging — run 'build sdk --only native' first" >&2; exit 1; }
             mkdir -p "$sdk_root"; cp -a "$staging/." "$sdk_root/"
             _ms_sdk_refresh_window "$sdk_root"
+            _ms_sdk_write_manifest_shard "$sdk_root" native
             echo "native deployed: $sdk_root" ;;
         "") echo "deploy sdk: --only is required until all legs land (S1a: --only native)" >&2; exit 1 ;;
         python)
@@ -1067,12 +1078,14 @@ _ms_deploy_sdk() {  # $1=only $2=release — install from staging into the versi
             [ -d "$pystag/python" ] || { echo "deploy sdk --only python: no staging — run 'build sdk --only python' first" >&2; exit 1; }
             rm -rf "$sdk_root/python"; mkdir -p "$sdk_root/python"; cp -a "$pystag/python/." "$sdk_root/python/"
             _ms_sdk_refresh_window "$sdk_root"
+            _ms_sdk_write_manifest_shard "$sdk_root" python
             echo "python deployed: $sdk_root/python" ;;
         node)
             local nstag="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/node"
             [ -d "$nstag" ] || { echo "deploy sdk --only node: no staging — run 'build sdk --only node' first" >&2; exit 1; }
             rm -rf "$sdk_root/node"; mkdir -p "$sdk_root/node"; cp -a "$nstag/." "$sdk_root/node/"
             _ms_sdk_refresh_window "$sdk_root"
+            _ms_sdk_write_manifest_shard "$sdk_root" node
             echo "node deployed: $sdk_root/node" ;;
         *) echo "deploy sdk --only $sdk_only: not yet migrated (S2)" >&2; exit 1 ;;
     esac
