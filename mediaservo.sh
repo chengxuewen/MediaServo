@@ -1983,7 +1983,7 @@ BHEOF
             case "$1" in
                 --release) release=1; shift ;;
                 --native) native=1; shift ;;
-                --only) sdk_only="${2:?build --only needs a value}"; shift 2 ;;
+                --only) [ -n "$sdk_only" ] && { echo "build sdk: --only given more than once (rejected)" >&2; exit 2; }; sdk_only="${2:?build --only needs a value}"; shift 2 ;;
                 --clean) sdk_clean=1; shift ;;
                 --clean-all) sdk_clean_all=1; shift ;;
                 --provider) gd_provider="${2:?build --provider needs a value}"
@@ -2601,7 +2601,7 @@ DHEOF
             shift 2; sdk_only=""; release=Debug
             while [ $# -gt 0 ]; do
                 case "$1" in
-                    --only) sdk_only="${2:?deploy sdk --only needs a value}"; shift 2 ;;
+                    --only) [ -n "$sdk_only" ] && { echo "deploy sdk: --only given more than once (rejected)" >&2; exit 2; }; sdk_only="${2:?deploy sdk --only needs a value}"; shift 2 ;;
                     --release) release=Release; shift ;;
                     --prefix) echo "deploy sdk: --prefix is not supported (tree location is fixed; use MSRTC_OUT_ROOT / MEDIASERVO_SDK_ROOT)" >&2; exit 2 ;;
                     *) echo "deploy sdk: unexpected argument $1" >&2; exit 2 ;;
