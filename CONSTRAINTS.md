@@ -18,7 +18,7 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
   gates are not retrofitted.
 
 <!-- BEGIN:ci-gates -->
-## Gate list (generated from `scripts/all-gates.sh`; 55 sites)
+## Gate list (generated from `scripts/all-gates.sh`; 56 sites)
 
 1. `build mediaservo-gates`
 2. `agent single source`
@@ -63,16 +63,17 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
 41. `deploy host e2e`
 42. `package e2e`
 43. `sdk examples (B1)`
-44. `link compat matrix`
-45. `auth multiuser`
-46. `multipublish bench`
-47. `gui example`
-48. `viewer dummy`
-49. `viewer ui layout`
-50. `framebus tools (G4)`
-51. `gstreamer`
-52. `mediasoup`
-53. `cxx header format`
-54. `tracked-file leaks`
-55. `leaks self-test`
+44. `sdk tree (S1a)`
+45. `link compat matrix`
+46. `auth multiuser`
+47. `multipublish bench`
+48. `gui example`
+49. `viewer dummy`
+50. `viewer ui layout`
+51. `framebus tools (G4)`
+52. `gstreamer`
+53. `mediasoup`
+54. `cxx header format`
+55. `tracked-file leaks`
+56. `leaks self-test`
 <!-- END:ci-gates -->
