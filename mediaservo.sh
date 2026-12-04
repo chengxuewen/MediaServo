@@ -40,7 +40,7 @@ MediaServo unified build CLI (native = bare metal, compose = containers).
 Run 'mediaservo <verb> -h' for a verb's full flags and notes.
 
 Build:
-  build <target> [flags]     one target: all|web|host|server|client|bindings|
+  build <target> [flags]     one target: all|web|host|server|client|bindings|sdk|
                              example|gui-deps|image (default all; see 'build -h')
   build image <prod|dev>     container image: prod=tree-packaged server,
                              dev=native toolchain (see 'build image -h')
@@ -49,7 +49,7 @@ Build:
 Release:
   package <target>           release tarball: host|server|sdk-field|sdk-client|
                              image (offline site artifact set)
-  deploy <target>            install a built tree: bindings|host|server
+  deploy <target>            install a built tree: bindings|host|server|sdk
 
 Observe:
   list example               example names per band (cxx|rs|py)
@@ -950,6 +950,56 @@ _ms_ensure_viewer() {  # $1=release(0/1); J4: the viewer is optional — never f
     return 0
 }
 
+_ms_build_sdk() {  # $1=only $2=clean $3=clean_all $4=release
+    local sdk_only="$1" release="${4:-0}"
+    . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null || { echo "build sdk: missing scripts/sdk/legs.sh" >&2; exit 1; }
+    local ver; ver=$(_ms_workspace_version)
+    local sdk_root="${MEDIASERVO_SDK_ROOT:-${MSRTC_OUT_ROOT:-$ROOT/out}/sdk/$ver}"
+    # R29: --clean is an orchestration pre-step on the version tree (staging untouched)
+    if [ "${2:-0}" = 1 ]; then echo "[build sdk] --clean: rm -rf $sdk_root"; rm -rf "$sdk_root"
+    elif [ "${3:-0}" = 1 ]; then local sdk_base="${MEDIASERVO_SDK_ROOT:-${MSRTC_OUT_ROOT:-$ROOT/out}/sdk}"; echo "[build sdk] --clean-all: rm -rf $sdk_base"; rm -rf "$sdk_base"; fi
+    if [ -n "$sdk_only" ] && ! sdk_is_build_leg "$sdk_only"; then
+        echo "build sdk --only: invalid choice '$sdk_only' (choose from: $SDK_BUILD_LEGS)" >&2; exit 2
+    fi
+    case "$sdk_only" in
+        native|native-all) _ms_build_sdk_native "$release" ;;
+        "") echo "build sdk: --only is required until all legs land (S1a: --only native)" >&2; exit 1 ;;
+        python|node|web) echo "build sdk --only $sdk_only: not yet migrated (S1b/S1c/S2)" >&2; exit 1 ;;
+    esac
+}
+_ms_build_sdk_native() {  # $1=release — cargo + cmake install --component native --component common into staging
+    _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
+    local release="${1:-0}"
+    local staging="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/native"
+    rm -rf "$staging"; mkdir -p "$staging"
+    local cmd=(cargo build); [ "$release" = 1 ] && cmd+=(--release)
+    local sdk; for sdk in field link deck client; do cmd+=(-p "mediaservo-${sdk}-c"); done
+    echo "\$ ${cmd[*]}"; "${cmd[@]}" || exit $?
+    local btype=Debug; [ "$release" = 1 ] && btype=Release
+    (cd "$ROOT" && cmake --preset bindings "-DCMAKE_BUILD_TYPE=$btype" "-DMEDIASERVO_BINDINGS_SRC=") || exit $?
+    # pixi cmake 3.31.8: multiple --component does NOT accumulate (last wins), so install per component.
+    (cd "$ROOT" && cmake --install build/presets/bindings --prefix "$staging" --component native --strip) || exit $?
+    (cd "$ROOT" && cmake --install build/presets/bindings --prefix "$staging" --component common --strip) || exit $?
+    echo "native staged: $staging"
+}
+_ms_deploy_sdk() {  # $1=only $2=release — install from staging into the version tree (R30: copy)
+    local sdk_only="$1"
+    . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null || { echo "deploy sdk: missing scripts/sdk/legs.sh" >&2; exit 1; }
+    if [ -n "$sdk_only" ] && ! sdk_is_build_leg "$sdk_only"; then
+        echo "deploy sdk --only: invalid choice '$sdk_only' (choose from: $SDK_BUILD_LEGS)" >&2; exit 2
+    fi
+    local ver; ver=$(_ms_workspace_version)
+    local sdk_root="${MEDIASERVO_SDK_ROOT:-${MSRTC_OUT_ROOT:-$ROOT/out}/sdk/$ver}"
+    case "$sdk_only" in
+        native|native-all)
+            local staging="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/native"
+            [ -d "$staging" ] || { echo "deploy sdk --only native: no staging — run 'build sdk --only native' first" >&2; exit 1; }
+            mkdir -p "$sdk_root"; cp -a "$staging/." "$sdk_root/"
+            echo "native deployed: $sdk_root" ;;
+        "") echo "deploy sdk: --only is required until all legs land (S1a: --only native)" >&2; exit 1 ;;
+        *) echo "deploy sdk --only $sdk_only: not yet migrated (S1b/S1c/S2)" >&2; exit 1 ;;
+    esac
+}
 _ms_build_bindings() {  # $1=release(0/1)
     _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
     _ms_ensure_viewer "$1"   # J4: best-effort — the tools ship even without a viewer
@@ -1816,11 +1866,14 @@ BHEOF
             build-server) set -- build server "${_ms_orig[@]:1}" ;;
         esac
         shift
-        tgt=""; image=""; native=0; release=0; names=(); seen_tgt=0; gd_profile=""; gd_provider=""; gd_pixi_env=""; gd_supply=""; gd_eco=""; gd_pkg=""; gd_generate=0; bimg_tag=""; bimg_mirror=""
+        tgt=""; image=""; native=0; release=0; names=(); seen_tgt=0; gd_profile=""; gd_provider=""; gd_pixi_env=""; gd_supply=""; gd_eco=""; gd_pkg=""; gd_generate=0; bimg_tag=""; bimg_mirror=""; sdk_only=""; sdk_clean=0; sdk_clean_all=0
         while [ $# -gt 0 ]; do
             case "$1" in
                 --release) release=1; shift ;;
                 --native) native=1; shift ;;
+                --only) sdk_only="${2:?build --only needs a value}"; shift 2 ;;
+                --clean) sdk_clean=1; shift ;;
+                --clean-all) sdk_clean_all=1; shift ;;
                 --provider) gd_provider="${2:?build --provider needs a value}"
                             case "$gd_provider" in none|system|pixi) ;; *) echo "build: argument --provider: invalid choice: '$gd_provider' (choose from 'none', 'system', 'pixi')" >&2; exit 2 ;; esac
                             shift 2 ;;
@@ -1850,7 +1903,8 @@ BHEOF
             esac
         done
         tgt="${tgt:-all}"
-        case "$tgt" in all|web|host|server|client|bindings|example|gui-deps|image) ;; *) echo "build: argument target: invalid choice: '$tgt' (choose from 'all', 'web', 'host', 'server', 'client', 'bindings', 'example', 'gui-deps', 'image')" >&2; [ "$tgt" = weaknet ] && echo "build: weaknet is not a submodule build target — 'build weaknet' in the parent shell drives cargo build -p mediaservo-weaknet directly; the app-tree staging leg rides build server" >&2; exit 2 ;; esac
+        case "$tgt" in all|web|host|server|client|bindings|sdk|example|gui-deps|image) ;; *) echo "build: argument target: invalid choice: '$tgt' (choose from 'all', 'web', 'host', 'server', 'client', 'bindings', 'sdk', 'example', 'gui-deps', 'image')" >&2; [ "$tgt" = weaknet ] && echo "build: weaknet is not a submodule build target — 'build weaknet' in the parent shell drives cargo build -p mediaservo-weaknet directly; the app-tree staging leg rides build server" >&2; exit 2 ;; esac
+        if { [ -n "$sdk_only" ] || [ "$sdk_clean" = 1 ] || [ "$sdk_clean_all" = 1 ]; } && [ "$tgt" != sdk ]; then echo "build: --only/--clean/--clean-all only apply to 'build sdk' (current target=$tgt)" >&2; exit 2; fi
         if [ -n "$gd_profile" ] && [ "$tgt" != gui-deps ]; then echo "build --profile only supports build gui-deps (current target=$tgt)" >&2; exit 2; fi
         if [ -n "$gd_supply" ] && [ "$tgt" != gui-deps ] && [ "$tgt" != example ]; then echo "build --supply supports build gui-deps and build example (current target=$tgt)" >&2; exit 2; fi
         if [ -n "$gd_supply" ] && [ -n "$gd_provider" ]; then echo "build: --supply and --provider are the same axis (supply=auto|system|pixi vs provider=none|system|pixi) — pass one" >&2; exit 2; fi
@@ -1881,6 +1935,7 @@ BHEOF
         if [ "$native" = 1 ] && [ "$tgt" != server ]; then echo "build --native only supports build server (current target=$tgt)" >&2; exit 2; fi
         _MS_GUI_SUPPLY_CLI="$gd_supply"
         case "$tgt" in
+            sdk)      _ms_build_sdk "$sdk_only" "$sdk_clean" "$sdk_clean_all" "$release"; exit $? ;;
             bindings) _ms_build_bindings "$release"; exit $? ;;
             example)  _ms_build_example "$release" "${names[@]}"; exit $? ;;
             gui-deps) if [ -n "$gd_eco" ]; then _ms_build_eco_deps "$release" "$gd_eco" "$gd_pkg" "$gd_generate"; exit $?; fi
@@ -2319,7 +2374,7 @@ PKEOF
         case "${2:-}" in
             -h|--help)
                 cat <<'DHEOF'
-usage: mediaservo deploy <bindings|host|server> [--prefix DIR] [--release]
+usage: mediaservo deploy <bindings|host|server|sdk> [--prefix DIR | --only LEG] [--release]
 
 Installs a built tree with the cmake install rows; the managed binaries
 render state -- this driver only orchestrates.
@@ -2327,6 +2382,7 @@ render state -- this driver only orchestrates.
   host       native host install; --prefix is REQUIRED (no default, keeps
              out/ clean and stateless)
   server     server install (defaults to the assembled source dir)
+  sdk        unified SDK tree install (--only native|python|node|web; no --prefix)
 
 flags:
   --prefix DIR   installation prefix
@@ -2429,8 +2485,20 @@ DHEOF
                 || { echo "Error: deploy server target failed (rc=$?)" >&2; exit 1; }
             exit 0
             ;;
+        sdk)
+            shift 2; sdk_only=""; release=Debug
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --only) sdk_only="${2:?deploy sdk --only needs a value}"; shift 2 ;;
+                    --release) release=Release; shift ;;
+                    --prefix) echo "deploy sdk: --prefix is not supported (tree location is fixed; use MSRTC_OUT_ROOT / MEDIASERVO_SDK_ROOT)" >&2; exit 2 ;;
+                    *) echo "deploy sdk: unexpected argument $1" >&2; exit 2 ;;
+                esac
+            done
+            _ms_deploy_sdk "$sdk_only" "$release"; exit $?
+            ;;
         *)
-            echo "deploy: invalid target '${2:-}' (choose from bindings, host, server)" >&2
+            echo "deploy: invalid target '${2:-}' (choose from bindings, host, server, sdk)" >&2
             exit 2
             ;;
         esac
@@ -2476,7 +2544,7 @@ BDEOF
     shift 2
     OUT_ROOT="${MSRTC_OUT_ROOT:-${OUT_ROOT:-$ROOT/out}}"   # parent-shell injection first, caller env next, repo out/ last
     BUILD_FLAGS=(build "$TARGET")
-    DEPLOY_FLAGS=(deploy "$TARGET" --prefix "$OUT_ROOT/$TARGET")
+    if [ "$TARGET" = sdk ]; then DEPLOY_FLAGS=(deploy sdk); else DEPLOY_FLAGS=(deploy "$TARGET" --prefix "$OUT_ROOT/$TARGET"); fi   # R25: sdk tree location is fixed, never inject --prefix
     while [ $# -gt 0 ]; do
         case "$1" in
             --prefix)
@@ -2487,6 +2555,7 @@ BDEOF
                 shift 2 ;;   # explicit override of the default
             --brand) DEPLOY_FLAGS+=(--brand "$2"); shift 2 ;;   # deploy leg only
             --release) BUILD_FLAGS+=(--release); DEPLOY_FLAGS+=(--release); shift;;
+            --clean|--clean-all) BUILD_FLAGS+=("$1"); shift;;   # R29: orchestration pre-step, build side only
             *) BUILD_FLAGS+=("$1"); DEPLOY_FLAGS+=("$1"); shift;;
         esac
     done

@@ -164,6 +164,7 @@ function(mediaservo_setup_bindings)
         SOVERSION ${PROJECT_VERSION_MAJOR}
         VERSION ${PROJECT_VERSION}
         STALE_GLOB "libmediaservo_*.so.[0-9]*"
+        COMPONENT native
         STRIP)
 
     # SR4 L2/L4 header fan-in (T0 #6/#7): ten roots stage into the SAME
@@ -185,6 +186,7 @@ function(mediaservo_setup_bindings)
         "${_root}/bindings/cxx/mediaservo-deck-cxx/include/"
         "${_root}/bindings/cxx/mediaservo-client-cxx/include/"
         DESTINATION include
+        COMPONENT native
         # Formatting configuration is a repo tool, not an SDK artifact (sdk-header-quality).
         PATTERN ".clang-format*" EXCLUDE)
 
@@ -237,11 +239,11 @@ function(mediaservo_setup_bindings)
     foreach(_sdk IN LISTS MEDIASERVO_BINDINGS_SDKS)
         list(APPEND _pc_rows "${_gen}/pkgconfig/mediaservo-${_sdk}.pc")
     endforeach()
-    install(FILES ${_pc_rows} DESTINATION lib/pkgconfig)
+    install(FILES ${_pc_rows} DESTINATION lib/pkgconfig COMPONENT native)
     install(FILES
         "${_gen}/cmake/mediaservoConfig.cmake"
         "${_gen}/cmake/mediaservoConfigVersion.cmake"
-        DESTINATION lib/cmake/mediaservo)
+        DESTINATION lib/cmake/mediaservo COMPONENT native)
 
     # -- SR6 batch-5: language-native payload placement, one owner per mode ----------
     # Build assembly (SRC empty): the node package + docs volumes land from the
@@ -259,13 +261,13 @@ function(mediaservo_setup_bindings)
     # examples/sdk (B1): standalone console examples + the reference v1 extension parser.
     # Source of truth is the repo tree, so the row is identical in build-assembly and
     # cross-tree mirror mode; sdk-client packaging simply never installs this subtree.
-    install(DIRECTORY "${_root}/examples/sdk/" DESTINATION examples)
+    install(DIRECTORY "${_root}/examples/sdk/" DESTINATION examples COMPONENT native)
     # G4 (gui-deps-supply §5.8): T0/T1 debug tools — fixed public names, no GUI runtime,
     # so they ship even on a machine without X11. Same required knob as the viewer.
     foreach(_fbtool stats top)
         set(_fbtool_bin "${_root}/target/examples/bin/mediaservo-framebus-${_fbtool}")
         if(EXISTS "${_fbtool_bin}")
-            install(PROGRAMS "${_fbtool_bin}" DESTINATION bin)
+            install(PROGRAMS "${_fbtool_bin}" DESTINATION bin COMPONENT native)
             install(CODE "
                 if(CMAKE_INSTALL_DO_STRIP)
                     find_program(_ms_strip strip)
@@ -275,7 +277,7 @@ function(mediaservo_setup_bindings)
                             RESULT_VARIABLE _ms_sr OUTPUT_QUIET ERROR_QUIET)
                     endif()
                 endif()
-            ")
+            " COMPONENT native)
         else()
             message(STATUS "bindings: mediaservo-framebus-${_fbtool} absent — run `build example framebus_${_fbtool}` before packaging to ship it")
         endif()
@@ -295,7 +297,7 @@ function(mediaservo_setup_bindings)
                 "bindings: viewer NOT staged — '${_ms_viewer_ver}' lacks profile=desktop/x11=yes (rebuild on a box with the X11 dev headers)")
         else()
             set(_ms_viewer_staged ON)
-            install(PROGRAMS "${_root}/target/examples/bin/mediaservo-framebus-viewer" DESTINATION bin)
+            install(PROGRAMS "${_root}/target/examples/bin/mediaservo-framebus-viewer" DESTINATION bin COMPONENT native)
             # --strip does not reach install(PROGRAMS) rows (same family as the install(FILES)
             # finding above): strip the landed copy, never the build-tree artifact.
             install(CODE "
@@ -307,7 +309,7 @@ function(mediaservo_setup_bindings)
                             RESULT_VARIABLE _ms_sr OUTPUT_QUIET ERROR_QUIET)
                     endif()
                 endif()
-            ")
+            " COMPONENT native)
         endif()
     else()
         message(STATUS "bindings: mediaservo-framebus-viewer absent — run `build example framebus_viewer` on a box with the X11 dev headers to ship it")
@@ -317,11 +319,11 @@ function(mediaservo_setup_bindings)
         file(GLOB _sdl_licenses "${_root}/build/3rdparty/sdl3*/sdl3/source/LICENSE.txt")
         if(_sdl_licenses)
             list(GET _sdl_licenses 0 _sdl_license)
-            install(FILES "${_sdl_license}" DESTINATION licenses RENAME SDL3-LICENSE.txt)
+            install(FILES "${_sdl_license}" DESTINATION licenses RENAME SDL3-LICENSE.txt COMPONENT common)
         endif()
         if(EXISTS "${_root}/build/3rdparty/imgui/source/LICENSE.txt")
             install(FILES "${_root}/build/3rdparty/imgui/source/LICENSE.txt"
-                    DESTINATION licenses RENAME ImGui-LICENSE.txt)
+                    DESTINATION licenses RENAME ImGui-LICENSE.txt COMPONENT common)
         endif()
     endif()
 
@@ -349,17 +351,17 @@ function(mediaservo_setup_bindings)
         endif()
         set(_node_art "${_target_dir}/${_prof}/libmediaservo_node.so")
         if(EXISTS "${_node_art}")
-            install(FILES "${_node_art}" DESTINATION node/mediaservo RENAME mediaservo.node)
-            install(FILES "${_root}/bindings/node/package.json" DESTINATION node/mediaservo)
-            install(FILES "${_root}/bindings/node/lib/index.mjs" DESTINATION node/mediaservo/lib)
+            install(FILES "${_node_art}" DESTINATION node/mediaservo RENAME mediaservo.node COMPONENT node)
+            install(FILES "${_root}/bindings/node/package.json" DESTINATION node/mediaservo COMPONENT node)
+            install(FILES "${_root}/bindings/node/lib/index.mjs" DESTINATION node/mediaservo/lib COMPONENT node)
         else()
             message(STATUS "bindings: target/${_prof}/libmediaservo_node.so absent — node/ package NOT staged this pass")
         endif()
         # docs/sdk-cxx volumes: remove-then-copy per round = deleted-volume residue
         # guard (python's rmtree-then-glob discipline; registration order IS run
         # order — the P1-pack measured fact).
-        install(CODE "execute_process(COMMAND \"\${CMAKE_COMMAND}\" -E rm -rf \"\${CMAKE_INSTALL_PREFIX}/docs/sdk-cxx\")")
-        install(DIRECTORY "${_root}/docs/reference/sdk-cxx" DESTINATION docs)
+        install(CODE "execute_process(COMMAND \"\${CMAKE_COMMAND}\" -E rm -rf \"\${CMAKE_INSTALL_PREFIX}/docs/sdk-cxx\")" COMPONENT common)
+        install(DIRECTORY "${_root}/docs/reference/sdk-cxx" DESTINATION docs COMPONENT common)
         # stale pip-artifact sweeps (09-17 e2e-delivery catch: unordered glob +
         # cross-run residue = the rename chain eats its own source; V1b + 10-22
         # corpse catches: pip --prefix never deletes old data_files). pip re-lays
@@ -378,7 +380,7 @@ function(mediaservo_setup_bindings)
                     message(STATUS \"  stale site-packages tree swept\")
                 endif()
             endforeach()
-        ")
+        " COMPONENT python)
     endif()
 
     # In-tree Config pin (plan bindings-faces P5.5, ruling 9-A; VE Ffi:89 shape).
