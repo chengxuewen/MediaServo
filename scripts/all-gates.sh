@@ -138,6 +138,7 @@ if [ "$FULL" = 1 ]; then
         SKIP "package e2e" "no oxmgr in PATH or ~/.cache/oxmgr (packaging needs the process manager)"
     fi
     gate "sdk examples (B1)"      bash scripts/e2e-sdk-examples.sh
+    gate "sdk tree (S1a)"         bash scripts/e2e-sdk-tree.sh
     gate "link compat matrix"     bash scripts/e2e-link-compat.sh
     gate "auth multiuser"         bash scripts/e2e-auth-multiuser.sh
     gate "multipublish bench"     bash scripts/bench-multipublish.sh

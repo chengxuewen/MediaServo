@@ -125,6 +125,9 @@ jobs:
         # Compiles the shipped C/C++ stats examples against out/bindings, runs them against a
         # live publisher and asserts wire/fmt/fps/latency for both wire majors.
         run: bash scripts/e2e-sdk-examples.sh
+      - name: SDK tree + window (S1a)
+        # Native tree structure + out/bindings window symlinks; a partial build must not finalize.
+        run: bash scripts/e2e-sdk-tree.sh
       - name: Link version-compat matrix (B3, Linux rows)
         run: bash scripts/e2e-link-compat.sh
       - name: Cross-user auth matrix (B3, Docker)

@@ -980,6 +980,7 @@ _ms_sdk_refresh_window() {  # $1=sdk_root — per-entry refresh of the out/bindi
     [ -d "$root/python/wheel" ] && _wlink "$root/python/wheel" "$win/wheel" 0
     [ -d "$root/node" ] && _wlink "$root/node" "$win/node" 0
     if [ -d "$root/python/lib" ]; then
+        mkdir -p "$win/lib"
         local py; for py in "$root"/python/lib/python3.*; do [ -d "$py" ] || continue; _wlink "$py" "$win/lib/$(basename "$py")" 0; done
     fi
 }
@@ -997,8 +998,38 @@ _ms_build_sdk() {  # $1=only $2=clean $3=clean_all $4=release
     case "$sdk_only" in
         native|native-all) _ms_build_sdk_native "$release" ;;
         "") echo "build sdk: --only is required until all legs land (S1a: --only native)" >&2; exit 1 ;;
-        python|node|web) echo "build sdk --only $sdk_only: not yet migrated (S1b/S1c/S2)" >&2; exit 1 ;;
+        python) _ms_build_sdk_python "$release" ;;
+        node) _ms_build_sdk_node "$release" ;;
+        web) echo "build sdk --only web: not yet migrated (S2)" >&2; exit 1 ;;
     esac
+}
+_ms_build_sdk_node() {  # $1=release — napi module staged into staging/sdk/node/mediaservo
+    _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
+    local release="${1:-0}"
+    local cmd=(cargo build); [ "$release" = 1 ] && cmd+=(--release); cmd+=(-p mediaservo-node)
+    echo "\$ ${cmd[*]}"; "${cmd[@]}" || exit $?
+    local profile=debug; [ "$release" = 1 ] && profile=release
+    local art="$ROOT/target/$profile/libmediaservo_node.so"
+    [ -e "$art" ] || { echo "build sdk --only node: artifact missing ($art)" >&2; exit 1; }
+    local staging="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/node"
+    rm -rf "$staging"; mkdir -p "$staging/mediaservo/lib"
+    cp "$art" "$staging/mediaservo/mediaservo.node"
+    cp "$ROOT/bindings/node/package.json" "$staging/mediaservo/package.json"
+    cp "$ROOT/bindings/node/lib/index.mjs" "$staging/mediaservo/lib/index.mjs"
+    echo "node staged: $staging"
+}
+_ms_build_sdk_python() {  # $1=release — wheel + pip --prefix into staging/sdk/python (R30: build stages)
+    _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
+    local release="${1:-0}"
+    local staging="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk"
+    local cmd=(cargo build); [ "$release" = 1 ] && cmd+=(--release)
+    local sdk; for sdk in field link deck client; do cmd+=(-p "mediaservo-${sdk}-c"); done
+    echo "\$ ${cmd[*]}"; "${cmd[@]}" || exit $?
+    local ver major; ver=$(_ms_workspace_version); major=${ver%%.*}
+    local profile=debug; [ "$release" = 1 ] && profile=release
+    rm -rf "$staging/python"; mkdir -p "$staging/python"
+    _ms_build_pywheel "$ROOT/target/$profile" "$major" "$staging" "$staging/python" || exit $?
+    echo "python staged: $staging/python"
 }
 _ms_build_sdk_native() {  # $1=release — cargo + cmake install --component native --component common into staging
     _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
@@ -1031,7 +1062,19 @@ _ms_deploy_sdk() {  # $1=only $2=release — install from staging into the versi
             _ms_sdk_refresh_window "$sdk_root"
             echo "native deployed: $sdk_root" ;;
         "") echo "deploy sdk: --only is required until all legs land (S1a: --only native)" >&2; exit 1 ;;
-        *) echo "deploy sdk --only $sdk_only: not yet migrated (S1b/S1c/S2)" >&2; exit 1 ;;
+        python)
+            local pystag="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk"
+            [ -d "$pystag/python" ] || { echo "deploy sdk --only python: no staging — run 'build sdk --only python' first" >&2; exit 1; }
+            rm -rf "$sdk_root/python"; mkdir -p "$sdk_root/python"; cp -a "$pystag/python/." "$sdk_root/python/"
+            _ms_sdk_refresh_window "$sdk_root"
+            echo "python deployed: $sdk_root/python" ;;
+        node)
+            local nstag="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/node"
+            [ -d "$nstag" ] || { echo "deploy sdk --only node: no staging — run 'build sdk --only node' first" >&2; exit 1; }
+            rm -rf "$sdk_root/node"; mkdir -p "$sdk_root/node"; cp -a "$nstag/." "$sdk_root/node/"
+            _ms_sdk_refresh_window "$sdk_root"
+            echo "node deployed: $sdk_root/node" ;;
+        *) echo "deploy sdk --only $sdk_only: not yet migrated (S2)" >&2; exit 1 ;;
     esac
 }
 _ms_build_bindings() {  # $1=release(0/1)
