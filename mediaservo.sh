@@ -2054,6 +2054,8 @@ BHEOF
                 --image) image="${2:?build --image needs a value}"
                          case "$image" in runtime|dev) ;; *) echo "build: argument --image: invalid choice: '$image' (choose from 'runtime', 'dev')" >&2; exit 2 ;; esac
                          shift 2 ;;
+                -h|--help) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null
+                           if [ "$tgt" = sdk ]; then echo "usage: mediaservo build sdk [--only LEG] [--clean|--clean-all] [--release]"; echo "  LEG: $SDK_BUILD_LEGS (web pending S2)"; else echo "usage: mediaservo build <target> ... (see 'mediaservo -h')"; fi; exit 0 ;;
                 -*) echo "build: unrecognized flag $1" >&2; exit 2 ;;
                 *) if [ $seen_tgt = 0 ]; then tgt="$1"; seen_tgt=1; else names+=("$1"); fi; shift ;;
             esac
@@ -2517,6 +2519,8 @@ PKEOF
                 --release) release=1; shift ;;
                 --only) pkg_only="${2:?package sdk --only needs a value}"; shift 2 ;;
                 --allow-dirty) pkg_dirty=1; shift ;;
+                -h|--help) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null
+                           if [ "$tgt" = sdk ]; then echo "usage: mediaservo package sdk [--only LANG] [--dist DIR] [--allow-dirty] [--release]"; echo "  LANG: $SDK_PACKAGE_LANGS"; else echo "usage: mediaservo package <target> ... (see 'mediaservo package -h')"; fi; exit 0 ;;
                 *) echo "package: unexpected argument $1" >&2; exit 2 ;;
             esac
         done
@@ -2650,6 +2654,7 @@ DHEOF
                     --only) [ -n "$sdk_only" ] && { echo "deploy sdk: --only given more than once (rejected)" >&2; exit 2; }; sdk_only="${2:?deploy sdk --only needs a value}"; shift 2 ;;
                     --release) release=Release; shift ;;
                     --prefix) echo "deploy sdk: --prefix is not supported (tree location is fixed; use MSRTC_OUT_ROOT / MEDIASERVO_SDK_ROOT)" >&2; exit 2 ;;
+                    -h|--help) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null; echo "usage: mediaservo deploy sdk [--only LEG] [--release]"; echo "  LEG: $SDK_BUILD_LEGS (web pending S2)"; exit 0 ;;
                     *) echo "deploy sdk: unexpected argument $1" >&2; exit 2 ;;
                 esac
             done

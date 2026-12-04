@@ -1,0 +1,107 @@
+# SDK delivery tree layout
+
+> One unified tree per version, built by the `sdk` target of `mediaservo.sh`.
+> This page documents the **implemented** surface; the `web` leg (S2) is pending
+> on the `web-stat-latency` B9 work, and the FFmpeg closure (S0.5) is pending.
+
+## Tree
+
+The delivery root is one versioned directory:
+
+```
+<SDK_ROOT>/<version>/            SDK_ROOT = $MEDIASERVO_SDK_ROOT or <out>/sdk
+├── include/                     C (.h) and C++ (.hpp + detail/) headers, one root
+├── lib/                         libmediaservo_*.so* + pkgconfig/ + cmake/mediaservo/
+├── bin/                         framebus tools (stats/top) + viewer
+├── python/                      lib/python3.X/site-packages + wheel/
+├── node/                        mediaservo/ (mediaservo.node, package.json, lib/index.mjs)
+├── docs/                        sdk-cxx reference volumes
+├── examples/                    C/C++ SDK examples
+├── licenses/                    third-party licenses
+├── manifest.d/<leg>.json        per-leg shard (version, commit, dirty, generated_at)
+├── MANIFEST.json                finalize output (all legs + complete flag)
+└── SHA256SUMS                   finalize output (checksums of every file)
+```
+
+There is **one** `include/` (no `c/` / `cxx/` split). `c` and `cxx` are package
+*languages*, not build legs; both ship from the `native` leg.
+
+## Legs
+
+| Leg | Meaning | Status |
+|-----|---------|--------|
+| `native` | C/C++ cdylibs + headers + pkgconfig/cmake + tools + examples + docs | ✅ |
+| `python` | wheel + `pip --prefix` site-packages under `python/` | ✅ |
+| `node` | napi `mediaservo.node` package under `node/` | ✅ (runtime load needs the S0.5 FFmpeg closure) |
+| `web` | web client tarball under `web/` | ⛔ pending S2 (B9) |
+
+`native-all` is accepted as an alias that builds the `native` leg.
+
+## Commands
+
+```
+build sdk [--only LEG] [--clean | --clean-all] [--release]
+deploy sdk [--only LEG] [--release]              # no --prefix (tree location is fixed)
+build:deploy sdk [--only LEG] [--clean | --clean-all]
+package sdk [--only LANG] [--dist DIR] [--allow-dirty] [--release]
+clean sdk --keep N [--dry-run] | clean sdk --all
+```
+
+- `--only LEG` (build/deploy): `native` · `python` · `node` · `web` · `native-all`.
+  A repeated `--only` is rejected. It may be given once.
+- `--only LANG` (package): `c` · `cxx` · `python` · `node` · `web`. `c`/`cxx` map to the native leg.
+- No `--only`: `build sdk` and `deploy sdk` do **all available legs** (currently
+  native/python/node). `deploy sdk` (no `--only`) also **finalizes**.
+- `build` writes only to `build/staging/sdk/<leg>/`; `deploy` copies staging into
+  `<SDK_ROOT>/<version>/`. Missing staging on deploy → error (run build first).
+- `--clean` / `--clean-all` are an orchestration pre-step (clears the version tree),
+  not forwarded to build/deploy; `deploy sdk --clean` is rejected.
+- `deploy sdk --prefix` is rejected — relocating the tree uses `MEDIASERVO_SDK_ROOT`.
+- Exit codes: `0` success · `1` state-level (missing shard/staging, incomplete
+  release) · `2` bad arguments (unknown/repeated `--only`, `--prefix`, etc.).
+
+## Manifest
+
+Every `deploy sdk --only <leg>` writes `manifest.d/<leg>.json`. A no-`--only`
+`deploy sdk` runs **finalize**, merging the shards into `MANIFEST.json` with:
+
+- `complete: true` only when every required leg is present, every shard's
+  `source_commit == HEAD`, and no shard is dirty;
+- otherwise `complete: false`.
+
+`package sdk` (no `--only`) requires `complete: true`; `--allow-dirty` packages a
+dirty tree into `dist/dirty/`. Partial builds never write `MANIFEST.json`.
+
+## `out/bindings` window
+
+`out/bindings` is a **view** of the current tree for existing consumers (scripts,
+`-I/-L out/bindings`, CI smoke). It is refreshed by `deploy sdk`:
+
+- `include`, `bin`, `docs`, `examples`, `licenses`, `node`, `wheel` are symlinks
+  into the tree;
+- `lib` is a real directory with per-file `.so` symlinks + `pkgconfig`/`cmake`
+  dirs + `python3.X` → `python/lib/python3.X`;
+- refresh is per-entry: migrated legs become symlinks, **unmigrated** legs
+  (python/node before their batch) stay real; no dangling links; a real
+  directory is never clobbered by the symlink pass.
+
+`out/bindings` never receives real files from the new flow; `deploy bindings --prefix X`
+still produces an old-shape copy (`cp -aL`) for legacy consumers.
+
+## Package formats
+
+`package sdk --only LANG` produces the ecosystem-native artifact:
+
+| LANG | Artifact |
+|------|----------|
+| `c` / `cxx` | `<brand>-sdk-native-<ver>-<platform>-<arch>.tar.gz` (include/lib/tools/examples/docs/licenses) |
+| `python` | the built `mediaservo-<ver>-py3-none-<platform>.whl` |
+| `node` | `<brand>-sdk-node-<ver>-<arch>.tgz` |
+| `web` | the web tarball (S2) |
+
+## Migration
+
+- `build bindings` / `deploy bindings` / `package bindings` remain as compatibility
+  entry points; `bindings` is a one-cycle alias of `sdk-field`. New work uses `sdk`.
+- The published registry step (npm/PyPI) is out of scope here — this tree ships
+  offline artifacts + tarballs.

@@ -3,6 +3,7 @@
 > One page to answer "which SDK do I use?" and "what do all of them guarantee?".
 > The per-family volumes live in `sdk-cxx/` (`field.md`, `client.md`, `link.md`, `deck.md`);
 > this page does not repeat their API tables, only the choices and the shared rules.
+> The delivery tree layout and `sdk` commands live in [`sdk-layout.md`](sdk-layout.md).
 
 ## 1. Pick a family
 
