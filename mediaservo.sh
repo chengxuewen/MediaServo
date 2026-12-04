@@ -1383,14 +1383,22 @@ _ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  
     [ -n "$subdir" ] && dist="$dist/$subdir"
     mkdir -p "$dist"
     local base="${brand:-mediaservo}-sdk"; [ -n "$only_lang" ] && base="$base-$only_lang"; [ -n "$subdir" ] && base="$base-dirty"
-    local out="$dist/${base}-$ver-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m).tar.gz"
-    local tdirs="."
     case "$only_lang" in
-        native) tdirs="include lib bin docs examples licenses" ;;
-        python) tdirs="python" ;;
-        node)   tdirs="node" ;;
-        web)    tdirs="web" ;;
+        python)
+            local whl; whl=$(ls "$root"/python/wheel/*.whl 2>/dev/null | head -1)
+            [ -n "$whl" ] || { echo "package sdk --only python: no wheel under $root/python/wheel" >&2; exit 1; }
+            cp "$whl" "$dist/"; echo "✓ packaged: $dist/$(basename "$whl") (wheel)"; return 0 ;;
+        node)
+            local nt="$dist/${base}-$ver-$(uname -m).tgz"
+            ( cd "$root" && tar czf "$nt" node ) || { echo "package sdk --only node: tar failed" >&2; exit 1; }
+            echo "✓ packaged: $nt (node tgz)"; return 0 ;;
+        web)
+            local wt; wt=$(ls "$root"/web/*.tgz 2>/dev/null | head -1)
+            [ -n "$wt" ] || { echo "package sdk --only web: no tarball under $root/web" >&2; exit 1; }
+            cp "$wt" "$dist/"; echo "✓ packaged: $dist/$(basename "$wt") (web tgz)"; return 0 ;;
     esac
+    local out="$dist/${base}-$ver-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m).tar.gz"
+    local tdirs="."; [ -n "$only_lang" ] && tdirs="include lib bin docs examples licenses"
     ( cd "$root" && tar czf "$out" $tdirs ) || { echo "package sdk: tar failed" >&2; exit 1; }
     echo "✓ packaged: $out (from $root)"
 }
