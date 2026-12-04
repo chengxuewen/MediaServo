@@ -950,6 +950,39 @@ _ms_ensure_viewer() {  # $1=release(0/1); J4: the viewer is optional — never f
     return 0
 }
 
+_ms_sdk_refresh_window() {  # $1=sdk_root — per-entry refresh of the out/bindings window (R22)
+    local root="${1:-}"
+    local win="${MSRTC_OUT_ROOT:-$ROOT/out}/bindings"
+    [ -d "$root" ] || return 0
+    mkdir -p "$win"
+    # _wlink <src> <dst> <force>: symlink dst->src; no-op if src absent (no dangling).
+    # force=1 replaces a real dst (native-owned); force=0 only replaces a symlink/fills absent (unmigrated legs stay real).
+    _wlink() {
+        local src="$1" dst="$2" force="$3"
+        [ -e "$src" ] || return 0
+        if [ -L "$dst" ]; then rm -f "$dst"
+        elif [ -e "$dst" ]; then [ "$force" = 1 ] && rm -rf "$dst" || return 0
+        fi
+        ln -s "$src" "$dst"
+    }
+    local e
+    for e in include docs examples licenses; do _wlink "$root/$e" "$win/$e" 1; done
+    _wlink "$root/bin" "$win/bin" 1
+    # lib: real dir; per-file .so symlinks + pkgconfig/cmake dirs; python3.X stays real until S1b
+    if [ -d "$root/lib" ]; then
+        mkdir -p "$win/lib"
+        local f
+        for f in "$root"/lib/libmediaservo_*.so*; do [ -e "$f" ] || continue; _wlink "$f" "$win/lib/$(basename "$f")" 1; done
+        _wlink "$root/lib/pkgconfig" "$win/lib/pkgconfig" 1
+        _wlink "$root/lib/cmake" "$win/lib/cmake" 1
+    fi
+    # python/node legs: symlink only if the tree has them (native tree: none); never force over a real unmigrated dir
+    [ -d "$root/python/wheel" ] && _wlink "$root/python/wheel" "$win/wheel" 0
+    [ -d "$root/node" ] && _wlink "$root/node" "$win/node" 0
+    if [ -d "$root/python/lib" ]; then
+        local py; for py in "$root"/python/lib/python3.*; do [ -d "$py" ] || continue; _wlink "$py" "$win/lib/$(basename "$py")" 0; done
+    fi
+}
 _ms_build_sdk() {  # $1=only $2=clean $3=clean_all $4=release
     local sdk_only="$1" release="${4:-0}"
     . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null || { echo "build sdk: missing scripts/sdk/legs.sh" >&2; exit 1; }
@@ -995,6 +1028,7 @@ _ms_deploy_sdk() {  # $1=only $2=release — install from staging into the versi
             local staging="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/native"
             [ -d "$staging" ] || { echo "deploy sdk --only native: no staging — run 'build sdk --only native' first" >&2; exit 1; }
             mkdir -p "$sdk_root"; cp -a "$staging/." "$sdk_root/"
+            _ms_sdk_refresh_window "$sdk_root"
             echo "native deployed: $sdk_root" ;;
         "") echo "deploy sdk: --only is required until all legs land (S1a: --only native)" >&2; exit 1 ;;
         *) echo "deploy sdk --only $sdk_only: not yet migrated (S1b/S1c/S2)" >&2; exit 1 ;;
