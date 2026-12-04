@@ -1359,8 +1359,44 @@ _ms_reap_dist_daemons() {  # $1=dist $2=staging — staging hygiene: a run again
     done
     rm -rf "$2"
 }
+_ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  (S5)
+    # shortcut: interim per-leg tar; R6 ecosystem-native formats (wheel/npm/.so tar) are the refinement.
+    local dist="$1" brand="$2" only_lang="$4" dirty="${5:-0}"
+    local ver; ver=$(_ms_workspace_version)
+    local root="${MEDIASERVO_SDK_ROOT:-${MSRTC_OUT_ROOT:-$ROOT/out}/sdk/$ver}"
+    local subdir=""
+    if [ -n "$only_lang" ]; then
+        . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null
+        sdk_is_package_lang "$only_lang" || { echo "package sdk --only: invalid choice '$only_lang' (choose from: $SDK_PACKAGE_LANGS)" >&2; exit 2; }
+        case "$only_lang" in c|cxx) only_lang=native ;; esac
+        [ -f "$root/manifest.d/$only_lang.json" ] || { echo "package sdk --only $only_lang: shard missing — build/deploy that leg first" >&2; exit 1; }
+    else
+        [ -f "$root/MANIFEST.json" ] || { echo "package sdk: no MANIFEST.json — run a full 'deploy sdk' first" >&2; exit 1; }
+        local complete; complete=$(python3 -c "import json;print(json.load(open('$root/MANIFEST.json'))['complete'])" 2>/dev/null)
+        if [ "$complete" != "True" ]; then
+            if [ "$dirty" = 1 ]; then subdir="dirty"; else
+                echo "package sdk: MANIFEST complete=false (missing/dirty legs) — run full 'deploy sdk'; --allow-dirty for a dirty pkg; --only <lang> for partial dev" >&2; exit 1
+            fi
+        fi
+    fi
+    [ -n "$dist" ] || dist="${MSRTC_OUT_ROOT:-$ROOT/out}/packages"
+    [ -n "$subdir" ] && dist="$dist/$subdir"
+    mkdir -p "$dist"
+    local base="${brand:-mediaservo}-sdk"; [ -n "$only_lang" ] && base="$base-$only_lang"; [ -n "$subdir" ] && base="$base-dirty"
+    local out="$dist/${base}-$ver-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m).tar.gz"
+    local tdirs="."
+    case "$only_lang" in
+        native) tdirs="include lib bin docs examples licenses" ;;
+        python) tdirs="python" ;;
+        node)   tdirs="node" ;;
+        web)    tdirs="web" ;;
+    esac
+    ( cd "$root" && tar czf "$out" $tdirs ) || { echo "package sdk: tar failed" >&2; exit 1; }
+    echo "✓ packaged: $out (from $root)"
+}
 _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
-    case "$1" in host|server|bindings|sdk-field|sdk-client) ;; *) echo "package: argument target: invalid choice: '$1' (choose from 'host', 'server', 'bindings', 'sdk-field', 'sdk-client')" >&2; exit 2 ;; esac
+    case "$1" in host|server|bindings|sdk-field|sdk-client|sdk) ;; *) echo "package: argument target: invalid choice: '$1' (choose from 'host', 'server', 'bindings', 'sdk-field', 'sdk-client', 'sdk')" >&2; exit 2 ;; esac
+    if [ "$1" = sdk ]; then _ms_package_sdk "$2" "$3" "$4" "${5:-}" "${6:-0}"; return $?; fi
     if [ "$1" = bindings ]; then echo 'WARN: target `bindings` renamed to `sdk-field` (F12 dual-half split; this alias stays for one version cycle)' >&2; fi
     # J4: host and sdk-field packages carry the viewer only when the build machine has
     # the X11 dev headers; otherwise the package carries the console/TUI tools (WARN).
@@ -2465,17 +2501,19 @@ PKEOF
         # B3.6: `package image` = offline site artifact set (save/load + manifest
         # + compose + .env + runbook), distinct from the release-tarball targets.
         if [ "$tgt" = image ]; then _ms_package_image "$@"; exit $?; fi
-        dist=""; brand=""; release=0
+        dist=""; brand=""; release=0; pkg_only=""; pkg_dirty=0
         while [ $# -gt 0 ]; do
             case "$1" in
                 --dist) dist="${2:?package --dist needs a value}"; shift 2 ;;
                 --brand) brand="${2:?package --brand needs a value}"; shift 2 ;;
                 --release) release=1; shift ;;
+                --only) pkg_only="${2:?package sdk --only needs a value}"; shift 2 ;;
+                --allow-dirty) pkg_dirty=1; shift ;;
                 *) echo "package: unexpected argument $1" >&2; exit 2 ;;
             esac
         done
         [ -n "$tgt" ] || { echo "mediaservo package: error: the following arguments are required: target" >&2; exit 2; }
-        _ms_package "$tgt" "$dist" "$brand" "$release"
+        _ms_package "$tgt" "$dist" "$brand" "$release" "$pkg_only" "$pkg_dirty"
         exit 0
         ;;
     deploy)
