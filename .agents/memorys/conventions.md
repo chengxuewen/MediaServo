@@ -62,6 +62,12 @@
 | C64 | MCP 活体预览＝复制到 `.cache/tmp/ba/live.html` 并带 `?v=N` 破缓存 (2026-11-26) |
 | C65 | `_MS_STRIP_ENV` bridge 只去污染，不决定系统工具优先级 (2026-12-03) |
 | C66 | `.gitignore` 与索引互斥（tracked XOR ignored），门 `check_generated_tracked.py` (2026-12-03) |
+| C67 | 合成对齐/锚点测试数据须非线性（抖动） (2026-12-03) |
+| C68 | 取真实默认值读 Default impl，别拿特例测试当默认 (2026-12-03) |
+| C69 | 浏览器原始帧/跨机墙钟测量类 lab 须覆盖真实部署条件（secure context + 跨机），不能只 localhost 同机 (2026-12-03) |
+| C70 | 判浏览器/平台 API 可用性须验行为非 typeof（门控可能在功能层不在构造函数层） (2026-12-03) |
+| C71 | 验部署实际产物 grep bundle 标记 + mtime vs 提交时间，别信版本标签（web/native 产物不同步） (2026-12-03) |
+| C72 | 兄弟 CLI 动词同一概念须一套词汇；生产/消费单位拆分勿泄漏到用户面参数 (2026-12-05) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -916,3 +922,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 验证部署**实际运行**的产物，须 `grep` bundle 内容标记 + 比对 mtime 与提交时间，**别信版本标签**。本仓 web dist 与 native 产物（`out/packages`/`out/bindings`）分别重建，版本标签滞后/不同步（`out/packages` 标 0.1.3 但 web monitor dist 已含 S5 包尾代码）。
 - **检查**: `grep -rl "<feature-marker>" out/server/web/**/assets/*.js` + `ls -la` mtime vs `git log -1 --format=%ci <commit>`。本次 monitor dist mtime 17:47 晚于 S5 提交 17:29 且含 `msr_latency_off`/`trailerFrames` → 排除"旧 bundle"假设。
 - **来源**: web-stat-latency S8，LAT 全 `—` 排查先疑旧 bundle，grep 部署 dist 实证含 S5 → 转向 secure-context 真因。
+
+## C72: 兄弟 CLI 动词同一概念须一套词汇；生产/消费单位拆分勿泄漏到用户面参数 (2026-12-05)
+- **约束**: 同一概念在兄弟 CLI 动词（build/deploy/package）间须用**一套用户面词汇**。内部"生产单位"（build leg：一次构建产出什么）与"消费单位"（package lang：给哪种语言用户）的区分是实现细节，**不得拆成两套 `--only` 取值**让用户记——尤其当两值产出**完全相同产物**时（假区分，零区分度纯税记忆）。本仓 SDK：build/deploy 用 leg（native/python/node/web），package 原用 lang（c/cxx/python/node/web），而 c/cxx 产出同一 native tarball → 用户 `package sdk native` 报 "unexpected argument"。裁决 B（D309）统一为 leg，c/cxx 降一周期弃用别名。
+- **检查**: 新增/改动 CLI 参数面时，比对兄弟动词同名 flag 的取值列表是否一致；单源数组（如 `scripts/sdk/legs.sh`，R18）供 dispatch/help/校验同读。`bash mediaservo.sh help sdk` 三动词 `--only` 词汇应同源。
+- **来源**: 用户投诉 build/deploy/package 参数割裂"使用体验太差"；D309 统一裁决（复用既有 sdk_leg_for_lang 映射，弃用别名仿 bindings→sdk-field F12 先例）。

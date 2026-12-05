@@ -284,6 +284,8 @@
 | PIT-276 | 共享预算 acquire/release 须按 owner 配平（多实例/reconnect 泄漏） (2026-12-03) |
 | PIT-277 | “默认开” tracing 日志仍被 RUST_LOG 过滤；恒捕获用 stderr (2026-12-03) |
 | PIT-278 | web insertable-streams LAT 在 insecure context（HTTP+LAN IP）静默失效；localhost 同机 lab 双重掩盖 (2026-12-03) |
+| PIT-279 | 完整性门把未实现生产者列入必需 → 成功路径恒不可达（SDK finalize web leg） (2026-12-05) |
+| PIT-280 | 追加记忆节漏登索引行 → MEMORY-INDEX 门红（rows≠sections），跨多轮累积 (2026-12-05) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2636,3 +2638,17 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **验证**: 同部署实例 A/B **只换 origin**：`http://192.168.2.125:8080` → `isSecureContext=false` + 10 路全 LAT `—` + console `device not supported`×25；`http://127.0.0.1:8080` → `isSecureContext=true` + LAT 40–48ms + 探针 `attached true`/`transform`/`first` 帧流。证据 `docs/plans/web-stat-latency/evidence/s8-securectx/`（ab-result.json + lan-console.json + 截图 + repro.cjs）。
 - **禁止**: 用 localhost 同机 lab 的通过，给"浏览器原始帧测量"类功能下"部署可用"结论；须验真实部署 origin（secure context）+ 跨机时钟。
 - **同族**: 跨机时钟 skew 是**第二坑**（LAT=收端墙钟−发端采集墙钟，`performance.timeOrigin` 桥接；裁决 23/D308，NTP/PTP）——修好 secure context 后才暴露；native fold 对负偏/absurd/陈旧置 `e2e_valid=false`。
+
+## PIT-279: 完整性门把未实现生产者列入必需 → 成功路径恒不可达（SDK finalize web leg） (2026-12-05)
+- **症状**: `package sdk`（全量）要 MANIFEST `complete=true`，但完整 `deploy sdk` 跑完仍 `complete=false`，报错却叫 "run full 'deploy sdk'"——死循环提示，全量打包永远被堵（只能 `--allow-dirty`）。
+- **根因**: `_ms_sdk_finalize` 的 `required="native python node web"`（mediaservo.sh:957）含 web leg，但完整 deploy 循环只装 `native python node`（:1110），web 的 build/deploy 均 "not yet migrated (S2)" exit 1（:1034/:1111），且无任何路径写 web 分片（`_ms_sdk_write_manifest_shard` 仅 native/python/node，:1094/1101/1108）→ web 分片恒缺 → complete 恒 false。**必需列表含一个生产者未实现的项 = 门恒红、成功路径死锁**。
+- **解法（待裁决，D309 挂账）**: 要么把未迁移 leg 移出 required（complete 只算已实现腿），要么实现 web leg；不得发布一个恒不可过的完整性门。报错提示须与可达路径一致（别叫用户跑一条修不好的命令）。
+- **验证**: `sed -n '957p;1110,1111p' mediaservo.sh` 见 required 含 web 而 deploy 循环不含；`grep -n write_manifest_shard mediaservo.sh` 无 web 写入。修复后完整 deploy → MANIFEST complete=true。
+- **禁止**: 完整性/必需列表纳入生产者尚 stub/未实现的项；门提示用户走一条恒失败的路。
+
+## PIT-280: 追加记忆节漏登索引行 → MEMORY-INDEX 门红（rows≠sections），跨多轮累积 (2026-12-05)
+- **症状**: `check_memory_index.py` 报 `conventions.md: index rows 59 != sections 64 (stale index)`——C67–C71 五节正文在、索引行缺。
+- **根因**: 向带 memory-index 块的台账追加 `## C/PIT/D` 节时，只写正文未在同笔补 `| ID | 标题 |` 索引行；本会话三轮 harvest（C67/68、C69、C70/71）连续漏登，累积 5 行漂移。同轮 pitfalls/decisions 登了行（PIT-278/D309），conventions 漏——纪律不一致。门是**校验非生成**（check_memory_index.py docstring "never writes; regenerate an index with the same shape"），须手登行。
+- **解法**: 追加记忆节＝正文 + 索引行**同一笔**；写完跑 `python3 scripts/agents/check_memory_index.py` 验 rows==sections。门计**所有** `^## ` 头（含非编号节，如 pitfalls `## 参见`），别用 `grep '^## PIT-'` 近似（会差 1）。
+- **验证**: `python3 scripts/agents/check_memory_index.py` → `MEMORY-INDEX ✓ N indexed ledger(s) consistent`。
+- **禁止**: 只追加正文不登索引行；以近似 grep 节数代替门的全头计数自验。
