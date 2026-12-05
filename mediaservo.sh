@@ -37,7 +37,7 @@ case "${1:-}" in
 usage: mediaservo [-h] <verb> [...]
 
 MediaServo unified build CLI (native = bare metal, compose = containers).
-Run 'mediaservo <verb> -h' for a verb's full flags and notes.
+Run 'mediaservo <verb> -h' for a verb's full flags; 'mediaservo help sdk' for the SDK surface.
 
 Build:
   build <target> [flags]     one target: all|web|host|server|client|bindings|sdk|
@@ -47,7 +47,7 @@ Build:
   build:deploy <target>      build then deploy in one step
 
 Release:
-  package <target>           release tarball: host|server|sdk-field|sdk-client|
+  package <target>           release tarball: host|server|sdk-field|sdk-client|sdk|
                              image (offline site artifact set)
   deploy <target>            install a built tree: bindings|host|server|sdk
 
@@ -70,7 +70,7 @@ Agent tooling (standalone; same generator the parent shell wraps):
   mcp <status|setup|sync|index|pins>  MCP server registry
 
 Housekeeping:
-  clean [--logs] [--dry-run] build-tree clean; --logs drops logs, keeps state
+  clean [--logs] [--dry-run] build-tree clean; clean sdk [--keep N | --all] SDK version tree
 
 Instance commands are not shell verbs -- run them inside a prefix:
   <prefix>/bin/<brand>-server init|start|stop|restart|status|doctor
@@ -1359,6 +1359,63 @@ _ms_reap_dist_daemons() {  # $1=dist $2=staging — staging hygiene: a run again
     done
     rm -rf "$2"
 }
+_ms_clean_sdk() {  # S3.4: [--keep N | --all] [--dry-run] [-h]; active-root model (R4)
+    local dry=0 keep="" do_all=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) echo "usage: mediaservo clean sdk [--keep N | --all] [--dry-run]"
+                       echo "  active root = \$MEDIASERVO_SDK_ROOT (default <out>/sdk/<ver>)"
+                       echo "  --keep N   keep the latest N semver (X.Y.Z) versions under <out>/sdk (override unset only)"
+                       echo "  --all      clear the active SDK root (override single tree, else <out>/sdk)"
+                       echo "  bare       report only; nothing is deleted"; exit 0 ;;
+            --dry-run) dry=1; shift ;;
+            --keep) keep="${2:-}"; [ -n "$keep" ] || { echo "clean sdk --keep needs a value N" >&2; exit 2; }; shift 2 ;;
+            --all) do_all=1; shift ;;
+            *) echo "clean sdk: unexpected argument $1" >&2; exit 2 ;;
+        esac
+    done
+    local active
+    if [ -n "${MEDIASERVO_SDK_ROOT:-}" ]; then active="$MEDIASERVO_SDK_ROOT"; else active="${MSRTC_OUT_ROOT:-$ROOT/out}/sdk"; fi
+    _sdk_guard() {  # $1=path $2=tree|parent
+        local p="$1" kind="$2"
+        [ -n "$p" ] || { echo "clean sdk: empty root refused" >&2; exit 2; }
+        case "$p" in /*) ;; *) echo "clean sdk: root must be absolute: $p" >&2; exit 2 ;; esac
+        [ "$p" = "/" ] && { echo "clean sdk: refusing /" >&2; exit 2; }
+        case "$p" in *..*) echo "clean sdk: refusing '..' in $p" >&2; exit 2 ;; esac
+        if [ "$kind" = parent ]; then
+            case "$p" in */sdk) ;; *) echo "clean sdk: version parent must end with /sdk: $p" >&2; exit 2 ;; esac
+            case "$p" in "${MSRTC_OUT_ROOT:-$ROOT/out}"/*) ;; *) echo "clean sdk: version parent must be under out: $p" >&2; exit 2 ;; esac
+        fi
+    }
+    if [ -z "$keep" ] && [ "$do_all" = 0 ]; then
+        echo "clean sdk: active root = $active (nothing deleted; use --keep N | --all)"; exit 0
+    fi
+    if [ -n "$keep" ] && [ "$do_all" = 1 ]; then echo "clean sdk: --keep and --all are mutually exclusive" >&2; exit 2; fi
+    if [ -n "$keep" ]; then
+        [ -n "${MEDIASERVO_SDK_ROOT:-}" ] && { echo "clean sdk --keep: no version set under MEDIASERVO_SDK_ROOT override; use --all" >&2; exit 2; }
+        case "$keep" in ''|*[!0-9]*) echo "clean sdk --keep: N must be a positive integer" >&2; exit 2 ;; 0) echo "clean sdk --keep: N must be >= 1" >&2; exit 2 ;; esac
+        _sdk_guard "$active" parent
+        [ -d "$active" ] || { echo "clean sdk: nothing to delete ($active)"; exit 0; }
+        local vers=() d b
+        for d in "$active"/*; do
+            [ -d "$d" ] || continue
+            b=$(basename "$d")
+            [[ "$b" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            vers+=("$b")
+        done
+        local total=${#vers[@]}
+        if [ "$total" -le "$keep" ]; then echo "clean sdk: $total version(s) <= keep $keep — nothing to delete"; exit 0; fi
+        local victim
+        for victim in $(printf '%s\n' "${vers[@]}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n "$((total-keep))"); do
+            if [ "$dry" = 1 ]; then echo "would delete: $active/$victim"; else echo "deleting: $active/$victim"; rm -rf "${active:?}/$victim"; fi
+        done
+        exit 0
+    fi
+    if [ -n "${MEDIASERVO_SDK_ROOT:-}" ]; then _sdk_guard "$active" tree; else _sdk_guard "$active" parent; fi
+    [ -e "$active" ] || { echo "clean sdk: nothing to delete ($active)"; exit 0; }
+    if [ "$dry" = 1 ]; then echo "would clear: $active"; exit 0; fi
+    echo "clearing: $active"; rm -rf "${active:?}"; exit 0
+}
 _ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  (S5)
     # shortcut: interim per-leg tar; R6 ecosystem-native formats (wheel/npm/.so tar) are the refinement.
     local dist="$1" brand="$2" only_lang="$4" dirty="${5:-0}"
@@ -2326,7 +2383,22 @@ LIEOF
         fi
         if [ $probe_failed = 1 ]; then exit 2; elif [ $any = 1 ]; then exit 0; else exit 1; fi
         ;;
+    help)
+        case "${2:-}" in
+            sdk) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null
+                 echo "mediaservo sdk — unified SDK delivery tree"
+                 echo "  build   sdk [--only LEG] [--clean|--clean-all] [--release]   LEG: $SDK_BUILD_LEGS"
+                 echo "  deploy  sdk [--only LEG] [--release]                          (tree location fixed; no --prefix)"
+                 echo "  build:deploy sdk [--only LEG] [--clean|--clean-all]"
+                 echo "  package sdk [--only LANG] [--dist DIR] [--allow-dirty]        LANG: $SDK_PACKAGE_LANGS"
+                 echo "  clean   sdk [--keep N | --all] [--dry-run]"
+                 echo "  tree    <SDK_ROOT>/{include,lib,bin,python,node,docs,examples,licenses,manifest.d}"
+                 echo "  detail: <verb> sdk -h"
+                 exit 0 ;;
+            *) echo "usage: mediaservo help <topic>   (topics: sdk)"; exit 0 ;;
+        esac ;;
     clean)
+        if [ "${2:-}" = sdk ]; then shift 2; _ms_clean_sdk "$@"; exit $?; fi
         # was _cmd_clean + _rm_path/_rm_tree/_native_runtime_dirs + the mode
         # helpers. Destructive legs mirror the python delete-list exactly;
         # docker lines ride _msvc_run so MEDIASERVO_DRY_RUN=1 can prove the

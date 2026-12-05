@@ -166,6 +166,7 @@ case "$CMD" in
         exit 0
         ;;
     clean)
+        if [ "${1:-}" = sdk ]; then shift; cd "${MEDIASERVO_ROOT}"; MSRTC_OUT_ROOT="${MSRTC_OUT_ROOT:-${SHELL_ROOT}/out}" exec bash "${MEDIASERVO_ROOT}/mediaservo.sh" clean sdk "$@"; fi
         DRY=0
         LOGS=0
         for arg in "$@"; do

@@ -9,7 +9,7 @@
 The delivery root is one versioned directory:
 
 ```
-<SDK_ROOT>/<version>/            SDK_ROOT = $MEDIASERVO_SDK_ROOT or <out>/sdk
+<SDK_ROOT>                       SDK_ROOT = $MEDIASERVO_SDK_ROOT (default <out>/sdk/<version>)
 ├── include/                     C (.h) and C++ (.hpp + detail/) headers, one root
 ├── lib/                         libmediaservo_*.so* + pkgconfig/ + cmake/mediaservo/
 ├── bin/                         framebus tools (stats/top) + viewer

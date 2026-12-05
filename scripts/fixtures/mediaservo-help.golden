@@ -1,19 +1,19 @@
 usage: mediaservo [-h] <verb> [...]
 
 MediaServo unified build CLI (native = bare metal, compose = containers).
-Run 'mediaservo <verb> -h' for a verb's full flags and notes.
+Run 'mediaservo <verb> -h' for a verb's full flags; 'mediaservo help sdk' for the SDK surface.
 
 Build:
-  build <target> [flags]     one target: all|web|host|server|client|bindings|
+  build <target> [flags]     one target: all|web|host|server|client|bindings|sdk|
                              example|gui-deps|image (default all; see 'build -h')
   build image <prod|dev>     container image: prod=tree-packaged server,
                              dev=native toolchain (see 'build image -h')
   build:deploy <target>      build then deploy in one step
 
 Release:
-  package <target>           release tarball: host|server|sdk-field|sdk-client|
+  package <target>           release tarball: host|server|sdk-field|sdk-client|sdk|
                              image (offline site artifact set)
-  deploy <target>            install a built tree: bindings|host|server
+  deploy <target>            install a built tree: bindings|host|server|sdk
 
 Observe:
   list example               example names per band (cxx|rs|py)
@@ -34,7 +34,7 @@ Agent tooling (standalone; same generator the parent shell wraps):
   mcp <status|setup|sync|index|pins>  MCP server registry
 
 Housekeeping:
-  clean [--logs] [--dry-run] build-tree clean; --logs drops logs, keeps state
+  clean [--logs] [--dry-run] build-tree clean; clean sdk [--keep N | --all] SDK version tree
 
 Instance commands are not shell verbs -- run them inside a prefix:
   <prefix>/bin/<brand>-server init|start|stop|restart|status|doctor
