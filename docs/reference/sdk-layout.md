@@ -23,8 +23,10 @@ The delivery root is one versioned directory:
 └── SHA256SUMS                   finalize output (checksums of every file)
 ```
 
-There is **one** `include/` (no `c/` / `cxx/` split). `c` and `cxx` are package
-*languages*, not build legs; both ship from the `native` leg.
+There is **one** `include/` (no `c/` / `cxx/` split). `package --only` takes the
+**same leg vocabulary** as build/deploy (`native`/`python`/`node`/`web`); `c` and
+`cxx` are one-cycle deprecated aliases of `native` (both always shipped the
+identical native tarball).
 
 ## Legs
 
@@ -43,13 +45,14 @@ There is **one** `include/` (no `c/` / `cxx/` split). `c` and `cxx` are package
 build sdk [--only LEG] [--clean | --clean-all] [--release]
 deploy sdk [--only LEG] [--release]              # no --prefix (tree location is fixed)
 build:deploy sdk [--only LEG] [--clean | --clean-all]
-package sdk [--only LANG] [--dist DIR] [--allow-dirty] [--release]
+package sdk [--only LEG] [--dist DIR] [--allow-dirty] [--release]
 clean sdk --keep N [--dry-run] | clean sdk --all
 ```
 
 - `--only LEG` (build/deploy): `native` · `python` · `node` · `web` · `native-all`.
   A repeated `--only` is rejected. It may be given once.
-- `--only LANG` (package): `c` · `cxx` · `python` · `node` · `web`. `c`/`cxx` map to the native leg.
+- `--only LEG` (package): `native` · `python` · `node` · `web` — the same vocabulary
+  as build/deploy. `c`/`cxx` are deprecated one-cycle aliases of `native`.
 - No `--only`: `build sdk` and `deploy sdk` do **all available legs** (currently
   native/python/node). `deploy sdk` (no `--only`) also **finalizes**.
 - `build` writes only to `build/staging/sdk/<leg>/`; `deploy` copies staging into
@@ -90,11 +93,11 @@ still produces an old-shape copy (`cp -aL`) for legacy consumers.
 
 ## Package formats
 
-`package sdk --only LANG` produces the ecosystem-native artifact:
+`package sdk --only LEG` produces the ecosystem-native artifact:
 
-| LANG | Artifact |
+| LEG | Artifact |
 |------|----------|
-| `c` / `cxx` | `<brand>-sdk-native-<ver>-<platform>-<arch>.tar.gz` (include/lib/tools/examples/docs/licenses) |
+| `native` (aliases `c` / `cxx`) | `<brand>-sdk-native-<ver>-<platform>-<arch>.tar.gz` (include/lib/tools/examples/docs/licenses) |
 | `python` | the built `mediaservo-<ver>-py3-none-<platform>.whl` |
 | `node` | `<brand>-sdk-node-<ver>-<arch>.tgz` |
 | `web` | the web tarball (S2) |

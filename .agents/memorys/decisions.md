@@ -118,6 +118,7 @@
 | D306 | 生成物一律不入库；生成器负责产出、门负责口径 (2026-12-03) |
 | D307 | 审计后续四项裁决（编译门调用方式、book 边界、脚本可执行位、状态归档） (2026-12-03) |
 | D308 | 播放延迟权威源 = LKTS 包尾；abs-capture-time/rVFC 经 SFU 不可信 (2026-12-03) |
+| D309 | SDK CLI --only 词汇统一为 leg；c/cxx 降一周期弃用别名 (2026-12-05, 用户裁决 B) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1173,3 +1174,9 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **Context**: web-stat-latency 计划要统一"采集→解码交付"延迟口径。探针证实：原生接收侧 `CaptureTime()`/`header().absolute_capture_time`/`SenderCaptureTimeOffset()` 协商成功仍 450 帧全 none（libwebrtc 接收路径不填充）；Web rVFC `captureTime` 真实 SFU 链路 0/231（其值是 RTCP-SR 估算）；扩展 `captureTime` 经 SFU 被 Chrome SR 换算弄偏 ~−2470ms（发端给扩展与包尾写同一 ts_us）。包尾（LKTS，上游 LiveKit 产品机制）两端可达、值原始 sane。
 - **Decision**: ① LAT 权威源 = **LKTS 包尾**（原生与 Web 同源），Web 用 insertable streams 剥包尾建 rtp→采集戳字典 + MSTP 解码交付，**rtp 锚点**配对（裁决 24B，修订 18 读扩展为读包尾）。② LAT 终点 = 解码交付（裁决 21），上屏渲染耗时用户自测。③ 保留包尾（22A），标准扩展迁移记 22C（需 vendor 补丁）；跨机时钟 interim NTP/PTP（23），SR 估算挂尾带前置探针。④ V6 弱网改"上车日志离线分析"（不用 root），延迟日志默认开（原生 stderr / Web console，opt-out）。
 - **Consequences**: 包尾长期保留（与上游对齐，非私有 hack）；第三方脏负载为已知限制（mediasoup 不剥）；扩展/rVFC 仅作次路径/对照且须标注；异常阈值 300ms 占位待真实弱网校准；发布门④待上车采集。证据 docs/plans/web-stat-latency/evidence/s1{a,b}/s2/s3/s5。
+
+## D309: SDK CLI --only 词汇统一为 leg；c/cxx 降为一周期弃用别名 (2026-12-05, 用户裁决 B)
+
+- **Context**: build/deploy 的 `--only` 用 leg（native/python/node/web/native-all），package 用 lang（c/cxx/python/node/web），两套词汇割裂——用户 `package sdk native` 报 "unexpected argument"。且 `--only c` 与 `--only cxx` 产出**完全相同**的 native tarball（同名同内容），c/cxx 的区分在产物层是假的，只存在于参数表。
+- **Decision**: 三动词统一 leg 词汇（`SDK_PACKAGE_LEGS="native python node web"`，与 build/deploy 同）；c/cxx 降为**一周期弃用别名**（WARN + 经既有 `sdk_leg_for_lang` 映射 native，仿 bindings→sdk-field F12 先例）；位置参数报错引导 `--only`；修 `native-all` 注释（native 别名，非"三腿合一"）；`package -h` usage 补漏掉的 sdk target。help/校验/dispatch 仍单源读数组（R18 不破）。
+- **Consequences**: 一套词汇贯穿 build/deploy/package；c/cxx 老用户一周期过渡后移除别名（移除时删 `SDK_PACKAGE_LEG_ALIASES` + WARN + `sdk_leg_for_lang` 的 c/cxx 分支）。e2e-sdk-legs 15 断言全过（6 新 package 契约）；`package sdk --only native` 实跑产出 msrtc-sdk-native-0.1.5 tarball（C .h + C++ .hpp + 4 .so + examples/c+cxx）验证。**另发现未裁决矛盾**：`_ms_sdk_finalize` required 含 web leg，但 web build/deploy 均 "not yet migrated (S2)" → 完整 deploy 也必 complete=false，全量 package 只能 --allow-dirty；此项不在本裁决，挂账另议。

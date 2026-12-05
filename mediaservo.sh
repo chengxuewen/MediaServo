@@ -1424,8 +1424,9 @@ _ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  
     local subdir=""
     if [ -n "$only_lang" ]; then
         . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null
-        sdk_is_package_lang "$only_lang" || { echo "package sdk --only: invalid choice '$only_lang' (choose from: $SDK_PACKAGE_LANGS)" >&2; exit 2; }
-        case "$only_lang" in c|cxx) only_lang=native ;; esac
+        sdk_is_package_lang "$only_lang" || { echo "package sdk --only: invalid choice '$only_lang' (choose from: $SDK_PACKAGE_LEGS)" >&2; exit 2; }
+        case "$only_lang" in c|cxx) echo "WARN: package sdk --only $only_lang is deprecated; use --only native (alias stays one version cycle)" >&2 ;; esac
+        only_lang="$(sdk_leg_for_lang "$only_lang")"
         [ -f "$root/manifest.d/$only_lang.json" ] || { echo "package sdk --only $only_lang: shard missing — build/deploy that leg first" >&2; exit 1; }
     else
         [ -f "$root/MANIFEST.json" ] || { echo "package sdk: no MANIFEST.json — run a full 'deploy sdk' first" >&2; exit 1; }
@@ -2390,7 +2391,7 @@ LIEOF
                  echo "  build   sdk [--only LEG] [--clean|--clean-all] [--release]   LEG: $SDK_BUILD_LEGS"
                  echo "  deploy  sdk [--only LEG] [--release]                          (tree location fixed; no --prefix)"
                  echo "  build:deploy sdk [--only LEG] [--clean|--clean-all]"
-                 echo "  package sdk [--only LANG] [--dist DIR] [--allow-dirty]        LANG: $SDK_PACKAGE_LANGS"
+                 echo "  package sdk [--only LEG] [--dist DIR] [--allow-dirty]        LEG: $SDK_PACKAGE_LEGS"
                  echo "  clean   sdk [--keep N | --all] [--dry-run]"
                  echo "  tree    <SDK_ROOT>/{include,lib,bin,python,node,docs,examples,licenses,manifest.d}"
                  echo "  detail: <verb> sdk -h"
@@ -2563,7 +2564,7 @@ LIEOF
         case "${2:-}" in
             -h|--help)
                 cat <<'PKEOF'
-usage: mediaservo package <host|server|sdk-field|sdk-client|image> [--dist DIR] [--brand NAME] [--release]
+usage: mediaservo package <host|server|sdk-field|sdk-client|sdk|image> [--dist DIR] [--brand NAME] [--release]
 
 Builds a release tarball: <dist>/<brand>-<target>-<ver>-<platform>-<arch>.tar.gz
 with a versioned top-level directory (bindings = one-cycle alias of sdk-field).
@@ -2592,8 +2593,8 @@ PKEOF
                 --only) pkg_only="${2:?package sdk --only needs a value}"; shift 2 ;;
                 --allow-dirty) pkg_dirty=1; shift ;;
                 -h|--help) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null
-                           if [ "$tgt" = sdk ]; then echo "usage: mediaservo package sdk [--only LANG] [--dist DIR] [--allow-dirty] [--release]"; echo "  LANG: $SDK_PACKAGE_LANGS"; else echo "usage: mediaservo package <target> ... (see 'mediaservo package -h')"; fi; exit 0 ;;
-                *) echo "package: unexpected argument $1" >&2; exit 2 ;;
+                           if [ "$tgt" = sdk ]; then echo "usage: mediaservo package sdk [--only LEG] [--dist DIR] [--allow-dirty] [--release]"; echo "  LEG: $SDK_PACKAGE_LEGS (--only c|cxx: deprecated aliases of native)"; else echo "usage: mediaservo package <target> ... (see 'mediaservo package -h')"; fi; exit 0 ;;
+                *) if [ "$tgt" = sdk ] && [ "${1#-}" = "$1" ]; then echo "package: unexpected argument $1 (did you mean --only $1? see 'package sdk -h')" >&2; else echo "package: unexpected argument $1" >&2; fi; exit 2 ;;
             esac
         done
         [ -n "$tgt" ] || { echo "mediaservo package: error: the following arguments are required: target" >&2; exit 2; }
