@@ -81,21 +81,22 @@ package path.
 `package sdk` (no `--only`) requires `complete: true`; `--allow-dirty` packages a
 dirty tree into `dist/dirty/`. Partial builds never write `MANIFEST.json`.
 
-## `out/bindings` window
+## `out/bindings` (independent real tree)
 
-`out/bindings` is a **view** of the current tree for existing consumers (scripts,
-`-I/-L out/bindings`, CI smoke). It is refreshed by `deploy sdk`:
+`out/bindings` is a **real tree** installed by `deploy bindings` (cmake install
+rows, same `build/presets/bindings` source as the SDK). It is the stable
+`-I/-L out/bindings` contract for external consumers.
 
-- `include`, `bin`, `docs`, `examples`, `licenses`, `node`, `wheel` are symlinks
-  into the tree;
-- `lib` is a real directory with per-file `.so` symlinks + `pkgconfig`/`cmake`
-  dirs + `python3.X` → `python/lib/python3.X`;
-- refresh is per-entry: migrated legs become symlinks, **unmigrated** legs
-  (python/node before their batch) stay real; no dangling links; a real
-  directory is never clobbered by the symlink pass.
-
-`out/bindings` never receives real files from the new flow; `deploy bindings --prefix X`
-still produces an old-shape copy (`cp -aL`) for legacy consumers.
+- `deploy sdk` does **not** touch it — the old "window" of symlinks into
+  `out/sdk/<ver>/` is retired (D310 ruling 6/7). sdk and bindings are assembled
+  independently, so the bindings lifecycle is decoupled from the versioned SDK
+  tree.
+- The cmake install carries `STALE_GLOB "libmediaservo_*.so.[0-9]*"`: installing
+  a new version deletes older version-suffixed `.so` corpses first, so the tree
+  never accumulates mixed versions.
+- Keep it in step with the release: run `deploy bindings` alongside `deploy sdk`
+  (`package sdk-field`/`sdk-client` warn when the bindings lib version does not
+  match the workspace version).
 
 ## Package formats
 

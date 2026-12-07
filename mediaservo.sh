@@ -982,40 +982,9 @@ _ms_sdk_write_manifest_shard() {  # $1=sdk_root $2=leg — S4: per-leg manifest.
     printf '{"leg":"%s","version":"%s","platform":"%s","arch":"%s","source_commit":"%s","source_dirty":%s,"generated_at":"%s"}\n' \
         "$leg" "$ver" "$plat" "$arch" "$commit" "$dirty" "$ts" > "$root/manifest.d/$leg.json"
 }
-_ms_sdk_refresh_window() {  # $1=sdk_root — per-entry refresh of the out/bindings window (R22)
-    local root="${1:-}"
-    local win="${MSRTC_OUT_ROOT:-$ROOT/out}/bindings"
-    [ -d "$root" ] || return 0
-    mkdir -p "$win"
-    # _wlink <src> <dst> <force>: symlink dst->src; no-op if src absent (no dangling).
-    # force=1 replaces a real dst (native-owned); force=0 only replaces a symlink/fills absent (unmigrated legs stay real).
-    _wlink() {
-        local src="$1" dst="$2" force="$3"
-        [ -e "$src" ] || return 0
-        if [ -L "$dst" ]; then rm -f "$dst"
-        elif [ -e "$dst" ]; then [ "$force" = 1 ] && rm -rf "$dst" || return 0
-        fi
-        ln -s "$src" "$dst"
-    }
-    local e
-    for e in include docs examples licenses; do _wlink "$root/$e" "$win/$e" 1; done
-    _wlink "$root/bin" "$win/bin" 1
-    # lib: real dir; per-file .so symlinks + pkgconfig/cmake dirs; python3.X stays real until S1b
-    if [ -d "$root/lib" ]; then
-        mkdir -p "$win/lib"
-        local f
-        for f in "$root"/lib/libmediaservo_*.so*; do [ -e "$f" ] || continue; _wlink "$f" "$win/lib/$(basename "$f")" 1; done
-        _wlink "$root/lib/pkgconfig" "$win/lib/pkgconfig" 1
-        _wlink "$root/lib/cmake" "$win/lib/cmake" 1
-    fi
-    # python/node legs: symlink only if the tree has them (native tree: none); never force over a real unmigrated dir
-    [ -d "$root/python/wheel" ] && _wlink "$root/python/wheel" "$win/wheel" 0
-    [ -d "$root/node" ] && _wlink "$root/node" "$win/node" 0
-    if [ -d "$root/python/lib" ]; then
-        mkdir -p "$win/lib"
-        local py; for py in "$root"/python/lib/python3.*; do [ -d "$py" ] || continue; _wlink "$py" "$win/lib/$(basename "$py")" 0; done
-    fi
-}
+# (_ms_sdk_refresh_window retired — D310 ruling 6/7: out/bindings is an independent
+# real tree filled by `deploy bindings` (cmake install + STALE_GLOB sweep); deploy
+# sdk no longer touches it.)
 _ms_build_sdk() {  # $1=only $2=clean $3=clean_all $4=release
     local sdk_only="$1" release="${4:-0}"
     . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null || { echo "build sdk: missing scripts/sdk/legs.sh" >&2; exit 1; }
@@ -1094,21 +1063,18 @@ _ms_deploy_sdk() {  # $1=only $2=release — install from staging into the versi
             local staging="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/native"
             [ -d "$staging" ] || { echo "deploy sdk --only native: no staging — run 'build sdk --only native' first" >&2; exit 1; }
             mkdir -p "$sdk_root"; cp -a "$staging/." "$sdk_root/"
-            _ms_sdk_refresh_window "$sdk_root"
             _ms_sdk_write_manifest_shard "$sdk_root" native
             echo "native deployed: $sdk_root" ;;
         python)
             local pystag="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk"
             [ -d "$pystag/python" ] || { echo "deploy sdk --only python: no staging — run 'build sdk --only python' first" >&2; exit 1; }
             rm -rf "$sdk_root/python"; mkdir -p "$sdk_root/python"; cp -a "$pystag/python/." "$sdk_root/python/"
-            _ms_sdk_refresh_window "$sdk_root"
             _ms_sdk_write_manifest_shard "$sdk_root" python
             echo "python deployed: $sdk_root/python" ;;
         node)
             local nstag="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/node"
             [ -d "$nstag" ] || { echo "deploy sdk --only node: no staging — run 'build sdk --only node' first" >&2; exit 1; }
             rm -rf "$sdk_root/node"; mkdir -p "$sdk_root/node"; cp -a "$nstag/." "$sdk_root/node/"
-            _ms_sdk_refresh_window "$sdk_root"
             _ms_sdk_write_manifest_shard "$sdk_root" node
             echo "node deployed: $sdk_root/node" ;;
         "") for leg in native python node; do _ms_deploy_sdk "$leg" "$2" || exit $?; done; _ms_sdk_finalize "$sdk_root" ;;
@@ -1283,6 +1249,11 @@ _ms_t() {  # timeout(1) is GNU; macOS has it only via coreutils — degrade, nev
 _ms_cpack_stage_sdk() {  # $1=staging $2=target $3=brand — L1/L2 halves
     local src="${MSRTC_OUT_ROOT:-$ROOT/out}/bindings" pkg bdir
     if [ ! -e "$src" ]; then echo "Error: out/bindings does not exist — run build bindings first" >&2; exit 1; fi
+    # Drift guard (D310 6/7): out/bindings is now an independent real tree, no longer
+    # refreshed by `deploy sdk` — a stale tree silently ships the wrong version.
+    local _bver; _bver="$(_ms_workspace_version)"
+    ls "$src"/lib/libmediaservo_*.so."$_bver" >/dev/null 2>&1 \
+        || echo "WARN: out/bindings has no libmediaservo_*.so.$_bver — stale bindings tree; run 'deploy bindings' (deploy sdk no longer refreshes it)" >&2
     # shellcheck disable=SC2100  # false positive: hyphenated literal assignment inside case body, not arithmetic
     case "$2" in bindings|sdk-field) pkg=sdk-field ;; *) pkg="$2" ;; esac
     bdir="$ROOT/build/packages/$2"   # alias keeps its own cache dir
