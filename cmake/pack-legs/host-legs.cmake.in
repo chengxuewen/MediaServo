@@ -33,6 +33,11 @@ if(NOT _irc EQUAL 0)
     message(FATAL_ERROR "Error: ${_root}/bin/@HOST_BIN_NAME@ init failed (exit code ${_irc})")
 endif()
 
+# PIT-283 (2026-12-07 ruling A): the staged `init` writes a build-machine identity.json
+# (device_id). Never ship it — a site's init skips when it exists, so every site would
+# inherit the build machine's id. Remove it here; site init regenerates per-instance.
+file(REMOVE "${_root}/identity.json")
+
 # env.sh one-shot activation (carrying arch MED5 — generated at deploy; relocatable:
 # derived relative to itself, never hardcoded). Bytes pinned against the baseline tar.
 file(WRITE "${_root}/env.sh" "#!/usr/bin/env bash

@@ -367,4 +367,4 @@
 - D310 裁决 1–7 全部落地：image 工作集→`out/images/` + arch 归档→`out/packages/`（MANIFEST os/arch、`.env` 排除）、sdk arch 归一 + versioned wrapper + brand env 优先、bindings 独立真实树并退 `refresh_window` 窗口（复用 `STALE_GLOB` 清扫）。
 - PIT-279 裁定 A（用户）：web 为独立 JS/TS 交付单元，SDK `complete` 只算 native/python/node。
 - S6 全量 0.1.5 重建：host/server/sdk/sdk-native/sdk-field/sdk-client/image 全部 0.1.5 出包并核验（client `.so` 含 `e2e_valid`/`native_qoe`；web bundle 含 `trailer`/`msr_latency`；bindings 无混版 `.so`）。
-- 仍挂账：V6 弱网上车采集、host 包 identity.json 共享 device_id（PIT-283 待裁 A/B）、S6 发布说明、双仓推送。
+- 仍挂账：V6 弱网上车采集、S6 发布说明、双仓推送。PIT-283（host 包 identity.json 共享 device_id）已修 A：打包排除 identity.json，站点 init 逐实例生成，已重打 host 包验证。

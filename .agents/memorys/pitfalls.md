@@ -2675,7 +2675,7 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 ## PIT-283: host 发布包携带 build 机 identity.json → 站点 init 跳过、全站共用 device_id (2026-12-07)
 - **症状**: `out/packages/msrtc-host-<ver>-*.tar.gz` 内含 `identity.json`（`{"device_id":"<build机 id>"}`，39B）及空 `run/`、`recordings/`；站点解包后 `init` 见 identity.json 已存在 → skip → 各站点继承同一个 build 机 device_id。
 - **根因**: host 打包从已部署的 `out/host` 读整棵树（`_ms_cpack_stage_app` → cmake app-tree install），而 `out/host/identity.json` 是本机 deploy 时 `init` 生成的真身；打包未排除运行态。
-- **解法（待裁决 A/B）**: host 打包排除 `identity.json` + 空 `run/`、`recordings/`，由站点 `init` 逐实例生成 device_id（无则生成、已有则保留）。
+- **解法（2026-12-07 已修 A）**：`cmake/pack-legs/host-legs.cmake.in` 在 staged `init` 后 `file(REMOVE "${_root}/identity.json")`，host 包不再含 build 机 identity.json（保留空 `run/logs`/`recordings` 目录与 etc/tokens）；站点 `init` 逐实例生成 device_id。已重打 host 包验证：无 identity.json、目录骨架与 etc 均在。
 - **验证**: `tar tzf out/packages/msrtc-host-*-*.tar.gz | grep -E 'identity\.json|/recordings/|/run/'` 应为空（修复后）。
 - **禁止**: 发布包携带构建机的身份/运行态文件；device_id 必须每实例唯一。
 
