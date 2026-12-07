@@ -205,6 +205,8 @@ Run: `export MEDIASERVO_LIB_DIR=$PWD/target/debug && python3 app.py`
 # Python: pip install bindings/python/mediaservo (thin package; .so location at runtime: LD_LIBRARY_PATH or ldconfig)
 ```
 
+> **2026-12-07（D310 6/7 / D309）**：`out/bindings` 已由符号链接窗口改为**独立真实树**——由 `deploy bindings` 的 cmake install（含 `STALE_GLOB "libmediaservo_*.so.[0-9]*"` 清旧版本清扫）填充；`deploy sdk` **不再刷新**它。外部 `-I/-L out/bindings` 稳定路径不变。`package bindings` 是 `sdk-field` 的一周期弃用别名。
+
 ## Node.js Bindings (napi-rs, isomorphic to livekit rtc-ffi-bindings, 2026-08-18)
 
 - **Architecture**: `bindings/node/rust/mediaservo-node` (napi 3 cdylib → .node) binds the Rust SDK async API directly; thin TS wrapper `lib/index.mjs` (PushSession/SignalSession/CameraSource/Recorder/Player); events/frames cross over ThreadsafeFunction → the JS main thread (isomorphic to livekit's async_queue)
