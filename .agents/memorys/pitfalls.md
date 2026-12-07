@@ -289,6 +289,8 @@
 | PIT-281 | build:deploy --brand 被 deploy host/server 拒绝；品牌走 env MEDIASERVO_BRAND (2026-12-07) |
 | PIT-282 | deploy sdk 的 complete 脏位取自 deploy 时 git 状态，先提交再 deploy (2026-12-07) |
 | PIT-283 | host 发布包携带 build 机 identity.json → 站点 init 跳过、全站共用 device_id (2026-12-07) |
+| PIT-284 | 别用 install-over 语义断言"不清旧"；先读 cmake STALE_GLOB/keep-manifest 清扫 (2026-12-07) |
+| PIT-285 | 子仓 pre-commit 的 agents sync 重生成 AGENTS.md 但不自动暂存 → 提交记忆后生成层留脏 (2026-12-07) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2645,7 +2647,7 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 ## PIT-279: 完整性门把未实现生产者列入必需 → 成功路径恒不可达（SDK finalize web leg） (2026-12-05)
 - **症状**: `package sdk`（全量）要 MANIFEST `complete=true`，但完整 `deploy sdk` 跑完仍 `complete=false`，报错却叫 "run full 'deploy sdk'"——死循环提示，全量打包永远被堵（只能 `--allow-dirty`）。
 - **根因**: `_ms_sdk_finalize` 的 `required="native python node web"`（mediaservo.sh:957）含 web leg，但完整 deploy 循环只装 `native python node`（:1110），web 的 build/deploy 均 "not yet migrated (S2)" exit 1（:1034/:1111），且无任何路径写 web 分片（`_ms_sdk_write_manifest_shard` 仅 native/python/node，:1094/1101/1108）→ web 分片恒缺 → complete 恒 false。**必需列表含一个生产者未实现的项 = 门恒红、成功路径死锁**。
-- **解法（待裁决，D309 挂账）**: 要么把未迁移 leg 移出 required（complete 只算已实现腿），要么实现 web leg；不得发布一个恒不可过的完整性门。报错提示须与可达路径一致（别叫用户跑一条修不好的命令）。
+- **解法（2026-12-07 已裁定 A，见 D310）**: web 是纯 JS/TS 前端交付单元（`www/packages/*`，走 WS/REST，不链接 native 核心），移出 required——`required` 收为 **native/python/node**（链接核心三类）；web 保留 `--only web` 单独出包、不计入原生 SDK 完整度。通用原则：完整性/必需列表不得纳入**生产者未实现**或**产物类别不同**的项；报错提示须与可达路径一致（别叫用户跑一条修不好的命令）。
 - **验证**: `sed -n '957p;1110,1111p' mediaservo.sh` 见 required 含 web 而 deploy 循环不含；`grep -n write_manifest_shard mediaservo.sh` 无 web 写入。修复后完整 deploy → MANIFEST complete=true。
 - **禁止**: 完整性/必需列表纳入生产者尚 stub/未实现的项；门提示用户走一条恒失败的路。
 
@@ -2676,3 +2678,17 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法（待裁决 A/B）**: host 打包排除 `identity.json` + 空 `run/`、`recordings/`，由站点 `init` 逐实例生成 device_id（无则生成、已有则保留）。
 - **验证**: `tar tzf out/packages/msrtc-host-*-*.tar.gz | grep -E 'identity\.json|/recordings/|/run/'` 应为空（修复后）。
 - **禁止**: 发布包携带构建机的身份/运行态文件；device_id 必须每实例唯一。
+
+## PIT-284: 别用 install-over 语义断言"不清旧版本"；先读 cmake STALE_GLOB/keep-manifest 清扫 (2026-12-07)
+- **症状**: 讨论 `deploy bindings` 会不会混版时，先断言"方案 A 仍会混（cmake install 不同名不删旧→累积）"，随后读代码发现相反，需当场更正。
+- **根因**: 默认套用通用 `install` 的"同名覆盖、异名保留"语义；但本项目 `cmake/MediaServoBindings.cmake` 的 `polyorch_rust_install` 注册了 `STALE_GLOB "libmediaservo_*.so.[0-9]*"` keep-manifest 清扫——装新版前删掉不在本次 keep 集里的旧版本后缀 corpse。
+- **解法**: 判定"某安装路径是否清旧/累积"前，先读该目标的 cmake install/pack 规则（`STALE_GLOB`/keep-manifest/sweep），不要从 install 通用语义推断。
+- **验证**: `grep -n 'STALE_GLOB\|keep-manifest' cmake/*.cmake`；`deploy bindings` 后 `ls out/bindings/lib/*.so.0.1.*` 只应有一个版本。
+- **禁止**: 未读清扫规则就下"会累积/会混版"结论并据此改设计。
+
+## PIT-285: 子仓 pre-commit 的 agents sync 会重生成 AGENTS.md 但不会自动暂存 → 提交记忆后生成层留脏 (2026-12-07)
+- **症状**: 提交 `.agents/memorys/*.md` 后 `git status` 仍显示 `M AGENTS.md`（生成层），父仓子模块显示 ` m`，需再补一笔提交。
+- **根因**: 子仓 pre-commit 钩子跑 `agents sync/check`，`agents sync` 重写 `AGENTS.md` 的记忆摘要（如 status 摘要滚动），但钩子只改文件不 `git add`，新内容落在工作树未暂存。
+- **解法**: 改完记忆源后，先手动 `./msrtc.sh agents sync`，再 `git add` **记忆源 + AGENTS.md** 一起提交；或提交后补一笔生成层提交再 bump 父仓指针。
+- **验证**: 提交后 `git -C 3rdparty/MediaServo status --short` 应为空、`./msrtc.sh agents check` 绿。
+- **禁止**: 只提交记忆源、把重新生成的 AGENTS.md 留在工作树（父仓 ` m` 脏，易被漏掉/误扫）。
