@@ -35,7 +35,7 @@ identical native tarball).
 | `native` | C/C++ cdylibs + headers + pkgconfig/cmake + tools + examples + docs | ✅ |
 | `python` | wheel + `pip --prefix` site-packages under `python/` | ✅ |
 | `node` | napi `mediaservo.node` package under `node/` | ✅ (runtime load needs the S0.5 FFmpeg closure) |
-| `web` | web client tarball under `web/` | ⛔ pending S2 (B9) |
+| `web` | web client tarball under `web/` (pure JS/TS, independent unit) | ⛔ pending S2 (B9) |
 
 `native-all` is accepted as an alias that builds the `native` leg.
 
@@ -68,9 +68,15 @@ clean sdk --keep N [--dry-run] | clean sdk --all
 Every `deploy sdk --only <leg>` writes `manifest.d/<leg>.json`. A no-`--only`
 `deploy sdk` runs **finalize**, merging the shards into `MANIFEST.json` with:
 
-- `complete: true` only when every required leg is present, every shard's
-  `source_commit == HEAD`, and no shard is dirty;
+- `complete: true` only when every required leg (**native · python · node**, the
+  legs that link the native core) is present, every shard's `source_commit == HEAD`,
+  and no shard is dirty;
 - otherwise `complete: false`.
+
+`web` is a pure JS/TS client package (`www/packages/*`, consumed over WS/REST, no
+native linkage): it is a **separate delivery unit** with its own version, so its
+absence never marks the native SDK incomplete. It keeps its own `--only web`
+package path.
 
 `package sdk` (no `--only`) requires `complete: true`; `--allow-dirty` packages a
 dirty tree into `dist/dirty/`. Partial builds never write `MANIFEST.json`.

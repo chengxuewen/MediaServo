@@ -954,7 +954,11 @@ _ms_sdk_finalize() {  # $1=sdk_root — merge manifest.d/*.json -> MANIFEST.json
     local root="$1" ver plat arch head complete=true leg f c d
     ver="$(_ms_workspace_version)"; plat="$(uname -s | tr '[:upper:]' '[:lower:]')"; arch="$(uname -m)"
     head="$(_ms_git_out rev-parse HEAD 2>/dev/null || echo unknown)"
-    local required="native python node web" present=""
+    # Required = the legs that link the native core (native/python/node). web is a
+    # pure JS/TS client package (www/packages/*) consumed over WS/REST, not a native
+    # binding: it is a separate delivery unit and does not gate native-SDK
+    # completeness (D310 2026-12-07 ruling A; PIT-279).
+    local required="native python node" present=""
     for leg in $required; do [ -f "$root/manifest.d/$leg.json" ] && present="$present $leg" || complete=false; done
     for f in "$root"/manifest.d/*.json; do
         [ -e "$f" ] || continue
