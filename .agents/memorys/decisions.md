@@ -119,7 +119,7 @@
 | D307 | 审计后续四项裁决（编译门调用方式、book 边界、脚本可执行位、状态归档） (2026-12-03) |
 | D308 | 播放延迟权威源 = LKTS 包尾；abs-capture-time/rVFC 经 SFU 不可信 (2026-12-03) |
 | D309 | SDK CLI --only 词汇统一为 leg；c/cxx 降一周期弃用别名 (2026-12-05, 用户裁决 B) |
-| D310 | package 产出机制统一六项裁决（image 分家+带 arch 压缩包、sdk 看齐 cmake、brand env 优先、混版清理） (2026-12-05, 用户逐项裁决) |
+| D310 | package 产出机制统一裁决（七项：image 分家+带 arch 包、sdk 看齐 cmake、brand env 优先、bindings 独立真实树退窗口、不版本化） (2026-12-05 裁决；2026-12-07 修订 A) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1182,14 +1182,16 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **Decision**: 三动词统一 leg 词汇（`SDK_PACKAGE_LEGS="native python node web"`，与 build/deploy 同）；c/cxx 降为**一周期弃用别名**（WARN + 经既有 `sdk_leg_for_lang` 映射 native，仿 bindings→sdk-field F12 先例）；位置参数报错引导 `--only`；修 `native-all` 注释（native 别名，非"三腿合一"）；`package -h` usage 补漏掉的 sdk target。help/校验/dispatch 仍单源读数组（R18 不破）。
 - **Consequences**: 一套词汇贯穿 build/deploy/package；c/cxx 老用户一周期过渡后移除别名（移除时删 `SDK_PACKAGE_LEG_ALIASES` + WARN + `sdk_leg_for_lang` 的 c/cxx 分支）。e2e-sdk-legs 15 断言全过（6 新 package 契约）；`package sdk --only native` 实跑产出 msrtc-sdk-native-0.1.5 tarball（C .h + C++ .hpp + 4 .so + examples/c+cxx）验证。**另发现未裁决矛盾**：`_ms_sdk_finalize` required 含 web leg，但 web build/deploy 均 "not yet migrated (S2)" → 完整 deploy 也必 complete=false，全量 package 只能 --allow-dirty；此项不在本裁决，挂账另议。
 
-## D310: package 产出机制统一六项裁决 (2026-12-05, 用户逐项裁决 adjudication-walkthrough)
+## D310: package 产出机制统一裁决（七项）(2026-12-05 逐项裁决；2026-12-07 修订 bindings 独立 A)
 
-- **Context**: 全面审计 `package` 六 target 产出机制发现不统一——三套压缩机制（CMake CPack TGZ / shell tar czf / docker save+手动 tar）、arch 三拼写（cmake=amd64、sdk shell=x86_64、wheel=linux_x86_64）、wrapper 目录有无不一（cmake 有 versioned、sdk --only 平铺）、image 目录集混进 out/packages、brand 漂移（native 只认 --brand 不读 env、image env 优先）、out/bindings 混版 .so（0.1.4+0.1.5）。P1 Blocking：`package -h` 解包 `--strip-components=1` 对平铺 sdk 包毁布局，与 examples/sdk/README:29 矛盾。用户逐项裁决 6 项。
+- **Context**: 全面审计 `package` 六 target 产出机制发现不统一——三套压缩机制（CMake CPack TGZ / shell tar czf / docker save+手动 tar）、arch 三拼写（cmake=amd64、sdk shell=x86_64、wheel=linux_x86_64）、wrapper 目录有无不一、image 目录集混进 out/packages、brand 漂移、out/bindings 混版 .so（0.1.4 真实+0.1.5 symlink）。P1 Blocking：`package -h` 解包 `--strip-components=1` 对平铺 sdk 包毁布局，与 examples/sdk/README:29 矛盾。用户逐项裁决；bindings 处置经 12-07 深入讨论定为独立真实树（A）。
 - **Decision**:
-  - **1=B**：清交付目录残留的填好 .env（含 admin 密码），靠既有"副本演练"约定（DEPLOY-MANUAL），**不造安全裹包助手**（裁决2 的 CLI 产压缩包带 .env 守卫已兜底）。
-  - **2=B+**：MANIFEST 补镜像 os/arch（`docker image inspect .Os/.Architecture`，非主机 uname）；目录/内层 tar 名保持 tag-only（superseded 安全）；**CLI 新增产带 arch 的 .tar.gz**（`brand-server-image-tag-os-arch.tar.gz`，排除 .env），不再靠人手动 tar。
-  - **3=A**：image 目录集 → `out/images/`（与 out/sdk、out/bindings 同级工作集），image 压缩包 → `out/packages/`（packages 回归纯压缩包出口）；父壳分流注入、`_ms_mark_superseded` 改扫 out/images、迁移旧目录、更新 help+DEPLOY-MANUAL。
-  - **4=A**：sdk 看齐 cmake 家族约定——arch 归一 amd64/arm64、加 versioned wrapper、node tgz 补 platform、修解包文档使 `--strip-components=1` 对全部包正确；**wheel 的 linux_x86_64 是 pip 外部约定，保留为例外**。
+  - **1=B**：清交付目录残留的填好 .env（含 admin 密码），靠既有"副本演练"约定（DEPLOY-MANUAL），不造安全裹包助手（裁决2 CLI 产压缩包带 .env 守卫已兜底）。
+  - **2=B+**：MANIFEST 补镜像 os/arch（`docker image inspect .Os/.Architecture`，非主机 uname）；目录/内层 tar 名保持 tag-only（superseded 安全）；CLI 新增产带 arch 的 .tar.gz（`brand-server-image-tag-os-arch.tar.gz`，排除 .env），不再靠人手动 tar。
+  - **3=A**：image 目录集 → `out/images/`，image 压缩包 → `out/packages/`（packages 回归纯压缩包出口）；父壳分流注入、`_ms_mark_superseded` 改扫 out/images、迁移旧目录、更新 help+DEPLOY-MANUAL。
+  - **4=A**：sdk 看齐 cmake 家族约定——arch 归一 amd64/arm64、加 versioned wrapper、node tgz 补 platform、修解包文档使 `--strip-components=1` 对全部包正确；wheel 的 linux_x86_64 是 pip 外部约定，保留为例外。
   - **5=A**：native package brand 缺省补 env 优先（`--brand > MEDIASERVO_BRAND > mediaservo`），与 image `_ms_image_brand` 同源，消除独立跑+env 分叉。
-  - **6=C**：只清 out/bindings 混版 .so（消除 sdk-field/client 打包污染），旧 native tar 留 S6 覆盖；**image 旧集按 D303/Q4 是离线 rollback 副本，永不删**。
-- **Consequences**: 命名/布局/解包/brand 统一；image 工作集归位 out/images。**接受项**：P3 压缩机制仍三套（命名/布局统一即可，不强行单机制）；P7 plat/arch 源三套（cmake CMAKE_SYSTEM_* / sdk uname / image docker inspect）各对各自产物合理，待补约定文档注明。**仍挂账**：web finalize 矛盾（PIT-279，required 含未迁移 web leg → 全量 package 恒 complete=false）未裁；S6 0.1.5 重建 + V6 上车弱网采集待办；双仓推送待办。**实施待授权**（六项代码改动尚未开工）。
+  - **6=修订A**：混版根治＝**bindings 独立真实树**，`deploy bindings` 复用既有 `STALE_GLOB "libmediaservo_*.so.[0-9]*"` keep-manifest 清扫（MediaServoBindings.cmake:162-168，装新前删旧版本 corpse）→ **零新代码不混**；旧 native tar 留 S6 覆盖；image 旧集按 D303/Q4 是离线 rollback 副本，永不删。
+  - **7=A**：bindings/host/server **不加版本目录**——平铺＝外部稳定路径链接契约（`-I/-L out/bindings` 路径无版本 + soname `.so.0`，升级 minor 不断链不重编）+ 部署树同名覆盖不混版本；**bindings 独立真实树、退 refresh_window 窗口**，与 sdk 解耦（各自从共享 cmake preset `build/presets/bindings` 装配）。
+- **关键发现（2026-12-07）**: ① 混版真根因＝`refresh_window`（deploy sdk）shell symlink **绕过** cmake STALE_GLOB 清扫 → 旧 deploy bindings 真实 corpse(.so.0.1.4) + 新窗口 symlink(.so.0.1.5) 并存；非"平铺/install-over"必然（deploy bindings 本有清扫）。② sdk 不依赖 out/bindings（独立从 cmake preset 构建）；依赖单向 bindings(窗口)→sdk。③ 版本目录会断外部硬编码 `-L out/bindings/<ver>` 路径与服务指向 → 平铺稳定路径是外部契约必需，非缺陷。
+- **Consequences**: 命名/布局/解包/brand 统一；image 工作集归位 out/images；bindings 独立解耦、复用既有清扫根治混版。**A 代价**：bindings/sdk 各一份真实 lib（磁盘重复 ~700MB）；失窗口自动同步 → 须 deploy bindings + deploy sdk 都跑防漂移。**接受项**：P3 压缩机制仍三套（命名/布局统一即可，不强行单机制）；P7 plat/arch 源三套（cmake CMAKE_SYSTEM_* / sdk uname / image docker inspect）各对各自产物合理，待补约定文档注明。**协调**：退窗口属 sdk-delivery R22 设计变更（其轨迹本为窗口过渡→bindings 退役；A 改为独立真实→退役），需与该计划协调，本会话不抢改其文档。**仍挂账**：web finalize 矛盾（PIT-279，required 含未迁移 web leg → 全量 package 恒 complete=false）未裁；S6 0.1.5 重建 + V6 上车弱网采集待办；双仓推送待办。**实施待授权**（代码改动尚未开工）。
