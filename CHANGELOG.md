@@ -70,6 +70,27 @@ teams); for development process details, consult git log directly. Newest versio
   state the same number, and the `recv()` buffer is allocated uninitialised (one allocation,
   no 4 MiB memset). `recv()` behaviour is otherwise unchanged.
 
+### Packaging / layout (2026-12-07)
+
+- [packaging] `package` output is unified across targets (D309/D310): image sets land in
+  `out/images/` and their arch-named archives in `out/packages/`; every release tarball
+  carries a versioned top-level directory (`--strip-components=1` is correct for all),
+  `arch` is normalized to `amd64`/`arm64`, and `native` defaults its brand to
+  `MEDIASERVO_BRAND` when `--brand` is omitted.
+- [sdk] `out/bindings` is now an independent real tree filled by `deploy bindings`
+  (cmake install + stale-version sweep); `deploy sdk` no longer refreshes it. SDK
+  `complete` counts `native`/`python`/`node` only — the web client is a separate JS/TS
+  unit (`package sdk --only web`), not part of the native SDK's completeness gate.
+- [host] the host package no longer ships `identity.json`; a site's `init` generates a
+  unique `device_id` per instance (never inherit the build machine's).
+
+### Field notes for 0.1.5 LAT
+
+- Monitor `LAT` is empty (`—`) unless the browser runs in a **secure context** (HTTPS or
+  `localhost`) and both ends are clock-aligned (NTP). On plain `http://<LAN-IP>` the
+  insertable-streams APIs are disabled, so LAT shows `—` while FPS/BIT/RTT stay normal.
+  This is expected; native SDK `e2e_latency_ms` is unaffected.
+
 ## v0.1.4 (2026-12-02)
 
 ### Deprecated

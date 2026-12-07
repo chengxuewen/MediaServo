@@ -105,6 +105,11 @@ rows, same `build/presets/bindings` source as the SDK). It is the stable
 | LEG | Artifact |
 |------|----------|
 | `native` (aliases `c` / `cxx`) | `<brand>-sdk-native-<ver>-<platform>-<arch>.tar.gz` (include/lib/tools/examples/docs/licenses) |
+
+The `native` package carries **all four families** (`field`/`link`/`deck`/`client`)
+in one archive, and **one `include/mediaservo/` root holds both the C headers
+(`*.h`) and the C++ headers (`*.hpp`)** — so `c`, `cxx`, and `native` all ship the
+same bytes; `c`/`cxx` are one-cycle aliases, not separate artifacts.
 | `python` | the built `mediaservo-<ver>-py3-none-<platform>.whl` |
 | `node` | `<brand>-sdk-node-<ver>-<platform>-<arch>.tgz` |
 | `web` | the web tarball (S2) |
@@ -120,5 +125,12 @@ family (`linux`/`darwin`/`win32`, `amd64`/`arm64`); the python wheel keeps pip's
 
 - `build bindings` / `deploy bindings` / `package bindings` remain as compatibility
   entry points; `bindings` is a one-cycle alias of `sdk-field`. New work uses `sdk`.
+- `out/bindings` is a **real tree** filled by `deploy bindings` (not a window of
+  `out/sdk`): `deploy sdk` no longer refreshes it, and the `RefreshWindow` symlink
+  pass is retired. Legacy consumers still use the stable `-I/-L out/bindings` paths;
+  the window **removal condition** is "no external consumer references
+  `out/bindings` any more" (see `sdk-delivery` successor plan
+  `host-lifecycle-stop-zombies`-adjacent items and the deprecation cycle for
+  `build/deploy/package bindings`).
 - The published registry step (npm/PyPI) is out of scope here — this tree ships
   offline artifacts + tarballs.
