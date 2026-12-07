@@ -99,8 +99,15 @@ still produces an old-shape copy (`cp -aL`) for legacy consumers.
 |------|----------|
 | `native` (aliases `c` / `cxx`) | `<brand>-sdk-native-<ver>-<platform>-<arch>.tar.gz` (include/lib/tools/examples/docs/licenses) |
 | `python` | the built `mediaservo-<ver>-py3-none-<platform>.whl` |
-| `node` | `<brand>-sdk-node-<ver>-<arch>.tgz` |
+| `node` | `<brand>-sdk-node-<ver>-<platform>-<arch>.tgz` |
 | `web` | the web tarball (S2) |
+
+All native/node archives carry a versioned top-level directory
+`<brand>-<target>-<ver>-<platform>-<arch>/`, so
+`tar xzf <pkg> -C <prefix> --strip-components=1` lands the tree directly at
+`<prefix>` for every package. `platform`/`arch` are normalized like the CPack
+family (`linux`/`darwin`/`win32`, `amd64`/`arm64`); the python wheel keeps pip's
+`linux_x86_64` spelling (external convention, not normalized).
 
 ## Migration
 

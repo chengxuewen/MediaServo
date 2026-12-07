@@ -11,7 +11,9 @@
 ## 0. What Is in the Package
 
 The deliverable is **one directory** (named `msrtc-server-image-<tag>/`,
-containing these 8 items):
+assembled under `out/images/`, containing these 8 items). The same set is also
+written as `out/packages/<brand>-server-image-<tag>-<os>-<arch>.tar.gz`
+(transport form, `.env` excluded):
 
 | File | Description |
 |---|---|

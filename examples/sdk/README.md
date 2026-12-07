@@ -26,7 +26,8 @@ topic per interval **from inside the frame callback**:
 
 ## Build
 
-Against an unpacked SDK (the shipped layout has `include/` + `lib/`):
+Against an unpacked SDK (the shipped layout has `include/` + `lib/`; unpack the
+release tar with `tar xzf <pkg> -C <prefix> --strip-components=1`):
 
 ```bash
 cc  -std=c11   -O2 -I include -I examples/sdk/common examples/sdk/c/framebus_stats.c \

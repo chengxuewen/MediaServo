@@ -15,7 +15,11 @@
 ## 0. Delivery Set and Boundaries
 
 The deliverable is one directory `msrtc-server-image-<tag>/` (one folder per
-release; copying that folder IS the handover):
+release; copying that folder IS the handover). The folder is assembled under
+`out/images/`; the same set is also written as one archive
+`out/packages/<brand>-server-image-<tag>-<os>-<arch>.tar.gz` (transport form,
+`.env` never included) so `out/packages/` stays archive-only. `MANIFEST` records
+the image `os`/`arch`:
 
 | File | Purpose |
 |---|---|

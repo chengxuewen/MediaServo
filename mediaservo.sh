@@ -1416,6 +1416,25 @@ _ms_clean_sdk() {  # S3.4: [--keep N | --all] [--dry-run] [-h]; active-root mode
     if [ "$dry" = 1 ]; then echo "would clear: $active"; exit 0; fi
     echo "clearing: $active"; rm -rf "${active:?}"; exit 0
 }
+_ms_host_plat_arch() {  # echo "<plat> <arch>" normalized like MediaServoPack.cmake
+    local plat arch
+    case "$(uname -s)" in
+        Linux) plat=linux ;;
+        Darwin) plat=darwin ;;
+        MINGW*|MSYS*|CYGWIN*) plat=win32 ;;
+        *) plat="$(uname -s | tr '[:upper:]' '[:lower:]')" ;;
+    esac
+    arch="$(uname -m)"
+    case "$arch" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+    esac
+    echo "$plat $arch"
+}
+_ms_tar_wrapped() {  # $1=out $2=wrapper $3=root $4..=items — versioned top-level dir
+    local out="$1" wrapper="$2" root="$3"; shift 3
+    tar czf "$out" --transform "s|^|$wrapper/|" -C "$root" "$@" || return $?
+}
 _ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  (S5)
     # shortcut: interim per-leg tar; R6 ecosystem-native formats (wheel/npm/.so tar) are the refinement.
     local dist="$1" brand="$2" only_lang="$4" dirty="${5:-0}"
@@ -1440,28 +1459,39 @@ _ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  
     [ -n "$dist" ] || dist="${MSRTC_OUT_ROOT:-$ROOT/out}/packages"
     [ -n "$subdir" ] && dist="$dist/$subdir"
     mkdir -p "$dist"
-    local base="${brand:-mediaservo}-sdk"; [ -n "$only_lang" ] && base="$base-$only_lang"; [ -n "$subdir" ] && base="$base-dirty"
+    local base="${brand:-${MEDIASERVO_BRAND:-mediaservo}}-sdk"; [ -n "$only_lang" ] && base="$base-$only_lang"; [ -n "$subdir" ] && base="$base-dirty"
+    local _pa; _pa="$(_ms_host_plat_arch)"; local plat="${_pa% *}" arch="${_pa#* }"
     case "$only_lang" in
         python)
             local whl; whl=$(ls "$root"/python/wheel/*.whl 2>/dev/null | head -1)
             [ -n "$whl" ] || { echo "package sdk --only python: no wheel under $root/python/wheel" >&2; exit 1; }
             cp "$whl" "$dist/"; echo "✓ packaged: $dist/$(basename "$whl") (wheel)"; return 0 ;;
         node)
-            local nt="$dist/${base}-$ver-$(uname -m).tgz"
-            ( cd "$root" && tar czf "$nt" node ) || { echo "package sdk --only node: tar failed" >&2; exit 1; }
-            echo "✓ packaged: $nt (node tgz)"; return 0 ;;
+            local nt="$dist/${base}-$ver-${plat}-${arch}.tgz"
+            _ms_tar_wrapped "$nt" "${base}-${ver}-${plat}-${arch}" "$root" node \
+                || { echo "package sdk --only node: tar failed" >&2; exit 1; }
+            echo "✓ packaged: $nt (node tgz, versioned wrapper)"; return 0 ;;
         web)
             local wt; wt=$(ls "$root"/web/*.tgz 2>/dev/null | head -1)
             [ -n "$wt" ] || { echo "package sdk --only web: no tarball under $root/web" >&2; exit 1; }
             cp "$wt" "$dist/"; echo "✓ packaged: $dist/$(basename "$wt") (web tgz)"; return 0 ;;
     esac
-    local out="$dist/${base}-$ver-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m).tar.gz"
-    local tdirs="."; [ -n "$only_lang" ] && tdirs="include lib bin docs examples licenses"
-    ( cd "$root" && tar czf "$out" $tdirs ) || { echo "package sdk: tar failed" >&2; exit 1; }
-    echo "✓ packaged: $out (from $root)"
+    local out="$dist/${base}-$ver-${plat}-${arch}.tar.gz"
+    local tdirs present="" d
+    if [ -n "$only_lang" ]; then
+        tdirs="include lib bin docs examples licenses"
+    else
+        tdirs="include lib bin docs examples licenses manifest.d MANIFEST.json python node web"
+    fi
+    for d in $tdirs; do [ -e "$root/$d" ] && present="$present $d"; done
+    [ -n "$present" ] || { echo "package sdk: nothing to pack under $root" >&2; exit 1; }
+    _ms_tar_wrapped "$out" "${base}-${ver}-${plat}-${arch}" "$root" $present \
+        || { echo "package sdk: tar failed" >&2; exit 1; }
+    echo "✓ packaged: $out (versioned wrapper, from $root)"
 }
 _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
     case "$1" in host|server|bindings|sdk-field|sdk-client|sdk) ;; *) echo "package: argument target: invalid choice: '$1' (choose from 'host', 'server', 'bindings', 'sdk-field', 'sdk-client', 'sdk')" >&2; exit 2 ;; esac
+    local _pkg_brand="${3:-${MEDIASERVO_BRAND:-}}"   # ruling 5: --brand > env > cmake default
     if [ "$1" = sdk ]; then _ms_package_sdk "$2" "$3" "$4" "${5:-}" "${6:-0}"; return $?; fi
     if [ "$1" = bindings ]; then echo 'WARN: target `bindings` renamed to `sdk-field` (F12 dual-half split; this alias stays for one version cycle)' >&2; fi
     # J4: host and sdk-field packages carry the viewer only when the build machine has
@@ -1491,9 +1521,9 @@ _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
     mkdir -p "$dist"
     local staging; staging=$(mktemp -d "$dist/ms-$1-pkg-XXXXXX")
     if [ "$1" = host ] || [ "$1" = server ]; then
-        _ms_cpack_stage_app "$staging" "$1" "$3" "$4" || rc=$?
+        _ms_cpack_stage_app "$staging" "$1" "$_pkg_brand" "$4" || rc=$?
     else
-        _ms_cpack_stage_sdk "$staging" "$1" "$3" || rc=$?
+        _ms_cpack_stage_sdk "$staging" "$1" "$_pkg_brand" || rc=$?
     fi
     if [ $rc = 0 ]; then
         # naming + layout owner = cmake (package-root.txt readback; the
@@ -1554,44 +1584,47 @@ _ms_mark_superseded() {  # <dist> <brand> <tag just packaged>
 # deferred); the tarball IS the delivery channel for restricted offline sites.
 # =============================================================================
 _ms_package_image() {
-    local dist="" tag="" brand
+    local dist="" packages="" tag="" brand
     brand="$(_ms_image_brand)"   # env (parent injects) > out-tree derivation > mediaservo
     _ms_require_tag "$brand" "brand" || return 2
     while [ $# -gt 0 ]; do
         case "$1" in
             --dist) dist="${2:?package image --dist needs a value}"; shift 2 ;;
+            --packages) packages="${2:?package image --packages needs a value}"; shift 2 ;;
             --tag) tag="${2:?package image --tag needs a value}"; shift 2 ;;
             --brand) brand="${2:?package image --brand needs a value}"; shift 2 ;;
             -h|--help)
                 cat <<'PIEOF'
-usage: mediaservo package image [--dist DIR] [--tag TAG] [--brand NAME]
+usage: mediaservo package image [--dist DIR] [--packages DIR] [--tag TAG] [--brand NAME]
 
 Offline site artifact set (container-build-rework B3.6):
   <brand>-server-<tag>.tar   docker save image (dual tag: <tag> + latest)
   SHA256SUMS                 sha256 manifest of the tarball
-  MANIFEST                   artifact identity: tag, tar sha256, image Id, git
-                             sha/dirty, parent sha/dirty, builder image Id, time
+  MANIFEST                   artifact identity: tag, tar sha256, image os/arch, image
+                             Id, git sha/dirty, parent sha/dirty, builder Id, time
   docker-compose.yml         prod compose (tree image, R12/R15/R16)
   .env.example               four-var contract template (fill -> .env)
   verify-deploy.sh           self-check: package tag vs .env TAG vs running image
   DEPLOY-MANUAL.md           deployment engineer manual (install/tuning/drill)
   OPS-MANUAL.md              ops manual (load/up/verify/day-2/troubleshoot/rollback)
-  --dist DIR   parent output directory (default <out-root>/packages — the
-               workspace root when the parent shell injects MSRTC_OUT_ROOT,
-               else this repo's own out/); the set lands in
-               <dist>/<brand>-server-image-<tag>/ (one folder per tag — hand
-               that folder to the site as-is; older sets carry a SUPERSEDED
-               marker — "newest" means the highest version number, not the
-               newest file)
-  --tag TAG    image tag (default: workspace version — C43/D303 single source)
-  --brand NAME image brand (default MEDIASERVO_BRAND or mediaservo)
+  --dist DIR       image working-set directory (default <out-root>/images); the
+                   set lands in <dist>/<brand>-server-image-<tag>/ (one folder per
+                   tag — hand that folder to the site as-is; older sets carry a
+                   SUPERSEDED marker — "newest" = highest version, not newest file)
+  --packages DIR   compressed archive directory (default <out-root>/packages); the
+                   folder set is also written as
+                   <brand>-server-image-<tag>-<os>-<arch>.tar.gz (os/arch from the
+                   image, .env excluded) so packages/ stays pure archives
+  --tag TAG        image tag (default: workspace version — C43/D303 single source)
+  --brand NAME     image brand (default MEDIASERVO_BRAND or mediaservo)
 Site: docker load -i <tar> && cp .env.example .env (fill) && docker compose --env-file .env up -d
 PIEOF
                 return 0 ;;
             *) echo "package image: unexpected argument $1" >&2; return 2 ;;
         esac
     done
-    [ -n "$dist" ] || dist="${MSRTC_OUT_ROOT:-$ROOT/out}/packages"
+    [ -n "$dist" ] || dist="${MSRTC_OUT_ROOT:-$ROOT/out}/images"
+    [ -n "$packages" ] || packages="${MSRTC_OUT_ROOT:-$ROOT/out}/packages"
     # D303/Q7: the default tag comes from the tree only. "Snapshot whatever is
     # running" is an explicit --tag, not a default: docker inspect matches stopped
     # containers too, and a stale tag would refresh an old folder in place.
@@ -1679,8 +1712,10 @@ PIEOF
     # Id are not. Parent fields exist because the build consumes pinned 3rdparty
     # trees OUTSIDE this submodule (--build-context) — the submodule sha alone
     # cannot reproduce the image.
-    local image_id image_revision tar_sha rev git_sha sub_dirty parent_sha parent_dirty builder_id
+    local image_id image_revision image_os image_arch tar_sha rev git_sha sub_dirty parent_sha parent_dirty builder_id
     image_id="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || echo unknown)"
+    image_os="$(docker image inspect --format '{{.Os}}' "$image" 2>/dev/null || echo unknown)"
+    image_arch="$(docker image inspect --format '{{.Architecture}}' "$image" 2>/dev/null || echo unknown)"
     # The revision the IMAGE claims it was built from (Dockerfile label) — the
     # tree state below is "what the packager saw", not necessarily build time.
     image_revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image" 2>/dev/null || echo unknown)"
@@ -1701,6 +1736,8 @@ PIEOF
         echo "tag=$tag"
         echo "tar=$tar"
         echo "tar_sha256=$tar_sha"
+        echo "os=$image_os"
+        echo "arch=$image_arch"
         echo "image_id=$image_id"
         echo "image_revision=$image_revision"
         echo "git_sha=$git_sha"
@@ -1710,8 +1747,17 @@ PIEOF
         echo "builder_image_id=$builder_id"
         echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } > "$abs/MANIFEST"
+    # Ruling 3: working set in images/, pure archive in packages/ (arch-named,
+    # .env excluded). The folder is the drill/handoff unit; the tar.gz is the
+    # transport unit that keeps packages/ archive-only.
+    mkdir -p "$packages"
+    local pkg="${brand}-server-image-${tag}-${image_os}-${image_arch}.tar.gz"
+    echo "\$ tar czf $packages/$pkg -C $dist ${brand}-server-image-${tag} (exclude .env)"
+    tar czf "$packages/$pkg" --exclude="${brand}-server-image-${tag}/.env" \
+        -C "$dist" "${brand}-server-image-${tag}" || return $?
     _ms_mark_superseded "$dist" "$brand" "$tag"
     echo "✓ packaged image artifact set: $abs"
+    echo "  archive:  $packages/$pkg ($(( $(stat -c%s "$packages/$pkg") / 1024 / 1024 )) MiB, os=$image_os arch=$image_arch)"
     echo "  image:    $image (+ latest), $(( $(stat -c%s "$abs/$tar") / 1024 / 1024 )) MiB tar"
     echo "  manifest: SHA256SUMS + MANIFEST"
     echo "  manuals:  DEPLOY-MANUAL.md (deploy) + OPS-MANUAL.md (ops)"
@@ -2569,11 +2615,13 @@ usage: mediaservo package <host|server|sdk-field|sdk-client|sdk|image> [--dist D
 Builds a release tarball: <dist>/<brand>-<target>-<ver>-<platform>-<arch>.tar.gz
 with a versioned top-level directory (bindings = one-cycle alias of sdk-field).
 `package image` is the offline site artifact set (image tar + sha256 + compose
-+ .env template + runbook; see `package image -h`).
-  --dist DIR     output directory (default <out-root>/packages — the parent
-                 release shell injects the workspace out/; a standalone run
-                 defaults to this repo's own out/; the legacy dist/ retired)
-  --brand NAME   package brand
++ .env template + runbook; see `package image -h`); it writes the working-set
+folder to <out-root>/images/ and the arch-named archive to <out-root>/packages/.
+  --dist DIR     output directory (default <out-root>/packages; `package image`
+                 defaults to <out-root>/images/ — the parent release shell injects
+                 the workspace out/, a standalone run defaults to this repo's out/;
+                 the legacy dist/ retired)
+  --brand NAME   package brand (default MEDIASERVO_BRAND, else mediaservo)
   --release      Release configuration
 Unpack: tar xzf pkg.tar.gz -C <prefix> --strip-components=1
 PKEOF
