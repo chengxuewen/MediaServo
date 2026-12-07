@@ -21,6 +21,19 @@ use crate::id::{FrameTopic, NodeId};
 use crate::registry::{NodeInfo, Registry};
 use crate::token::{CapabilityToken, Ed25519VerifyingKey};
 
+/// Per-process monotonic counter for credential-free bus node ids (link-open-subscribe D2):
+/// the registry is process-local, so a fixed id made two buses in one process clobber each
+/// other's registration on `close()`.
+static LOCAL_NODE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unique_local_node_id() -> String {
+    format!(
+        "local-{}-{}",
+        std::process::id(),
+        LOCAL_NODE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 /// Per-frame byte cap (1080p I420 ~ 3.1MB, with headroom).
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
@@ -143,6 +156,83 @@ impl FrameBus {
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Shared tail for credential-free attaches (link-open-subscribe B1): iceoryx2 node +
+    /// registry. `node_id`/`wire_major` are caller-supplied on purpose — deriving them here
+    /// would silently change `attach_local` (fixed `local-observer`, caps wire major) or the
+    /// token path (claim-derived). `publishes` stays empty: credential-free buses never publish,
+    /// and switching to `acl.publish_allow.clone()` would alter registry data for future callers.
+    fn attach_with_acl(node_id: NodeId, acl: NodeAcl, wire_major: u8) -> Result<Self, LinkError> {
+        let node = NodeBuilder::new()
+            .create::<ipc_threadsafe::Service>()
+            .map_err(|e| LinkError::Attach(format!("create iceoryx2 node: {e:?}")))?;
+        Registry::register(&NodeInfo {
+            id: node_id.clone(),
+            role: acl.role,
+            publishes: Vec::new(),
+            subscribes: acl.subscribe_allow.clone(),
+        })
+        .map_err(|e| LinkError::Attach(e.to_string()))?;
+        Ok(Self {
+            node,
+            acl,
+            node_id,
+            wire_major,
+            streams: Mutex::new(Vec::new()),
+            publishers: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Credential-free read-only attach (link-open-subscribe): no token, no caps, no socket.
+    /// Every topic must fall inside the `Role::Monitor` preset (`camera/*` / `telemetry/*`) —
+    /// SHM has no permission layer, so this SDK-level gate is the only authorization boundary
+    /// and an out-of-preset topic fails loudly (`AclDenied`) instead of silently widening the
+    /// read surface. `wire_major` reports the capability ceiling (`WIRE_MAJOR_MAX`); the
+    /// per-frame negotiated version is `meta.version`.
+    ///
+    /// Boundaries (README/docs): read-only; depends on same-host iceoryx2 SHM access; there is
+    /// **no peer UID check** (unlike `attach_auth`); a wildcard is prefix semantics (`camera/*`
+    /// reads the whole `camera/` subtree).
+    pub fn attach_open<I, S>(topics: I) -> Result<Self, LinkError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let subscribe_allow: Vec<String> = topics.into_iter().map(Into::into).collect();
+        // D4: an empty list is a programming error (never "subscribe to everything").
+        if subscribe_allow.is_empty() {
+            return Err(LinkError::Attach(
+                "attach_open: empty topic list (pass at least one topic)".to_string(),
+            ));
+        }
+        // O8: per-element validity — `FrameTopic::new` does not validate, so an empty/blank
+        // element would silently match nothing (zero frames) instead of failing.
+        for topic in &subscribe_allow {
+            let t = topic.trim();
+            if t.is_empty() || t.starts_with('/') || t.ends_with('/') || t.contains("//") {
+                return Err(LinkError::Attach(format!(
+                    "attach_open: invalid topic '{topic}' (empty or malformed)"
+                )));
+            }
+        }
+        let node_id = NodeId::new(unique_local_node_id());
+        let monitor = NodeAcl::for_role(node_id.clone(), Role::Monitor);
+        // Ruling 11: hard-limit to the Monitor preset; wildcards keep their prefix semantics.
+        for pattern in &subscribe_allow {
+            let allowed =
+                monitor.subscribe_allow.iter().any(|preset| match preset.strip_suffix("/*") {
+                    // preset "camera/*" admits "camera" itself and any "camera/..." topic or pattern
+                    Some(pfx) => pattern == pfx || pattern.starts_with(&format!("{pfx}/")),
+                    None => pattern == preset,
+                });
+            if !allowed {
+                return Err(LinkError::AclDenied { topic: pattern.clone() });
+            }
+        }
+        let acl =
+            NodeAcl { node_id, role: Role::Monitor, publish_allow: Vec::new(), subscribe_allow };
+        Self::attach_with_acl(acl.node_id.clone(), acl, FrameMeta::WIRE_MAJOR_MAX)
     }
 
     /// Unified topic-service builder (pub/sub must share config, review C1):
