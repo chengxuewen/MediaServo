@@ -286,6 +286,9 @@
 | PIT-278 | web insertable-streams LAT 在 insecure context（HTTP+LAN IP）静默失效；localhost 同机 lab 双重掩盖 (2026-12-03) |
 | PIT-279 | 完整性门把未实现生产者列入必需 → 成功路径恒不可达（SDK finalize web leg） (2026-12-05) |
 | PIT-280 | 追加记忆节漏登索引行 → MEMORY-INDEX 门红（rows≠sections），跨多轮累积 (2026-12-05) |
+| PIT-281 | build:deploy --brand 被 deploy host/server 拒绝；品牌走 env MEDIASERVO_BRAND (2026-12-07) |
+| PIT-282 | deploy sdk 的 complete 脏位取自 deploy 时 git 状态，先提交再 deploy (2026-12-07) |
+| PIT-283 | host 发布包携带 build 机 identity.json → 站点 init 跳过、全站共用 device_id (2026-12-07) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2652,3 +2655,24 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 追加记忆节＝正文 + 索引行**同一笔**；写完跑 `python3 scripts/agents/check_memory_index.py` 验 rows==sections。门计**所有** `^## ` 头（含非编号节，如 pitfalls `## 参见`），别用 `grep '^## PIT-'` 近似（会差 1）。
 - **验证**: `python3 scripts/agents/check_memory_index.py` → `MEMORY-INDEX ✓ N indexed ledger(s) consistent`。
 - **禁止**: 只追加正文不登索引行；以近似 grep 节数代替门的全头计数自验。
+
+## PIT-281: `build:deploy <target> --brand` 被转给 deploy，而 deploy host/server 拒绝 --brand (2026-12-07)
+- **症状**: `./msrtc.sh build:deploy host --brand msrtc` → cargo 构建成功，deploy 报 `deploy host: unexpected argument --brand` 退出 2。
+- **根因**: `build:deploy` 把 `--brand` 无条件并进 `DEPLOY_FLAGS`（mediaservo.sh:2844），但只有 `deploy image` 解析 `--brand`；`deploy host`/`deploy server` 只认 `--prefix`/`--release`，其余一律 unexpected。品牌在 deploy 腿靠 **env `MEDIASERVO_BRAND`** 或从已装树派生（`*-agent` → brand）。
+- **解法**: 传品牌走环境变量：`MEDIASERVO_BRAND=msrtc ./msrtc.sh build:deploy host`；不要给 build:deploy 追加 `--brand`。
+- **验证**: `MEDIASERVO_BRAND=msrtc ./msrtc.sh build:deploy host` 成功且 `out/host/bin` 为 `msrtc-*`；加 `--brand` 则 deploy 报 unexpected。
+- **禁止**: 假设 build:deploy 的 `--brand` 对所有 target 可用；只有 deploy image 吃 `--brand`。
+
+## PIT-282: `deploy sdk` 的 complete 脏位取自 deploy 时 git 状态 → 先提交再 deploy (2026-12-07)
+- **症状**: 改完代码/记忆后立刻 `deploy sdk`，`MANIFEST.json` 仍 `complete=false`，全量 `package sdk` 被拒（需 `--allow-dirty`）；树干净后重跑才 `complete=true`。
+- **根因**: `_ms_sdk_write_manifest_shard` 用**运行 deploy 时**的 `git status --porcelain --untracked-files=no` 判 `source_dirty`；deploy 时若有未提交改动（哪怕只改了 memory/docs）→ 每 shard `source_dirty=true` → finalize `complete=false`。
+- **解法**: 顺序固定为 **编辑 → 提交（子仓干净）→ `deploy sdk`（finalize 出 complete=true）→ `package sdk`**；或在干净树上只重跑 `deploy sdk` 再打包。
+- **验证**: `git -C <子仓> status --porcelain` 为空时 `deploy sdk` → `MANIFEST.json complete=true`；非空时 `complete=false`。
+- **禁止**: 有未提交改动时 deploy sdk 后判定"完整性门坏了"；先提交再看。
+
+## PIT-283: host 发布包携带 build 机 identity.json → 站点 init 跳过、全站共用 device_id (2026-12-07)
+- **症状**: `out/packages/msrtc-host-<ver>-*.tar.gz` 内含 `identity.json`（`{"device_id":"<build机 id>"}`，39B）及空 `run/`、`recordings/`；站点解包后 `init` 见 identity.json 已存在 → skip → 各站点继承同一个 build 机 device_id。
+- **根因**: host 打包从已部署的 `out/host` 读整棵树（`_ms_cpack_stage_app` → cmake app-tree install），而 `out/host/identity.json` 是本机 deploy 时 `init` 生成的真身；打包未排除运行态。
+- **解法（待裁决 A/B）**: host 打包排除 `identity.json` + 空 `run/`、`recordings/`，由站点 `init` 逐实例生成 device_id（无则生成、已有则保留）。
+- **验证**: `tar tzf out/packages/msrtc-host-*-*.tar.gz | grep -E 'identity\.json|/recordings/|/run/'` 应为空（修复后）。
+- **禁止**: 发布包携带构建机的身份/运行态文件；device_id 必须每实例唯一。
