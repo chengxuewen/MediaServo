@@ -14,6 +14,10 @@ use crate::error::ClientError;
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Read/write timeout.
 const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// B5: hard cap on one HTTP response, counted as **raw bytes** (status line + headers + body).
+/// `read_to_end` has no built-in limit; a hostile or broken peer could otherwise stream
+/// unbounded memory. 1 MiB is far above any legitimate login/rooms payload.
+const MAX_RESPONSE_BYTES: u64 = 1 << 20;
 /// The login path -- used only by test asserts; production concatenates it into `http_base` directly.
 pub(crate) const LOGIN_PATH: &str = "/api/auth/login";
 /// The rooms discovery path (GET /api/rooms -- the server-side p3 W2-A endpoint).
@@ -265,10 +269,23 @@ async fn request_raw(
     // silently disconnects = 0 bytes). The response is guaranteed complete by Connection: close before the server closes.
 
     let mut raw = Vec::with_capacity(4096);
-    timeout(IO_TIMEOUT, stream.read_to_end(&mut raw))
+    // B5: read at most LIMIT+1 so "exactly LIMIT" stays legal while "over" is detectable
+    // (Take(LIMIT) alone cannot distinguish the boundary from an overflow).
+    timeout(IO_TIMEOUT, (&mut stream).take(MAX_RESPONSE_BYTES + 1).read_to_end(&mut raw))
         .await
         .map_err(|_| ClientError::Timeout { what })?
         .map_err(ClientError::Io)?;
+    if raw.len() as u64 > MAX_RESPONSE_BYTES {
+        tracing::warn!(
+            len = raw.len(),
+            limit = MAX_RESPONSE_BYTES,
+            what,
+            "http response over limit"
+        );
+        return Err(ClientError::MalformedResponse(format!(
+            "response exceeds {MAX_RESPONSE_BYTES} bytes (raw: status line + headers + body)"
+        )));
+    }
 
     parse_response(&raw).map(|(code, body)| (code, body.to_vec()))
 }
@@ -422,5 +439,63 @@ mod tests {
     #[test]
     fn parse_response_missing_separator() {
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nNoSeparator").is_err());
+    }
+}
+
+/// B5: the raw-response cap -- exactly LIMIT is legal, LIMIT+1 is refused with `MalformedResponse`.
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn serve(body_len: usize) -> (String, u16) {
+        let headers =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            sock.write_all(headers.as_bytes()).await.expect("headers");
+            let chunk = vec![b'x'; 64 * 1024];
+            let mut left = body_len;
+            while left > 0 {
+                let n = left.min(chunk.len());
+                sock.write_all(&chunk[..n]).await.expect("body");
+                left -= n;
+            }
+            let _ = sock.shutdown().await;
+        });
+        (addr.ip().to_string(), addr.port())
+    }
+
+    fn header_len(body_len: usize) -> usize {
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n").len()
+    }
+
+    #[tokio::test]
+    async fn raw_response_exactly_at_limit_is_accepted() {
+        // Body is sized so that headers + body == MAX_RESPONSE_BYTES exactly (both numbers have
+        // the same digit count, so header_len(body) == header_len(LIMIT)).
+        let body = MAX_RESPONSE_BYTES as usize - header_len(MAX_RESPONSE_BYTES as usize);
+        assert_eq!(header_len(body) + body, MAX_RESPONSE_BYTES as usize);
+        let (host, port) = serve(body).await;
+        let out =
+            request_raw(&host, port, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", "limit-test").await;
+        assert!(out.is_ok(), "exactly-at-limit must pass: {out:?}");
+    }
+
+    #[tokio::test]
+    async fn raw_response_over_limit_is_refused() {
+        let body = MAX_RESPONSE_BYTES as usize - header_len(0) + 1;
+        let (host, port) = serve(body).await;
+        let err = request_raw(&host, port, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", "limit-test")
+            .await
+            .expect_err("over-limit must be refused");
+        assert!(
+            matches!(&err, ClientError::MalformedResponse(m) if m.contains("exceeds")),
+            "{err:?}"
+        );
     }
 }
