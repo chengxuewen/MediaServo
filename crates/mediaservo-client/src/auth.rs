@@ -170,7 +170,7 @@ pub async fn login(
 
 /// API key -> short JWT exchange (accountless-client-auth T2; server = POST /api/auth/exchange,
 /// the same type as LiveKit apikey/apiSecret). The return shape is identical to [`login`] (the same `LoginWire`),
-/// and once the jwt is in hand it injects into [`ClientConfig::jwt`] through the existing /ws gate -- the credential source swaps, the consumption surface unchanged.
+/// and once the jwt is in hand it injects into `ClientConfig::jwt` through the existing /ws gate -- the credential source swaps, the consumption surface unchanged.
 /// 401 (unknown key or wrong secret, the server's verbatim same-message anti-enumeration) -> `InvalidCredentials` terminal.
 pub async fn exchange(
     http_base: &str,
@@ -268,11 +268,6 @@ async fn request_raw(
     parse_response(&raw).map(|(code, body)| (code, body.to_vec()))
 }
 
-/// Consumption-surface room discovery (p3 W2-B): `GET {base}/api/rooms`, the account JWT (issued by login).
-///
-/// The permission matrix is the server's call (admin/dispatcher full, viewer/operator allowlist),
-/// the client does no secondary filtering. Non-2xx (token invalid/expired/role mismatch) -> [`ClientError::RestRejected`]
-/// -- not InvalidCredentials: the credential was once valid; this is an authorization-surface rejection.
 /// PSK discovery (psk-discover; the `Authorization: Psk <secret>` branch of the server's /api/rooms).
 /// The Legacy-view full list (aligned with the PSK join gate's capability -- the discovery surface for cross-room pulls).
 /// 401 (wrong PSK/unconfigured) -> `InvalidCredentials` terminal.
@@ -303,6 +298,11 @@ async fn list_rooms_authed(
     parse_rooms_body(&body_bytes, tag).await
 }
 
+/// Consumption-surface room discovery (p3 W2-B): `GET {base}/api/rooms`, the account JWT (issued by login).
+///
+/// The permission matrix is the server's call (admin/dispatcher full, viewer/operator allowlist),
+/// the client does no secondary filtering. Non-2xx (token invalid/expired/role mismatch) -> [`ClientError::RestRejected`]
+/// -- not InvalidCredentials: the credential was once valid; this is an authorization-surface rejection.
 pub async fn list_rooms(http_base: &str, jwt: &str) -> Result<Vec<RoomInfo>, ClientError> {
     let auth = format!("Bearer {jwt}");
     list_rooms_authed(http_base, &auth, "http list_rooms").await

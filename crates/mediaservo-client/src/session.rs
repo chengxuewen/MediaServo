@@ -207,7 +207,7 @@ impl RoomSession {
 
     /// Signaling connect + join + engine injection (S6 batch 0/K11: tests run deterministic drills over the full chain with FakeEngine).
     ///
-    /// S6/K1: create the SupervisorCtx (holding Arc<SignalClient> for supervisor reconnects),
+    /// S6/K1: create the SupervisorCtx (holding `Arc<SignalClient>` for supervisor reconnects),
     /// subscribe the event stream then spawn the epoch-1 forwarder + supervisor.
     pub async fn connect_with_engine(
         cfg: &ClientConfig,
@@ -377,7 +377,7 @@ impl RoomSession {
 
     /// S6/K4: subscribe one video producer, returning a [`Consumer`] handle (multi-path registration).
     ///
-    /// Sequence = the old consume_video body verbatim (moved into [`consume_sequence`], zero copies); the difference =
+    /// Sequence = the old consume_video body verbatim (moved into `consume_sequence`, zero copies); the difference =
     // the pc is hung on a registration slot: the frame channel frame_tx lives with the slot, the K1 reconnect replay swaps the pc not the slot, so the
     // app's receiver keeps streaming across reconnects (imperceptibly). Serialized with replay via consume_lock (K1).
     pub async fn consume(&self, producer_id: &str) -> Result<Consumer, ClientError> {

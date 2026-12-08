@@ -4,14 +4,15 @@
 //! FakeHandler -- mask the "engine behavior" layer so recovery/error/DC logic runs deterministically in CI at second scale.
 //!
 //! The real impl = [`sys::SysEngine`] (a mediaservo-webrtc backend-webrtc-sys passthrough, zero logic changes);
-//! the fake impl = [`fake::FakeEngine`] (feature-gated `engine-fake`, off by default, absent from release builds).
+//! the fake impl = `fake::FakeEngine` (feature-gated `engine-fake`, off by default, absent from release builds).
 //!
 //! Type choices: SDP crosses the boundary as a bare `String` (all three set_remote call sites are Offers, and answer only takes
 //! `.sdp`); `RTCDataChannelInit`/`RTCStats`/`TrackKind`/`FrameSink` are
 //! lightweight pure-data/trait types of the mediaservo-webrtc abstraction layer (no backend instance pulled in), reused directly --
 //! sfu.rs's public signature (returns RTCDataChannelInit) therefore needs zero changes.
 //!
-//! # Method <-> current-call-site reconciliation (line numbers = session.rs/control.rs@HEAD before the refactor)
+//! # Method <-> call-site reconciliation (HISTORICAL SNAPSHOT: line numbers = session.rs/control.rs before the
+//! 2025-12 refactor; locate the current call sites by *symbol*, not by these numbers)
 //!
 //! | method | purpose | current call site |
 //! |------|------|---------|

@@ -296,12 +296,12 @@ impl PushSession {
         await_transport_created_msg(events).await
     }
 
-    /// Get the underlying PeerConnection (escape hatch; None means nothing published yet).
-    /// Read-only signaling session handle (periodic control message reporting like EncoderStatus — room broadcast is relayed by the server; failure handling belongs to the caller C15/C16).
+    /// Read-only signaling session handle (periodic control message reporting like EncoderStatus -- room broadcast is relayed by the server; failure handling belongs to the caller C15/C16).
     pub fn signal(&self) -> &SignalSession {
         &self.signal
     }
 
+    /// Get the underlying PeerConnection (escape hatch; None means nothing published yet).
     pub fn peer_connection(&self) -> Option<&RTCPeerConnection> {
         self.pc.as_ref()
     }
