@@ -300,6 +300,7 @@
 | PIT-292 | 命令输出经 tail/head 截断或乱序 → “仍红/未提交”误判；以干净重跑与 `git log` 为准 (2026-12-08) |
 | PIT-293 | 裁决引用的 API 必须先在代码里证实存在——`PcHandle::close` 实际不存在，A 方案落地即返工 (2026-12-08) |
 | PIT-294 | 父仓 commit-anchor 前向锁：历史改写（filter-branch/rebase）会让门禁 fail-closed；只允许子仓改写并留备份分支 (2026-12-08) |
+| PIT-295 | 计数断言的正则须容忍真实标题变体（无冒号/带后缀）；`^## C45:` 漏掉 `## C45 镜像（…` → 假差异 67≠65 (2026-12-08) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
