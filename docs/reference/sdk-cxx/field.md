@@ -132,7 +132,7 @@ Signatures copied verbatim from the header (line numbers = field.h). Error conve
 | `mediaservo_err_t mediaservo_field_push_close(mediaservo_field_push_t* s)` | L81 | Closes the session **and frees the handle** (null gives OK, lib.rs:350; a second call on the same pointer = UB, see §8-1) |
 | `mediaservo_err_t mediaservo_field_last_error(char* buf, size_t len)` | L86 | The calling thread's most recent error details (§6.2; empty string when no error) |
 | `mediaservo_err_t mediaservo_last_error(char* buf, size_t len)` | L89 | A **deprecated alias** of the above (kept additive-only; do not use in new code) |
-| `mediaservo_err_t mediaservo_field_version(char* buf, size_t len)` | L92 | The SDK version MAJOR.MINOR.PATCH (= the crate version, currently 0.1.1) |
+| `mediaservo_err_t mediaservo_field_version(char* buf, size_t len)` | L92 | The SDK version MAJOR.MINOR.PATCH (the workspace-inherited version; see the root Cargo.toml) |
 
 **Config struct** (field.h:49-61):
 
@@ -407,7 +407,7 @@ when the sdk-client package assembles, field's h/hpp/pc/.so are explicitly strip
    `mediaservo_track_id_t* out_track`, mismatching the current header (`char*, size_t`, field.h:72) —
    the header is authoritative (the hand-maintained field.h is the exported face's source of truth).
 8. **The version face**: `mediaservo_field_version` returns mediaservo-field-c's CARGO_PKG_VERSION
-   (lib.rs:412) = the workspace-inherited value (currently 0.1.1); the delivery crate mediaservo-field has
+   (lib.rs:412) = the workspace-inherited value (`version.workspace = true`; the root Cargo.toml is the truth source); the delivery crate mediaservo-field has
    an independent version source (F12/V1a, crates/mediaservo-field/Cargo.toml:3) — the two currently share
    a value but are **semantically independent**; do not infer the Rust crate's version from the C face's.
 9. **Open item (unverified)**: the C face's connect has no explicit timeout parameter; the blocking ceiling

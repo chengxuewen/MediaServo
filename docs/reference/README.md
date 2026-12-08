@@ -30,7 +30,7 @@
 | `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 | `sdk-cxx/field.md` | Device-side push closed loop (PushSession/built-in frame source; two warnings: **no external frame-feed entry**, pull is not on this face) |
 | `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
-| `sdk-cxx/client.md` | Cockpit/consumer side (S6 batch-1b 28-symbol form; Consumer RAII, negotiation/control DC/e-stop signing surface) |
+| `sdk-cxx/client.md` | Cockpit/consumer side (stable C ABI (count in client.h); Consumer RAII, negotiation/control DC/e-stop signing surface) |
 | `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 
 ### 🧭 SDK selection & contracts — root

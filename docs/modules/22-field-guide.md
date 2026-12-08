@@ -10,7 +10,7 @@
 | Consumer | Method | Entry |
 |----------|--------|-------|
 | Rust (vehicle supervisor) | crate dependency | `mediaservo-field` (rlib) |
-| C/C++ (embedded/third-party) | cdylib + headers | `bindings/c/mediaservo-field-c` → `libmediaservo_field_c.so` + `mediaservo_field.h` |
+| C/C++ (embedded/third-party) | cdylib + headers | `bindings/c/mediaservo-field-c` → `libmediaservo_field.so` + `mediaservo/field.h` |
 | Python | ctypes loads the cdylib (planned D227) | later |
 
 ## Push Flow (PushSession)
@@ -47,7 +47,7 @@ Full example: `examples/rs/vehicle_push.rs`
 ## C ABI Example
 
 ```c
-#include "mediaservo_field.h"
+#include "mediaservo/field.h"
 
 mediaservo_push_config_t cfg = MEDIASERVO_PUSH_CONFIG_DEFAULT;
 cfg.url = "ws://host:9800/ws"; cfg.psk = "psk"; cfg.room = "room";
@@ -65,7 +65,7 @@ Full example: `examples/c/field/vehicle_push.c`
 
 ## Runtime Prerequisites
 
-- **server** (mediasoup SFU) running: `./mediaservo.sh up --env dev` (the CLI auto-injects the host IP)
+- **server** (mediasoup SFU) running: `./mediaservo.sh up` (the CLI auto-injects the host IP)
 - **Network**: the vehicle can reach the server's WS (9800) + UDP (20000/40000-40100)
 - **PSK**: matches the server's `MEDIASERVO_PSK`
 

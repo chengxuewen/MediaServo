@@ -1,7 +1,7 @@
 # MediaServo client C++ SDK Manual (Cockpit / Consumer Side)
 
 > Status: active · 2026-09-23 · Source of truth = `bindings/cxx/mediaservo-client-cxx/include/mediaservo/client.hpp`
-> and `bindings/c/mediaservo-client-c/include/mediaservo/client.h` (the 28-symbol C face after S6 batch 1b; cross-checked name by name)
+> and `bindings/c/mediaservo-client-c/include/mediaservo/client.h` (the stable C face; count it in client.h -- the header is the truth source)
 
 ## 1. Positioning & Applicable Scenarios
 
@@ -24,7 +24,7 @@ Not applicable: the push/capture side (that's the `mediaservo::field` / host bin
 
 ## 2. Principles & Architecture
 
-Three layers: the C++ RAII thin layer (header-only, zero compilation) → the stable C ABI face (28 symbols,
+Three layers: the C++ RAII thin layer (header-only, zero compilation) → the stable C ABI face (client.h is the truth source for the count,
 `extern "C"`) → the Rust `mediaservo-client` crate (the cdylib `libmediaservo_client.so`).
 
 ```mermaid
@@ -34,7 +34,7 @@ flowchart LR
         H[mediaservo/client.hpp<br/>Session / Consumer / Control<br/>Result&lt;T&gt; = tl::expected&lt;T, Error&gt;]
     end
     subgraph CAB[bindings/c/mediaservo-client-c]
-        C[client.h 28 symbols mediaservo_client_*<br/>opaque handles + the needed overflow contract<br/>+ the error_t machine-readable slot K3]
+        C[client.h -- mediaservo_client_*<br/>opaque handles + the needed overflow contract<br/>+ the error_t machine-readable slot K3]
     end
     subgraph RS[Rust crates/mediaservo-client]
         S[session / consumer / control<br/>the supervisor.rs reconnect loop K1<br/>engine: webrtc-sys]
@@ -100,7 +100,7 @@ the `Session::on_state(cb)` callback (**reports changes only**; read the initial
 The numeric values: `Disconnected(0)` (auto_reconnect off and disconnected) / `Connected(1)` /
 `Reconnecting(2)` (inside the reconnect loop) / `Failed(3)` (a non-retryable rejection: the auth family /
 4101; terminal). Note: `set_auto_reconnect` exists on the Rust face but is **not exposed as a switch on the
-C/cxx 28-symbol face** (the reconnect loop is always on by default).
+C/cxx stable C face** (the reconnect loop is always on by default).
 
 ## 4. API Tables (the cxx layer, name-by-name from client.hpp)
 
@@ -446,7 +446,7 @@ batch 1b (producer_ids likewise).
 
 ## Appendix: Verification Status & Divergence Report
 
-- The 28-symbol C face: `grep` measured = 28, matching the task brief; all signatures copied verbatim from
+- The C face: count from client.h (the header is the truth source); all signatures copied verbatim from
   client.h/client.hpp.
 - The namespace `mediaservo::client`: confirmed (client.hpp L36-37).
 - The State/DcState numeric values, the error-code table, the needed contract, the two-room convention, the
