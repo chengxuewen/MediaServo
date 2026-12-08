@@ -28,7 +28,7 @@ use mediaservo_client::error::ClientError;
 use mediaservo_client::{ClientConfig, RoomSession};
 use mediaservo_common::protocol::{
     ControlAck, DtlsParameters, Fingerprint, IceParameters, MediaKind, PeerRole,
-    SctpStreamParameters, SignalingMessage,
+    SctpStreamParameters, SignalingMessage, TransportDirection,
 };
 
 const ROOM: &str = "veh-fake";
@@ -424,11 +424,47 @@ async fn drill_h_ready_state_worst_and_buffered_sum() {
 use mediaservo_client::ConnectionState;
 
 /// Per-connection scripted replies (pair_fake's inline logic extracted; reuses pair_fake_scripted).
-fn scripted_reply(msg: &SignalingMessage, tseq: &mut u32) -> Option<SignalingMessage> {
+///
+/// `generation` = the connection generation (join_seq). Transport ids are generation-scoped
+/// (`t-{gen}-{seq}`) so a stale-cache regression -- the ack pump reusing a previous
+/// generation's transport id after a reconnect -- turns the mock's reply red instead of
+/// silently succeeding (the pre-G2 harness reset `tseq` per connection, which made stale
+/// ids indistinguishable from fresh ones).
+fn transport_gen(id: &str) -> Option<usize> {
+    id.strip_prefix("t-")?.split('-').next()?.parse().ok()
+}
+
+fn scripted_reply(
+    msg: &SignalingMessage,
+    generation: usize,
+    tseq: &mut u32,
+) -> Option<SignalingMessage> {
     match msg {
         SignalingMessage::CreateWebRtcTransport { .. } => {
             *tseq += 1;
-            Some(transport_created(&format!("t-{tseq}")))
+            Some(transport_created(&format!("t-{generation}-{tseq}")))
+        }
+        SignalingMessage::ConsumeData { data_producer_id, transport_id, .. } => {
+            // G3: a stale (older-generation) transport id must be refused loudly.
+            if let Some(tid) = transport_id {
+                if transport_gen(tid) != Some(generation) {
+                    return Some(SignalingMessage::Error {
+                        code: 0,
+                        message: format!("stale transport {tid} (current gen {generation})"),
+                    });
+                }
+            }
+            // G1: acknowledge the consumer so the ack pump (and the reconnect path) can
+            // observe DataConsumed -- the pre-G1 harness returned None here, so a pump that
+            // waited for this ack could never go green.
+            Some(SignalingMessage::DataConsumed {
+                room_id: ROOM.into(),
+                data_consumer_id: format!("dc-{data_producer_id}"),
+                data_producer_id: data_producer_id.clone(),
+                sctp_stream_parameters: None,
+                label: String::new(),
+                protocol: String::new(),
+            })
         }
         SignalingMessage::GetRouterRtpCapabilities { .. } => {
             Some(SignalingMessage::RouterRtpCapabilities {
@@ -584,7 +620,7 @@ async fn pair_fake_scripted(plan: Vec<JoinPlan>) -> ScriptedHarness {
                         let Some(t) = m.to_text().ok() else { continue };
                         let Ok(msg) = serde_json::from_str::<SignalingMessage>(t) else { continue };
                         let _ = obs_tx.send(msg.clone());
-                        if let Some(reply) = scripted_reply(&msg, &mut tseq) {
+                        if let Some(reply) = scripted_reply(&msg, seq, &mut tseq) {
                             send_msg(&mut ws, &reply).await;
                         }
                     }
@@ -860,4 +896,51 @@ async fn drill_stream_not_found_grace_window_catches_late_producer() {
         "prod-g8",
         "a producer arriving within the 3s fallback window should be waited for"
     );
+}
+
+// ================== G1-G3 harness self-checks (Phase 2 前置) ==================
+
+/// G2/G3 positive assertion: transport ids are generation-scoped and the mock refuses a
+/// stale generation loudly. Without this check, the reconnect drills could go green on a
+/// stale-cache regression (the old bug class this harness exists to catch).
+#[test]
+fn mock_rejects_stale_generation_transport() {
+    let mut tseq = 0u32;
+    let created = scripted_reply(
+        &SignalingMessage::CreateWebRtcTransport {
+            room_id: ROOM.into(),
+            peer_id: "consumer".into(),
+            direction: TransportDirection::Recv,
+        },
+        2,
+        &mut tseq,
+    )
+    .expect("CreateWebRtcTransport must be answered");
+    let fresh_id = match created {
+        SignalingMessage::WebRtcTransportCreated { transport_id, .. } => transport_id,
+        other => panic!("expected WebRtcTransportCreated, got {other:?}"),
+    };
+    assert_eq!(fresh_id, "t-2-1", "ids must be generation-scoped");
+
+    let consume = |tid: &str| SignalingMessage::ConsumeData {
+        room_id: ROOM.into(),
+        peer_id: "consumer".into(),
+        transport_direction: TransportDirection::Recv,
+        data_producer_id: "dp-1".into(),
+        transport_id: Some(tid.into()),
+    };
+
+    match scripted_reply(&consume("t-1-1"), 2, &mut tseq) {
+        Some(SignalingMessage::Error { message, .. }) => {
+            assert!(message.contains("stale"), "stale transport must be named: {message}")
+        }
+        other => panic!("a stale-generation tid must be refused, got {other:?}"),
+    }
+
+    match scripted_reply(&consume(&fresh_id), 2, &mut tseq) {
+        Some(SignalingMessage::DataConsumed { data_consumer_id, .. }) => {
+            assert_eq!(data_consumer_id, "dc-dp-1", "G1: the ack must echo the producer")
+        }
+        other => panic!("a fresh-generation tid must be acked, got {other:?}"),
+    }
 }
