@@ -213,7 +213,7 @@ impl PushSession {
             .create_answer(&mediaservo_webrtc::RTCAnswerOptions)
             .await
             .map_err(|e| FieldError::WebRtc(format!("create answer: {e}")))?;
-        tracing::info!("PushSession answer SDP:\n{}", answer.sdp);
+        tracing::debug!("PushSession answer SDP:\n{}", answer.sdp);
         pc.set_local_description(&answer)
             .await
             .map_err(|e| FieldError::WebRtc(format!("set local description: {e}")))?;
@@ -559,7 +559,7 @@ impl PullSession {
         );
         // Inject a=ssrc (the consumer's encodings[0].ssrc)
         let remote_sdp = sfu::inject_remote_ssrc(&remote_sdp, &consumer_rtp);
-        tracing::info!("PullSession remote SDP (after ssrc inject):\n{remote_sdp}");
+        tracing::debug!("PullSession remote SDP (after ssrc inject):\n{remote_sdp}");
         // W3C-recommended order: add_transceiver first (pre-build the recv transceiver) → set_remote_description
         // (the remote sendonly m-line matches the existing transceiver — otherwise libwebrtc auto-creates
         //   a second transceiver and the receiver ends up with incomplete params, codecs=0)
@@ -581,7 +581,7 @@ impl PullSession {
             .create_answer(&mediaservo_webrtc::RTCAnswerOptions)
             .await
             .map_err(|e| FieldError::WebRtc(format!("create answer: {e}")))?;
-        tracing::info!("PullSession answer SDP:\n{}", answer.sdp);
+        tracing::debug!("PullSession answer SDP:\n{}", answer.sdp);
         pc.set_local_description(&answer)
             .await
             .map_err(|e| FieldError::WebRtc(format!("set local description: {e}")))?;

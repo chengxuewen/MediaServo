@@ -54,7 +54,12 @@ pub use sys::SysEngine;
 
 /// DC ingress events (mirrors `mediaservo_webrtc::RTCDataChannelEvent`'s four variants,
 /// payload de-backend-ized -- current code only consumes Message/Closed; the rest pass through preserving event semantics).
+///
+/// `#[non_exhaustive]`: new variants may be added within a MAJOR; downstream matches must
+/// carry a wildcard arm. Deliberately NOT applied to `ClientError`/`ConnectionState` -- those
+/// back the C wire mapping whose exhaustive matches are the compile-time classification guard.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum EngineDcEvent {
     Open,
     Closed,

@@ -156,20 +156,28 @@ fn spawn_forwarder(ctx: &Arc<SupervisorCtx>, raw: broadcast::Receiver<SignalEven
     tokio::spawn(run_forwarder(ctx.clone(), raw));
 }
 
+/// Strip CR/LF and every other ASCII control character from server-controlled strings before
+/// they reach a log sink (prevents forged log lines / ANSI escapes via an injected `reason`).
+fn sanitize_for_log(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
 /// The per-generation forwarder: the link session event stream -> the relay bus. Connected is swallowed (the join ack was
 /// consumed synchronously by connect); Disconnected forwarded + dead-mailbox notified, then exit; Closed (the old session
 /// released) = exit after the dead notice; shutdown = exit.
 async fn run_forwarder(ctx: Arc<SupervisorCtx>, mut raw: broadcast::Receiver<SignalEvent>) {
     let mut shutdown = ctx.shutdown_tx.subscribe();
-    eprintln!("[fwd] forwarder started, waiting for events...");
+    tracing::debug!("forwarder started, waiting for events");
     loop {
         tokio::select! {
             biased;
             _ = shutdown.changed() => break,
             ev = raw.recv() => match ev {
-                Ok(SignalEvent::Connected { .. }) => { eprintln!("[fwd] got Connected"); }
+                Ok(SignalEvent::Connected { .. }) => { /* the join ack was consumed synchronously by connect; nothing to relay */ }
                 Ok(SignalEvent::Disconnected { reason }) => {
-                    eprintln!("[fwd] got Disconnected({reason}), sending dead");
+                    tracing::debug!(reason = %sanitize_for_log(&reason), "forwarder: relaying Disconnected, sending dead");
                     let _ = ctx.ev_tx.send(SignalEvent::Disconnected { reason });
                     let _ = ctx.dead_tx.send(());
                     break;
@@ -179,11 +187,10 @@ async fn run_forwarder(ctx: Arc<SupervisorCtx>, mut raw: broadcast::Receiver<Sig
                     let _ = ctx.ev_tx.send(m);
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
-                    eprintln!("[fwd] LAGGED {n}");
                     tracing::warn!("forwarder: relay queue overflow dropped {n} events (continuing)");
                 }
                 Err(broadcast::error::RecvError::Closed) => {
-                    eprintln!("[fwd] channel CLOSED, sending dead");
+                    tracing::debug!("forwarder: event stream closed, sending dead");
                     let _ = ctx.dead_tx.send(());
                     break;
                 }
@@ -311,5 +318,16 @@ async fn replay_consumers(ctx: &Arc<SupervisorCtx>) {
                 "K1 replay: attempts exhausted for this path, abandoning it (never coupling into others; that stream stops updating on the app side)"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_for_log;
+
+    #[test]
+    fn sanitize_for_log_strips_control_characters() {
+        // Server-controlled `reason` must not be able to forge log lines or inject ANSI escapes.
+        assert_eq!(sanitize_for_log("ok\r\nfake\x1b[31m"), "ok??fake?[31m");
     }
 }
