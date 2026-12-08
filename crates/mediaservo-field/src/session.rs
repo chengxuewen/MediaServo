@@ -49,6 +49,10 @@ pub enum SessionEvent {
     TrackSubscribed { track: String },
     /// Connection lost.
     Disconnected { reason: String },
+    /// Events were dropped by the SDK's internal event bus (overflow). The session is still alive;
+    /// `dropped` = how many were lost. Callers decide whether to resync; the SDK never fakes a
+    /// ``Closed` on overflow (pre-Y10 the bridge exited silently instead).
+    Lagged { dropped: u64 },
     /// Error.
     Error(FieldError),
 }
@@ -83,7 +87,20 @@ fn spawn_event_bridge(
     events_tx: EventSender,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Ok(ev) = signal_events.recv().await {
+        loop {
+            let ev = match signal_events.recv().await {
+                Ok(ev) => ev,
+                // B4/Y10: an overflow is not the end of the stream. Report the loss honestly and keep
+                // bridging (the pre-B4 `while let Ok(ev)` exited here, so the event surface went
+                // silent with no notice at all).
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    if events_tx.send(SessionEvent::Lagged { dropped: n }).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
             let bridge = match ev {
                 SignalEvent::Message(SignalingMessage::Error { code, message }) if code != 0 => {
                     SessionEvent::Error(FieldError::Link(mediaservo_link::LinkError::Signal(
@@ -104,7 +121,6 @@ fn spawn_event_bridge(
         }
     })
 }
-
 impl PushSession {
     /// Connect signaling and join the room; media (transport/produce) is established on the first `publish_video`.
     pub async fn connect(cfg: PushConfig) -> Result<(Self, SessionEvents), FieldError> {
@@ -767,6 +783,50 @@ mod tests {
             SessionEvent::Message(SignalingMessage::Error { code, .. }) => assert_eq!(code, 0),
             other => panic!("code-0 errors must pass through as Message, got {other:?}"),
         }
+
+        drop(ev_tx);
+        handle.await.expect("the bridge exits when the link stream closes");
+    }
+
+    /// B4/Y10: an overflow reports a `Lagged` event and the bridge keeps bridging afterwards.
+    #[tokio::test]
+    async fn bridge_reports_lagged_and_keeps_bridging() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        // Capacity 1 + two sends before the bridge polls => the receiver lags by one.
+        let (ev_tx, ev_rx) = tokio::sync::broadcast::channel(1);
+        ev_tx
+            .send(SignalEvent::Disconnected { reason: "stale-a".into() })
+            .expect("send a");
+        ev_tx
+            .send(SignalEvent::Disconnected { reason: "stale-b".into() })
+            .expect("send b");
+        let handle = spawn_event_bridge(ev_rx, tx);
+
+        match rx.recv().await.expect("an event") {
+            SessionEvent::Lagged { dropped } => assert!(dropped >= 1, "dropped={dropped}"),
+            other => panic!("an overflow must surface as Lagged, got {other:?}"),
+        }
+
+        ev_tx
+            .send(SignalEvent::Message(SignalingMessage::Error {
+                code: 0,
+                message: "transport_connected".into(),
+            }))
+            .expect("send c");
+        // The ring still holds the one event that survived the overflow; drain until the fresh
+        // message arrives -- the exact point is that the bridge is *still running* afterwards.
+        let mut saw_message = false;
+        for _ in 0..4 {
+            match rx.recv().await.expect("an event") {
+                SessionEvent::Message(SignalingMessage::Error { code, .. }) => {
+                    assert_eq!(code, 0);
+                    saw_message = true;
+                    break;
+                }
+                _ => continue,
+            }
+        }
+        assert!(saw_message, "the bridge must keep working after Lagged");
 
         drop(ev_tx);
         handle.await.expect("the bridge exits when the link stream closes");

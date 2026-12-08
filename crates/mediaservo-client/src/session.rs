@@ -359,7 +359,14 @@ impl RoomSession {
                             "signaling disconnected while waiting for a producer: {reason}"
                         )));
                     }
-                    Ok(_) => {}
+                   Ok(_) => {}
+                    // B4: an overflow is not "the stream closed" -- the set may be stale, but the
+                    // producer can still arrive; keep waiting instead of failing the call.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(
+                            "producer wait: event overflow dropped {n} events; the label set may be stale, keep waiting"
+                        );
+                    }
                     Err(_) => {
                         return Err(ClientError::InvalidState(
                             "the signaling event stream closed".into(),
@@ -1021,6 +1028,12 @@ async fn next_msg(
             "a connection event while waiting (resume re-mount unsupported)".into(),
         )),
         Ok(_) => Err(ClientError::InvalidState("unknown signaling event".into())),
+        // B4: a reply lost to an overflow is retryable -- continuing would just burn the full
+        // RESPONSE_WAIT with a reply that no longer exists (it was evicted from the ring).
+        Err(broadcast::error::RecvError::Lagged(n)) => {
+            tracing::warn!("reply wait: event overflow dropped {n} events; the reply may be lost");
+            Err(ClientError::Timeout { what: "signaling reply lost to an event overflow (retry)" })
+        }
         Err(_) => Err(ClientError::InvalidState("the signaling event stream closed".into())),
     }
 }
