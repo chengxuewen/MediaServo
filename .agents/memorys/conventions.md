@@ -68,6 +68,8 @@
 | C70 | 判浏览器/平台 API 可用性须验行为非 typeof（门控可能在功能层不在构造函数层） (2026-12-03) |
 | C71 | 验部署实际产物 grep bundle 标记 + mtime vs 提交时间，别信版本标签（web/native 产物不同步） (2026-12-03) |
 | C72 | 兄弟 CLI 动词同一概念须一套词汇；生产/消费单位拆分勿泄漏到用户面参数 (2026-12-05) |
+| C73 | 提交信息英文面 + 正文行 ≤68 字符（commit-lint 72 硬限） (2026-12-08) |
+| C74 | 契约/手册禁写死计数、版本、签名——以手写头/workspace/代码为真源 (2026-12-08) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -927,3 +929,13 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 同一概念在兄弟 CLI 动词（build/deploy/package）间须用**一套用户面词汇**。内部"生产单位"（build leg：一次构建产出什么）与"消费单位"（package lang：给哪种语言用户）的区分是实现细节，**不得拆成两套 `--only` 取值**让用户记——尤其当两值产出**完全相同产物**时（假区分，零区分度纯税记忆）。本仓 SDK：build/deploy 用 leg（native/python/node/web），package 原用 lang（c/cxx/python/node/web），而 c/cxx 产出同一 native tarball → 用户 `package sdk native` 报 "unexpected argument"。裁决 B（D309）统一为 leg，c/cxx 降一周期弃用别名。
 - **检查**: 新增/改动 CLI 参数面时，比对兄弟动词同名 flag 的取值列表是否一致；单源数组（如 `scripts/sdk/legs.sh`，R18）供 dispatch/help/校验同读。`bash mediaservo.sh help sdk` 三动词 `--only` 词汇应同源。
 - **来源**: 用户投诉 build/deploy/package 参数割裂"使用体验太差"；D309 统一裁决（复用既有 sdk_leg_for_lang 映射，弃用别名仿 bindings→sdk-field F12 先例）。
+
+## C73: 提交信息英文面 + 正文行 ≤68 字符（commit-lint 72 硬限） (2026-12-08)
+- **约束**: 本仓提交面为英文；commit-lint 对**正文每行**有 72 字符硬限（超出即红）。撰写时按 ≤68 留余量（UTF-8/计数差一即被拒，实测 73/74/75/77 三次被拒）。
+- **检查**: 提交前 `git log -1 --format=%B | awk '{print length($0)}' | sort -rn | head -1` ≤ 72。
+- **来源**: sdk-contract-alignment 交付轮，三条指针/台账提交因正文 73-77 字符被 commit-lint 拒绝后重写。
+
+## C74: 契约/手册禁写死计数、版本、签名——以手写头/workspace/代码为真源 (2026-12-08)
+- **约束**: 契约卷与 SDK 手册**不得**写死符号计数、版本号、soname 或签名副本；真源分别是：C 接口=手写头 `bindings/c/*/include/mediaservo/*.h`，版本=根 `Cargo.toml`（`version.workspace = true`），产物链接 ABI=25 号卷。
+- **检查**: `grep -nE '\b(28|34)\b' docs/reference/sdk-cxx/client.md` 应为 0；`grep -nE '0\.1\.[0-9]' docs/reference/sdk-cxx/field.md` 应为 0；写"以 … 实测为准"并指出头文件路径。
+- **来源**: sdk-contract-alignment T4.6/T4.1——28→34 计数漂移、0.1.1 版本漂移、§7 手抄签名与头文件不符三例。
