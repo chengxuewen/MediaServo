@@ -358,7 +358,7 @@ struct sizes, error codes and version fields live in the headers and are never c
 |------|-------------|
 | Rust enums default to `#[non_exhaustive]`; **exemption**: the C-wire mapping enums (`ClientError`/`ConnectionState`/`RTCDataChannelState`) stay exhaustive -- the bindings/c match is the compile-time classification guard | 20 §8 rule; EngineDcEvent is `#[non_exhaustive]` |
 | New variants append at the tail; new fields `Option<T>` | Changing/deleting existing variants/fields forbidden |
-| New methods prefer default implementations | Except safety predicates: `DcHandle::state`/`buffered_amount` stay required (a default would silently feed the e-stop preflight) |
+| New methods prefer default implementations | Exceptions: `DcHandle::state`/`buffered_amount` (a default would silently feed the e-stop preflight) and `PcHandle::close` (a default would silently skip the replay's old-generation shutdown) |
 | Deprecations are registered | `keyframe_interval`/`auto_subscribe` are `#[deprecated]` (NOT WIRED); removal is scheduled for the next MAJOR and tracked in this ledger |
 | E2E pins behavior | Observable behaviors like message order/retry intervals go into E2E scripts |
 | Checks | `cargo doc --no-deps`, serde roundtrip tests, `cargo tree -d` empty |

@@ -183,12 +183,6 @@ impl ConsumerSlot {
         }
     }
 
-    /// Swap in a new pc; returns the previous one (if any). The QOE baseline reset stays with the
-    /// callers so `set_pc` (initial) and `swap_pc` (replay) keep identical epoch semantics.
-    fn replace_pc(&self, pc: Arc<dyn PcHandle>) -> Option<Arc<dyn PcHandle>> {
-        self.pc.lock().unwrap_or_else(|e| e.into_inner()).replace(pc)
-    }
-
     /// Renegotiation = a media-path break: the differential baseline resets and the generation
     /// bumps (the next QoE round returns 0 placeholders).
     fn bump_qoe_epoch(&self) {
@@ -196,23 +190,25 @@ impl ConsumerSlot {
     }
 
     pub(crate) fn set_pc(&self, pc: Arc<dyn PcHandle>) {
-        self.replace_pc(pc);
+        *self.pc.lock().unwrap_or_else(|e| e.into_inner()) = Some(pc);
         self.bump_qoe_epoch();
     }
 
-    /// K1 replay: replace the pc and **actively close the old one** (best effort, 1s cap).
-    /// The sink of the old generation shares this slot's overwrite cell; closing it before the
-    /// new generation starts delivering removes the "does Drop really stop callbacks?" assumption
-    /// (a stale callback could otherwise overwrite a newer frame and quietly break newest-wins).
+    /// K1 replay: close the old generation **before** installing the new one (W1 verdict).
+    /// The old sink shares this slot's overwrite cell; the slot is deliberately empty for the
+    /// close window (<=1s) so no stale callback can ever race a newer frame. QoE reads during the
+    /// window see "no pc" (0 placeholders) -- the same shape as a fresh renegotiation.
     pub(crate) async fn swap_pc(&self, pc: Arc<dyn PcHandle>) {
-        if let Some(old) = self.replace_pc(pc)
+        let old = self.pc.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(old) = old
             && tokio::time::timeout(Duration::from_secs(1), old.close()).await.is_err()
         {
             tracing::warn!(
                 target: "mediaservo_client::consumer",
-                "replay: old pc close timed out; relying on Drop"
+                "replay: old pc close timed out; installing the new pc anyway"
             );
         }
+        *self.pc.lock().unwrap_or_else(|e| e.into_inner()) = Some(pc);
         self.bump_qoe_epoch();
     }
 
