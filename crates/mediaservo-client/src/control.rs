@@ -104,25 +104,7 @@ impl ControlChannel {
     /// Predicate: any channel degraded = the whole set must not optimistically send (the single readout for e-stop/command preflight).
     #[must_use]
     pub fn ready_state(&self) -> RTCDataChannelState {
-        fn rank(s: RTCDataChannelState) -> u8 {
-            match s {
-                RTCDataChannelState::Open => 0,
-                RTCDataChannelState::Connecting => 1,
-                RTCDataChannelState::Closing => 2,
-                RTCDataChannelState::Closed => 3,
-            }
-        }
-        self.dcs
-            .values()
-            .map(|dc| rank(dc.state()))
-            .max()
-            .map(|r| match r {
-                0 => RTCDataChannelState::Open,
-                1 => RTCDataChannelState::Connecting,
-                2 => RTCDataChannelState::Closing,
-                _ => RTCDataChannelState::Closed,
-            })
-            .unwrap_or(RTCDataChannelState::Open)
+        worst_dc_state(self.dcs.values().map(|dc| dc.state()))
     }
 
     /// S6/K5: the summed outbound-queue waterline (buffered_amount summed over all channels).
@@ -163,5 +145,50 @@ impl ControlChannel {
                 "stale ack skipped (a retransmit-window product)"
             );
         }
+    }
+}
+
+/// B6/K5: worst-of aggregation over any DC state set. An empty set is `Closed` (fail-closed):
+/// a control channel with no DCs must not pass the e-stop preflight optimistically.
+fn worst_dc_state(states: impl Iterator<Item = RTCDataChannelState>) -> RTCDataChannelState {
+    fn rank(s: RTCDataChannelState) -> u8 {
+        match s {
+            RTCDataChannelState::Open => 0,
+            RTCDataChannelState::Connecting => 1,
+            RTCDataChannelState::Closing => 2,
+            RTCDataChannelState::Closed => 3,
+        }
+    }
+    states
+        .map(rank)
+        .max()
+        .map(|r| match r {
+            0 => RTCDataChannelState::Open,
+            1 => RTCDataChannelState::Connecting,
+            2 => RTCDataChannelState::Closing,
+            _ => RTCDataChannelState::Closed,
+        })
+        .unwrap_or(RTCDataChannelState::Closed)
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    #[test]
+    fn empty_set_is_closed_not_open() {
+        assert_eq!(worst_dc_state(std::iter::empty()), RTCDataChannelState::Closed);
+    }
+
+    #[test]
+    fn worst_state_dominates() {
+        let mixed = [
+            RTCDataChannelState::Open,
+            RTCDataChannelState::Connecting,
+            RTCDataChannelState::Closing,
+        ];
+        assert_eq!(worst_dc_state(mixed.into_iter()), RTCDataChannelState::Closing);
+        let closed = [RTCDataChannelState::Open, RTCDataChannelState::Closed];
+        assert_eq!(worst_dc_state(closed.into_iter()), RTCDataChannelState::Closed);
     }
 }

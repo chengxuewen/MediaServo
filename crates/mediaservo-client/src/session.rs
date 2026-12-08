@@ -311,10 +311,16 @@ impl RoomSession {
         // only after the window expires without a hit is StreamNotFound judged (distinct from the blind network Timeout).
         const ABSENT_GRACE: Duration = Duration::from_secs(3);
         const REPLAY_SETTLE: Duration = Duration::from_millis(500);
+        // B6: an empty set means *unknown*, not "the label is absent" -- a blind wait keeps the
+        // conservative Timeout instead of a StreamNotFound verdict the data cannot support.
         let grace = match label {
-            Some(want) if !set_snapshot.contains(want) => Some(ABSENT_GRACE),
+            Some(want) if !set_snapshot.is_empty() && !set_snapshot.contains(want) => {
+                Some(ABSENT_GRACE)
+            }
             _ => None,
         };
+        // Known non-empty set + absent label = the fast path: the 3s window replaces the caller's
+        // cap (judging StreamNotFound early). Otherwise the caller's own wait is the bound.
         let effective_wait = grace.unwrap_or(wait);
         let _ = REPLAY_SETTLE; // aggregation already done by the try_recv drain (keeping the constant's documented semantics)
         tokio::time::timeout(effective_wait, async {
@@ -431,12 +437,13 @@ impl RoomSession {
         let mut ev = self.events.lock().await;
         let room = self.ctx.signal.room_id().to_string();
         let peer = self.ctx.signal.sfu_peer_id().to_string();
-        // S2d: take the second stream pre-subscribed at connect time (zero gap for the vehicle ack announce during establishment).
-        let pump_ev = self.pump_events.lock().await.take().ok_or_else(|| {
-            ClientError::InvalidState(
+        // B6: fail fast, but do not consume the pump stream yet -- the pre-B6 take() made every
+        // failed establishment permanently report "already open" (the stream was gone, not the plane).
+        if self.pump_events.lock().await.is_none() {
+            return Err(ClientError::InvalidState(
                 "the control plane is already open (the ack pump runs once per session)".into(),
-            )
-        })?;
+            ));
+        }
 
         // 1. Send transport
         self.ctx
@@ -501,6 +508,14 @@ impl RoomSession {
 
         // 6. the S2d official unidirectional-pair model: a background task consumes the vehicle's label=ack DataProducer, routing the negotiated
         //    consumer DC's ControlAck into ack_rx (the official supply source of recv_ack).
+        // S2d: take the second stream (pre-subscribed at connect time = zero gap for the vehicle ack
+        // announce) only now: everything above can fail and must leave the session retryable.
+        let pump_ev = self
+            .pump_events
+            .lock()
+            .await
+            .take()
+            .expect("checked open above; open_control takes &mut self");
         tokio::spawn(ack_consumer_pump(pump_ev, self.ctx.clone(), ack_tx));
 
         Ok(ControlChannel::new(dcs, order, ack_rx, producer_ids, pc))
@@ -723,9 +738,24 @@ async fn await_data_producer_created(
 async fn await_router_caps(
     ev: &mut broadcast::Receiver<SignalEvent>,
 ) -> Result<serde_json::Value, ClientError> {
-    match next_msg(ev).await? {
-        SignalingMessage::RouterRtpCapabilities { capabilities, .. } => Ok(capabilities),
-        other => Err(on_unexpected(other, "RouterRtpCapabilities")),
+    loop {
+        match next_msg(ev).await? {
+            SignalingMessage::RouterRtpCapabilities { capabilities, .. } => {
+                return Ok(capabilities);
+            }
+            // B6: same concurrent-event tolerance as await_transport_created -- the connect ack and
+            // room broadcasts share the window; only a real Error is terminal (a single-shot wait
+            // would misreport them as "unexpected reply").
+            SignalingMessage::Error { ref message, .. } if message == "transport_connected" => {
+                continue;
+            }
+            err @ SignalingMessage::Error { .. } => {
+                return Err(on_unexpected(err, "RouterRtpCapabilities"));
+            }
+            other => {
+                tracing::debug!(msg = ?other, "await(router-caps) ignoring an unrelated event, keep waiting");
+            }
+        }
     }
 }
 

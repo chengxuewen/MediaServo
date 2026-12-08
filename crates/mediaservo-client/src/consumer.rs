@@ -159,6 +159,9 @@ pub struct ConsumerSlot {
     pub(crate) qoe_differ: Mutex<QoeDiffer>,
     /// R2/T1.3: last folded E2E ms (the freeze anchor across ticks).
     last_e2e_ms: std::sync::atomic::AtomicU32,
+    /// B6: the running QOE cadence task -- on_qoe promises idempotency, so a re-registration
+    /// aborts the previous task instead of leaving two tickers racing the differential state.
+    qoe_task: std::sync::Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 impl ConsumerSlot {
@@ -169,6 +172,7 @@ impl ConsumerSlot {
             pc: Mutex::new(None),
             qoe_differ: Mutex::new(QoeDiffer::default()),
             last_e2e_ms: std::sync::atomic::AtomicU32::new(0),
+            qoe_task: std::sync::Mutex::new(None),
         }
     }
 
@@ -289,7 +293,13 @@ impl Consumer {
         // (the async consume() context) -- never taking current() here (PIT-216).
         let handle = self.rt.clone();
         let slot = Arc::clone(&self.slot);
-        handle.spawn(async move {
+        // B6: re-registration replaces the previous cadence task (the documented idempotency; the
+        // old code spawned a second ticker that raced the differential baseline).
+        if let Some(old) = slot.qoe_task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            old.abort();
+        }
+        let task_slot = Arc::clone(&slot);
+        let join = handle.spawn(async move {
             let mut tick = tokio::time::interval(period);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -340,7 +350,10 @@ impl Consumer {
                 }
                 cb(snap);
             }
-        })
+        });
+        // Store only the abort handle (JoinHandle is not Clone); callers still own the handle they get back.
+        *task_slot.qoe_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(join.abort_handle());
+        join
     }
 
     /// Actively withdraw this path (consumes self -> the receiver drops -> the slot declared dead, the replay no longer continues it).
@@ -354,6 +367,25 @@ impl Consumer {
 mod qoe_tests {
     use super::*;
     use crate::session::VideoStreamStats;
+
+    /// B6: re-registering on_qoe replaces the previous cadence task (documented idempotency).
+    #[tokio::test]
+    async fn on_qoe_replaces_the_previous_task() {
+        let (tx, rx) = mpsc::channel(3);
+        let slot = Arc::new(ConsumerSlot::new("p", tx));
+        let consumer = Consumer {
+            producer_id: "p".into(),
+            slot,
+            frames: rx,
+            rt: tokio::runtime::Handle::current(),
+        };
+        let first = consumer.on_qoe(Duration::from_millis(10), Box::new(|_| {}));
+        let second = consumer.on_qoe(Duration::from_millis(10), Box::new(|_| {}));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(first.is_finished(), "the previous cadence must be aborted on re-registration");
+        assert!(!second.is_finished(), "the latest cadence keeps running");
+        second.abort();
+    }
 
     #[test]
     fn e2e_fold_defenses() {

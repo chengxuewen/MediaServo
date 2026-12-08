@@ -352,6 +352,25 @@ async fn drill_ack_pump_survives_reconnect() {
     assert_eq!(ack.ack, 9);
 }
 
+/// B6: a failed open_control must not consume the pump stream -- the next call has to be allowed
+/// (the pre-B6 take() turned any establishment error into a permanent "already open").
+#[tokio::test]
+async fn drill_open_control_retry_after_failure() {
+    let h = pair_fake_scripted(vec![JoinPlan::Accept { nonce: None }]).await;
+    let ScriptedHarness { mut session, fake, obs: _obs, push: _push, kick: _kick, nonces: _nonces } =
+        h;
+
+    fake.fail_next_connect(1);
+    let first = session.open_control(&["chassis"]).await;
+    assert!(matches!(first, Err(ClientError::WebRtc(_))), "first attempt must fail on the pc");
+
+    let retry = tokio::time::timeout(Duration::from_secs(10), session.open_control(&["chassis"]))
+        .await
+        .expect("the retry must not hang")
+        .expect("B6: the retry must be allowed after a failed establishment");
+    drop(retry);
+}
+
 /// Wait for a ConsumeData uplink and return its transport_id.
 async fn wait_consume_data_tid(obs: &mut mpsc::UnboundedReceiver<SignalingMessage>) -> String {
     loop {
