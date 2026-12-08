@@ -493,8 +493,8 @@ use mediaservo_client::ConnectionState;
 
 /// Per-connection scripted replies (pair_fake's inline logic extracted; reuses pair_fake_scripted).
 ///
-/// `r#gen` = the connection generation (join_seq). Transport ids are generation-scoped
-/// (`t-{gen}-{seq}`) so a stale-cache regression -- the ack pump reusing a previous
+/// `g` = the connection generation (join_seq). Transport ids are generation-scoped
+/// (`t-{g}-{seq}`) so a stale-cache regression -- the ack pump reusing a previous
 /// generation's transport id after a reconnect -- turns the mock's reply red instead of
 /// silently succeeding (the pre-G2 harness reset `tseq` per connection, which made stale
 /// ids indistinguishable from fresh ones).
@@ -504,21 +504,21 @@ fn transport_gen(id: &str) -> Option<usize> {
 
 fn scripted_reply(
     msg: &SignalingMessage,
-    r#gen: usize,
+    g: usize,
     tseq: &mut u32,
 ) -> Option<SignalingMessage> {
     match msg {
         SignalingMessage::CreateWebRtcTransport { .. } => {
             *tseq += 1;
-            Some(transport_created(&format!("t-{}-{}", r#gen, tseq)))
+            Some(transport_created(&format!("t-{g}-{tseq}")))
         }
         SignalingMessage::ConsumeData { data_producer_id, transport_id, .. } => {
             // G3: a stale (older-generation) transport id must be refused loudly.
             if let Some(tid) = transport_id {
-                if transport_gen(tid) != Some(r#gen) {
+                if transport_gen(tid) != Some(g) {
                     return Some(SignalingMessage::Error {
                         code: 0,
-                        message: format!("stale transport {} (current gen {})", tid, r#gen),
+                        message: format!("stale transport {tid} (current gen {g})"),
                     });
                 }
             }
