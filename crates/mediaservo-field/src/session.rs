@@ -72,6 +72,39 @@ pub struct PushSession {
     closed: Arc<AtomicBool>,
 }
 
+/// Bridge the link event stream into the SDK's [`SessionEvent`] stream (shared by Push and Pull).
+///
+/// H6: a signaling `Error` with code != 0 escalates to `SessionEvent::Error` -- a plain Message
+/// pass-through would be swallowed by the downstream wildcard arm (a 5001 upstream switch would
+/// become invisible). `Connected` is dropped (connect already returned it); other signal events
+/// are ignored via the non_exhaustive fallback.
+fn spawn_event_bridge(
+    mut signal_events: tokio::sync::broadcast::Receiver<SignalEvent>,
+    events_tx: EventSender,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok(ev) = signal_events.recv().await {
+            let bridge = match ev {
+                SignalEvent::Message(SignalingMessage::Error { code, message }) if code != 0 => {
+                    SessionEvent::Error(FieldError::Link(mediaservo_link::LinkError::Signal(
+                        format!("[{code}] {message}"),
+                    )))
+                }
+                SignalEvent::Message(msg) => SessionEvent::Message(msg),
+                SignalEvent::Disconnected { reason } => SessionEvent::Disconnected { reason },
+                SignalEvent::Error(e) => {
+                    SessionEvent::Error(FieldError::Link(mediaservo_link::LinkError::Signal(e)))
+                }
+                SignalEvent::Connected { .. } => continue,
+                _ => continue,
+            };
+            if events_tx.send(bridge).is_err() {
+                break;
+            }
+        }
+    })
+}
+
 impl PushSession {
     /// Connect signaling and join the room; media (transport/produce) is established on the first `publish_video`.
     pub async fn connect(cfg: PushConfig) -> Result<(Self, SessionEvents), FieldError> {
@@ -84,33 +117,7 @@ impl PushSession {
         tracing::info!(room = %cfg.room, "PushSession connected to room");
 
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut signal_events = signal.events();
-        let events_tx_bridge = events_tx.clone();
-        tokio::spawn(async move {
-            while let Ok(ev) = signal_events.recv().await {
-                let bridge = match ev {
-                    SignalEvent::Message(SignalingMessage::Error { code, message })
-                        if code != 0 =>
-                    {
-                        // H6: server/gateway error surface (code≠0) escalates to SessionEvent::Error — a Message pass-through
-                        // would be swallowed by the downstream `_ =>{}` arm (the 5001 upstream switch becomes invisible).
-                        SessionEvent::Error(FieldError::Link(mediaservo_link::LinkError::Signal(
-                            format!("[{code}] {message}"),
-                        )))
-                    }
-                    SignalEvent::Message(msg) => SessionEvent::Message(msg),
-                    SignalEvent::Disconnected { reason } => SessionEvent::Disconnected { reason },
-                    SignalEvent::Error(e) => {
-                        SessionEvent::Error(FieldError::Link(mediaservo_link::LinkError::Signal(e)))
-                    }
-                    SignalEvent::Connected { .. } => continue, // connect already returned Connected
-                    _ => continue, // Other signal events ignored (non_exhaustive fallback)
-                };
-                if events_tx_bridge.send(bridge).is_err() {
-                    break;
-                }
-            }
-        });
+        spawn_event_bridge(signal.events(), events_tx.clone());
 
         let session = Self {
             signal,
@@ -410,32 +417,7 @@ impl PullSession {
         tracing::info!(room = %cfg.room, "PullSession connected to room");
 
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut signal_events = signal.events();
-        let events_tx_bridge = events_tx.clone();
-        tokio::spawn(async move {
-            while let Ok(ev) = signal_events.recv().await {
-                let bridge = match ev {
-                    SignalEvent::Message(SignalingMessage::Error { code, message })
-                        if code != 0 =>
-                    {
-                        // H6: same as PushSession — escalate the error surface so it is not swallowed by Message.
-                        SessionEvent::Error(FieldError::Link(mediaservo_link::LinkError::Signal(
-                            format!("[{code}] {message}"),
-                        )))
-                    }
-                    SignalEvent::Message(msg) => SessionEvent::Message(msg),
-                    SignalEvent::Disconnected { reason } => SessionEvent::Disconnected { reason },
-                    SignalEvent::Error(e) => {
-                        SessionEvent::Error(FieldError::Link(mediaservo_link::LinkError::Signal(e)))
-                    }
-                    SignalEvent::Connected { .. } => continue,
-                    _ => continue,
-                };
-                if events_tx_bridge.send(bridge).is_err() {
-                    break;
-                }
-            }
-        });
+        spawn_event_bridge(signal.events(), events_tx.clone());
 
         let session =
             Self { signal, pc: None, events: events_tx, closed: Arc::new(AtomicBool::new(false)) };
@@ -751,4 +733,42 @@ fn peer_id(role: &PeerRole, cfg: &PushConfig) -> String {
 #[allow(dead_code)] // conversion slots for some feature postures (PIT-203 family: unused in the default posture ≠ unused in all postures)
 pub(crate) fn deck_err(e: DeckError) -> FieldError {
     FieldError::Deck(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// G5/H6: the shared bridge escalates code!=0 signaling errors and passes code-0 acks through.
+    #[tokio::test]
+    async fn bridge_escalates_signal_errors_and_passes_messages() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = tokio::sync::broadcast::channel(8);
+        let handle = spawn_event_bridge(ev_rx, tx);
+
+        ev_tx
+            .send(SignalEvent::Message(SignalingMessage::Error {
+                code: 5001,
+                message: "room closed".into(),
+            }))
+            .expect("send 5001");
+        match rx.recv().await.expect("event") {
+            SessionEvent::Error(FieldError::Link(_)) => {}
+            other => panic!("5001 must escalate to SessionEvent::Error, got {other:?}"),
+        }
+
+        ev_tx
+            .send(SignalEvent::Message(SignalingMessage::Error {
+                code: 0,
+                message: "transport_connected".into(),
+            }))
+            .expect("send ack");
+        match rx.recv().await.expect("event") {
+            SessionEvent::Message(SignalingMessage::Error { code, .. }) => assert_eq!(code, 0),
+            other => panic!("code-0 errors must pass through as Message, got {other:?}"),
+        }
+
+        drop(ev_tx);
+        handle.await.expect("the bridge exits when the link stream closes");
+    }
 }
