@@ -10,6 +10,7 @@
 #ifndef FRAMEBUS_TOOLS_LINK_DISCOVERY_H
 #define FRAMEBUS_TOOLS_LINK_DISCOVERY_H
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>

@@ -1122,19 +1122,17 @@ _ms_build_bindings() {  # $1=release(0/1)
     (cd "$ROOT" && cmake --preset bindings "-DCMAKE_BUILD_TYPE=$_btype" "-DMEDIASERVO_BINDINGS_SRC=") || exit $?
     _ms_ensure_dev_cdylibs "$out_dir" "$major"
     echo "\$ cmake --install build/presets/bindings --prefix $bind_dst --strip  (cwd: $ROOT)"
-    # PIT-286 guard: cmake's install(DIRECTORY) consults the install manifest to decide
-    # what is already installed. A stale manifest written for a different prefix (a past
-    # /tmp/... staging run) makes the install silently skip every header, freezing
-    # <prefix>/include at an old version while the cdylibs (another row) stay fresh.
-    # Detect the prefix mismatch and drop the stale manifest before installing.
-    local _man
-    for _man in "$ROOT/build/deploy-bindings/install_manifest.txt" \
-                "$ROOT/build/packages/bindings/install_manifest.txt"; do
-        if [ -f "$_man" ] && ! grep -qF "$bind_dst" "$_man"; then
-            echo "  note: stale install_manifest ($_man, prefix mismatch) — removing so headers get reinstalled" >&2
-            rm -rf "$(dirname "$_man")"
-        fi
-    done
+    # PIT-286 (corrected 2026-12-08): `install(DIRECTORY)` decides skip-vs-copy by **mtime**
+    # (dest newer than src => "Up-to-date"); the install manifest is WRITE-ONLY (cmake_install.cmake
+    # only `file(WRITE)`s it, nothing reads it to plan the install). A frozen <prefix>/include comes
+    # from dest files newer than the sources (a `cp -a`/rsync mirror, or a restored tree), so the
+    # real cure is refreshing mtimes / recopying. We still drop the write-only manifest (single
+    # file, never the build dir) when it points elsewhere so the next run re-plans cleanly.
+    local _man="$ROOT/build/presets/bindings/install_manifest.txt"
+    if [ -f "$_man" ] && ! grep -qF "$bind_dst/include" "$_man"; then
+        echo "  note: install manifest points elsewhere ($_man) - refreshing (headers re-plan)" >&2
+        rm -f "$_man"
+    fi
     (cd "$ROOT" && cmake --install build/presets/bindings --prefix "$bind_dst" --strip) || exit $?
     _ms_build_pywheel "$out_dir" "$major" "$staging" "$bind_dst" || exit $?
     local n_docs n_lib
@@ -2732,10 +2730,12 @@ DHEOF
             if [ ! -d "$src/lib" ]; then echo "Error: no assembled artifacts in $src — run build bindings first" >&2; exit 1; fi
             # PIT-286 guard: a stale install manifest written for a different prefix makes
             # cmake's install(DIRECTORY) skip every header (silent stale include/ tree).
-            _bman="$ROOT/build/deploy-bindings/install_manifest.txt"
-            if [ -f "$_bman" ] && ! grep -qF "$prefix" "$_bman"; then
-                echo "  note: stale install_manifest (prefix mismatch) — removing so headers get reinstalled" >&2
-                rm -rf "$ROOT/build/deploy-bindings"
+            # PIT-286 (corrected): the manifest is write-only; a frozen include/ is an mtime
+            # problem. Drop just the manifest file when it points elsewhere (never the build dir).
+            _bman="$ROOT/build/presets/bindings/install_manifest.txt"
+            if [ -f "$_bman" ] && ! grep -qF "$prefix/include" "$_bman"; then
+                echo "  note: install manifest points elsewhere ($_bman) - refreshing (headers re-plan)" >&2
+                rm -f "$_bman"
             fi
             # M6: the bindings prefix rides the host-named cmake channel
             # (MEDIASERVO_DEPLOY_PREFIX_HOST) — bindings reuses it by contract

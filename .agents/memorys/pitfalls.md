@@ -291,7 +291,7 @@
 | PIT-283 | host 发布包携带 build 机 identity.json → 站点 init 跳过、全站共用 device_id (2026-12-07) |
 | PIT-284 | 别用 install-over 语义断言"不清旧"；先读 cmake STALE_GLOB/keep-manifest 清扫 (2026-12-07) |
 | PIT-285 | 子仓 pre-commit 的 agents sync 重生成 AGENTS.md 但不自动暂存 → 提交记忆后生成层留脏 (2026-12-07) |
-| PIT-286 | cmake install manifest 与 prefix 脱节 → install(DIRECTORY) 静默跳过，头文件树冻结在旧版 (2026-12-08) |
+| PIT-286 | install(DIRECTORY) 依 mtime 跳过 → 目的地比源新则头文件树冻结（清单只写不读） (2026-12-08) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2694,9 +2694,10 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **验证**: 提交后 `git -C 3rdparty/MediaServo status --short` 应为空、`./msrtc.sh agents check` 绿。
 - **禁止**: 只提交记忆源、把重新生成的 AGENTS.md 留在工作树（父仓 ` m` 脏，易被漏掉/误扫）。
 
-## PIT-286: cmake install manifest 与 prefix 脱节 → install(DIRECTORY) 静默跳过，头文件树冻结在旧版 (2026-12-08)
-- **症状**: `out/bindings/lib/*.so` 是新的，但 `out/bindings/include/mediaservo/*.hpp` 仍是旧版（`attach_open` 0 命中、时间戳停在旧日期）；`deploy bindings` 每次都"成功"却不更新头。
-- **根因**: `build/<face>/install_manifest.txt` 记录了每条 install 的目标路径。它被某次用**别的 prefix**（如 `/tmp/s1a-dist`）的 install 写过；`cmake --install` 比对 manifest 与实际 prefix 不一致时，`install(DIRECTORY)` 判定"已安装"而**静默跳过**，只更新走另一条 install 行的 cdylib。
-- **解法**: 检测 manifest 是否含当前 prefix（`grep -qF "$prefix" install_manifest.txt`），不含则 `rm -rf` 该 build-dir 后重装。已在 `mediaservo.sh` 的 deploy bindings（shim 前置）与 `_ms_build_bindings` 的 install 前各加一处守卫。
-- **验证**: 制造 `/tmp/x` 的 archive manifest → `deploy bindings` 打印 `stale install_manifest (prefix mismatch)` 且目标 `link.hpp` 含新符号。
-- **禁止**: 跨 prefix 复用同一 `build/<face>` 做 install（尤其 `/tmp` 临时 staging 与 `out/...` 混用）；见脱节即清 manifest 重装，不要相信"deploy 成功"。
+## PIT-286: install(DIRECTORY) 依 mtime 跳过 -> 目的地比源新则头文件树冻结 (2026-12-08; 评审后更正根因)
+- **症状**: `out/bindings/lib/*.so` 是新的，但 `out/bindings/include/mediaservo/*.hpp` 仍是旧版（新符号 0 命中、时间戳停在旧日期）；`deploy bindings` 每次"成功"却不更新头。
+- **根因（实测，非推测）**: cmake 生成的 `cmake_install.cmake` 里 `file(INSTALL ... TYPE DIRECTORY)` 的跳过判据是 **mtime**：目的地文件比源新即打印 `Up-to-date` 而不复制。安装清单 `install_manifest.txt` 是**只写**产物（该脚本只有 `file(WRITE)`，没有任何读取它来规划安装）。故头冻结的真因是**目的地 mtime 被顶到源之上**（历史 `cp -a`/rsync 镜像或恢复的树），不是清单内容与 prefix 不符。
+  - 反证：篡改清单指向别的 prefix 并同时更新源文件 -> 仍 `-- Installing: .../a.h` 写入新内容；只有把目的地 mtime 顶到源之上才出现 `Up-to-date`（本机 cmake 3.31.8 探针复现）。
+- **解法**: 1) 真修：删目的地再装（`rm -rf <prefix>/include` 后重装最稳）或刷新目的地 mtime；2) 防御：`deploy bindings` 只删**清单单文件**（`rm -f build/presets/bindings/install_manifest.txt`，绝不 `rm -rf` 整个 build face）；3) 要检查就检查真正被 install 用的 `build/presets/bindings/install_manifest.txt`（不是 `deploy-bindings/`、`packages/bindings/` 那些别的 face）。
+- **验证**: 把目的地 `link.hpp` 的 mtime 顶到源之上 -> 出现 `Up-to-date` 且内容不变；删目的地后重装 -> 内容更新。
+- **禁止**: 1) 把"清单决定跳过"当机制写守卫（清单只写不读）；2) 为修此问题 `rm -rf` 整个 build face（连带删 CMakeCache，误伤且掩盖真因）；3) 在错的文件上做 prefix 比对（那些别的 face 清单与本次 install 无关）。
