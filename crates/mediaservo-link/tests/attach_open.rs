@@ -54,12 +54,13 @@ fn monitor_preset_boundaries_are_behavioural() {
     let allowed = |t: &str| FrameBus::attach_open([t]).is_ok();
     let denied = |t: &str| matches!(FrameBus::attach_open([t]), Err(LinkError::AclDenied { .. }));
     // admit shapes: family itself, subtree, wildcard
-    for ok in ["camera", "camera/cam0", "camera/cam0/raw", "camera/*", "telemetry/x", "telemetry/*"]
-    {
+    for ok in ["camera/cam0", "camera/cam0/raw", "camera/*", "telemetry/x", "telemetry/*"] {
         assert!(allowed(ok), "should admit {ok}");
     }
     // deny: other families and prefix look-alikes that are not family boundaries
     for bad in [
+        "camera",
+        "telemetry",
         "vision/x",
         "video/x",
         "control/cmd",
@@ -75,19 +76,13 @@ fn monitor_preset_boundaries_are_behavioural() {
 
 #[test]
 fn node_ids_are_unique_per_process() {
-    // D2: two credential-free buses in one process must not clobber each other's registry entry.
-    // Exercise the id generator through the module's public surface (attach_open is the only
-    // caller; construct two and compare). Fail-fast path is used so no SHM node is created.
-    let a = unique_id_probe();
-    let b = unique_id_probe();
-    assert_ne!(a, b, "unique ids expected: {a} vs {b}");
-    assert!(a.starts_with(&format!("local-{}-", std::process::id())), "{a}");
-}
-
-/// Mirrors the crate-internal generator (`local-<pid>-<n>`) so the shape is pinned without
-/// exposing internals; the real one is exercised whenever `attach_open` succeeds.
-fn unique_id_probe() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    format!("local-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed))
+    // Real two-bus check (review A3): compares production node ids, so a fixed id would fail
+    // here. Both buses subscribe to an admitted topic; each is closed so the registry is clean.
+    let a = FrameBus::attach_open(["camera/probe"]).expect("first bus");
+    let b = FrameBus::attach_open(["camera/probe"]).expect("second bus");
+    assert_ne!(a.node_id(), b.node_id(), "two credential-free buses must not share a node id");
+    let id = a.node_id().as_str().to_string();
+    assert!(id.starts_with(&format!("local-{}-", std::process::id())), "unexpected id shape: {id}");
+    a.close().expect("close first");
+    b.close().expect("close second");
 }

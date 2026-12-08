@@ -131,44 +131,27 @@ impl FrameBus {
     pub fn attach_local(caps_path: &str) -> Result<Self, LinkError> {
         let caps = Caps::from_file(caps_path)?;
         let wire_major = caps.wire_major();
-        let node_id = NodeId::new("local-observer");
         let acl = NodeAcl {
-            node_id: node_id.clone(),
+            node_id: NodeId::new("local-observer"),
             role: Role::Monitor,
             publish_allow: Vec::new(),
             subscribe_allow: caps.open_subscribe,
         };
-        let node = NodeBuilder::new()
-            .create::<ipc_threadsafe::Service>()
-            .map_err(|e| LinkError::Attach(format!("create iceoryx2 node: {e:?}")))?;
-        Registry::register(&NodeInfo {
-            id: node_id.clone(),
-            role: acl.role,
-            publishes: Vec::new(),
-            subscribes: acl.subscribe_allow.clone(),
-        })
-        .map_err(|e| LinkError::Attach(e.to_string()))?;
-        Ok(Self {
-            node,
-            acl,
-            node_id,
-            wire_major,
-            streams: Mutex::new(Vec::new()),
-            publishers: Mutex::new(HashMap::new()),
-        })
+        Self::attach_with_acl(acl, wire_major)
     }
 
     /// Shared tail for credential-free attaches (link-open-subscribe B1): iceoryx2 node +
-    /// registry. `node_id`/`wire_major` are caller-supplied on purpose — deriving them here
-    /// would silently change `attach_local` (fixed `local-observer`, caps wire major) or the
-    /// token path (claim-derived). `publishes` stays empty: credential-free buses never publish,
-    /// and switching to `acl.publish_allow.clone()` would alter registry data for future callers.
-    fn attach_with_acl(node_id: NodeId, acl: NodeAcl, wire_major: u8) -> Result<Self, LinkError> {
+    /// registry. The node id is taken from `acl.node_id` alone — a second `node_id` parameter
+    /// would let the registry entry and the ACL audit log disagree. `wire_major` stays a caller
+    /// input because it is derived differently per entry (caps wire major vs the capability
+    /// ceiling). `publishes` stays empty: credential-free buses never publish, and switching to
+    /// `acl.publish_allow.clone()` would alter registry data for future callers.
+    fn attach_with_acl(acl: NodeAcl, wire_major: u8) -> Result<Self, LinkError> {
         let node = NodeBuilder::new()
             .create::<ipc_threadsafe::Service>()
             .map_err(|e| LinkError::Attach(format!("create iceoryx2 node: {e:?}")))?;
         Registry::register(&NodeInfo {
-            id: node_id.clone(),
+            id: acl.node_id.clone(),
             role: acl.role,
             publishes: Vec::new(),
             subscribes: acl.subscribe_allow.clone(),
@@ -176,8 +159,8 @@ impl FrameBus {
         .map_err(|e| LinkError::Attach(e.to_string()))?;
         Ok(Self {
             node,
+            node_id: acl.node_id.clone(),
             acl,
-            node_id,
             wire_major,
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
@@ -218,12 +201,14 @@ impl FrameBus {
         }
         let node_id = NodeId::new(unique_local_node_id());
         let monitor = NodeAcl::for_role(node_id.clone(), Role::Monitor);
-        // Ruling 11: hard-limit to the Monitor preset; wildcards keep their prefix semantics.
+        // Ruling 11 (+ review A1): hard-limit to the Monitor preset. A bare family name is
+        // rejected on purpose: `FrameTopic::matches("camera/*")` requires the `camera/` prefix, so
+        // admitting bare `camera` here would attach fine and then deny every subscribe (silent
+        // zero frames).
         for pattern in &subscribe_allow {
             let allowed =
                 monitor.subscribe_allow.iter().any(|preset| match preset.strip_suffix("/*") {
-                    // preset "camera/*" admits "camera" itself and any "camera/..." topic or pattern
-                    Some(pfx) => pattern == pfx || pattern.starts_with(&format!("{pfx}/")),
+                    Some(pfx) => pattern.starts_with(&format!("{pfx}/")),
                     None => pattern == preset,
                 });
             if !allowed {
@@ -232,7 +217,7 @@ impl FrameBus {
         }
         let acl =
             NodeAcl { node_id, role: Role::Monitor, publish_allow: Vec::new(), subscribe_allow };
-        Self::attach_with_acl(acl.node_id.clone(), acl, FrameMeta::WIRE_MAJOR_MAX)
+        Self::attach_with_acl(acl, FrameMeta::WIRE_MAJOR_MAX)
     }
 
     /// Unified topic-service builder (pub/sub must share config, review C1):

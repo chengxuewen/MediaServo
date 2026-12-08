@@ -742,10 +742,14 @@ pub extern "C" fn mediaservo_link_bus_attach_open(
             }
             Err(e) => {
                 set_last_error(format!("mediaservo_link_bus_attach_open: {e}"));
-                if matches!(e, mediaservo_link::LinkError::AclDenied { .. }) {
-                    MEDIASERVO_LINK_ERR_ACL_DENIED
-                } else {
-                    MEDIASERVO_LINK_ERR_INVALID_ARG
+                // Three-tier mapping (review A2), aligned with the sibling attach entries:
+                //   ACL denial     -> ACL_DENIED (caller asked for a topic outside its preset)
+                //   Attach         -> INVALID_ARG (empty/malformed topic, argument-level)
+                //   anything else  -> BUS (node creation / SHM failures are runtime, not args)
+                match e {
+                    mediaservo_link::LinkError::AclDenied { .. } => MEDIASERVO_LINK_ERR_ACL_DENIED,
+                    mediaservo_link::LinkError::Attach(_) => MEDIASERVO_LINK_ERR_INVALID_ARG,
+                    _ => MEDIASERVO_LINK_ERR_BUS,
                 }
             }
         }
