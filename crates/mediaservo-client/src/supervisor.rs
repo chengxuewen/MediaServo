@@ -186,6 +186,17 @@ async fn run_forwarder(ctx: Arc<SupervisorCtx>, mut raw: broadcast::Receiver<Sig
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     tracing::warn!("forwarder: relay queue overflow dropped {n} events (continuing)");
+                    // B3: the ring overflow may have swallowed `Disconnected` itself (the ring is
+                    // 64 slots; a burst during replay can push the notice out). Re-check the
+                    // non-lossy liveness flag before trusting the silence.
+                    if !ctx.signal.is_alive().await {
+                        tracing::warn!("forwarder: the lagged window hid a disconnect -> reconnecting");
+                        let _ = ctx
+                            .ev_tx
+                            .send(SignalEvent::Disconnected { reason: "lagged over a dead link".into() });
+                        let _ = ctx.dead_tx.send(());
+                        break;
+                    }
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     tracing::debug!("forwarder: event stream closed, sending dead");
@@ -233,8 +244,6 @@ async fn run_supervisor(
                                     spawn_forwarder(&ctx, raw);
                                     replay_consumers(&ctx).await;
                                     ctx.set_state(ConnectionState::Connected);
-        // drain stale dead notices in the same window (echoes of the old generation during replay), never reconnecting twice.
-                                    while dead_rx.try_recv().is_ok() {}
                                     break;
                                 }
                                 Err(e) => {

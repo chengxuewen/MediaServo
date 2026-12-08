@@ -60,6 +60,15 @@ impl LinkSignal {
     pub async fn session_nonce(&self) -> Option<String> {
         self.session.lock().await.as_ref().and_then(|s| s.session_nonce().map(str::to_string))
     }
+
+    /// B3: non-lossy liveness of the *current* session. The supervisor uses this after a relay
+    /// overflow, where the dropped events may have included `Disconnected` itself.
+    pub async fn is_alive(&self) -> bool {
+        match self.session.lock().await.as_ref() {
+            Some(s) => s.is_alive(),
+            None => false,
+        }
+    }
 }
 
 #[async_trait]

@@ -425,7 +425,7 @@ use mediaservo_client::ConnectionState;
 
 /// Per-connection scripted replies (pair_fake's inline logic extracted; reuses pair_fake_scripted).
 ///
-/// `generation` = the connection generation (join_seq). Transport ids are generation-scoped
+/// `gen_n` = the connection generation (join_seq). Transport ids are generation-scoped
 /// (`t-{gen}-{seq}`) so a stale-cache regression -- the ack pump reusing a previous
 /// generation's transport id after a reconnect -- turns the mock's reply red instead of
 /// silently succeeding (the pre-G2 harness reset `tseq` per connection, which made stale
@@ -436,21 +436,21 @@ fn transport_gen(id: &str) -> Option<usize> {
 
 fn scripted_reply(
     msg: &SignalingMessage,
-    generation: usize,
+    gen_n: usize,
     tseq: &mut u32,
 ) -> Option<SignalingMessage> {
     match msg {
         SignalingMessage::CreateWebRtcTransport { .. } => {
             *tseq += 1;
-            Some(transport_created(&format!("t-{generation}-{tseq}")))
+            Some(transport_created(&format!("t-{gen_n}-{tseq}")))
         }
         SignalingMessage::ConsumeData { data_producer_id, transport_id, .. } => {
             // G3: a stale (older-generation) transport id must be refused loudly.
             if let Some(tid) = transport_id {
-                if transport_gen(tid) != Some(generation) {
+                if transport_gen(tid) != Some(gen_n) {
                     return Some(SignalingMessage::Error {
                         code: 0,
-                        message: format!("stale transport {tid} (current gen {generation})"),
+                        message: format!("stale transport {tid} (current gen {gen_n})"),
                     });
                 }
             }
@@ -658,30 +658,31 @@ async fn wait_state(
     panic!("connection_state never reached the expectation (last={:?})", *rx.borrow());
 }
 
-/// Minimized break-detection diagnostics -- after a kick, wait 5s and see whether the state changes.
+/// B3 break-detection: after a kick the client must detect the break and reconnect.
+///
+/// The observable proof is a *second* handshake on the mock (a second `nonce` emission), not a
+/// sampled `ConnectionState`: the state watch keeps only the latest value, so a healthy
+/// Reconnecting->Connected round trip can finish between two polles and look like "no change"
+/// (the pre-B3 version polled every 500ms and reported a false negative).
 #[tokio::test]
 async fn drill_diag_disconnect_detection() {
     let h = pair_fake_scripted(vec![JoinPlan::Accept { nonce: None }]).await;
-    let ScriptedHarness { session, fake: _fake, obs: _obs, push: _push, kick, nonces: _nonces } = h;
-    let mut state_rx = session.subscribe_connection_state();
-    let initial = *state_rx.borrow();
-    eprintln!("[diag] initial state = {initial:?}");
-    eprintln!("[diag] sending kick...");
+    let ScriptedHarness {
+        session: _session,
+        fake: _fake,
+        obs: _obs,
+        push: _push,
+        kick,
+        mut nonces,
+    } = h;
+
+    nonces.recv().await.expect("the first handshake must emit a nonce");
     kick.send(()).unwrap();
-    for i in 1..=10 {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let current = *state_rx.borrow();
-        eprintln!("[diag] t+{:.1}s state = {current:?}", i as f64 * 0.5);
-        if current != initial {
-            eprintln!(
-                "[diag] state changed from {initial:?} to {current:?} at t+{:.1}s",
-                i as f64 * 0.5
-            );
-            return;
-        }
-    }
-    eprintln!("[diag] FAILED: state never changed from {initial:?} after 5s");
-    panic!("disconnect detection failed");
+    let second = tokio::time::timeout(Duration::from_secs(10), nonces.recv())
+        .await
+        .expect("B3: no reconnect handshake within 10s after the kick")
+        .expect("the nonce channel closed before the reconnect");
+    let _ = second;
 }
 
 /// e) reconnect resume -- after a break, enter Reconnecting -> the reconnect succeeds -> replay the consumer path -> frames continue
@@ -694,7 +695,7 @@ async fn drill_e_reconnect_resume_replay() {
         JoinPlan::Accept { nonce: None },
     ])
     .await;
-    let ScriptedHarness { mut session, fake, mut obs, push, kick, nonces } = h;
+    let ScriptedHarness { mut session, fake, obs: _obs, push, kick, nonces } = h;
 
     // consume + control (the first-generation connection)
     push.send(SignalingMessage::NewProducer {

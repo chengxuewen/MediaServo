@@ -410,6 +410,7 @@ impl SignalClient {
                 let (lo_tx, lo_rx) = mpsc::channel(16);
                 let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let on_disconnect = DisconnectSlot::default();
+                let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
                 let task = tokio::spawn(session_task(
                     receiver,
                     sender,
@@ -417,6 +418,7 @@ impl SignalClient {
                     lo_rx,
                     events_tx.clone(),
                     on_disconnect.clone(),
+                    alive.clone(),
                     self.gateway_src.clone(),
                 ));
                 let _ = events_tx.send(SignalEvent::Connected { room_id: room_id.clone() });
@@ -431,6 +433,7 @@ impl SignalClient {
                     events_tx,
                     task,
                     on_disconnect,
+                    alive,
                 })
             }
             SignalingMessage::Error { code, message } => {
@@ -552,6 +555,10 @@ pub struct SignalSession {
     events_tx: broadcast::Sender<SignalEvent>,
     task: tokio::task::JoinHandle<()>,
     on_disconnect: DisconnectSlot,
+    /// Non-lossy liveness flag: true while `session_task` runs, false once it exits (every
+    /// break path). Lets an upper layer that lost events to a broadcast overflow re-check the
+    /// real link state instead of guessing from the (possibly truncated) event stream.
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for SignalSession {
@@ -567,6 +574,13 @@ impl SignalSession {
     /// Subscribe to signaling events (returns a new receiver).
     pub fn events(&self) -> broadcast::Receiver<SignalEvent> {
         self.events_tx.subscribe()
+    }
+
+    /// Non-lossy liveness query (B3): true while the WS session task is running. Unlike a
+    /// broadcast event, this cannot be dropped by an overflow -- a supervisor that lost events
+    /// to `Lagged` uses it to decide whether the loss hid a disconnect.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Register a disconnect callback: fires once when the WS drops (peer Close / network error), letting upper layers reconnect.
@@ -688,6 +702,7 @@ fn parse_incoming(text: &str, gateway: bool) -> Result<Option<SignalingMessage>,
 
 /// Background task: WS read -> events; dual upstream queues (hi dequeued first / lo best-effort) -> WS write.
 /// D2 gateway mode: with gateway_src = Some(src), both directions wrap the LocalEnvelope envelope.
+#[allow(clippy::too_many_arguments)] // a private task entry: the split WS halves + queues are the minimal borrowed set, bundling would just move the noise
 async fn session_task(
     mut ws_rx: futures_util::stream::SplitStream<WsStream>,
     mut ws_tx: futures_util::stream::SplitSink<WsStream, Message>,
@@ -695,6 +710,7 @@ async fn session_task(
     mut lo_rx: mpsc::Receiver<SignalingMessage>,
     events_tx: broadcast::Sender<SignalEvent>,
     on_disconnect: DisconnectSlot,
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
     gateway_src: Option<String>,
 ) {
     // a1 client side: periodic ping (under a split sink, auto pong needs a write poll to flush it -
@@ -777,6 +793,9 @@ async fn session_task(
             break;
         }
     }
+    // B3: any exit path (peer close / read error / heartbeat silence / send failure / deliberate
+    // close) flips the non-lossy flag before the task ends, so `is_alive()` never answers stale.
+    alive.store(false, std::sync::atomic::Ordering::Release);
 }
 
 /// Fire the disconnect callback once (after take, guaranteed single fire; user code runs outside the lock to avoid poisoning).
