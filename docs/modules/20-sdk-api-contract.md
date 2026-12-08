@@ -3,6 +3,10 @@
 > **Status**: link/deck/field implemented (client design finalized) | **Date**: 2026-08-14 (updated 2026-08-17)
 > **Related**: D233 (API shape = single-layer session style), D222-D232 (four-SDK architecture), 04-sdk-layers.md, the api-interface-design skill
 > **Boundary**: this document is the four SDKs' **public Rust interface contract** + C ABI binding forms. Internal negotiation follows the standard mediasoup offer/answer (C18, against PIT-65).
+> **Truth sources**: C/C++ interfaces live in the hand-written headers
+> `bindings/c/*/include/mediaservo/*.h` (+ the `reference/sdk-cxx` manuals); the artifact
+> link/load ABI lives in `25-abi-baseline.md`; the delivery tree, legs and artifact names live
+> in `docs/reference/sdk-layout.md`. This volume owns the Rust public interface only.
 
 ---
 
@@ -325,42 +329,19 @@ pub use mediaservo_codec::{Encoder, Decoder};   // D229: deck depends on codec, 
 
 ## 7. C ABI Binding Forms (c / cxx / py)
 
-Continuing D109: **opaque handles + int error codes + callbacks**. One `mediaservo_<sdk>_*` prefix per SDK.
+**Truth source: the hand-written headers** `bindings/c/*/include/mediaservo/*.h` (stable,
+hand-maintained export surface). This section keeps only the family-wide shape -- signatures,
+struct sizes, error codes and version fields live in the headers and are never copied here.
 
-```c
-/* Example: link signaling */
-typedef struct mediaservo_link_signal_t mediaservo_link_signal_t;   /* opaque */
-typedef int mediaservo_err_t;                                /* 0 = ok, <0 = error code */
-
-mediaservo_err_t mediaservo_link_signal_connect(const char* url, const mediaservo_auth_t* auth, mediaservo_link_signal_t** out);
-mediaservo_err_t mediaservo_link_signal_send(mediaservo_link_signal_t* s, const uint8_t* msg, size_t len);
-void     mediaservo_link_signal_on_event(mediaservo_link_signal_t* s, mediaservo_signal_event_cb cb, void* user);  /* event callback */
-mediaservo_err_t mediaservo_link_signal_close(mediaservo_link_signal_t* s);
-mediaservo_err_t mediaservo_last_error(char* buf, size_t len);       /* details of the most recent error */
-
-/* field push (async → handle + completion callback, or blocking; the binding layer picks one) */
-typedef struct mediaservo_field_push_t mediaservo_field_push_t;
-mediaservo_err_t mediaservo_field_push_connect(const mediaservo_push_config_t* cfg, mediaservo_field_push_t** out);
-mediaservo_err_t mediaservo_field_push_publish_video(mediaservo_field_push_t* s, mediaservo_video_source_t* src,
-                                     const mediaservo_publish_options_t* opts, mediaservo_track_id_t* out_track);
-```
-
-- **C++ (`-cxx`)**: header-only RAII wrapping the C ABI (`FfiHandle`-style destructor + `Result<T,E>`)
-- **Python (`-py`)**: first version loads the cdylib via ctypes (LiveKit pattern); a pyo3 acceleration backend when bottlenecked (D227 two-step plan)
-- **Events**: C-side callback function pointers + user data; async operations use a handle + completion callback
-- **Frames**: frames cross FFI as pointers + a metadata struct (zero-copy preferred), avoiding serialization
-
-### 7.1 Delivery Form (D240)
-**Single dynamic library (.so/cdylib) as the main form**; no pre-built static .a (added later, additively, when embedded self-contained needs appear).
-- Deliverables: `link.so` / `field.so` (packaging link+deck) / `client.so` / `deck.so` (+ the `deck-full.so` OTA plugin)
-- C++ (-cxx): header-only RAII over the `.so`; Python (-py): ctypes loads the `.so`; Rust internal use goes through the rlib
-
-### 7.2 Versioning & C ABI Stability (D241)
-- **soname**: `libmediaservo_<sdk>.so.<MAJOR>` (e.g. `libmediaservo_field.so.1`); the real file `.so.<MAJOR>.<MINOR>.<PATCH>`; dev symlinks unversioned
-- **MAJOR = the C ABI version**: bump MAJOR only for breaking ABI changes; MINOR/PATCH = additive/fix
-- **Within-MAJOR stability promise**: additive-only (existing signatures/semantics unchanged) + opaque handles hiding internal layout + C-compatible types only; structures needing evolution use version/size fields or `_v2` functions
-- **Compatibility rules**: within a MAJOR, binary-compatible (swap the .so without relinking); across MAJORs, relink + a migration guide
-- **cbindgen discipline**: export the stable C ABI only; the Rust internal API may evolve via semver while the C ABI surface stays stable within a MAJOR
+- **Shape**: opaque handle + `int` error code + event-pump callback + `struct_size`/`needed`
+  fields for evolution + a per-thread `last_error` slot.
+- **Callbacks are pumped, not awaited**: the C face has no async syntax; blocking calls run
+  synchronously and asynchronous surfaces deliver through callbacks on the pump thread.
+- **Frames** cross FFI as pointer + metadata (zero-copy preferred); ownership rules are in
+  `docs/reference/sdk-selection.md:37-82`.
+- **Delivery and soname**: one cdylib per SDK; naming/versioning rules live in
+  `docs/modules/23-binding-guide.md:99-105` (the single source).
+- Wrappers: C++ header-only RAII over the C ABI; Python ctypes today (pyo3 later, D227).
 
 ## 8. Backward-Compatibility Discipline (Hyrum's Law)
 
