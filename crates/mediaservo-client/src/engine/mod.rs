@@ -75,7 +75,8 @@ pub enum EngineDcEvent {
 
 /// The engine-side track handle (sys = the real receiver / fake = an injection slot), opaque to EngineTrack users.
 pub(crate) trait TrackHandle: Send + Sync {
-    /// Attach the frame outlet (a pump-thread callback, non-async; overflow-drop = the latest-wins semantics, decided by the sink side).
+    /// Attach the frame outlet (a pump-thread callback, non-async; overflow: the newest frame is
+    /// kept, never dropped -- the real delivery guarantee is the sink owner's, see B1).
     fn attach(&self, sink: Box<dyn FrameSink>);
 }
 

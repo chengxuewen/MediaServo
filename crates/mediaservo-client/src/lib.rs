@@ -27,7 +27,7 @@
 //!     identity_dir: None,
 //! };
 //! let mut session = RoomSession::connect(&cfg).await?;
-//! // video: discover a producer -> consume, frames come from an mpsc receiver (latest-wins, capacity 3)
+//! // video: discover a producer -> consume, frames come from an mpsc receiver (newest always delivered; up to 3 stale frames when paused)
 //! let producer = session.wait_video_producer(std::time::Duration::from_secs(10)).await?;
 //! let mut frames = session.consume_video(&producer).await?;
 //! let frame = frames.recv().await.unwrap();

@@ -306,7 +306,8 @@ async fn replay_consumers(ctx: &Arc<SupervisorCtx>) {
                 &ctx.engine,
                 &ctx.signal,
                 &mut ev,
-                slot.frame_tx(),
+                slot.frame_cell(),
+                slot.frame_notify(),
             )
             .await;
             match result {

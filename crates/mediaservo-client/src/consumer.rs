@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use mediaservo_webrtc::stats::RTCStats;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use crate::engine::PcHandle;
 use crate::session::{VideoFrame, VideoStreamStats, fold_inbound_stats};
@@ -162,6 +162,11 @@ pub struct ConsumerSlot {
     /// B6: the running QOE cadence task -- on_qoe promises idempotency, so a re-registration
     /// aborts the previous task instead of leaving two tickers racing the differential state.
     qoe_task: std::sync::Mutex<Option<tokio::task::AbortHandle>>,
+    /// B1: the 1-slot overwrite cell. The frame sink writes the newest frame here (never awaits);
+    /// the per-path relay task moves it into `frame_tx`, so an app pause can never drop the newest
+    /// frame (the pre-B1 try_send dropped it whenever the channel was full).
+    cell: Arc<Mutex<Option<VideoFrame>>>,
+    notify: Arc<Notify>,
 }
 
 impl ConsumerSlot {
@@ -173,6 +178,8 @@ impl ConsumerSlot {
             qoe_differ: Mutex::new(QoeDiffer::default()),
             last_e2e_ms: std::sync::atomic::AtomicU32::new(0),
             qoe_task: std::sync::Mutex::new(None),
+            cell: Arc::new(Mutex::new(None)),
+            notify: Arc::new(Notify::new()),
         }
     }
 
@@ -185,6 +192,18 @@ impl ConsumerSlot {
     #[must_use]
     pub(crate) fn producer_id(&self) -> &str {
         &self.producer_id
+    }
+
+    /// B1: the overwrite cell shared by the sink (writer) and the relay task (reader).
+    #[must_use]
+    pub(crate) fn frame_cell(&self) -> Arc<Mutex<Option<VideoFrame>>> {
+        Arc::clone(&self.cell)
+    }
+
+    /// B1: wake-up handle for the relay task (Notify, not a bool -- a bool never wakes).
+    #[must_use]
+    pub(crate) fn frame_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.notify)
     }
 
     /// All receivers dropped = this path's app side has withdrawn (the K1 replay skip predicate).
@@ -238,7 +257,8 @@ impl Consumer {
         &self.producer_id
     }
 
-    /// The frame receiver borrow (latest-wins semantics, capacity 3 -- overflow drops carried by the pump's try_send).
+    /// The frame receiver borrow (B1 weak promise: the newest frame is always delivered; a paused
+    /// app may first see up to 3 stale frames -- capacity 3, overflow carried by the slot relay).
     pub fn frames(&mut self) -> &mut mpsc::Receiver<VideoFrame> {
         &mut self.frames
     }

@@ -297,6 +297,33 @@ async fn drill_a_join_consume_frames_ack_roundtrip() {
     assert_eq!(ack.result["ok"], serde_json::json!(true));
 }
 
+/// B1: with the app paused the newest frame must survive an overflow -- the pre-B1 sink used
+/// `try_send` and silently dropped frame #4 once the 3-slot channel was full.
+#[tokio::test]
+async fn drill_newest_frame_survives_a_paused_app() {
+    let h = pair_fake().await;
+    let Harness { mut session, fake, obs: _obs, push: _push } = h;
+    let mut consumer = session.consume("p1").await.expect("consume");
+    fake.inject_video_track();
+
+    // Four frames without reading; a short yield lets the relay forward the first three.
+    for _ in 0..4 {
+        fake.inject_frame(160, 90);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for _ in 0..3 {
+        tokio::time::timeout(Duration::from_secs(1), consumer.frames().recv())
+            .await
+            .expect("a buffered frame")
+            .expect("frame");
+    }
+    // The newest frame must still arrive; pre-B1 this recv timed out (it was dropped).
+    tokio::time::timeout(Duration::from_secs(2), consumer.frames().recv())
+        .await
+        .expect("B1: the newest frame must survive a paused app")
+        .expect("frame");
+}
+
 /// B2: the ack pump must survive a signaling reconnect -- after the break it re-builds on the new
 /// generation (fresh transport id; G3 rejects a stale one) and receipts keep flowing.
 ///
@@ -512,8 +539,8 @@ use mediaservo_client::ConnectionState;
 
 /// Per-connection scripted replies (pair_fake's inline logic extracted; reuses pair_fake_scripted).
 ///
-/// `g` = the connection generation (join_seq). Transport ids are generation-scoped
-/// (`t-{g}-{seq}`) so a stale-cache regression -- the ack pump reusing a previous
+/// `epoch` = the connection generation (join_seq). Transport ids are generation-scoped
+/// (`t-{epoch}-{seq}`) so a stale-cache regression -- the ack pump reusing a previous
 /// generation's transport id after a reconnect -- turns the mock's reply red instead of
 /// silently succeeding (the pre-G2 harness reset `tseq` per connection, which made stale
 /// ids indistinguishable from fresh ones).
@@ -521,19 +548,23 @@ fn transport_gen(id: &str) -> Option<usize> {
     id.strip_prefix("t-")?.split('-').next()?.parse().ok()
 }
 
-fn scripted_reply(msg: &SignalingMessage, g: usize, tseq: &mut u32) -> Option<SignalingMessage> {
+fn scripted_reply(
+    msg: &SignalingMessage,
+    epoch: usize,
+    tseq: &mut u32,
+) -> Option<SignalingMessage> {
     match msg {
         SignalingMessage::CreateWebRtcTransport { .. } => {
             *tseq += 1;
-            Some(transport_created(&format!("t-{g}-{tseq}")))
+            Some(transport_created(&format!("t-{epoch}-{tseq}")))
         }
         SignalingMessage::ConsumeData { data_producer_id, transport_id, .. } => {
             // G3: a stale (older-generation) transport id must be refused loudly.
             if let Some(tid) = transport_id {
-                if transport_gen(tid) != Some(g) {
+                if transport_gen(tid) != Some(epoch) {
                     return Some(SignalingMessage::Error {
                         code: 0,
-                        message: format!("stale transport {tid} (current gen {g})"),
+                        message: format!("stale transport {tid} (current epoch {epoch})"),
                     });
                 }
             }
@@ -783,7 +814,7 @@ async fn drill_e_reconnect_resume_replay() {
         JoinPlan::Accept { nonce: None },
     ])
     .await;
-    let ScriptedHarness { mut session, fake, obs: _obs, push, kick, nonces } = h;
+    let ScriptedHarness { mut session, fake, mut obs, push, kick, nonces } = h;
 
     // consume + control (the first-generation connection)
     push.send(SignalingMessage::NewProducer {

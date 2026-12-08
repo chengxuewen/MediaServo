@@ -405,15 +405,20 @@ impl RoomSession {
         let _seq = self.ctx.consume_lock.lock().await;
         let mut ev = self.events.lock().await;
         let (frame_tx, frame_rx) = mpsc::channel::<VideoFrame>(3);
+        // B1: build the slot (and its relay) *before* the establishment so the sink registered
+        // inside consume_sequence writes into the same cell the replay will reuse (the pre-B1
+        // sink wrote straight into the channel with try_send, dropping the newest frame on full).
+        let slot = Arc::new(ConsumerSlot::new(producer_id, frame_tx.clone()));
+        spawn_frame_relay(&slot);
         let pc = consume_sequence(
             producer_id,
             &self.ctx.engine,
             &self.ctx.signal,
             &mut ev,
-            frame_tx.clone(),
+            slot.frame_cell(),
+            slot.frame_notify(),
         )
         .await?;
-        let slot = Arc::new(ConsumerSlot::new(producer_id, frame_tx));
         slot.set_pc(pc);
         self.ctx.slots.lock().unwrap_or_else(|e| e.into_inner()).push(slot.clone());
         Ok(Consumer::new(producer_id.to_string(), slot, frame_rx))
@@ -555,15 +560,41 @@ impl Drop for RoomSession {
     }
 }
 
+/// B1: one relay per consume path, spawned once per slot (never per replay). The sink overwrites
+/// `cell`; this task forwards the newest frame into the bounded channel. `frame_tx.closed()` (a
+/// future) is the exit criterion -- an `is_closed()` bool can never wake a waiting task.
+fn spawn_frame_relay(slot: &Arc<ConsumerSlot>) {
+    let cell = slot.frame_cell();
+    let notify = slot.frame_notify();
+    let tx = slot.frame_tx();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => break,
+                _ = notify.notified() => {}
+            }
+            let frame = cell.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(frame) = frame
+                && tx.send(frame).await.is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
 /// K4/K1: the full establishment sequence of one video receive path (Recv transport -> router caps -> Consume ->
 /// answerer negotiation -> Connect). Extracted verbatim from the old consume_video = shared with the K1 replay, zero copies.
-/// The frame outlet is injected via `frame_tx` (the slot-held long-lived sender; on_track clones one per sink).
+/// The frame outlet is injected via the slot's overwrite cell (B1): the sink writes the newest
+/// frame there without awaiting, and the slot's relay task forwards it into the bounded channel.
 pub(crate) async fn consume_sequence(
     producer_id: &str,
     engine: &Arc<dyn Engine>,
     signal: &LinkSignal,
     ev: &mut broadcast::Receiver<SignalEvent>,
-    frame_tx: mpsc::Sender<VideoFrame>,
+    frame_cell: Arc<std::sync::Mutex<Option<VideoFrame>>>,
+    frame_notify: Arc<tokio::sync::Notify>,
 ) -> Result<Arc<dyn PcHandle>, ClientError> {
     let room = signal.room_id().to_string();
     let peer = signal.sfu_peer_id().to_string();
@@ -587,7 +618,10 @@ pub(crate) async fn consume_sequence(
         // S2c diagnostics (permanent log): on_track arriving = RTP already demuxed into a track;
         // the watershed predicate for "ICE/DTLS pass but zero frames".
         tracing::info!(kind = ?track.kind, track_id = ?track.track_id, "consume on_track arrived");
-        track.set_frame_sink(Box::new(FrameChanSink { tx: frame_tx.clone() }));
+        track.set_frame_sink(Box::new(FrameChanSink {
+            cell: Arc::clone(&frame_cell),
+            notify: Arc::clone(&frame_notify),
+        }));
     }));
 
     // 3a. Router capability query passthrough (the same official flow as mediasoup-client Device.load, C18;
@@ -1076,14 +1110,22 @@ fn on_unexpected(msg: SignalingMessage, want: &str) -> ClientError {
     }
 }
 
-/// FrameSink -> bounded mpsc (full = drop, the latest-wins semantics, same as field PullFrameSink).
+/// FrameSink -> the slot's overwrite cell -> the relay -> bounded mpsc (B1 weak promise: the
+/// newest frame is always delivered; a paused app may first see up to 3 stale frames).
 struct FrameChanSink {
-    tx: mpsc::Sender<VideoFrame>,
+    cell: Arc<std::sync::Mutex<Option<VideoFrame>>>,
+    notify: Arc<tokio::sync::Notify>,
 }
 
 impl mediaservo_webrtc::track::FrameSink for FrameChanSink {
     fn on_frame(&self, data: &[u8], width: u32, height: u32) {
-        let _ = self.tx.try_send(VideoFrame { width, height, data: data.to_vec(), ts_us: 0 });
+        // B1: never await here (the sink runs on a media thread that may hold a std Mutex); just
+        // overwrite the newest frame and wake the relay.
+        {
+            let mut slot = self.cell.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(VideoFrame { width, height, data: data.to_vec(), ts_us: 0 });
+        }
+        self.notify.notify_one();
     }
 }
 

@@ -507,9 +507,33 @@ impl PullSession {
         // (remote sendonly m-line → libwebrtc fires on_track during setRemoteDescription;
         //   late registration loses the first track)
         let (frame_tx, frame_rx) = tokio::sync::mpsc::channel::<PullFrame>(3);
-        let frame_tx_for_cb = frame_tx.clone();
+        // B1: one overwrite cell + relay per pull session (the same weak promise as the client:
+        // the newest frame is always delivered; a paused app may first see up to 3 stale frames).
+        let frame_cell: std::sync::Arc<std::sync::Mutex<Option<PullFrame>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let frame_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        {
+            let cell = std::sync::Arc::clone(&frame_cell);
+            let notify = std::sync::Arc::clone(&frame_notify);
+            let tx = frame_tx.clone();
+            tokio::spawn(async move {
+                // `tx.closed()` is a wakeable future; an `is_closed()` bool would never wake us.
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = tx.closed() => break,
+                        _ = notify.notified() => {}
+                    }
+                    let frame = cell.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(f) = frame
+                        && tx.send(f).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
         pc.on_track(move |receiver| {
-            let tx = frame_tx_for_cb.clone();
             tracing::info!(
                 "PullSession on_track: kind={:?} id={}",
                 receiver.kind,
@@ -517,7 +541,10 @@ impl PullSession {
             );
             if let TrackRef::Receiver(r) = receiver.track {
                 tracing::info!("PullSession attaching FrameSink to receiver {}", r.id);
-                r.set_frame_sink(Box::new(PullFrameSink { tx }));
+                r.set_frame_sink(Box::new(PullFrameSink {
+                    cell: std::sync::Arc::clone(&frame_cell),
+                    notify: std::sync::Arc::clone(&frame_notify),
+                }));
             }
         });
 
@@ -669,19 +696,25 @@ impl PullSession {
     }
 }
 
-/// FrameSink impl: on_track's I420 frames → bounded channel (drop when full = latest).
+/// B1: the pull sink writes the newest frame into the overwrite cell (never awaits -- the sink
+/// runs on a media thread) and wakes the session's relay task.
 struct PullFrameSink {
-    tx: tokio::sync::mpsc::Sender<PullFrame>,
+    cell: std::sync::Arc<std::sync::Mutex<Option<PullFrame>>>,
+    notify: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl mediaservo_webrtc::track::FrameSink for PullFrameSink {
     fn on_frame(&self, data: &[u8], width: u32, height: u32) {
-        let _ = self.tx.try_send(PullFrame {
-            width,
-            height,
-            data: data.to_vec(),
-            ts_us: 0, // Decoded frames carry no timestamp source (webrtc-sys does not expose one); consumers use arrival order
-        });
+        {
+            let mut slot = self.cell.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(PullFrame {
+                width,
+                height,
+                data: data.to_vec(),
+                ts_us: 0, // Decoded frames carry no timestamp source (webrtc-sys does not expose one); consumers use arrival order
+            });
+        }
+        self.notify.notify_one();
     }
 }
 
