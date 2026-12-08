@@ -146,14 +146,14 @@ typedef struct mediaservo_push_config_t {
     uint32_t height;              /* video height (default 720) */
     uint32_t framerate;           /* frame rate (default 30) */
     uint32_t bitrate_kbps;        /* encode bitrate kbps (default 2000) */
-    uint64_t keyframe_interval;   /* keyframe interval in seconds (default 2) */
+    uint64_t keyframe_interval;   /* NOT WIRED: ignored by the SDK; kept for ABI compatibility (deprecated) */
 } mediaservo_push_config_t;
-#define MEDIASERVO_PUSH_CONFIG_DEFAULT { sizeof(mediaservo_push_config_t), NULL, NULL, NULL, 1280, 720, 30, 2000, 2 }
+#define MEDIASERVO_PUSH_CONFIG_DEFAULT { sizeof(mediaservo_push_config_t), NULL, NULL, NULL, 1280, 720, 30, 2000, 2 } /* the trailing 2 = the ignored keyframe slot */
 ```
 
 Semantic details (lib.rs evidence): `struct_size` smaller than the current struct gives INVALID_ARG with a
 rebuild hint (lib.rs:155-162); larger (future tail appends) and the extra bytes are ignored. width/height/
-framerate/bitrate_kbps/keyframe_interval set to **0 = keep the Rust defaults** (lib.rs:188-202). Non-UTF-8
+framerate/bitrate_kbps set to 0 = keep the Rust defaults (lib.rs:188-202); keyframe_interval is ignored entirely (NOT WIRED). Non-UTF-8
 strings give INVALID_ARG (lib.rs:181-184).
 
 **Error codes** (field.h:33-37; the historical FIELD-less aliases at L39-43 keep the same values):
@@ -187,7 +187,7 @@ inline Result<std::string> version();
 struct PushConfig {
     std::string url;  std::string psk;  std::string room;
     uint32_t width = 1280;  uint32_t height = 720;  uint32_t framerate = 30;
-    uint32_t bitrate_kbps = 2000;  uint64_t keyframe_interval = 2;
+    uint32_t bitrate_kbps = 2000;  uint64_t keyframe_interval = 2;  /* NOT WIRED */
 };
 
 /// The push session (move-only RAII; the destructor closes; default construction = closed).  // field.hpp:77

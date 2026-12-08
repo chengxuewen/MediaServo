@@ -68,7 +68,7 @@ field→deck **static direct-link is the default** (D231 revising D224): FFmpeg'
 
 ## 4. Process Topology
 
-- **Vehicle side** (rigid multiprocess, host supervisor orchestrates): capture-worker (deck source → FrameBus) / push-worker (field subscribe → webrtc-sys push) / recorder-worker (Phase 2: link+deck encode-record) / control-worker (link only: signaling+DC+emergency). Process boundary = permission boundary = crash surface; control survives independently of media processes.
+- **Vehicle side, Phase 2 form** (rigid multiprocess, host supervisor orchestrates; the MVP is the single-process chain below): capture-worker (deck source → FrameBus) / push-worker (field subscribe → webrtc-sys push) / recorder-worker (Phase 2: link+deck encode-record) / control-worker (link only: signaling+DC+emergency). Process boundary = permission boundary = crash surface; control survives independently of media processes.
 - **Cockpit side** (single process by default + FrameBus cross-process on demand): interactive terminal single process, multi-session; after pull+decode it publishes via FrameBus, third-party apps subscribe link-only.
 
 ## 5. FrameBus (link, two-sided)

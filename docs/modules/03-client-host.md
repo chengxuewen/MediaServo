@@ -104,7 +104,7 @@ Host monolith — GStreamer pipeline + WebRTC transport running in one process (
 Key design: GStreamer and libwebrtc are coupled through the pure-byte `&[u8]` interface, each using its own memory allocator (glib malloc vs C++ new); no shared memory, no symbol conflicts. GStreamer is an optional feature; embedded platforms simply exclude it.
 
 ### Characteristics
-- Single binary `mediaservo-host` (~25 MB, GStreamer + libwebrtc statically linked)
+- Single binary `mediaservo-host` (~25 MB; libwebrtc is static, **GStreamer stays a runtime system library**)
 - GStreamer pipeline + WebRTC transport in one process (D155, same pattern as OBS/Sunshine)
 - Interface coupling: appsink → `&[u8]` byte buffer → TrackLocal::write_frame (memory isolation)
 - No GUI dependencies; suitable for embedded devices
