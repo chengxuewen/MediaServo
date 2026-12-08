@@ -403,6 +403,8 @@ impl RoomSession {
     // app's receiver keeps streaming across reconnects (imperceptibly). Serialized with replay via consume_lock (K1).
     pub async fn consume(&self, producer_id: &str) -> Result<Consumer, ClientError> {
         let _seq = self.ctx.consume_lock.lock().await;
+        // T3.2b lock order: consume_lock -> create_lock -> events.
+        let _create = self.ctx.create_lock.lock().await;
         let mut ev = self.events.lock().await;
         let (frame_tx, frame_rx) = mpsc::channel::<VideoFrame>(3);
         // B1: build the slot (and its relay) *before* the establishment so the sink registered
@@ -439,6 +441,8 @@ impl RoomSession {
         if got < CONTROL_MIN_PROTOCOL {
             return Err(ClientError::ProtocolTooLow { need: CONTROL_MIN_PROTOCOL, got });
         }
+        // T3.2b lock order: create_lock -> events (open_control owns no consume_lock).
+        let _create = self.ctx.create_lock.lock().await;
         let mut ev = self.events.lock().await;
         let room = self.ctx.signal.room_id().to_string();
         let peer = self.ctx.signal.sfu_peer_id().to_string();
@@ -993,16 +997,20 @@ async fn ack_consumer_pump(
         tracing::info!(data_producer_id = %dp_id, "ack pump: vehicle DataProducer found, consuming");
         let (pc, tid) = match transport.clone() {
             Some(t) => t,
-            None => match open_dc_recv_transport(&mut ev, &signal, &engine, &room, &peer).await {
-                Ok(t) => {
-                    transport = Some(t.clone());
-                    t
+            None => {
+                // T3.2b: transport creation is serialized with consume/replay/open_control.
+                let _create = ctx.create_lock.lock().await;
+                match open_dc_recv_transport(&mut ev, &signal, &engine, &room, &peer).await {
+                    Ok(t) => {
+                        transport = Some(t.clone());
+                        t
+                    }
+                    Err(e) => {
+                        tracing::error!("ack pump: recv transport establishment failed: {e}");
+                        continue;
+                    }
                 }
-                Err(e) => {
-                    tracing::error!("ack pump: recv transport establishment failed: {e}");
-                    continue;
-                }
-            },
+            }
         };
         if let Err(e) = signal
             .send(SignalingMessage::ConsumeData {

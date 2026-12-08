@@ -74,6 +74,10 @@ pub(crate) struct SupervisorCtx {
     pub(crate) slots: Arc<std::sync::Mutex<Vec<Arc<ConsumerSlot>>>>,
     /// User consumes and replays serialize (the SFU acks share one event stream, never racing for replies).
     pub(crate) consume_lock: AsyncMutex<()>,
+    /// T3.2b: serializes every CreateWebRtcTransport (consume / replay / open_control / the ack
+    /// pump). Lock order is fixed: consume_lock -> create_lock -> events (and create_lock -> events
+    /// everywhere else); nothing takes events first, so the order cannot cycle.
+    pub(crate) create_lock: AsyncMutex<()>,
     client: Arc<SignalClient>,
     state_tx: watch::Sender<ConnectionState>,
     shutdown_tx: watch::Sender<bool>,
@@ -105,6 +109,7 @@ impl SupervisorCtx {
             ev_tx,
             slots: Arc::new(std::sync::Mutex::new(Vec::new())),
             consume_lock: AsyncMutex::new(()),
+            create_lock: AsyncMutex::new(()),
             client,
             state_tx,
             shutdown_tx,
@@ -301,6 +306,9 @@ async fn replay_consumers(ctx: &Arc<SupervisorCtx>) {
         let mut healed = false;
         for attempt in 1..=REPLAY_ATTEMPTS {
             let mut ev = ctx.ev_tx.subscribe();
+            // T3.2b: transport creation is serialized across the pump/replay/open_control; the lock
+            // is held only for the establishment, never while waiting on room events afterwards.
+            let _create = ctx.create_lock.lock().await;
             let result = consume_sequence(
                 slot.producer_id(),
                 &ctx.engine,
