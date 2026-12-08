@@ -140,20 +140,30 @@ int main(int argc, char** argv) {
         args.token = cred.token;
         args.caps = cred.caps;
         if (args.token.empty() && args.caps.empty()) {
-            std::fprintf(stderr,
-                         "no token/caps found; pass --token/--caps, set MEDIASERVO_LINK_TOKEN, "
-                         "or run --list-topics. Tried:\n");
-            for (const auto& p : tried) std::fprintf(stderr, "  %s\n", p.c_str());
-            std::fprintf(stderr,
-                         "hint: host token issue --for-ros <instance>   (or host init <instance>)\n");
-            return 2;
+            if (!args.topics.empty()) {
+                // D1=D: zero-config read-only fallback, loud, never silent.
+                std::fprintf(stderr,
+                             "no token/caps found -> open read-only attach (topics: %s)\n"
+                             "  read-only; depends on same-host iceoryx2 SHM access; no peer UID check\n",
+                             args.topics[0].c_str());
+            } else {
+                std::fprintf(stderr,
+                             "no token/caps found; pass --token/--caps, set MEDIASERVO_LINK_TOKEN, "
+                             "or run --list-topics. Tried:\n");
+                for (const auto& p : tried) std::fprintf(stderr, "  %s\n", p.c_str());
+                std::fprintf(stderr,
+                             "hint: host token issue --for-ros <instance>   (or host init <instance>)\n");
+                return 2;
+            }
         }
     }
     std::fprintf(stderr, "using %s\n",
-                 args.caps.empty() ? args.token.c_str() : args.caps.c_str());
+                 !args.caps.empty() ? args.caps.c_str()
+                                    : (!args.token.empty() ? args.token.c_str() : "(open)"));
 
-    auto bus_result = args.caps.empty() ? mediaservo::link::Bus::attach_file(args.token)
-                                        : mediaservo::link::Bus::attach_local(args.caps);
+    auto bus_result = !args.caps.empty() ? mediaservo::link::Bus::attach_local(args.caps)
+                      : !args.token.empty() ? mediaservo::link::Bus::attach_file(args.token)
+                                            : mediaservo::link::Bus::attach_open(args.topics);
     if (!bus_result.has_value()) {
         std::fprintf(stderr, "attach failed: %s\n", bus_result.error().message.c_str());
         return 1;

@@ -27,6 +27,7 @@
 #include <mediaservo/link.h>
 
 #include "frame_v1.h"
+#include "link_discovery.h"
 
 #define MAX_TOPICS 64
 #define TOPIC_LEN 512
@@ -229,8 +230,27 @@ int main(int argc, char** argv) {
         }
     }
     if (token == NULL && caps == NULL) {
-        usage(argv[0]);
-        return 2;
+        fd_bus_credential_t found;
+        fd_tried_list_t tried;
+        tried.count = 0;
+        fd_discover_bus_credential(argv[0], &tried, &found);
+        if (found.token[0] != '\0') {
+            token = found.token;
+        } else if (found.caps[0] != '\0') {
+            caps = found.caps;
+        } else if (cli_topic_count > 0) {
+            /* D1=D: zero-config read-only fallback, loud, never silent. */
+            fprintf(stderr,
+                    "no token/caps found -> open read-only attach (topics: %s)\n"
+                    "  read-only; depends on same-host iceoryx2 SHM access; no peer UID check\n",
+                    cli_topics[0]);
+        } else {
+            int t;
+            usage(argv[0]);
+            fprintf(stderr, "no token/caps found; searched:\n");
+            for (t = 0; t < tried.count; ++t) fprintf(stderr, "  %s\n", tried.path[t]);
+            return 2;
+        }
     }
     if (interval_ms <= 0) {
         interval_ms = 1000;
@@ -242,9 +262,12 @@ int main(int argc, char** argv) {
     if (caps != NULL) {
         rc = mediaservo_link_bus_attach_local(caps, &bus);
         fprintf(stderr, "attach_local(%s) rc=%d\n", caps, rc);
-    } else {
+    } else if (token != NULL) {
         rc = mediaservo_link_bus_attach_file(token, &bus);
         fprintf(stderr, "attach_file(%s) rc=%d\n", token, rc);
+    } else {
+        rc = mediaservo_link_bus_attach_open(cli_topics, cli_topic_count, &bus);
+        fprintf(stderr, "attach_open(%zu topics) rc=%d\n", cli_topic_count, rc);
     }
     if (rc != MEDIASERVO_OK) {
         char err[512];

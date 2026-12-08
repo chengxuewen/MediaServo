@@ -420,13 +420,22 @@ int main(int argc, char** argv) {
         token = cred.token;
         caps = cred.caps;
         if (token.empty() && caps.empty()) {
-            std::fprintf(stderr, "no token/caps found; pass --token/--caps or set MEDIASERVO_LINK_TOKEN. Tried:\n");
-            for (const auto& p : tried) std::fprintf(stderr, "  %s\n", p.c_str());
-            usage(argv[0]);
-            return 2;
+            if (!cli_topics.empty()) {
+                // D1=D: zero-config read-only fallback, loud, never silent.
+                std::fprintf(stderr,
+                             "no token/caps found -> open read-only attach (topics: %s)\n"
+                             "  read-only; depends on same-host iceoryx2 SHM access; no peer UID check\n",
+                             cli_topics[0].c_str());
+            } else {
+                std::fprintf(stderr, "no token/caps found; pass --token/--caps or set MEDIASERVO_LINK_TOKEN. Tried:\n");
+                for (const auto& p : tried) std::fprintf(stderr, "  %s\n", p.c_str());
+                usage(argv[0]);
+                return 2;
+            }
         }
     }
-    std::fprintf(stderr, "using %s\n", caps.empty() ? token.c_str() : caps.c_str());
+    std::fprintf(stderr, "using %s\n",
+                 !caps.empty() ? caps.c_str() : (!token.empty() ? token.c_str() : "(open)"));
     if (interval_ms <= 0) {
         interval_ms = 1000;
     }
@@ -441,8 +450,9 @@ int main(int argc, char** argv) {
     }
 
     auto bus_result =
-        caps.empty() ? mediaservo::link::Bus::attach_file(token)
-                     : mediaservo::link::Bus::attach_local(caps);
+        !caps.empty() ? mediaservo::link::Bus::attach_local(caps)
+                     : !token.empty() ? mediaservo::link::Bus::attach_file(token)
+                                      : mediaservo::link::Bus::attach_open(cli_topics);
     if (!bus_result.has_value()) {
         std::fprintf(stderr, "attach failed: %s\n", bus_result.error().message.c_str());
         return 1;

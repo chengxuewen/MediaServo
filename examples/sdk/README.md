@@ -66,6 +66,31 @@ observer may use. Publishing always needs a token.
 --interval-ms MS    stats line period (default 1000)
 ```
 
+## Zero-credential read-only attach (no token, no caps)
+
+When no `--token`/`--caps` is given and no credential is discovered (env
+`MEDIASERVO_LINK_TOKEN`/`MEDIASERVO_LINK_CAPS` → `MEDIASERVO_INSTANCE_DIR` → cwd → exe dir), the
+tools fall back to the credential-free entry if at least one `--topic` was given, and print a loud
+line:
+
+```text
+no token/caps found -> open read-only attach (topics: camera/cam0)
+  read-only; depends on same-host iceoryx2 SHM access; no peer UID check
+```
+
+Boundaries you must know before relying on it:
+
+- **Read-only**: the bus subscribes and never publishes (`publish_allow` empty). This is a
+  cooperative guarantee inside the SDK — a process linking iceoryx2 directly can still publish.
+- **Same-host SHM only**: the effective boundary is OS/uid/namespace plus `/dev/shm` reachability;
+  the underlying SHM IPC provides no permission model of its own, so the SDK ACL is the only layer.
+- **No peer UID check**: unlike `attach_auth`, this entry does not verify who the peer is.
+- **Wildcards are prefix semantics**: `camera/*` reads the whole `camera/` subtree. The entry is
+  hard-limited to the Monitor preset (`camera/*`, `telemetry/*`); anything else fails with
+  `MEDIASERVO_LINK_ERR_ACL_DENIED` and a wildcard therefore means "the whole family".
+- `mediaservo_link_list_topics` needs no credential at all, so "enumerate + read without any
+  credential" is one combined capability — treat the whole host as trusted, not just the tool.
+
 ## Viewer (debugging tool)
 
 `bin/mediaservo-framebus-viewer` (included in the SDK tar only when the build machine has the X11
