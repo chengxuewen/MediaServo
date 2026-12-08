@@ -292,6 +292,9 @@
 | PIT-284 | 别用 install-over 语义断言"不清旧"；先读 cmake STALE_GLOB/keep-manifest 清扫 (2026-12-07) |
 | PIT-285 | 子仓 pre-commit 的 agents sync 重生成 AGENTS.md 但不自动暂存 → 提交记忆后生成层留脏 (2026-12-07) |
 | PIT-286 | install(DIRECTORY) 依 mtime 跳过 → 目的地比源新则头文件树冻结（清单只写不读） (2026-12-08) |
+| PIT-287 | 测试"测副本"而非生产实现 → 改坏生产代码测试仍绿（谓词副本 / id 生成器副本） (2026-12-08) |
+| PIT-288 | 未实测就写进记忆的"根因"会误导后人；写记忆前必须能复现 (2026-12-08) |
+| PIT-289 | 用 python/heredoc 做多行替换易整段吞错（删 typedef/丢声明/留孤儿注释）；改后必须立即编译 (2026-12-08) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2701,3 +2704,24 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 1) 真修：删目的地再装（`rm -rf <prefix>/include` 后重装最稳）或刷新目的地 mtime；2) 防御：`deploy bindings` 只删**清单单文件**（`rm -f build/presets/bindings/install_manifest.txt`，绝不 `rm -rf` 整个 build face）；3) 要检查就检查真正被 install 用的 `build/presets/bindings/install_manifest.txt`（不是 `deploy-bindings/`、`packages/bindings/` 那些别的 face）。
 - **验证**: 把目的地 `link.hpp` 的 mtime 顶到源之上 -> 出现 `Up-to-date` 且内容不变；删目的地后重装 -> 内容更新。
 - **禁止**: 1) 把"清单决定跳过"当机制写守卫（清单只写不读）；2) 为修此问题 `rm -rf` 整个 build face（连带删 CMakeCache，误伤且掩盖真因）；3) 在错的文件上做 prefix 比对（那些别的 face 清单与本次 install 无关）。
+
+## PIT-287: 测试"测副本"而非生产实现 -> 改坏生产代码测试仍绿 (2026-12-08)
+- **症状**: 两处测试都在**测试文件里重写一份**被测逻辑：①`attach_open` 的 Monitor 前缀谓词在测试中复制了一个 lambda；②节点 id 生成器在测试里复制了 `unique_id_probe()`。把生产实现改成固定 id / 改坏谓词，这些测试**依然全绿**，制造"已覆盖"的错觉。
+- **根因**: 复制一份"看起来一样"的实现来断言，等于测试自己的副本；副本与生产各自演化，测试绿≠行为对。这是**假测试**，比没测试更危险。
+- **解法**: 断言必须打到**生产入口**——① 用真实 `FrameBus::attach_open([t])` 的 `is_ok()`/`AclDenied` 做行为级断言；② 真建两个 bus 比较 `bus.node_id()`。宁可测试重一点（建 bus 需 SHM），也不要测副本。
+- **验证**: `grep -n 'LOCAL_NODE_SEQ' crates/mediaservo-link/tests/attach_open.rs` 应无命中（生产符号不该出现在测试里）；故意把生产 id 改成常量 -> 该测试必须变红。
+- **禁止**: 在测试里重写被测逻辑再做断言；用"我照抄了一份"来证明"实现是对的"。
+
+## PIT-288: 未实测就写进记忆的"根因"会误导后人；写记忆前必须能复现 (2026-12-08)
+- **症状**: 我把"cmake 比对 install_manifest 决定跳过"当作 PIT-286 根因写进记忆，还标注"已验证"。独立评审用 `cmake_install.cmake` 证伪：manifest 只有 `file(WRITE)`、**没有任何读取**；真正判据是 `install(DIRECTORY)` 的 **mtime**（目的地比源新 -> `Up-to-date`）。记忆里那条"已验证"是错的，会让下一个人照错机制写守卫。
+- **根因**: 观察到"deploy 成功但头没更新"就**猜**了一个机制，并用一个**同义反复**的实验（篡改清单 + 恰好源也更新了）"证实"了猜测。没有做**能证伪**的对照（只改清单、不动 mtime）。
+- **解法**: 写进记忆的根因必须带**可复现命令 + 反证**：先证明"A 不成立"（grep 证明 manifest 不被读），再证明"B 成立"（把 dest mtime 顶到 src 之上 -> 复现冻结），两条都过才写。发现写错要**立即更正记忆**（本会话已改）。
+- **验证**: 记忆条目里应同时有"反证"和"正证"两段；`grep -n 'file(WRITE)' build/presets/bindings/cmake_install.cmake` 与 `grep -n 'file(READ' ...`（后者应为空）。
+- **禁止**: 把"猜的机因"写成"已验证的根因"；用一个恰好也能通过的实验当证明（同义反复）。
+
+## PIT-289: 用 python/heredoc 做多行替换易整段吞错；改后必须立即编译 (2026-12-08)
+- **症状**: 本会话三次自伤：① 改 `link_discovery.h` 时 `oldString` 多带了 `typedef struct {`，替换后**吞掉了结构体头**，`f_d_bus_credential_t` 变成裸字段在函数体里；② 删测试 mirror helper 后留下**孤儿 doc comment**，编译报 `expected item after doc comment`；③ 第一次 python 替换因换行格式没匹配，`camera` 仍留在"应放行"列表，测试报 `should admit camera` 才抓到。
+- **根因**: 多行文本替换（尤其含 `{`/`}`、doc comment、跨行数组）靠**肉眼对齐**；`assert old in s` 只能保证"锚点存在"，不能保证"锚点边界选对"（吞掉相邻结构）。改完不立刻编译，错误就攒着。
+- **解法**: ① 多行替换的 `oldString` **只取待改的那几行**，不要把上下文结构一起框进去；② 改完**立即**跑最小验证（`cargo check -p <crate>` / `cc -fsyntax-only` / `bash -n`），不通过就 `git checkout -- <file>` 重来，不叠加修；③ 删除函数/块时，连带检查其上方 doc comment 与下方空行。
+- **验证**: 每次多行替换后 `cargo check -p mediaservo-link`（或对应最小编译）必须通过；`git diff` 里不应出现无关的结构体/注释消失。
+- **禁止**: 多行替换后不编译就继续下一步；发现结构被吞后"在上面再补一段"（应回滚重做）。

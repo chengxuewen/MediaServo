@@ -368,3 +368,10 @@
 - PIT-279 裁定 A（用户）：web 为独立 JS/TS 交付单元，SDK `complete` 只算 native/python/node。
 - S6 全量 0.1.5 重建：host/server/sdk/sdk-native/sdk-field/sdk-client/image 全部 0.1.5 出包并核验（client `.so` 含 `e2e_valid`/`native_qoe`；web bundle 含 `trailer`/`msr_latency`；bindings 无混版 `.so`）。
 - 仍挂账：V6 弱网上车采集、S6 发布说明、双仓推送。PIT-283（host 包 identity.json 共享 device_id）已修 A：打包排除 identity.json，站点 init 逐实例生成，已重打 host 包验证。
+
+## 2026-12-08: link-open-subscribe B1–B4 + 两轮独立评审修复
+
+- B1 Rust `attach_open` / B2 C ABI（`ERR_ACL_DENIED -8`、`WIRE_MAJOR_MAX`）/ B3 C++ `Bus::attach_open` / B4a/B4b 示例回落 + C 兼容 `link_discovery.h` + README 安全五点：全部落地并实测（ABI 19==19、examples e2e PASS、C 冒烟 rc=0/越权 rc=-8）。
+- 两轮独立评审（evidence-critic + code-reviewer）共 3 Blocking + 多项 Optional，全部处理：PIT-286 根因更正为 mtime（原判 manifest 有误）、守卫改 `rm -f` 单文件并指向真的 presets 清单、C 头补 `<stdio.h>`、裸族名改为拒绝（消除静默 0 帧）、C ABI 三层错误码、`attach_local` 复用 helper（净 -16 行）、唯一 id 测试改真建两 bus。
+- 新增门：`scripts/check-link-discovery-parity.sh`（C/C++ 两份发现头的相对根表比对）。
+- 仍挂账：viewer 未真构建（需 X11/imgui）；`e2e-bindings` 的 server key-frame 段需活容器；O1/O2/O4 未裁。
