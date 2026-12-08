@@ -18,8 +18,9 @@
 #define FD_CRED_TRIED_MAX 64
 
 /* The candidate buffers are bounded on purpose (paths are short); the compiler cannot prove the
- * four-part snprintf stays under the cap, so silence the truncation probe. */
+ * four-part snprintf stays under the cap. Scope the suppression to THIS header only. */
 #if defined(__GNUC__)
+#pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 #endif
 
@@ -122,5 +123,9 @@ static inline void fd_discover_bus_credential(const char *argv0, fd_tried_list_t
     fd_discover_credential("MEDIASERVO_LINK_CAPS", "etc/link", "caps.json", argv0, tried,
                            cred->caps, sizeof(cred->caps));
 }
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 #endif /* FRAMEBUS_TOOLS_LINK_DISCOVERY_H */

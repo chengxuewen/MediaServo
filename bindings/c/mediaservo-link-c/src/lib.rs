@@ -701,6 +701,10 @@ pub extern "C" fn mediaservo_link_bus_attach_local(
 /// `n == 0` is rejected here *before* calling the Rust core: the shared attach error mapping
 /// below would otherwise collapse it into `ERR_BUS` (the core reports `LinkError::Attach` for
 /// the empty list, but every C attach maps `Err` → `ERR_BUS`).
+///
+/// Contract: `topics` must point at exactly `n` valid `const char*` entries. The length is the
+/// caller's responsibility (same convention as `attach`/`attach_file`/`attach_local`); passing an
+/// `n` larger than the real array reads out of bounds (undefined behaviour).
 #[unsafe(no_mangle)]
 pub extern "C" fn mediaservo_link_bus_attach_open(
     topics: *const *const c_char,

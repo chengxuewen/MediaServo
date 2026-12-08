@@ -94,8 +94,15 @@ s.stop_video_frames(); s.close()"
 
 # ── 8. server-side key-frame evidence ───────────────────────
 note "server key-frame evidence"
-KF=$(docker logs mediaservo-server-1 2>&1 | grep -c "ReceiveRtpPacket.*key frame" || true)
-if [ "${KF:-0}" -ge 1 ]; then echo "OK: server received key frames ($KF)"; else echo "FAIL: no key frames in server log"; FAIL=1; fi
+# Environment-dependent (same posture as e2e-package.sh:78): no server container means the
+# evidence cannot be collected -> SKIP with a reason, never a false FAIL. A running container
+# that shows no key frame is still a real regression.
+if ! docker inspect mediaservo-server-1 >/dev/null 2>&1; then
+    echo "SKIP: no mediaservo-server-1 container (environment, not a code regression)"
+else
+    KF=$(docker logs mediaservo-server-1 2>&1 | grep -c "ReceiveRtpPacket.*key frame" || true)
+    if [ "${KF:-0}" -ge 1 ]; then echo "OK: server received key frames ($KF)"; else echo "FAIL: no key frames in server log"; FAIL=1; fi
+fi
 
 # ── Summary ─────────────────────────────────────────────────
 if [ "$FAIL" -eq 0 ]; then echo "BINDINGS E2E PASS"; else echo "BINDINGS E2E FAIL"; exit 1; fi
