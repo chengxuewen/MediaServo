@@ -511,6 +511,9 @@ impl PullSession {
         // the newest frame is always delivered; a paused app may first see up to 3 stale frames).
         let frame_cell: std::sync::Arc<std::sync::Mutex<Option<PullFrame>>> =
             std::sync::Arc::new(std::sync::Mutex::new(None));
+        // chesterton: this relay loop is deliberately duplicated from the client crate. field may
+        // not depend on client (client forbids the reverse dependency, so no shared helper can live
+        // on either side); keep the two copies in sync instead of extracting one.
         let frame_notify = std::sync::Arc::new(tokio::sync::Notify::new());
         {
             let cell = std::sync::Arc::clone(&frame_cell);

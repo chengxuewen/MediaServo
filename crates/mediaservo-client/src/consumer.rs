@@ -183,10 +183,21 @@ impl ConsumerSlot {
         }
     }
 
-    pub(crate) fn set_pc(&self, pc: Arc<dyn PcHandle>) {
-        *self.pc.lock().unwrap_or_else(|e| e.into_inner()) = Some(pc);
-        // renegotiation = a media-path break: the differential baseline resets + the generation bumps (the next round returns 0 placeholders).
+    /// Swap in a new pc; returns the previous one (if any). The QOE baseline reset stays with the
+    /// callers so `set_pc` (initial) and `swap_pc` (replay) keep identical epoch semantics.
+    fn replace_pc(&self, pc: Arc<dyn PcHandle>) -> Option<Arc<dyn PcHandle>> {
+        self.pc.lock().unwrap_or_else(|e| e.into_inner()).replace(pc)
+    }
+
+    /// Renegotiation = a media-path break: the differential baseline resets and the generation
+    /// bumps (the next QoE round returns 0 placeholders).
+    fn bump_qoe_epoch(&self) {
         self.qoe_differ.lock().unwrap_or_else(|e| e.into_inner()).bump_epoch();
+    }
+
+    pub(crate) fn set_pc(&self, pc: Arc<dyn PcHandle>) {
+        self.replace_pc(pc);
+        self.bump_qoe_epoch();
     }
 
     /// K1 replay: replace the pc and **actively close the old one** (best effort, 1s cap).
@@ -194,8 +205,7 @@ impl ConsumerSlot {
     /// new generation starts delivering removes the "does Drop really stop callbacks?" assumption
     /// (a stale callback could otherwise overwrite a newer frame and quietly break newest-wins).
     pub(crate) async fn swap_pc(&self, pc: Arc<dyn PcHandle>) {
-        let old = self.pc.lock().unwrap_or_else(|e| e.into_inner()).replace(pc);
-        if let Some(old) = old
+        if let Some(old) = self.replace_pc(pc)
             && tokio::time::timeout(Duration::from_secs(1), old.close()).await.is_err()
         {
             tracing::warn!(
@@ -203,7 +213,7 @@ impl ConsumerSlot {
                 "replay: old pc close timed out; relying on Drop"
             );
         }
-        self.qoe_differ.lock().unwrap_or_else(|e| e.into_inner()).bump_epoch();
+        self.bump_qoe_epoch();
     }
 
     #[must_use]
