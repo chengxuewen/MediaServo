@@ -210,7 +210,6 @@ _Project has entered the code implementation phase. Current state:_
 ### conventions (last 10)
 
 ### status (last 6)
-- 2026-10-30: CLI Batch 2
 - 2026-11-02: full-gate portability
 - 2026-11-02: delivery smoke fix
 - 2026-11-05: examples-ide-unification (four bands on the PolyOrch faces)
