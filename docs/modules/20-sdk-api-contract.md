@@ -16,8 +16,8 @@
 |----------|---------|--------|
 | **API shape** | Single-layer session style (`PushSession`/`PullSession`); no fine-grained mediasoup objects exposed; advanced needs go through rich Options; low-level control goes through the mediaservo-webrtc escape hatch | D233 |
 | **Event model** | Rust = enum + channel/Stream; C/C++ = callback function pointers | D234 |
-| **Branded IDs** | `RoomId/PeerId/TrackId/SessionId/StreamId/NodeId/DeviceId` wrapper types | D234 |
-| **Error model** | One thiserror enum per SDK + `#[non_exhaustive]` | D234 |
+| **IDs** | Plain `String` today; wrapper/branded types were a sketch and are **not** part of the contract (future work) | D234 note |
+| **Error model** | One thiserror enum per SDK; `#[non_exhaustive]` **except** the three enums backing the C wire mapping (`ClientError`/`ConnectionState`/`RTCDataChannelState`), which stay exhaustive so bindings/c keeps its compile-time classification guard | D234 + Y2 |
 | **Options style** | Plain struct + `Default` (`..Default::default()`), no builder | D234 |
 | **Frame injection** | `write_raw_i420_with_ts` kept as the injection point; deck source objects produce frames to feed it | D234 |
 | **async** | The Rust core is fully async (tokio), returning `Result<T, XxxError>` | D234 |
@@ -27,8 +27,8 @@
 | Convention | Rule |
 |------------|------|
 | async | All I/O/negotiation methods are `async fn`; local state flips (pause/resume) are sync |
-| Errors | `Result<T, XxxError>`; libraries use thiserror; error enums are `#[non_exhaustive]` |
-| Parameters | `&str` over `String`; `&[T]` over `Vec<T>`; IDs use branded types |
+| Errors | `Result<T, XxxError>`; libraries use thiserror; Rust enums are `#[non_exhaustive]` except the three C-wire mapping enums (see §8) |
+| Parameters | `&str` over `String`; `&[T]` over `Vec<T>`; IDs are plain strings today |
 | Options | Plain struct + `Default`; optional fields are `Option<T>` |
 | Events | Rust returns `UnboundedReceiver<Event>` (or a `Stream`); C/C++ register callbacks |
 | Ownership | Rust shares internally via `Arc`; sessions/sources are owned objects; C++ uses RAII handles |
@@ -39,14 +39,8 @@
 > ✅ `SignalingMessage`/`PeerRole`/`RoomId` etc. are already implemented in mediaservo-common; the link SignalClient reuses them.
 
 ```rust
-// Branded IDs (preventing argument mix-ups) — #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct RoomId(String);
-pub struct PeerId(String);
-pub struct TrackId(String);
-pub struct SessionId(String);
-pub struct StreamId(String);
-pub struct NodeId(String);
-pub struct DeviceId(String);
+// IDs: plain `String` today. The old branded-ID sketch below was never implemented and is
+// NOT part of the contract (future work only -- see D234 note).
 
 // Frames (reusing mediaservo-media)
 pub struct FrameRef;                 // I420/NV12/RGBA + width/height + timestamps (monotonic/epoch dual clocks)
@@ -347,9 +341,9 @@ struct sizes, error codes and version fields live in the headers and are never c
 
 | Rule | Enforcement |
 |------|-------------|
-| Public enums all `#[non_exhaustive]` | `SignalEvent/SessionEvent/*Error` |
+| Rust enums default to `#[non_exhaustive]`; **exemption**: the C-wire mapping enums (`ClientError`/`ConnectionState`/`RTCDataChannelState`) stay exhaustive -- the bindings/c match is the compile-time classification guard | 20 §8 rule; EngineDcEvent is `#[non_exhaustive]` |
 | New variants append at the tail; new fields `Option<T>` | Changing/deleting existing variants/fields forbidden |
-| New methods prefer default implementations | Trait evolution doesn't break implementors |
-| Branded IDs | Prevents `RoomId`↔`TrackId` argument mix-ups |
+| New methods prefer default implementations | Except safety predicates: `DcHandle::state`/`buffered_amount` stay required (a default would silently feed the e-stop preflight) |
+| Deprecations are registered | `keyframe_interval`/`auto_subscribe` are `#[deprecated]` (NOT WIRED); removal is scheduled for the next MAJOR and tracked in this ledger |
 | E2E pins behavior | Observable behaviors like message order/retry intervals go into E2E scripts |
 | Checks | `cargo doc --no-deps`, serde roundtrip tests, `cargo tree -d` empty |
