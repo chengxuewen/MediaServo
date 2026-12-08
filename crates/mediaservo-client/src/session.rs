@@ -242,10 +242,13 @@ impl RoomSession {
         // the second stream subscribed at the same instant as the main one (blocking_lock on LinkSignal::events in async context
         // would panic -- the subscription must complete at this sync point).
         let raw_events = session.events();
-        let pump_events = session.events();
         let signal = Arc::new(LinkSignal::new(session, sfu_peer_key(&cfg.role).to_string()));
         let client = Arc::new(client);
         let ctx = SupervisorCtx::new(signal, client, engine, raw_events);
+        // B2①: the ack pump subscribes the relay bus (cross-generation) instead of a
+        // generation-bound link stream; still taken before the supervisor starts, so the join
+        // window backlog is preserved without a gap.
+        let pump_events = ctx.ev_tx.subscribe();
         let events = ctx.ev_tx.subscribe();
         supervisor::start(&ctx);
         Ok(Self {
@@ -491,14 +494,7 @@ impl RoomSession {
 
         // 6. the S2d official unidirectional-pair model: a background task consumes the vehicle's label=ack DataProducer, routing the negotiated
         //    consumer DC's ControlAck into ack_rx (the official supply source of recv_ack).
-        tokio::spawn(ack_consumer_pump(
-            pump_ev,
-            self.ctx.signal.clone(),
-            self.ctx.engine.clone(),
-            room,
-            peer,
-            ack_tx,
-        ));
+        tokio::spawn(ack_consumer_pump(pump_ev, self.ctx.clone(), ack_tx));
 
         Ok(ControlChannel::new(dcs, order, ack_rx, producer_ids, pc))
     }
@@ -832,17 +828,47 @@ async fn open_dc_recv_transport(
     Ok((pc, transport_id))
 }
 
+/// B2②: drop the pump's cached transport/consumers when the signaling generation moved
+/// (the pc and its DCs died with the old link session; reusing the transport id would be answered
+/// with Error by the server and the announce would be consumed for nothing).
+fn invalidate_if_new_generation(
+    ctx: &SupervisorCtx,
+    generation: &mut u64,
+    transport: &mut Option<(Arc<dyn PcHandle>, String)>,
+    consumers: &mut HashMap<String, mpsc::UnboundedSender<()>>,
+) {
+    let now = ctx.generation();
+    if now != *generation {
+        *generation = now;
+        *transport = None;
+        for (_, tx) in consumers.drain() {
+            let _ = tx.send(());
+        }
+        tracing::warn!(
+            "ack pump: signaling generation changed -> dropping the cached transport/consumers"
+        );
+    }
+}
+
 /// Background pump: consumes the vehicle ack producer -> negotiated DC -> routes ControlAck into `ack_tx`.
 /// Loops waiting for later announces (adapts to vehicle restarts/multi-instance); the transport's first build is reused.
 /// Exits when all `ack_tx` receivers drop (ControlChannel released) or the event stream closes.
 async fn ack_consumer_pump(
     mut ev: broadcast::Receiver<SignalEvent>,
-    signal: Arc<LinkSignal>,
-    engine: Arc<dyn Engine>,
-    room: String,
-    peer: String,
+    ctx: Arc<SupervisorCtx>,
     ack_tx: mpsc::Sender<ControlAck>,
 ) {
+    // B2: derive everything from the ctx (the pump outlives generations) + take the shutdown subscription
+    // at creation (a later close() must still be observed: a late watch subscription never fires).
+    let signal = ctx.signal.clone();
+    let engine = ctx.engine.clone();
+    let room = ctx.signal.room_id().to_string();
+    let peer = ctx.signal.sfu_peer_id().to_string();
+    let mut shutdown = ctx.subscribe_shutdown();
+    if *shutdown.borrow() {
+        return;
+    }
+    let mut generation = ctx.generation();
     let mut transport: Option<(Arc<dyn PcHandle>, String)> = None;
     // S4': dp_id -> the teardown channel of the local ack consumer DC.
     let mut consumers: HashMap<String, mpsc::UnboundedSender<()>> = HashMap::new();
@@ -870,15 +896,29 @@ async fn ack_consumer_pump(
         }
     }
     while !ack_tx.is_closed() {
+        // B2②: a new signaling generation means the cached transport/consumer state belongs to a
+        // dead epoch -- rebuild on the next round instead of sending ConsumeData to a dead tid
+        // (the pre-B2 pump kept the cache forever and the server answered every attempt with Error).
+        invalidate_if_new_generation(&ctx, &mut generation, &mut transport, &mut consumers);
         let dp_id = match seed.pop() {
             Some(dp) => dp,
             None => {
-                let Some(dp) = await_ack_producer(&mut ev, &peer, &mut consumers).await else {
-                    return;
+                // B2③: the pump exits on shutdown or on the ControlChannel going away (avoid a
+                // session-lifetime leak: the relay bus itself never closes).
+                let dp = tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => return,
+                    _ = ack_tx.closed() => return,
+                    dp = await_ack_producer(&mut ev, &peer, &mut consumers) => dp,
                 };
+                let Some(dp) = dp else { return };
                 dp
             }
         };
+        // A reconnect can complete *while* the await above holds the (new) announce: re-check before
+        // the cache is used, otherwise the first post-reconnect attempt would still carry the dead tid
+        // (G3 answers it with Error and the announce would be consumed for nothing).
+        invalidate_if_new_generation(&ctx, &mut generation, &mut transport, &mut consumers);
         tracing::info!(data_producer_id = %dp_id, "ack pump: vehicle DataProducer found, consuming");
         let (pc, tid) = match transport.clone() {
             Some(t) => t,

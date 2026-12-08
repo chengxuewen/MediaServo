@@ -297,6 +297,74 @@ async fn drill_a_join_consume_frames_ack_roundtrip() {
     assert_eq!(ack.result["ok"], serde_json::json!(true));
 }
 
+/// B2: the ack pump must survive a signaling reconnect -- after the break it re-builds on the new
+/// generation (fresh transport id; G3 rejects a stale one) and receipts keep flowing.
+///
+/// Pre-B2 red: the pump subscribed a generation-bound link stream, so the post-reconnect vehicle
+/// announce was invisible to it and `recv_ack_for` timed out forever.
+#[tokio::test]
+async fn drill_ack_pump_survives_reconnect() {
+    let h = pair_fake_scripted(vec![JoinPlan::Accept { nonce: None }]).await;
+    let ScriptedHarness { mut session, fake, mut obs, push, kick, mut nonces } = h;
+
+    let mut ctl = session.open_control(&["chassis"]).await.expect("open_control");
+    push.send(SignalingMessage::NewDataProducer {
+        room_id: ROOM.into(),
+        data_producer_id: "dp-ack".into(),
+        peer_id: "host-1".into(),
+        label: "ack".into(),
+        protocol: "sctp".into(),
+    })
+    .unwrap();
+
+    // The first-generation ConsumeData tells us the pump built its transport.
+    let first_tid = wait_consume_data_tid(&mut obs).await;
+
+    // Break the link and wait for the reconnect handshake (second nonce emission).
+    nonces.recv().await.expect("first handshake nonce");
+    kick.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), nonces.recv())
+        .await
+        .expect("B2: no reconnect handshake within 10s")
+        .expect("nonce channel closed");
+
+    // The vehicle re-announces its ack producer on the new session (late-join replay shape).
+    push.send(SignalingMessage::NewDataProducer {
+        room_id: ROOM.into(),
+        data_producer_id: "dp-ack".into(),
+        peer_id: "host-1".into(),
+        label: "ack".into(),
+        protocol: "sctp".into(),
+    })
+    .unwrap();
+
+    // The pump must re-consume on a *fresh-generation* transport (G3 would refuse a stale tid).
+    let second_tid = tokio::time::timeout(Duration::from_secs(10), wait_consume_data_tid(&mut obs))
+        .await
+        .expect("B2: the pump never re-consumed after the reconnect");
+    assert_ne!(first_tid, second_tid, "B2: the pump reused a stale-generation transport");
+
+    let ack_bytes =
+        serde_json::to_vec(&ControlAck { ack: 9, result: serde_json::json!({"ok": true}) })
+            .unwrap();
+    deliver_until_hit(&fake, "ack", ack_bytes).await;
+    let ack = ctl.recv_ack_for(9, Duration::from_secs(10)).await.expect("ack after reconnect");
+    assert_eq!(ack.ack, 9);
+}
+
+/// Wait for a ConsumeData uplink and return its transport_id.
+async fn wait_consume_data_tid(obs: &mut mpsc::UnboundedReceiver<SignalingMessage>) -> String {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), obs.recv()).await {
+            Ok(Some(SignalingMessage::ConsumeData { transport_id, .. })) => {
+                return transport_id.expect("B2: the pump must bind a transport");
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => panic!("no ConsumeData observed"),
+        }
+    }
+}
+
 /// b) an engine connect failure -> a WebRtc typed error; the session doesn't panic and later ops succeed (no leak coupling).
 #[tokio::test]
 async fn drill_b_engine_fault_maps_error_and_session_survives() {
@@ -425,7 +493,7 @@ use mediaservo_client::ConnectionState;
 
 /// Per-connection scripted replies (pair_fake's inline logic extracted; reuses pair_fake_scripted).
 ///
-/// `gen_n` = the connection generation (join_seq). Transport ids are generation-scoped
+/// `r#gen` = the connection generation (join_seq). Transport ids are generation-scoped
 /// (`t-{gen}-{seq}`) so a stale-cache regression -- the ack pump reusing a previous
 /// generation's transport id after a reconnect -- turns the mock's reply red instead of
 /// silently succeeding (the pre-G2 harness reset `tseq` per connection, which made stale
@@ -436,21 +504,21 @@ fn transport_gen(id: &str) -> Option<usize> {
 
 fn scripted_reply(
     msg: &SignalingMessage,
-    gen_n: usize,
+    r#gen: usize,
     tseq: &mut u32,
 ) -> Option<SignalingMessage> {
     match msg {
         SignalingMessage::CreateWebRtcTransport { .. } => {
             *tseq += 1;
-            Some(transport_created(&format!("t-{gen_n}-{tseq}")))
+            Some(transport_created(&format!("t-{}-{}", r#gen, tseq)))
         }
         SignalingMessage::ConsumeData { data_producer_id, transport_id, .. } => {
             // G3: a stale (older-generation) transport id must be refused loudly.
             if let Some(tid) = transport_id {
-                if transport_gen(tid) != Some(gen_n) {
+                if transport_gen(tid) != Some(r#gen) {
                     return Some(SignalingMessage::Error {
                         code: 0,
-                        message: format!("stale transport {tid} (current gen {gen_n})"),
+                        message: format!("stale transport {} (current gen {})", tid, r#gen),
                     });
                 }
             }
@@ -461,9 +529,14 @@ fn scripted_reply(
                 room_id: ROOM.into(),
                 data_consumer_id: format!("dc-{data_producer_id}"),
                 data_producer_id: data_producer_id.clone(),
-                sctp_stream_parameters: None,
-                label: String::new(),
-                protocol: String::new(),
+                sctp_stream_parameters: Some(SctpStreamParameters {
+                    stream_id: 100,
+                    ordered: true,
+                    max_packet_life_time: None,
+                    max_retransmits: None,
+                }),
+                label: "ack".into(),
+                protocol: "sctp".into(),
             })
         }
         SignalingMessage::GetRouterRtpCapabilities { .. } => {

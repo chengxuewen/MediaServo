@@ -79,6 +79,9 @@ pub(crate) struct SupervisorCtx {
     shutdown_tx: watch::Sender<bool>,
     dead_tx: mpsc::UnboundedSender<()>,
     auto_reconnect: AtomicBool,
+    /// B2: signaling generation (bumped for every forwarder spawn). Consumers of the relay bus
+    /// compare it to detect that their cached transport/consumer state belongs to a dead epoch.
+    generation: std::sync::atomic::AtomicU64,
     params: ReconnectParams,
     supervisor: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     boot: std::sync::Mutex<Option<Boot>>,
@@ -107,6 +110,7 @@ impl SupervisorCtx {
             shutdown_tx,
             dead_tx,
             auto_reconnect: AtomicBool::new(true),
+            generation: std::sync::atomic::AtomicU64::new(0),
             params: ReconnectParams::default(),
             supervisor: std::sync::Mutex::new(None),
             boot: std::sync::Mutex::new(Some((raw_events, dead_rx, shutdown_rx))),
@@ -124,6 +128,18 @@ impl SupervisorCtx {
 
     pub(crate) fn set_auto_reconnect(&self, on: bool) {
         self.auto_reconnect.store(on, Ordering::Release);
+    }
+
+    /// B2: current signaling generation (bumped per forwarder spawn).
+    #[must_use]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// B2: a shutdown subscription taken at *creation* time of a long-lived task, so a later
+    /// `close()` is always observed (the `watch` already-true trap lives in subscribing late).
+    pub(crate) fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
     }
 
     /// Wrap-up: the shutdown broadcast (the forwarder exits with the watch) + supervisor abort.
@@ -153,6 +169,9 @@ pub(crate) fn start(ctx: &Arc<SupervisorCtx>) {
 }
 
 fn spawn_forwarder(ctx: &Arc<SupervisorCtx>, raw: broadcast::Receiver<SignalEvent>) {
+    // B2: every forwarder spawn = a new generation (initial connect = 1). The bump happens
+    // before the spawn so any relayed event is already attributable to the new generation.
+    let _generation = ctx.generation.fetch_add(1, Ordering::AcqRel) + 1;
     tokio::spawn(run_forwarder(ctx.clone(), raw));
 }
 
