@@ -267,6 +267,11 @@ impl FakePc {
 
 #[async_trait]
 impl PcHandle for FakePc {
+    async fn close(&self) {
+        // The fake has no deliverer thread: dropping the handle already stops injection. Kept as an
+        // explicit method so the replay path uses the same contract for both engines.
+    }
+
     fn on_track(&self, cb: Box<dyn Fn(EngineTrack) + Send + Sync + 'static>) {
         *self.inner.on_track.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::from(cb));
     }

@@ -320,7 +320,7 @@ async fn replay_consumers(ctx: &Arc<SupervisorCtx>) {
             .await;
             match result {
                 Ok(pc) => {
-                    slot.set_pc(pc);
+                    slot.swap_pc(pc).await;
                     tracing::info!(
                         producer_id = slot.producer_id(),
                         attempt,

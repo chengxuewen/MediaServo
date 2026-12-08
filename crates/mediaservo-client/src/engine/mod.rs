@@ -142,6 +142,9 @@ pub trait PcHandle: Send + Sync + 'static {
         label: &str,
         init: RTCDataChannelInit,
     ) -> Result<Arc<dyn DcHandle>, ClientError>;
+    /// Actively close the connection (B1 replay: the old generation must stop delivering before
+    /// the new one shares the slot's overwrite cell -- Drop alone is not a proven terminator).
+    async fn close(&self);
 }
 
 /// A single DataChannel's operation surface.

@@ -60,6 +60,10 @@ struct SysPc {
 
 #[async_trait]
 impl PcHandle for SysPc {
+    async fn close(&self) {
+        self.pc.close().await;
+    }
+
     fn on_track(&self, cb: Box<dyn Fn(EngineTrack) + Send + Sync + 'static>) {
         self.pc.on_track(move |receiver: RTCRtpReceiver| {
             // current-code semantics: only Receiver shapes attach a sink; Sender shapes (never seen in this domain) pass an empty handle,

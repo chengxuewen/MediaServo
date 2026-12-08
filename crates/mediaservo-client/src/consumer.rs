@@ -189,6 +189,23 @@ impl ConsumerSlot {
         self.qoe_differ.lock().unwrap_or_else(|e| e.into_inner()).bump_epoch();
     }
 
+    /// K1 replay: replace the pc and **actively close the old one** (best effort, 1s cap).
+    /// The sink of the old generation shares this slot's overwrite cell; closing it before the
+    /// new generation starts delivering removes the "does Drop really stop callbacks?" assumption
+    /// (a stale callback could otherwise overwrite a newer frame and quietly break newest-wins).
+    pub(crate) async fn swap_pc(&self, pc: Arc<dyn PcHandle>) {
+        let old = self.pc.lock().unwrap_or_else(|e| e.into_inner()).replace(pc);
+        if let Some(old) = old
+            && tokio::time::timeout(Duration::from_secs(1), old.close()).await.is_err()
+        {
+            tracing::warn!(
+                target: "mediaservo_client::consumer",
+                "replay: old pc close timed out; relying on Drop"
+            );
+        }
+        self.qoe_differ.lock().unwrap_or_else(|e| e.into_inner()).bump_epoch();
+    }
+
     #[must_use]
     pub(crate) fn producer_id(&self) -> &str {
         &self.producer_id

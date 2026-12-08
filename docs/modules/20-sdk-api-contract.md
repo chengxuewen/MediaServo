@@ -252,6 +252,13 @@ impl ControlChannel {
   weak promise applies: the newest frame is always delivered; a paused app may see up to 3 stale.
 - The ack pump survives reconnects (it re-binds on the new generation), and `open_control` stays
   retryable after a failed establishment.
+- Retry semantics: a failed `open_control` may be retried; the transport created by the failed
+  attempt is left to server-side GC (the protocol has no close-transport message today).
+- Lost-reply window: if an event-bus overflow drops a `DataConsumed` reply, the pump waits for the
+  vehicle's next announce instead of re-sending `ConsumeData` (a re-send cannot distinguish
+  "request lost" from "reply lost" and could create a duplicate consumer).
+- Log sanitisation today covers the forwarder's `Disconnected` reason only; other server-originated
+  text is not sanitised (tracked for a later hardening round).
 
 ### 5.2 Reconnect supervision
 `RoomSession` supervises the link: after a break it enters `Reconnecting`, rebuilds the signaling
