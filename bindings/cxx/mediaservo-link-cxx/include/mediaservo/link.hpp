@@ -222,6 +222,13 @@ public:
     /// publish).
     static Result<Bus> attach_local(const std::string &caps_path);
 
+    /// Credential-free read-only observer (link-open-subscribe): subscribe to `topics` with no
+    /// token, no caps.json and no socket. Every topic must fall inside the Monitor preset
+    /// (camera/* or telemetry/*); anything else fails with MEDIASERVO_LINK_ERR_ACL_DENIED.
+    /// An empty list is MEDIASERVO_LINK_ERR_INVALID_ARG. Read-only and cooperative: depends on
+    /// same-host iceoryx2 SHM access and performs no peer UID check.
+    static Result<Bus> attach_open(const std::vector<std::string> &topics);
+
     /// Local auth endpoint: request a short-lived token, verify with the pinned trusted_vk_path,
     /// attach.
     static Result<Bus> attach_auth(const std::string &endpoint, const std::string &role,
@@ -316,6 +323,19 @@ inline Result<Bus> Bus::attach_file(const std::string &token_path) {
 inline Result<Bus> Bus::attach_local(const std::string &caps_path) {
     mediaservo_link_bus_t *b = nullptr;
     int rc = mediaservo_link_bus_attach_local(caps_path.c_str(), &b);
+    if (rc != MEDIASERVO_OK) {
+        return Result<Bus>(tl::unexpect, detail::make_error(rc));
+    }
+    return Result<Bus>(Bus(b));
+}
+
+inline Result<Bus> Bus::attach_open(const std::vector<std::string> &topics) {
+    std::vector<const char *> ptrs;
+    ptrs.reserve(topics.size());
+    for (const auto &t : topics)
+        ptrs.push_back(t.c_str());
+    mediaservo_link_bus_t *b = nullptr;
+    int rc = mediaservo_link_bus_attach_open(ptrs.data(), ptrs.size(), &b);
     if (rc != MEDIASERVO_OK) {
         return Result<Bus>(tl::unexpect, detail::make_error(rc));
     }

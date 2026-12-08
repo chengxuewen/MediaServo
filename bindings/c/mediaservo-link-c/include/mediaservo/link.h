@@ -126,10 +126,10 @@ mediaservo_err_t mediaservo_link_bus_attach_auth(const char *endpoint, const cha
                                                  mediaservo_link_bus_t **out);
 
 /* Credential-free read-only observer (link-open-subscribe): subscribe to `topics` with no token,
- * no caps.json and no socket. Every topic must fall inside the Monitor preset (camera/* or
- * telemetry/*) — anything else returns MEDIASERVO_LINK_ERR_ACL_DENIED. `n == 0` is a programming
- * error (MEDIASERVO_LINK_ERR_INVALID_ARG), never "subscribe to everything". Read-only and
- * cooperative: it depends on same-host iceoryx2 SHM access and performs no peer UID check. */
+ * no caps.json and no socket. Every topic must fall inside the Monitor preset (the camera family
+ * or the telemetry family) — anything else returns MEDIASERVO_LINK_ERR_ACL_DENIED. `n == 0` is a
+ * programming error (MEDIASERVO_LINK_ERR_INVALID_ARG), never "subscribe to everything". Read-only
+ * and cooperative: it depends on same-host iceoryx2 SHM access and performs no peer UID check. */
 mediaservo_err_t mediaservo_link_bus_attach_open(const char *const *topics, size_t n,
                                                  mediaservo_link_bus_t **out);
 
