@@ -1,10 +1,10 @@
-//! link-open-subscribe B1: credential-free `attach_open` contract (validation paths).
+//! link-open-subscribe B1: credential-free `attach_open` contract.
 //!
-//! These tests pin the *gate* behaviour (empty list / out-of-preset / malformed topic) which
-//! must fail before any iceoryx2 node is created. They deliberately do not construct a bus:
-//! the success path is covered by the examples e2e (B4) and `framebus.rs`.
+//! These tests pin the *gate* behaviour (empty list / out-of-preset / malformed topic) plus the
+//! prefix boundaries of the Monitor preset, all through the real `attach_open` entry rather than
+//! a duplicated predicate (adjudication C). A successful attach builds a bus, which is fine here.
 
-use mediaservo_link::{FrameBus, LinkError, NodeAcl, NodeId, Role};
+use mediaservo_link::{FrameBus, LinkError};
 
 #[test]
 fn empty_topic_list_is_rejected() {
@@ -46,22 +46,30 @@ fn malformed_topic_is_rejected() {
 }
 
 #[test]
-fn monitor_preset_admits_camera_and_telemetry() {
-    // The preset check itself (pure): every admit shape must pass, every non-Monitor family
-    // must not — this guards the predicate used by `attach_open`.
-    let monitor = NodeAcl::for_role(NodeId::new("probe"), Role::Monitor);
-    let admits = |pattern: &str| {
-        monitor.subscribe_allow.iter().any(|preset| match preset.strip_suffix("/*") {
-            Some(pfx) => pattern == pfx || pattern.starts_with(&format!("{pfx}/")),
-            None => pattern == preset,
-        })
-    };
-    for ok in ["camera/*", "camera/cam0", "camera/cam0/raw", "camera", "telemetry/*", "telemetry/x"]
+fn monitor_preset_boundaries_are_behavioural() {
+    // Behavioural replacement for the old predicate-copy test (adjudication C): drive the real
+    // entry, so the assertion pins production code rather than a duplicated lambda. The
+    // credential-free bus builds its own Monitor ACL, so an admitted topic returns Ok and any
+    // non-Monitor family returns AclDenied.
+    let allowed = |t: &str| FrameBus::attach_open([t]).is_ok();
+    let denied = |t: &str| matches!(FrameBus::attach_open([t]), Err(LinkError::AclDenied { .. }));
+    // admit shapes: family itself, subtree, wildcard
+    for ok in ["camera", "camera/cam0", "camera/cam0/raw", "camera/*", "telemetry/x", "telemetry/*"]
     {
-        assert!(admits(ok), "should admit {ok}");
+        assert!(allowed(ok), "should admit {ok}");
     }
-    for bad in ["vision/x", "video/x", "control/cmd", "status/x", "cameras/x", "telex"] {
-        assert!(!admits(bad), "must deny {bad}");
+    // deny: other families and prefix look-alikes that are not family boundaries
+    for bad in [
+        "vision/x",
+        "video/x",
+        "control/cmd",
+        "status/x",
+        "cameras/x",
+        "telex",
+        "camerax/y",
+        "telemetryx",
+    ] {
+        assert!(denied(bad), "must deny {bad}");
     }
 }
 
