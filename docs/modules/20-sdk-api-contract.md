@@ -203,41 +203,65 @@ types, plus the deck source and link client types (see `lib.rs` for the exact li
 
 ## 5. client — Cockpit-Side Consumption Orchestration
 
+> ✅ Implemented as a consumption session (`RoomSession`): reconnect supervision, multi-path
+> consume, an egress control plane and QoE sampling. **Not implemented** (planned): the renderer
+> and the deck playback surface — see §5.3.
+
+### 5.1 Public surface (truth)
+
 ```rust
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum ClientError {
-    #[error("field: {0}")]   Field(#[from] FieldError),
-    #[error("render: {0}")]  Render(String),
-    #[error("playback: {0}")] Playback(String),
+pub struct ClientConfig { signaling_url, room_id, psk: Option<String>, jwt: Option<String>,
+                          role, hmac_key: Option<String>, identity_dir: Option<String> }
+
+pub struct RoomSession;
+impl RoomSession {
+    pub async fn connect(cfg: &ClientConfig) -> Result<Self, ClientError>;
+    pub async fn consume(&self, producer_id: &str) -> Result<Consumer, ClientError>; // multi-path
+    pub async fn consume_video(&mut self, producer_id: &str) -> Result<mpsc::Receiver<VideoFrame>, ClientError>;
+    pub async fn wait_video_producer(&mut self, wait: Duration) -> Result<String, ClientError>;
+    pub async fn wait_video_producer_labeled(&mut self, wait: Duration, label: Option<&str>) -> Result<String, ClientError>;
+    pub async fn open_control(&mut self, labels: &[&str]) -> Result<ControlChannel, ClientError>;
+    pub fn connection_state(&self) -> ConnectionState;
+    pub fn subscribe_connection_state(&self) -> watch::Receiver<ConnectionState>;
+    pub fn set_auto_reconnect(&mut self, on: bool);
+    pub async fn close(self) -> Result<(), ClientError>;
 }
 
-// ── Renderer (D47: CPU buffer → GPU interop) ────────────────
-pub struct Renderer;
-impl Renderer {
-    pub fn new(surface: Surface, opts: RenderOptions) -> Result<Renderer, ClientError>;
-    pub fn render(&self, frame: FrameRef) -> Result<(), ClientError>;
-    pub fn set_surface(&self, surface: Surface) -> Result<(), ClientError>;
+impl Consumer {
+    pub fn frames(&mut self) -> &mut mpsc::Receiver<VideoFrame>;
+    pub fn qoe_snapshot(&self) -> QoeSnapshot;
+    pub fn on_qoe(&self, period: Duration, cb: Box<dyn Fn(QoeSnapshot) + Send + Sync>) -> JoinHandle<()>;
+    pub fn close(self);
 }
-pub struct RenderOptions { pub backend: RenderBackend /* Auto/Cpu/GpuDirect */, pub zero_copy: bool }
-impl Default for RenderOptions { /* backend=Auto */ }
 
-// ── Multi-stream orchestration: reuse field::PullSession (one each) + Renderer ──
-// A cockpit app = N × PullSession.subscribe() → FrameStream → Renderer.render()
-
-// ── Playback / fast-forward (deck playback integration) ────
-pub struct Playback;
-impl Playback {
-    pub fn open(path: &str) -> Result<Playback, ClientError>;
-    pub fn frames(&self) -> Result<FrameStream, ClientError>;
-    pub fn play(&self) -> Result<(), ClientError>;
-    pub fn pause(&self) -> Result<(), ClientError>;
-    pub fn seek(&self, ts_us: i64) -> Result<(), ClientError>;
-    pub fn set_rate(&self, rate: f32) -> Result<(), ClientError>;   // Fast/slow playback
+impl ControlChannel {
+    pub async fn send(...);            // control envelope on one label
+    pub async fn send_envelope(...);
+    pub async fn recv_ack_for(&self, seq: u64, timeout: Duration) -> Result<ControlAck, ClientError>;
+    pub fn ready_state(&self) -> RTCDataChannelState; // fail-closed aggregation (empty set = Closed)
 }
 ```
 
----
+- `ClientError`: thiserror enum, **exhaustive on purpose** (it backs the C wire mapping; see §8).
+  Variants cover login/auth, protocol negotiation, transport and reply timeouts, server errors.
+- `ConnectionState { Connected, Reconnecting, Disconnected, Failed }` — exhaustive for the same
+  reason.
+- `QoeSnapshot`: `fps`, `kbps`, `lost_percent`, `decoded_total`, `avg_decode_ms`, `jitter_ms`,
+  `rtt_ms`, `e2e_latency_ms`, `e2e_valid`, `width`, `height`, `epoch`.
+- `VideoFrame { width, height, data (I420 tight), ts_us }` (`ts_us` is 0 today). The newest-frame
+  weak promise applies: the newest frame is always delivered; a paused app may see up to 3 stale.
+- The ack pump survives reconnects (it re-binds on the new generation), and `open_control` stays
+  retryable after a failed establishment.
+
+### 5.2 Reconnect supervision
+`RoomSession` supervises the link: after a break it enters `Reconnecting`, rebuilds the signaling
+session, replays every live consume path on a fresh generation (the frame receivers and slots the
+app holds survive the swap), and re-arms the ack pump.
+
+### 5.3 Planned, not implemented
+The earlier sketches of `Renderer`, `RenderOptions` and `Playback` are **not** part of the contract
+today (client does not depend on field/deck/codec). A rendering or playback surface will be
+designed in its own round; do not build against those names.
 
 ## 6. deck — Media Data Surface
 
