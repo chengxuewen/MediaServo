@@ -502,11 +502,7 @@ fn transport_gen(id: &str) -> Option<usize> {
     id.strip_prefix("t-")?.split('-').next()?.parse().ok()
 }
 
-fn scripted_reply(
-    msg: &SignalingMessage,
-    g: usize,
-    tseq: &mut u32,
-) -> Option<SignalingMessage> {
+fn scripted_reply(msg: &SignalingMessage, g: usize, tseq: &mut u32) -> Option<SignalingMessage> {
     match msg {
         SignalingMessage::CreateWebRtcTransport { .. } => {
             *tseq += 1;
