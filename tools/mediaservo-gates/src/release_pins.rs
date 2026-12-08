@@ -49,11 +49,7 @@ fn dockerfile_verdict(text: &str, tag: &str) -> Result<(), String> {
         0 => Err("no `ARG MEDIASERVO_VERSION=` line".to_string()),
         1 => {
             let val = lines[0].trim_start_matches("ARG MEDIASERVO_VERSION=").trim();
-            if val == tag {
-                Ok(())
-            } else {
-                Err(format!("default {val} (expected {tag})"))
-            }
+            if val == tag { Ok(()) } else { Err(format!("default {val} (expected {tag})")) }
         }
         n => Err(format!(
             "{n} `ARG MEDIASERVO_VERSION=` lines — Docker uses the last one; keep exactly one"
@@ -109,18 +105,20 @@ fn audit(root: &Path, v: &str) -> Vec<String> {
         let rel = format!("crates/{c}/Cargo.toml");
         match std::fs::read_to_string(root.join(&rel)) {
             Ok(text) if carries_version_literal(&text) => {
-                bad.push(format!("{rel}: carries a version literal — use version.workspace = true"));
+                bad.push(format!(
+                    "{rel}: carries a version literal — use version.workspace = true"
+                ));
             }
             Ok(_) => {}
             Err(_) => bad.push(format!("{rel}: unreadable")),
         }
     }
 
-    let mut file = |rel: &str, verdict: &dyn Fn(&str) -> Vec<String>| {
-        match std::fs::read_to_string(root.join(rel)) {
-            Ok(text) => bad.extend(verdict(&text).into_iter().map(|e| format!("{rel}: {e}"))),
-            Err(_) => bad.push(format!("{rel}: unreadable")),
-        }
+    let mut file = |rel: &str, verdict: &dyn Fn(&str) -> Vec<String>| match std::fs::read_to_string(
+        root.join(rel),
+    ) {
+        Ok(text) => bad.extend(verdict(&text).into_iter().map(|e| format!("{rel}: {e}"))),
+        Err(_) => bad.push(format!("{rel}: unreadable")),
     };
     file(".env.example", &|t| env_tag_verdict(t, v).err().into_iter().collect());
     file("docker/server/Dockerfile", &|t| dockerfile_verdict(t, v).err().into_iter().collect());
@@ -186,11 +184,8 @@ mod tests {
             format!("ARG MEDIASERVO_VERSION={tag}\n"),
         )
         .unwrap();
-        std::fs::write(
-            d.path().join("scripts/e2e-prod-smoke.sh"),
-            "TAG=\"${TAG:-$(x)}\"\n",
-        )
-        .unwrap();
+        std::fs::write(d.path().join("scripts/e2e-prod-smoke.sh"), "TAG=\"${TAG:-$(x)}\"\n")
+            .unwrap();
         std::fs::write(
             d.path().join("bindings/python/mediaservo/pyproject.toml"),
             format!("version = \"{tag}\"\n"),
@@ -218,18 +213,16 @@ mod tests {
     fn audit_names_every_drifted_pin() {
         let d = tree("0.1.4");
         std::fs::write(d.path().join(".env.example"), "TAG=0.1.3\n").unwrap();
-        std::fs::write(d.path().join("docker/server/Dockerfile"), "ARG MEDIASERVO_VERSION=0.1.3\n").unwrap();
+        std::fs::write(d.path().join("docker/server/Dockerfile"), "ARG MEDIASERVO_VERSION=0.1.3\n")
+            .unwrap();
         std::fs::write(d.path().join("scripts/e2e-prod-smoke.sh"), "TAG=0.1.3\n").unwrap();
         std::fs::write(
             d.path().join("crates/mediaservo-client/Cargo.toml"),
             "[package]\nversion = \"0.1.4\"\n",
         )
         .unwrap();
-        std::fs::write(
-            d.path().join("bindings/node/package.json"),
-            "\"version\": \"0.1.3\"\n",
-        )
-        .unwrap();
+        std::fs::write(d.path().join("bindings/node/package.json"), "\"version\": \"0.1.3\"\n")
+            .unwrap();
         let bad = audit(d.path(), "0.1.4");
         assert_eq!(bad.len(), 5, "expected exactly five violations: {bad:?}");
         for path in [

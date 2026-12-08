@@ -159,9 +159,7 @@ fn spawn_forwarder(ctx: &Arc<SupervisorCtx>, raw: broadcast::Receiver<SignalEven
 /// Strip CR/LF and every other ASCII control character from server-controlled strings before
 /// they reach a log sink (prevents forged log lines / ANSI escapes via an injected `reason`).
 fn sanitize_for_log(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// The per-generation forwarder: the link session event stream -> the relay bus. Connected is swallowed (the join ack was

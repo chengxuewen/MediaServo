@@ -360,7 +360,6 @@ pub extern "C" fn mediaservo_client_consumer_close(c: *mut mediaservo_client_con
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::errors::MEDIASERVO_CLIENT_ERR_STATE;
     use std::ptr;
 
     #[test]

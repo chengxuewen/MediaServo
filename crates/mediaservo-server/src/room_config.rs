@@ -233,7 +233,13 @@ mod tests {
         std::fs::remove_file(&path).ok();
         let store = RoomConfigStore::empty_with_path(&path);
         store
-            .create(ManagedRoom { id: "talk-ops".into(), kind: "talk".into(), name: None, video: None, floor: None })
+            .create(ManagedRoom {
+                id: "talk-ops".into(),
+                kind: "talk".into(),
+                name: None,
+                video: None,
+                floor: None,
+            })
             .unwrap();
         store
             .create(ManagedRoom {
@@ -260,18 +266,36 @@ mod tests {
         let path = tmp_path("dup");
         let store = RoomConfigStore::empty_with_path(&path);
         store
-            .create(ManagedRoom { id: "fleet1".into(), kind: "view".into(), name: None, video: None, floor: None })
+            .create(ManagedRoom {
+                id: "fleet1".into(),
+                kind: "view".into(),
+                name: None,
+                video: None,
+                floor: None,
+            })
             .unwrap();
         assert!(
             store
-                .create(ManagedRoom { id: "fleet1".into(), kind: "talk".into(), name: None, video: None, floor: None })
+                .create(ManagedRoom {
+                    id: "fleet1".into(),
+                    kind: "talk".into(),
+                    name: None,
+                    video: None,
+                    floor: None
+                })
                 .is_err()
         );
         assert_eq!(store.get("fleet1").unwrap().kind, "view", "memory unchanged");
         // bad kind label maps to 400-shaped Err at the store boundary too
         assert!(
             store
-                .create(ManagedRoom { id: "x".into(), kind: "banana".into(), name: None, video: None, floor: None })
+                .create(ManagedRoom {
+                    id: "x".into(),
+                    kind: "banana".into(),
+                    name: None,
+                    video: None,
+                    floor: None
+                })
                 .is_err()
         );
         std::fs::remove_file(&path).ok();

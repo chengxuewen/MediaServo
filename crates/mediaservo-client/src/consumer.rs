@@ -350,7 +350,6 @@ impl Consumer {
 mod qoe_tests {
     use super::*;
     use crate::session::VideoStreamStats;
-    use mediaservo_webrtc::stats::{RTCInboundRtpStreamStats, RTCStats};
 
     #[test]
     fn e2e_fold_defenses() {

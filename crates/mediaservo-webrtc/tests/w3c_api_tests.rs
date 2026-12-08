@@ -534,17 +534,18 @@ mod transceiver_types_tests {
 
     #[test]
     fn rtp_parameters_has_mid() {
-        let mut params = RTCRtpParameters::default();
-        params.mid = "0".into();
+        let params = RTCRtpParameters { mid: "0".into(), ..Default::default() };
         assert_eq!(params.mid, "0");
         assert!(params.codecs.is_empty());
     }
 
     #[test]
     fn encoding_parameters_codec_dtx() {
-        let mut enc = RTCRtpEncodingParameters::default();
-        enc.codec = Some("video/H264".into());
-        enc.dtx = Some(false);
+        let enc = RTCRtpEncodingParameters {
+            codec: Some("video/H264".into()),
+            dtx: Some(false),
+            ..Default::default()
+        };
         assert_eq!(enc.codec.as_deref(), Some("video/H264"));
         assert_eq!(enc.dtx, Some(false));
     }

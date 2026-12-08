@@ -32,10 +32,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let room_id = required_env("MSRTC_ROOM")?;
     let user = required_env("MSRTC_USER")?;
     let pass = required_env("MSRTC_PASS")?;
-    let run_secs = std::env::var("MSRTC_RUN_SECS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(12);
+    let run_secs =
+        std::env::var("MSRTC_RUN_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(12);
 
     let http_base = http_base_from_signaling(&signaling_url)?;
     let token = login(&http_base, &user, &pass).await?;

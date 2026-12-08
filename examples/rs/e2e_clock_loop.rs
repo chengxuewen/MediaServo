@@ -21,7 +21,7 @@ mod core;
 
 use std::time::Duration;
 
-use mediaservo_client::{auth::login, config::http_base_from_signaling, ClientConfig, RoomSession};
+use mediaservo_client::{ClientConfig, RoomSession, auth::login, config::http_base_from_signaling};
 use mediaservo_common::protocol::PeerRole;
 use mediaservo_field::{PublishOptions, PushConfig, PushSession};
 use mediaservo_media::pipeline::generator::BitmapFont;
@@ -30,7 +30,9 @@ use core::{digit_templates, env_parse, now_us, read_datetime_ms};
 
 #[tokio::main]
 async fn main() {
-    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).try_init();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
     if let Err(e) = run().await {
         eprintln!("e2e_clock_loop FAILED: {e:#}");
         std::process::exit(1);
@@ -85,9 +87,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // trailer-based e2e (QoE) for cross-check
     let trailer = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(u32, bool)>::new()));
     let tsink = std::sync::Arc::clone(&trailer);
-    let qoe = consumer.on_qoe(Duration::from_secs(1), Box::new(move |s| {
-        tsink.lock().unwrap_or_else(|e| e.into_inner()).push((s.e2e_latency_ms, s.e2e_valid));
-    }));
+    let qoe = consumer.on_qoe(
+        Duration::from_secs(1),
+        Box::new(move |s| {
+            tsink.lock().unwrap_or_else(|e| e.into_inner()).push((s.e2e_latency_ms, s.e2e_valid));
+        }),
+    );
 
     let font = BitmapFont::new();
     let templates = digit_templates(&font);
@@ -99,16 +104,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Delay queue: each frame is released at arrival + inject_ms, so the measured
     // span shifts by exactly inject_ms without queue accumulation (the bounded
     // frames channel would otherwise back up and inflate the delay run-away).
-    let mut queue: std::collections::VecDeque<(mediaservo_client::VideoFrame, i64)> = std::collections::VecDeque::new();
+    let mut queue: std::collections::VecDeque<(mediaservo_client::VideoFrame, i64)> =
+        std::collections::VecDeque::new();
     let inject_us = inject_ms as i64 * 1000;
 
     while now_us() < deadline {
-        while queue.front().map_or(false, |(_, due)| *due <= now_us()) {
+        while queue.front().is_some_and(|(_, due)| *due <= now_us()) {
             let (f, _) = queue.pop_front().unwrap();
             attempts += 1;
             let read_us = now_us();
             let stride = f.width as usize;
-            if let Some(burned_ms) = read_datetime_ms(&f.data, stride, f.width, f.height, &templates) {
+            if let Some(burned_ms) =
+                read_datetime_ms(&f.data, stride, f.width, f.height, &templates)
+            {
                 let e2e = read_us / 1000 - burned_ms;
                 if (-2000..=10000).contains(&e2e) {
                     valid += 1;
@@ -124,10 +132,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             if std::env::var_os("CLOCK_DEBUG").is_some() && attempts == 0 && queue.is_empty() {
                 let st = f.width as usize;
                 let (mut mx, mut sum, mut n) = (0u8, 0u64, 0u64);
-                for py in core::OY..core::OY + core::GH { for px in core::OX..core::OX + 23 * core::GW {
-                    if (py * st + px) < f.data.len() { let v = f.data[py * st + px]; mx = mx.max(v); sum += v as u64; n += 1; }
-                } }
-                eprintln!("[clock-debug] w={} h={} data_len={} text_region max={} avg={}", f.width, f.height, f.data.len(), mx, if n > 0 { sum / n } else { 0 });
+                for py in core::OY..core::OY + core::GH {
+                    for px in core::OX..core::OX + 23 * core::GW {
+                        if (py * st + px) < f.data.len() {
+                            let v = f.data[py * st + px];
+                            mx = mx.max(v);
+                            sum += v as u64;
+                            n += 1;
+                        }
+                    }
+                }
+                eprintln!(
+                    "[clock-debug] w={} h={} data_len={} text_region max={} avg={}",
+                    f.width,
+                    f.height,
+                    f.data.len(),
+                    mx,
+                    sum.checked_div(n).unwrap_or(0)
+                );
             }
             let due = now_us() + inject_us;
             queue.push_back((f, due));
@@ -140,12 +162,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     e2e_samples.sort_unstable();
     let p = |q: f64| -> i64 {
-        if e2e_samples.is_empty() { return 0; }
+        if e2e_samples.is_empty() {
+            return 0;
+        }
         e2e_samples[((e2e_samples.len() - 1) as f64 * q) as usize]
     };
     let decode_rate = if attempts > 0 { valid as f64 / attempts as f64 } else { 0.0 };
-    let mut tr: Vec<i64> = trailer.lock().unwrap_or_else(|e| e.into_inner())
-        .iter().filter(|(_, v)| *v).map(|(e, _)| *e as i64).collect();
+    let mut tr: Vec<i64> = trailer
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, v)| *v)
+        .map(|(e, _)| *e as i64)
+        .collect();
     tr.sort_unstable();
     let tr_p50 = if tr.is_empty() { 0 } else { tr[tr.len() / 2] };
     let gap = p(0.5) - tr_p50;
@@ -154,7 +183,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
          \"attempts\":{attempts},\"valid\":{valid},\"decode_rate\":{decode_rate:.3},\
          \"e2e_ms\":{{\"p10\":{},\"p50\":{},\"p90\":{},\"min\":{},\"max\":{}}},\
          \"trailer_e2e_p50_ms\":{tr_p50},\"burned_minus_trailer_p50_ms\":{gap}}}",
-        p(0.1), p(0.5), p(0.9),
+        p(0.1),
+        p(0.5),
+        p(0.9),
         e2e_samples.first().copied().unwrap_or(0),
         e2e_samples.last().copied().unwrap_or(0),
     );

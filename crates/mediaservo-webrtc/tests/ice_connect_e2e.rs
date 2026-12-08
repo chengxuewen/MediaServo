@@ -24,6 +24,8 @@ struct CountingSink {
     count: Arc<AtomicU64>,
 }
 impl CountingSink {
+    // Kept for symmetry with the other sinks; not every test path constructs it.
+    #[allow(dead_code)]
     fn new() -> (Self, Arc<AtomicU64>) {
         let count = Arc::new(AtomicU64::new(0));
         (Self { count: count.clone() }, count)
@@ -53,10 +55,10 @@ async fn p2p_ice_reaches_connected_and_receives_frames() {
     let (tx, rx) = oneshot::channel::<()>();
     let tx = Arc::new(std::sync::Mutex::new(Some(tx)));
     pc1.on_peer_connection_state_change(move |state| {
-        if state == RTCPeerConnectionState::Connected {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(());
-            }
+        if state == RTCPeerConnectionState::Connected
+            && let Some(tx) = tx.lock().unwrap().take()
+        {
+            let _ = tx.send(());
         }
     });
 

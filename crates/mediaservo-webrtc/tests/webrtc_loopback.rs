@@ -11,7 +11,6 @@
 mod common;
 use common::loopback::{FpsCounter, create_connected_pair, generate_test_frame};
 
-use mediaservo_webrtc::factory::RTCPeerConnectionFactory;
 use mediaservo_webrtc::track::{TrackKind, TrackRef};
 use mediaservo_webrtc::traits::PeerConnectionApi;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,10 +65,8 @@ fn loopback_video_push_receive() {
         // Write test frames through TrackSender
         for i in 0..TEST_FRAMES {
             let frame = generate_test_frame(FRAME_WIDTH, FRAME_HEIGHT, i);
-            if let Some(tr) = pc1.get_track(&track_id) {
-                if let TrackRef::Sender(ts) = tr {
-                    ts.write_frame(&frame).await.expect("write frame");
-                }
+            if let Some(TrackRef::Sender(ts)) = pc1.get_track(&track_id) {
+                ts.write_frame(&frame).await.expect("write frame");
             }
             tokio::time::sleep(Duration::from_millis(FRAME_INTERVAL_MS)).await;
         }
@@ -106,7 +103,7 @@ fn loopback_data_channel_between_pcs() {
         let (pc1, _pc2) = create_connected_pair().await.expect("connect");
 
         // PC1 creates a data channel
-        let mut dc1 =
+        let dc1 =
             pc1.create_data_channel("loopback-dc", Default::default()).await.expect("create dc");
 
         assert_eq!(dc1.label(), "loopback-dc");

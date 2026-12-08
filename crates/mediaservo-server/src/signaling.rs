@@ -126,10 +126,9 @@ impl SignalingServer {
     pub fn floor_limits_for(&self, room_id: &str) -> mediaservo_common::floor::FloorLimits {
         let base = self.floor_global.limits;
         match &self.floor_room_store {
-            Some(store) => crate::floor::policy::resolve_limits(
-                base,
-                store.get(room_id).and_then(|r| r.floor),
-            ),
+            Some(store) => {
+                crate::floor::policy::resolve_limits(base, store.get(room_id).and_then(|r| r.floor))
+            }
             None => base,
         }
     }
@@ -476,9 +475,7 @@ async fn ws_handler(
     let max_size = server.ws_max_message_size;
     // `?observe=1` = "I am only watching" (the intercom board opens one such
     // connection per room). Transport-level and additive: old servers ignore it.
-    let observe_only = uri
-        .query()
-        .is_some_and(|q| q.split('&').any(|kv| kv == "observe=1"));
+    let observe_only = uri.query().is_some_and(|q| q.split('&').any(|kv| kv == "observe=1"));
     ws.max_message_size(max_size)
         .protocols(client_protocols)
         .on_upgrade(move |socket| handle_socket(socket, server, jwt_token, observe_only))
@@ -606,7 +603,8 @@ fn roster_entry_for(
     // client -- including the channel page's own listening connection -- joins as
     // a consumer, so that rule hid real participants and "N in room" read 0 for
     // web peers (V59 P0 probe). Explicit intent, not role guesswork.
-    let observer = observe_only && matches!(peer_role, mediaservo_common::protocol::PeerRole::Consumer);
+    let observer =
+        observe_only && matches!(peer_role, mediaservo_common::protocol::PeerRole::Consumer);
     match identity {
         SessionIdentity::Account(a) => RosterEntry {
             observer,
@@ -622,13 +620,9 @@ fn roster_entry_for(
             device_id: Some(id.clone()),
             sender: None,
         },
-        SessionIdentity::Legacy => RosterEntry {
-            observer,
-            username: None,
-            role: None,
-            device_id: None,
-            sender: None,
-        },
+        SessionIdentity::Legacy => {
+            RosterEntry { observer, username: None, role: None, device_id: None, sender: None }
+        }
     }
 }
 
@@ -783,21 +777,16 @@ async fn handle_socket(
                         peer_id: peer_id.clone(),
                         reason: reason.clone(),
                     });
-                    let error = SignalingMessage::Error {
-                        code,
-                        message: reason,
-                    };
-                    let _ = ws_sender
-                        .lock()
-                        .await
-                        .send(Message::Text(send_msg(&error).unwrap()))
-                        .await;
+                    let error = SignalingMessage::Error { code, message: reason };
+                    let _ =
+                        ws_sender.lock().await.send(Message::Text(send_msg(&error).unwrap())).await;
                     return;
                 }
                 // Account session: peer_id uses the username + a short random suffix
                 // (concurrent cockpits of the same account do not collide).
-                let role = CockpitRole::parse(claims.role.as_deref().expect("rejection checked above"))
-                    .expect("valid role");
+                let role =
+                    CockpitRole::parse(claims.role.as_deref().expect("rejection checked above"))
+                        .expect("valid role");
                 account_identity = Some(AccountIdentity {
                     username: claims.sub.clone(),
                     role,
@@ -1565,19 +1554,10 @@ async fn handle_socket(
                         .collect()
                 })
                 .unwrap_or_default();
-            let snapshot =
-                SignalingMessage::RoomPeers { room_id: room_id.clone(), peers };
-            let _ = ws_sender
-                .lock()
-                .await
-                .send(Message::Text(send_msg(&snapshot).unwrap()))
-                .await;
+            let snapshot = SignalingMessage::RoomPeers { room_id: room_id.clone(), peers };
+            let _ = ws_sender.lock().await.send(Message::Text(send_msg(&snapshot).unwrap())).await;
         }
-        server
-            .roster
-            .entry(room_id.clone())
-            .or_default()
-            .insert(peer_id.clone(), entry.clone());
+        server.roster.entry(room_id.clone()).or_default().insert(peer_id.clone(), entry.clone());
         // PeerJoined: direct delivery to ACCOUNT connections only -- never the
         // room broadcast channel (strict old device clients would crash; §7-20).
         let joined = SignalingMessage::PeerJoined {
@@ -1878,8 +1858,7 @@ async fn handle_socket(
                             if let Some(conn_id) = floor_conn_id.as_deref() {
                                 // §3.2 rate guard + room-level ceiling (the Arc is cloned out
                                 // before the await — no DashMap entry guard across locks)
-                                let room = server
-                                    .floor_room_opt(&relay_room);
+                                let room = server.floor_room_opt(&relay_room);
                                 let (rate_cap, room_ceiling) = match room {
                                     Some(room) => {
                                         let g = room.lock().await;
@@ -2027,9 +2006,7 @@ async fn handle_socket(
                                         &server,
                                         &relay_room,
                                         conn_id,
-                                        FloorEvent::QueueClear {
-                                            actor: relay_peer_id.clone(),
-                                        },
+                                        FloorEvent::QueueClear { actor: relay_peer_id.clone() },
                                     )
                                     .await;
                                 }
@@ -2129,7 +2106,8 @@ async fn handle_socket(
                                 .await;
                                 // dispatcher sees the fresh truth immediately (D12 scope)
                                 let snap =
-                                    floor_snapshot_msg(&server, &relay_room, relay_floor_role).await;
+                                    floor_snapshot_msg(&server, &relay_room, relay_floor_role)
+                                        .await;
                                 let _ = server.floor_registry.deliver(conn_id, &snap);
                             } else {
                                 let err = SignalingMessage::Error {
@@ -2172,7 +2150,8 @@ async fn handle_socket(
                                 )
                                 .await;
                                 let snap =
-                                    floor_snapshot_msg(&server, &relay_room, relay_floor_role).await;
+                                    floor_snapshot_msg(&server, &relay_room, relay_floor_role)
+                                        .await;
                                 let _ = server.floor_registry.deliver(conn_id, &snap);
                             } else {
                                 let err = SignalingMessage::Error {
@@ -2759,10 +2738,7 @@ pub(crate) async fn apply_floor_event(
     };
     let floor_detail = match &event {
         FloorEvent::Request { peer, .. } => {
-            match server
-                .grant_sources
-                .get(&(room_id.to_string(), peer.clone()))
-                .map(|v| v.clone())
+            match server.grant_sources.get(&(room_id.to_string(), peer.clone())).map(|v| v.clone())
             {
                 Some(source) => format!("{event:?} source={source}"),
                 None => format!("{event:?}"),
@@ -2972,11 +2948,8 @@ pub(crate) async fn apply_floor_event(
     let (floor_generation, floor_summary) = {
         let g = room.lock().await;
         let st = g.state();
-        let holder = if st.grants().is_empty() {
-            "idle".to_string()
-        } else {
-            st.grants().join("+")
-        };
+        let holder =
+            if st.grants().is_empty() { "idle".to_string() } else { st.grants().join("+") };
         (
             st.generation(),
             format!(

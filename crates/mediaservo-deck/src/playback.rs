@@ -5,6 +5,9 @@
 
 use std::path::PathBuf;
 
+// The frame types are only used by the ffmpeg backend below; gate the import with the same feature
+// so a build without `backend-ffmpeg` does not carry (and warn on) unused imports.
+#[cfg(feature = "backend-ffmpeg")]
 use mediaservo_codec::frame::{Plane, VideoFrame};
 
 use crate::DeckError;

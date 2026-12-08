@@ -241,8 +241,8 @@ impl App {
             FrameVariant::from_i420("Scale 50%", &i420_scale(&i420, w / 2, h / 2)),
             FrameVariant::from_i420("Scale 25%", &i420_scale(&i420, w / 4, h / 4)),
             {
-                let cx = ((w - 960).min(w)) / 2 & !1;
-                let cy = ((h - 540).min(h)) / 2 & !1;
+                let cx = (((w - 960).min(w)) / 2) & !1;
+                let cy = (((h - 540).min(h)) / 2) & !1;
                 let crop_w = w.min(960);
                 let crop_h = h.min(540);
                 FrameVariant::from_i420("Crop Center", &i420_crop(&i420, cx, cy, crop_w, crop_h))
@@ -252,8 +252,8 @@ impl App {
             FrameVariant::from_i420("Rotate 270°", &i420_rotate(&i420, VideoRotation::Rotation270)),
             {
                 let half = i420_scale(&i420, w / 2, h / 2);
-                let cx = ((half.width() - w / 4).min(half.width())) / 2 & !1;
-                let cy = ((half.height() - h / 4).min(half.height())) / 2 & !1;
+                let cx = (((half.width() - w / 4).min(half.width())) / 2) & !1;
+                let cy = (((half.height() - h / 4).min(half.height())) / 2) & !1;
                 let crop_w = half.width().min(w / 4);
                 let crop_h = half.height().min(h / 4);
                 FrameVariant::from_i420("Scale→Crop", &i420_crop(&half, cx, cy, crop_w, crop_h))
@@ -439,21 +439,20 @@ impl eframe::App for App {
                             ui.heading("Transform");
                             ui.separator();
 
-                            if ui.button("Original").clicked() {
-                                if let Some(ref s) = self.single {
-                                    let (rgba, w, h) =
-                                        Self::i420_to_frame("Original", &s.orig_i420);
-                                    let ow = s.orig_i420.width();
-                                    let oh = s.orig_i420.height();
-                                    self.single = Some(SingleViewState {
-                                        selected_label: format!("Original {ow}×{oh} I420"),
-                                        selected_rgba: rgba,
-                                        selected_w: w,
-                                        selected_h: h,
-                                        orig_i420: s.orig_i420.clone(),
-                                        texture: None,
-                                    });
-                                }
+                            if ui.button("Original").clicked()
+                                && let Some(ref s) = self.single
+                            {
+                                let (rgba, w, h) = Self::i420_to_frame("Original", &s.orig_i420);
+                                let ow = s.orig_i420.width();
+                                let oh = s.orig_i420.height();
+                                self.single = Some(SingleViewState {
+                                    selected_label: format!("Original {ow}×{oh} I420"),
+                                    selected_rgba: rgba,
+                                    selected_w: w,
+                                    selected_h: h,
+                                    orig_i420: s.orig_i420.clone(),
+                                    texture: None,
+                                });
                             }
                             ui.separator();
 

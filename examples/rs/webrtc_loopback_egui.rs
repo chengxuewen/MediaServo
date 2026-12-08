@@ -212,7 +212,7 @@ fn run_p2p(p: Arc<Pipeline>) {
         pc_sender.set_local_description(&offer).await.expect("set local");
         pc_receiver.set_remote_description(&offer).await.expect("set remote");
 
-        let answer = pc_receiver.create_answer(&RTCAnswerOptions::default()).await.expect("answer");
+        let answer = pc_receiver.create_answer(&RTCAnswerOptions).await.expect("answer");
         pc_receiver.set_local_description(&answer).await.expect("set local");
         pc_sender.set_remote_description(&answer).await.expect("set remote");
         let s = format!("{:?}", pc_sender.connection_state());

@@ -19,10 +19,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
-use mediaservo_client::{auth::login, config::http_base_from_signaling, ClientConfig, RoomSession};
+use mediaservo_client::{ClientConfig, RoomSession, auth::login, config::http_base_from_signaling};
 use mediaservo_common::protocol::PeerRole;
 use mediaservo_field::{PublishOptions, PushConfig, PushSession};
-use mediaservo_media::pipeline::generator::{Anchor, BitmapFont, TextBurner, TimestampFormat, TimestampOverlay};
+use mediaservo_media::pipeline::generator::{
+    Anchor, BitmapFont, TextBurner, TimestampFormat, TimestampOverlay,
+};
 
 use core::{digit_templates, env_parse, i420_to_rgb, now_us, read_datetime_ms};
 
@@ -51,10 +53,10 @@ fn spawn_loop(latest: Latest, stats: SharedStats) {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let st = Arc::clone(&stats);
         rt.block_on(async move {
-            if let Err(e) = loop_async(latest, stats).await {
-                if let Ok(mut s) = st.lock() {
-                    s.status = format!("error: {e}");
-                }
+            if let Err(e) = loop_async(latest, stats).await
+                && let Ok(mut s) = st.lock()
+            {
+                s.status = format!("error: {e}");
             }
         });
     });
@@ -66,10 +68,15 @@ async fn loop_async(latest: Latest, stats: SharedStats) -> Result<(), Box<dyn st
     let user = std::env::var("MSRTC_USER").unwrap_or_else(|_| "admin".into());
     let pass = std::env::var("MSRTC_PASS").unwrap_or_else(|_| "admin123".into());
     let room = format!("clockgui-{}", std::process::id());
-    if let Ok(mut s) = stats.lock() { s.room = room.clone(); s.status = "connecting".into(); }
+    if let Ok(mut s) = stats.lock() {
+        s.room = room.clone();
+        s.status = "connecting".into();
+    }
 
     let mut pcfg = PushConfig::new(url.clone(), psk, room.clone());
-    pcfg.width = W; pcfg.height = H; pcfg.framerate = 30;
+    pcfg.width = W;
+    pcfg.height = H;
+    pcfg.framerate = 30;
     pcfg.bitrate_kbps = env_parse("SFU_E2E_BITRATE", 2000);
     #[allow(deprecated)] // kept for parity with the CLI flag; the SDK field is not wired
     {
@@ -77,20 +84,29 @@ async fn loop_async(latest: Latest, stats: SharedStats) -> Result<(), Box<dyn st
     }
     let (mut push, _events) = PushSession::connect(pcfg.clone()).await?;
     let mut opts = PublishOptions::default();
-    if let Ok(c) = std::env::var("SFU_E2E_CODEC") { opts.codec = c; }
+    if let Ok(c) = std::env::var("SFU_E2E_CODEC") {
+        opts.codec = c;
+    }
     push.publish_video(&pcfg, &opts).await?;
     push.start_video_frames(&pcfg)?;
 
     let http_base = http_base_from_signaling(&url)?;
     let token = login(&http_base, &user, &pass).await?;
     let ccfg = ClientConfig {
-        signaling_url: url.clone(), room_id: room.clone(), psk: None,
-        jwt: Some(token.jwt), role: PeerRole::Consumer, hmac_key: None, identity_dir: None,
+        signaling_url: url.clone(),
+        room_id: room.clone(),
+        psk: None,
+        jwt: Some(token.jwt),
+        role: PeerRole::Consumer,
+        hmac_key: None,
+        identity_dir: None,
     };
     let mut pull = RoomSession::connect(&ccfg).await?;
     let producer = pull.wait_video_producer(Duration::from_secs(30)).await?;
     let mut consumer = pull.consume(&producer).await?;
-    if let Ok(mut s) = stats.lock() { s.status = "playing".into(); }
+    if let Ok(mut s) = stats.lock() {
+        s.status = "playing".into();
+    }
 
     let font = BitmapFont::new();
     let templates = digit_templates(&font);
@@ -107,9 +123,13 @@ async fn loop_async(latest: Latest, stats: SharedStats) -> Result<(), Box<dyn st
             if let Some(b) = burned {
                 let e2e = read_us / 1000 - b;
                 if (-2000..=10000).contains(&e2e) {
-                    s.valid += 1; s.last_e2e = e2e;
+                    s.valid += 1;
+                    s.last_e2e = e2e;
                     if let Ok(mut l) = latest.lock() {
-                        *l = Some(Received { rgb: i420_to_rgb(&f.data, f.width, f.height), e2e_ms: e2e });
+                        *l = Some(Received {
+                            rgb: i420_to_rgb(&f.data, f.width, f.height),
+                            e2e_ms: e2e,
+                        });
                     }
                 }
             }
@@ -123,7 +143,9 @@ fn local_clock_rgb() -> Vec<u8> {
     let cw = w.div_ceil(2);
     let ch = h.div_ceil(2);
     let mut data = vec![128u8; w * h + 2 * cw * ch];
-    for i in 0..w * h { data[i] = 100; } // gray luma background
+    for v in data.iter_mut().take(w * h) {
+        *v = 100;
+    } // gray luma background
     let burner = TextBurner::new(BitmapFont::new(), true, Anchor::TopLeft);
     let overlay = TimestampOverlay::new(burner, TimestampFormat::DateTime);
     let (y, rest) = data.split_at_mut(w * h);
@@ -148,7 +170,14 @@ impl App {
     }
 }
 
-fn show_image(ui: &mut egui::Ui, ctx: &egui::Context, tex: &mut Option<egui::TextureHandle>, name: &str, rgb: &[u8], size: [usize; 2]) {
+fn show_image(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    tex: &mut Option<egui::TextureHandle>,
+    name: &str,
+    rgb: &[u8],
+    size: [usize; 2],
+) {
     let rgba: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
     let img = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
     if let Some(t) = tex.as_mut() {
@@ -192,7 +221,14 @@ impl eframe::App for App {
                     let got = self.latest.lock().unwrap().take();
                     if let Some(r) = got {
                         ui.label(format!("e2e = {} ms", r.e2e_ms));
-                        show_image(ui, ctx, &mut self.recv_tex, "recv", &r.rgb, [W as usize, H as usize]);
+                        show_image(
+                            ui,
+                            ctx,
+                            &mut self.recv_tex,
+                            "recv",
+                            &r.rgb,
+                            [W as usize, H as usize],
+                        );
                     } else {
                         ui.label("waiting for frames...");
                     }

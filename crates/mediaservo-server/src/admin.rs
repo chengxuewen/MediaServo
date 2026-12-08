@@ -68,16 +68,44 @@ pub struct AdminState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AdminEvent {
-    DeviceOnline { device_id: String, timestamp: String },
-    DeviceOffline { device_id: String, timestamp: String },
-    StreamCreate { device_id: String, stream_id: String, timestamp: String },
-    StreamDestroy { device_id: String, stream_id: String, timestamp: String },
-    ConsumerJoin { peer_id: String, device_id: String, stream_id: String, timestamp: String },
-    ConsumerLeave { peer_id: String, device_id: String, stream_id: String, timestamp: String },
+    DeviceOnline {
+        device_id: String,
+        timestamp: String,
+    },
+    DeviceOffline {
+        device_id: String,
+        timestamp: String,
+    },
+    StreamCreate {
+        device_id: String,
+        stream_id: String,
+        timestamp: String,
+    },
+    StreamDestroy {
+        device_id: String,
+        stream_id: String,
+        timestamp: String,
+    },
+    ConsumerJoin {
+        peer_id: String,
+        device_id: String,
+        stream_id: String,
+        timestamp: String,
+    },
+    ConsumerLeave {
+        peer_id: String,
+        device_id: String,
+        stream_id: String,
+        timestamp: String,
+    },
     /// P4-2: floor state changed (one per mutation, final truth after the
     /// reconcile cascade). The console refreshes the room's snapshot on receipt
     /// (push < 1 s acceptance); `summary` is a compact one-line state render.
-    FloorChanged { room_id: String, generation: u64, summary: String },
+    FloorChanged {
+        room_id: String,
+        generation: u64,
+        summary: String,
+    },
 }
 
 macro_rules! event_ts {
@@ -152,19 +180,13 @@ pub fn admin_router(state: AdminState) -> Router {
         // silently match NOTHING as a literal path).
         .route("/api/admin/floor", get(floor_index))
         .route("/api/admin/floor/:room", get(floor_snapshot))
-        .route(
-            "/api/admin/floor/:room/force-release",
-            axum::routing::post(floor_force_release),
-        )
+        .route("/api/admin/floor/:room/force-release", axum::routing::post(floor_force_release))
         .route("/api/admin/floor/:room/mute", axum::routing::post(floor_mute))
         .route("/api/admin/floor/:room/mode", axum::routing::post(floor_mode))
         // Managed-room config CRUD (P4-3, O20/RM12-C). NOT /api/admin/rooms:
         // that collection is the RUNTIME room list (pre-P4). GET = admin +
         // dispatcher; POST/PUT/DELETE = admin-only (auth_middleware).
-        .route(
-            "/api/admin/managed-rooms",
-            get(managed_rooms_list).post(managed_rooms_create),
-        )
+        .route("/api/admin/managed-rooms", get(managed_rooms_list).post(managed_rooms_create))
         .route(
             "/api/admin/managed-rooms/:id",
             get(managed_rooms_get).put(managed_rooms_update).delete(managed_rooms_remove),
@@ -1225,12 +1247,8 @@ async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value>
     if !state.signaling.floor_enabled {
         return Json(serde_json::json!({ "rooms": [], "floor_enabled": false }));
     }
-    let mut ids: Vec<String> = state
-        .signaling
-        .floor_rooms
-        .iter()
-        .map(|e| e.key().clone())
-        .collect();
+    let mut ids: Vec<String> =
+        state.signaling.floor_rooms.iter().map(|e| e.key().clone()).collect();
     ids.sort();
     let mut rooms = Vec::with_capacity(ids.len());
     for id in ids {
@@ -1256,11 +1274,8 @@ async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value>
                 people.len()
             })
             .unwrap_or(0);
-        let Some(lock) = state
-            .signaling
-            .floor_rooms
-            .get(&id)
-            .map(|a| std::sync::Arc::clone(a.value()))
+        let Some(lock) =
+            state.signaling.floor_rooms.get(&id).map(|a| std::sync::Arc::clone(a.value()))
         else {
             continue;
         };
@@ -1279,17 +1294,18 @@ async fn floor_index(State(state): State<AdminState>) -> Json<serde_json::Value>
         v["state"] = serde_json::json!(derived);
         v["roster_count"] = serde_json::json!(roster_count);
         // V60: parallel to `grants` (`mic` unless the peer asked for synthetic).
-        v["grant_sources"] = serde_json::json!(g
-            .state()
-            .grants()
-            .iter()
-            .map(|p| state
-                .signaling
-                .grant_sources
-                .get(&(id.clone(), p.clone()))
-                .map(|v| v.clone())
-                .unwrap_or_else(|| "mic".to_string()))
-            .collect::<Vec<_>>());
+        v["grant_sources"] = serde_json::json!(
+            g.state()
+                .grants()
+                .iter()
+                .map(|p| state
+                    .signaling
+                    .grant_sources
+                    .get(&(id.clone(), p.clone()))
+                    .map(|v| v.clone())
+                    .unwrap_or_else(|| "mic".to_string()))
+                .collect::<Vec<_>>()
+        );
         // V59 P5: the display name comes from rooms.yaml (`name:` on the managed
         // room). Absent = null, and the board falls back to the room id.
         v["name"] = state
@@ -1473,17 +1489,17 @@ async fn managed_rooms_create(
             Json(ErrorResponse { error: "managed room id must be 1..=128 chars".into() }),
         ));
     }
-    let entry =
-        crate::room_config::ManagedRoom {
+    let entry = crate::room_config::ManagedRoom {
         id: id.clone(),
         kind: req.kind,
         name: req.name,
         video: req.video,
         floor: req.floor,
     };
-    state.room_config.create(entry).map_err(|e| {
-        (StatusCode::CONFLICT, Json(ErrorResponse { error: e.to_string() }))
-    })?;
+    state
+        .room_config
+        .create(entry)
+        .map_err(|e| (StatusCode::CONFLICT, Json(ErrorResponse { error: e.to_string() })))?;
     crate::audit::log_event(crate::audit::AuditEvent::RoomConfigChanged {
         action: "create".into(),
         room_id: id.clone(),
@@ -2190,12 +2206,19 @@ pub(crate) mod tests {
                 .unwrap()
         };
         // declare (consent recorded) -- unique room keeps parallel tests independent
-        let resp = app.clone().oneshot(hdr(Method::POST, "/api/admin/evidence?room_id=ev-test&label=spurt")).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(hdr(Method::POST, "/api/admin/evidence?room_id=ev-test&label=spurt"))
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
         let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let id = v["item"]["id"].as_str().unwrap().to_string();
-        assert_eq!(v["item"]["retain_until"].as_u64().unwrap() - v["item"]["ts"].as_u64().unwrap(), 7 * 24 * 3600);
+        assert_eq!(
+            v["item"]["retain_until"].as_u64().unwrap() - v["item"]["ts"].as_u64().unwrap(),
+            7 * 24 * 3600
+        );
         // list shows it with the honest source mark
         let resp = app.clone().oneshot(hdr(Method::GET, "/api/admin/evidence")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -2204,14 +2227,23 @@ pub(crate) mod tests {
         assert_eq!(v["source"], "server-disk");
         assert!(v["items"].as_array().unwrap().iter().any(|i| i["id"] == id.as_str()));
         // download returns the raw bytes
-        let resp = app.clone().oneshot(hdr(Method::GET, &format!("/api/admin/evidence/{id}"))).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(hdr(Method::GET, &format!("/api/admin/evidence/{id}")))
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         assert_eq!(&body[..], &[1u8, 2, 3, 4]);
         // withdraw (irreversible clear)
-        let resp = app.clone().oneshot(hdr(Method::DELETE, &format!("/api/admin/evidence/{id}"))).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(hdr(Method::DELETE, &format!("/api/admin/evidence/{id}")))
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let resp = app.oneshot(hdr(Method::GET, &format!("/api/admin/evidence/{id}"))).await.unwrap();
+        let resp =
+            app.oneshot(hdr(Method::GET, &format!("/api/admin/evidence/{id}"))).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
@@ -2267,185 +2299,184 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-async fn floor_index_lists_every_seeded_room_with_derived_state() {
-    let mut state = make_state().await;
-    state.signaling.floor_enabled = true;
-    seed_floor_room(&state, "talk-beta");
-    seed_floor_room(&state, "talk-alpha");
-    let token = admin_token(&state);
-    let app = admin_router(state);
+    async fn floor_index_lists_every_seeded_room_with_derived_state() {
+        let mut state = make_state().await;
+        state.signaling.floor_enabled = true;
+        seed_floor_room(&state, "talk-beta");
+        seed_floor_room(&state, "talk-alpha");
+        let token = admin_token(&state);
+        let app = admin_router(state);
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/admin/floor")
-                .header("Authorization", format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/admin/floor")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let rooms = v["rooms"].as_array().unwrap();
-    assert_eq!(rooms.len(), 2, "one row per seeded room");
-    assert_eq!(rooms[0]["room_id"], "talk-alpha", "sorted by room id");
-    assert_eq!(rooms[1]["room_id"], "talk-beta");
-    for r in rooms {
-        assert_eq!(r["state"], "idle");
-        assert_eq!(r["roster_count"], 0);
-        assert!(
-            r["name"].is_null(),
-            "no managed-room entry -> null, the board falls back to the id"
-        );
-        assert!(r["queue"].as_array().unwrap().is_empty());
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let rooms = v["rooms"].as_array().unwrap();
+        assert_eq!(rooms.len(), 2, "one row per seeded room");
+        assert_eq!(rooms[0]["room_id"], "talk-alpha", "sorted by room id");
+        assert_eq!(rooms[1]["room_id"], "talk-beta");
+        for r in rooms {
+            assert_eq!(r["state"], "idle");
+            assert_eq!(r["roster_count"], 0);
+            assert!(
+                r["name"].is_null(),
+                "no managed-room entry -> null, the board falls back to the id"
+            );
+            assert!(r["queue"].as_array().unwrap().is_empty());
+        }
+        assert_eq!(v["floor_enabled"], true);
     }
-    assert_eq!(v["floor_enabled"], true);
-}
 
-#[tokio::test]
-async fn floor_index_reports_roster_count_without_joining() {
-    let mut state = make_state().await;
-    state.signaling.floor_enabled = true;
-    seed_floor_room(&state, "talk-alpha");
-    let inner = dashmap::DashMap::new();
-    for peer in ["p1", "p2"] {
+    #[tokio::test]
+    async fn floor_index_reports_roster_count_without_joining() {
+        let mut state = make_state().await;
+        state.signaling.floor_enabled = true;
+        seed_floor_room(&state, "talk-alpha");
+        let inner = dashmap::DashMap::new();
+        for peer in ["p1", "p2"] {
+            inner.insert(
+                peer.to_string(),
+                crate::signaling::RosterEntry {
+                    observer: false,
+                    username: Some(peer.into()),
+                    role: None,
+                    device_id: None,
+                    sender: None,
+                },
+            );
+        }
+        state.signaling.roster.insert("talk-alpha".to_string(), inner);
+        let token = admin_token(&state);
+        let app = admin_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/admin/floor")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["rooms"][0]["roster_count"], 2);
+    }
+
+    #[tokio::test]
+    async fn floor_index_does_not_count_consumer_observers() {
+        let mut state = make_state().await;
+        state.signaling.floor_enabled = true;
+        seed_floor_room(&state, "talk-alpha");
+        let inner = dashmap::DashMap::new();
+        // One real participant plus the board's own read-only viewer connection:
+        // the aggregate must report 1, not 2 (D295 observer rule).
         inner.insert(
-            peer.to_string(),
+            "p1".to_string(),
             crate::signaling::RosterEntry {
                 observer: false,
-                username: Some(peer.into()),
+                username: Some("field.03".into()),
                 role: None,
                 device_id: None,
                 sender: None,
             },
         );
-    }
-    state.signaling.roster.insert("talk-alpha".to_string(), inner);
-    let token = admin_token(&state);
-    let app = admin_router(state);
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/admin/floor")
-                .header("Authorization", format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["rooms"][0]["roster_count"], 2);
-}
-
-#[tokio::test]
-async fn floor_index_does_not_count_consumer_observers() {
-    let mut state = make_state().await;
-    state.signaling.floor_enabled = true;
-    seed_floor_room(&state, "talk-alpha");
-    let inner = dashmap::DashMap::new();
-    // One real participant plus the board's own read-only viewer connection:
-    // the aggregate must report 1, not 2 (D295 observer rule).
-    inner.insert(
-        "p1".to_string(),
-        crate::signaling::RosterEntry {
-            observer: false,
-            username: Some("field.03".into()),
-            role: None,
-            device_id: None,
-            sender: None,
-        },
-    );
-    inner.insert(
-        "viewer".to_string(),
-        crate::signaling::RosterEntry {
-            observer: true,
-            username: Some("admin".into()),
-            role: None,
-            device_id: None,
-            sender: None,
-        },
-    );
-    state.signaling.roster.insert("talk-alpha".to_string(), inner);
-    let token = admin_token(&state);
-    let app = admin_router(state);
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/admin/floor")
-                .header("Authorization", format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        v["rooms"][0]["roster_count"], 1,
-        "the board's own consumer connection must not inflate the count"
-    );
-}
-
-#[tokio::test]
-async fn floor_index_counts_people_not_connections() {
-    // V59 (A6): one web client opens TWO connections to a room (a listening
-    // consumer plus a producing one). Both are participants -- only the board's
-    // explicit `?observe=1` connection is an observer -- and they must collapse
-    // to one person, otherwise "N in room" reads 2 for a single human.
-    let mut state = make_state().await;
-    state.signaling.floor_enabled = true;
-    seed_floor_room(&state, "talk-alpha");
-    let inner = dashmap::DashMap::new();
-    for peer in ["listen-1", "produce-1"] {
         inner.insert(
-            peer.to_string(),
+            "viewer".to_string(),
             crate::signaling::RosterEntry {
-                observer: false,
-                username: Some("dispatch.a".into()),
+                observer: true,
+                username: Some("admin".into()),
                 role: None,
                 device_id: None,
                 sender: None,
             },
         );
+        state.signaling.roster.insert("talk-alpha".to_string(), inner);
+        let token = admin_token(&state);
+        let app = admin_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/admin/floor")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v["rooms"][0]["roster_count"], 1,
+            "the board's own consumer connection must not inflate the count"
+        );
     }
-    state.signaling.roster.insert("talk-alpha".to_string(), inner);
-    let token = admin_token(&state);
-    let app = admin_router(state);
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/admin/floor")
-                .header("Authorization", format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    #[tokio::test]
+    async fn floor_index_counts_people_not_connections() {
+        // V59 (A6): one web client opens TWO connections to a room (a listening
+        // consumer plus a producing one). Both are participants -- only the board's
+        // explicit `?observe=1` connection is an observer -- and they must collapse
+        // to one person, otherwise "N in room" reads 2 for a single human.
+        let mut state = make_state().await;
+        state.signaling.floor_enabled = true;
+        seed_floor_room(&state, "talk-alpha");
+        let inner = dashmap::DashMap::new();
+        for peer in ["listen-1", "produce-1"] {
+            inner.insert(
+                peer.to_string(),
+                crate::signaling::RosterEntry {
+                    observer: false,
+                    username: Some("dispatch.a".into()),
+                    role: None,
+                    device_id: None,
+                    sender: None,
+                },
+            );
+        }
+        state.signaling.roster.insert("talk-alpha".to_string(), inner);
+        let token = admin_token(&state);
+        let app = admin_router(state);
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        v["rooms"][0]["roster_count"], 1,
-        "two connections from one account are one person"
-    );
-}
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/admin/floor")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
 
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v["rooms"][0]["roster_count"], 1,
+            "two connections from one account are one person"
+        );
+    }
 
     #[tokio::test]
     async fn floor_index_uses_the_managed_room_display_name() {
@@ -2493,7 +2524,7 @@ async fn floor_index_counts_people_not_connections() {
         assert_eq!(v["rooms"][0]["name"], "Alpha · Gate crew");
     }
 
-#[tokio::test]
+    #[tokio::test]
     async fn floor_rest_disabled_gate_404s_even_when_seeded() {
         let mut state = make_state().await;
         state.signaling.floor_enabled = false; // the MEDIASERVO_FLOOR_ENABLED gate
@@ -2563,13 +2594,11 @@ async fn floor_index_counts_people_not_connections() {
             let entry = state.signaling.floor_rooms.get("talk-rest").unwrap();
             Arc::clone(entry.value())
         };
-        room.lock()
-            .await
-            .apply(mediaservo_common::floor::FloorEvent::Request {
-                peer: "op-1".into(),
-                priority: 0,
-                preempt: false,
-            });
+        room.lock().await.apply(mediaservo_common::floor::FloorEvent::Request {
+            peer: "op-1".into(),
+            priority: 0,
+            preempt: false,
+        });
 
         let app = admin_router(state);
 
@@ -2727,7 +2756,8 @@ async fn floor_index_counts_people_not_connections() {
     async fn managed_rooms_crud_lifecycle_and_live_resolve() {
         // SB-2: serialize against room_config tests — set_managed_rooms is a
         // process-global REPLACE and parallel stores race the live-resolve asserts.
-        let _rooms_guard = crate::room_config::ROOM_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _rooms_guard =
+            crate::room_config::ROOM_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let state = make_state().await;
         let token = admin_token(&state);
         let app = admin_router(state);
@@ -2904,10 +2934,8 @@ async fn floor_index_counts_people_not_connections() {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["uris"][0], "turn:turn.example.com:3478?transport=udp");
         let username = v["username"].as_str().unwrap().parse::<u64>().unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         assert!((username > now) && (username - now) <= 3601, "expiry = now + ttl");
         assert_eq!(v["credential"].as_str().unwrap().len(), 28, "base64(SHA1) = 28 chars");
         assert_eq!(v["ttl"], serde_json::json!(3600));

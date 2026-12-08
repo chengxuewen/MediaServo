@@ -35,7 +35,8 @@ fn async_bodies(src: &str) -> Vec<(&str, usize, &str)> {
     while let Some(pos) = src[from..].find("async fn ") {
         let start = from + pos;
         let rest = &src[start + "async fn ".len()..];
-        let name_end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let name_end =
+            rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
         let name = &rest[..name_end];
         let Some(brace_rel) = src[start..].find('{') else { break };
         let brace = start + brace_rel;
@@ -90,7 +91,9 @@ fn mentions(body: &str, receiver: &str, field: &str) -> bool {
 fn production_src<'a>(src: &'a str, cut: &str, path: &str) -> &'a str {
     match src.find(cut) {
         Some(i) => &src[..i],
-        None => panic!("cut marker {cut:?} not found in {path}; the scanner would cover the test modules"),
+        None => panic!(
+            "cut marker {cut:?} not found in {path}; the scanner would cover the test modules"
+        ),
     }
 }
 
@@ -110,7 +113,8 @@ fn no_dashmap_guard_in_async_fns() {
         let prod = production_src(src, cut, path);
         scanned += async_bodies(prod).len();
         for (fname, line) in violations_of(prod, receiver, field) {
-            problems.push(format!("{path}:{line}: async fn `{fname}` touches `{receiver}.{field}`"));
+            problems
+                .push(format!("{path}:{line}: async fn `{fname}` touches `{receiver}.{field}`"));
         }
     }
     // Coverage floor: a truncated scan (lost cut marker, broken brace walk) must not pass silently.
@@ -136,7 +140,8 @@ fn detector_catches_a_known_violation() {
         "detector must flag the split-form guard"
     );
 
-    let aliased = "impl X { pub async fn h(&self) { let r = &self.rooms; r.get(\"x\"); foo().await; } }";
+    let aliased =
+        "impl X { pub async fn h(&self) { let r = &self.rooms; r.get(\"x\"); foo().await; } }";
     assert_eq!(
         violations_of(aliased, "self", "rooms"),
         vec![("h".to_string(), 1)],
@@ -147,5 +152,8 @@ fn detector_catches_a_known_violation() {
     assert!(violations_of(clean, "self", "rooms").is_empty());
 
     let other_field = "impl X { pub async fn k(&self) { let n = self.rooms_x.len(); n.await; } }";
-    assert!(violations_of(other_field, "self", "rooms").is_empty(), "similar names are not this field");
+    assert!(
+        violations_of(other_field, "self", "rooms").is_empty(),
+        "similar names are not this field"
+    );
 }

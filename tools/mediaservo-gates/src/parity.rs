@@ -63,12 +63,8 @@ pub fn workspace_version(root: &Path) -> Result<String, String> {
 
 /// Pure half of rule 1 — fixture-testable.
 fn pick_workspace_version(json: &serde_json::Value) -> Result<String, String> {
-    const DELIVERY: [&str; 4] = [
-        "mediaservo-host",
-        "mediaservo-server",
-        "mediaservo-field",
-        "mediaservo-client",
-    ];
+    const DELIVERY: [&str; 4] =
+        ["mediaservo-host", "mediaservo-server", "mediaservo-field", "mediaservo-client"];
     let pkgs = json["packages"]
         .as_array()
         .ok_or_else(|| "cargo metadata: no packages array".to_string())?;
@@ -164,10 +160,8 @@ mod tests {
     }
 
     fn meta(versions: &[(&str, &str)]) -> serde_json::Value {
-        let pkgs: Vec<serde_json::Value> = versions
-            .iter()
-            .map(|(n, v)| serde_json::json!({ "name": n, "version": v }))
-            .collect();
+        let pkgs: Vec<serde_json::Value> =
+            versions.iter().map(|(n, v)| serde_json::json!({ "name": n, "version": v })).collect();
         serde_json::json!({ "packages": pkgs })
     }
 

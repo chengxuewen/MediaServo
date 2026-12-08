@@ -1405,6 +1405,7 @@ mod tests {
     }
 
     /// Synthesize an unattached bus handle (bus None).
+    #[allow(dead_code)] // kept as a test fixture even when no current case uses it
     fn bus_handle_closed() -> *mut mediaservo_link_bus_t {
         let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         Box::into_raw(Box::new(mediaservo_link_bus_t {

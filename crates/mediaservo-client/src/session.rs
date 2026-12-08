@@ -1004,10 +1004,6 @@ mod tests {
     use super::*;
     use mediaservo_webrtc::stats::{RTCInboundRtpStreamStats, RTCStats};
 
-    fn mk(bytes: u64, w: u32, fps: f64) -> RTCStats {
-        mk_keyed("x", 1, 0.0, bytes, w, fps)
-    }
-
     fn mk_keyed(id: &str, ssrc: u32, ts: f64, bytes: u64, w: u32, fps: f64) -> RTCStats {
         RTCStats::InboundRtp(RTCInboundRtpStreamStats {
             id: id.into(),

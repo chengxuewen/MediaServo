@@ -29,7 +29,8 @@ use crate::track::{RTCAudioTrackConfig, TrackKind, TrackReceiver};
 // Off by default (env-gated), one shot per process. `MEDIASERVO_STATS_DUMP_PATH`
 // selects the file (default /tmp/mediaservo-stats.json).
 static STATS_DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static FRAME_CLOCK_DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FRAME_CLOCK_DUMPED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn maybe_dump_raw_stats(json: &str) {
     if std::env::var_os("MEDIASERVO_STATS_DUMP").is_none() {
@@ -1270,11 +1271,7 @@ impl WebrtcSysPc {
         track: cxx::SharedPtr<webrtc_sys::media_stream_track::ffi::MediaStreamTrack>,
         trailer: Option<TrailerSlot>,
     ) {
-        self.callbacks
-            .staged_media_tracks
-            .lock()
-            .unwrap()
-            .push(StagedMedia { track, trailer });
+        self.callbacks.staged_media_tracks.lock().unwrap().push(StagedMedia { track, trailer });
     }
 
     pub(crate) async fn create_data_channel(
@@ -1642,21 +1639,15 @@ impl TrackWriteBackend for WebrtcSysTrack {
         // (the has_packet_trailer && packet_trailer_handler_ guard), so here we
         // only (a) lazily attach the handler to the VideoTrackSource once and
         // (b) stamp user_timestamp (the monotonic capture clock, us) + frame_id.
-        let frame_id = self
-            .frame_seq
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1;
+        let frame_id = self.frame_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let handler = self.packet_trailer.lock().unwrap().clone();
         let trailer_live = handler.as_ref().is_some_and(|h| h.enabled());
         if trailer_live
-            && !self
-                .packet_trailer_set
-                .load(std::sync::atomic::Ordering::Acquire)
+            && !self.packet_trailer_set.load(std::sync::atomic::Ordering::Acquire)
             && let Some(h) = handler.as_ref()
         {
             source.set_packet_trailer_handler(h.clone());
-            self.packet_trailer_set
-                .store(true, std::sync::atomic::Ordering::Release);
+            self.packet_trailer_set.store(true, std::sync::atomic::Ordering::Release);
         }
         let metadata = vt::FrameMetadata {
             has_packet_trailer: trailer_live,
@@ -2325,7 +2316,7 @@ mod tests {
     fn map_rtp_parameters_codec_fmtp_mapping() {
         // PIT-54: mediasoup matches strictly on codec parameters -- verifying map_rtp_parameters maps the H264 fmtp
         use webrtc_sys::rtp_parameters::ffi::{
-            RtcpParameters, RtpCodecParameters, RtpEncodingParameters, RtpExtension, RtpParameters,
+            RtcpParameters, RtpCodecParameters, RtpEncodingParameters, RtpParameters,
             StringKeyValue,
         };
         let params = RtpParameters {
@@ -2392,7 +2383,7 @@ mod tests {
         assert!(fmtp.contains("profile-level-id=42e01f"), "fmtp: {fmtp}");
         assert_eq!(mapped.encodings[0].ssrc, Some(1949911776));
         // PIT-76: the request_key_frame field must pass through
-        assert_eq!(mapped.encodings[0].request_key_frame, true);
+        assert!(mapped.encodings[0].request_key_frame);
     }
 
     #[test]
@@ -2440,7 +2431,7 @@ mod tests {
                 webrtc_sys::rtp_parameters::ffi::DegradationPreference::Balanced,
         };
         let mapped = map_rtp_parameters(params);
-        assert_eq!(mapped.encodings[0].request_key_frame, false);
+        assert!(!mapped.encodings[0].request_key_frame);
     }
 
     #[test]
@@ -2489,7 +2480,7 @@ mod tests {
     fn map_rtp_capabilities_restores_fmtp() {
         // v2 (set-codec-preferences T2): sys -> W3C fmtp restoration (byte-exact)
         use webrtc_sys::rtp_parameters::ffi::{
-            RtpCapabilities, RtpCodecCapability, RtpHeaderExtensionCapability, StringKeyValue,
+            RtpCapabilities, RtpCodecCapability, StringKeyValue,
         };
         let caps = RtpCapabilities {
             codecs: vec![RtpCodecCapability {

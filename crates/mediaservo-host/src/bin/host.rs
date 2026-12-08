@@ -1265,7 +1265,10 @@ fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
     let pem = match std::fs::read(&pem_path) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("token: failed to read {}: {e} — run host init <dir> first", pem_path.display());
+            eprintln!(
+                "token: failed to read {}: {e} — run host init <dir> first",
+                pem_path.display()
+            );
             return 1;
         }
     };
@@ -1315,7 +1318,8 @@ fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
                 continue;
             }
         };
-        let claims = match TokenFile::decode(&bytes).and_then(|(vk_in, token)| token.verify(&vk_in)) {
+        let claims = match TokenFile::decode(&bytes).and_then(|(vk_in, token)| token.verify(&vk_in))
+        {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("token: {}: {e} (left untouched)", path.display());
@@ -1336,8 +1340,14 @@ fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
         };
         let pub_changed = map(&mut acl.publish_allow);
         let sub_changed = map(&mut acl.subscribe_allow);
-        let wire = if claims.wire_versions.is_empty() { vec![0u8] } else { claims.wire_versions.clone() };
-        let token = match CapabilityToken::sign_with_wire_versions(&acl, DEFAULT_TOKEN_TTL_SECS, &signing, wire) {
+        let wire =
+            if claims.wire_versions.is_empty() { vec![0u8] } else { claims.wire_versions.clone() };
+        let token = match CapabilityToken::sign_with_wire_versions(
+            &acl,
+            DEFAULT_TOKEN_TTL_SECS,
+            &signing,
+            wire,
+        ) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("token: {}: signing failed: {e}", path.display());
@@ -1354,16 +1364,30 @@ fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
         if pub_changed || sub_changed {
             renamed += 1;
             let mut what: Vec<&str> = Vec::new();
-            if pub_changed { what.push("publish"); }
-            if sub_changed { what.push("subscribe"); }
-            println!("renewed {name}: {}/{} — stats/* -> telemetry/* ({})",
-                     role_name(&acl.role), acl.node_id.as_str(), what.join("+"));
+            if pub_changed {
+                what.push("publish");
+            }
+            if sub_changed {
+                what.push("subscribe");
+            }
+            println!(
+                "renewed {name}: {}/{} — stats/* -> telemetry/* ({})",
+                role_name(&acl.role),
+                acl.node_id.as_str(),
+                what.join("+")
+            );
         } else {
             unchanged += 1;
-            println!("renewed {name}: {}/{} — unchanged", role_name(&acl.role), acl.node_id.as_str());
+            println!(
+                "renewed {name}: {}/{} — unchanged",
+                role_name(&acl.role),
+                acl.node_id.as_str()
+            );
         }
     }
-    println!("token renew: {renamed} renamed, {unchanged} unchanged, {failed} failed (ttl={DEFAULT_TOKEN_TTL_SECS}s)");
+    println!(
+        "token renew: {renamed} renamed, {unchanged} unchanged, {failed} failed (ttl={DEFAULT_TOKEN_TTL_SECS}s)"
+    );
     if failed > 0 { 1 } else { 0 }
 }
 
@@ -3797,9 +3821,9 @@ mod s1_startup_gate_tests {
             overlapping: vec![],
         };
         // four states + non-tty warn+register + aggregation
-        assert_eq!(s1_decide_v2(&[same_hit.clone()], true), S1PromptUnenrollPeer);
-        assert_eq!(s1_decide_v2(&[same_hit.clone()], false), S1RegisterWithWarning);
-        assert!(matches!(s1_decide_v2(&[cross_empty.clone()], true), S1Coexist(_)));
+        assert_eq!(s1_decide_v2(std::slice::from_ref(&same_hit), true), S1PromptUnenrollPeer);
+        assert_eq!(s1_decide_v2(std::slice::from_ref(&same_hit), false), S1RegisterWithWarning);
+        assert!(matches!(s1_decide_v2(std::slice::from_ref(&cross_empty), true), S1Coexist(_)));
         match s1_decide_v2(
             &[S1Conflict { overlapping: vec![], ..same_hit.clone() }, cross_empty],
             true,

@@ -183,10 +183,8 @@ impl LinkFrames {
 }
 
 impl mediaservo_deck::record::Frames for LinkFrames {
-    fn next(&mut self) -> impl std::future::Future<Output = Option<VideoFrame>> + Send {
-        async {
-            let f = self.stream.recv().await?;
-            Some(payload_to_frame(f.meta(), f.payload()))
-        }
+    async fn next(&mut self) -> Option<VideoFrame> {
+        let f = self.stream.recv().await?;
+        Some(payload_to_frame(f.meta(), f.payload()))
     }
 }

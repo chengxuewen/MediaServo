@@ -721,9 +721,8 @@ async fn spawn_server_g3(devices_yaml: &str) -> (SignalingServer, String) {
     server.ws_ping_secs = 0; // the a1 heartbeat has its dedicated pins in heartbeat_e2e
     // SB-4 test hook: floor master switch via env — MUST be set before this call
     // (the router gets a clone; plain-bool field writes after the clone are lost).
-    server.floor_enabled = std::env::var("MEDIASERVO_FLOOR_ENABLED")
-        .map(|v| v == "1" || v == "true")
-        .unwrap_or(false);
+    server.floor_enabled =
+        std::env::var("MEDIASERVO_FLOOR_ENABLED").map(|v| v == "1" || v == "true").unwrap_or(false);
     server.device_registry = std::sync::Arc::new(registry);
     let mut server = server;
     server.psk_state = std::sync::Arc::new(std::sync::RwLock::new(Some(PSK.into())));
@@ -774,12 +773,9 @@ async fn raw_account_join(
     ws_url: &str,
     token: &str,
     room: &str,
-) -> tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-> {
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
     let mut req = ws_url.into_client_request().expect("valid ws url");
-    req.headers_mut()
-        .insert("Sec-WebSocket-Protocol", token.parse().expect("token header"));
+    req.headers_mut().insert("Sec-WebSocket-Protocol", token.parse().expect("token header"));
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let ack = ws.next().await.unwrap().unwrap();
     assert!(ack.to_text().unwrap().contains("authenticated"));
@@ -811,7 +807,8 @@ where
     S: futures_util::Stream<Item = Result<WsMsg, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
     for _ in 0..max {
-        let Ok(Some(Ok(msg))) = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await
+        let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws.next()).await
         else {
             break;
         };
@@ -828,10 +825,13 @@ where
 async fn roster_snapshot_and_join_broadcast() {
     let (_server, ws_url) = spawn_server_g3(&two_devices_yaml()).await;
     // dave (operator) joins first — his frames stay unread until the broadcast assert
-    let mut ws_dave = raw_account_join(&ws_url, &account_token("dave", "operator", &[]), "car1-room").await;
+    let mut ws_dave =
+        raw_account_join(&ws_url, &account_token("dave", "operator", &[]), "car1-room").await;
     // admin carol joins second: her unicast room_peers snapshot must carry dave's
     // identity (admin = dispatch scope), and dave must get a PRESENCE-ONLY broadcast.
-    let mut ws_carol = raw_account_join(&ws_url, &account_token("carol", "admin", &["ms-car1"]), "car1-room").await;
+    let mut ws_carol =
+        raw_account_join(&ws_url, &account_token("carol", "admin", &["ms-car1"]), "car1-room")
+            .await;
     let snap = recv_until(&mut ws_carol, "room_peers", 6).await;
     assert!(snap.contains("dave"), "admin snapshot must list dave: {snap}");
     assert!(snap.contains("operator"), "admin snapshot must carry roles: {snap}");
@@ -848,8 +848,11 @@ async fn floor_mode_set_broadcasts_to_room() {
     unsafe { std::env::set_var("MEDIASERVO_FLOOR_ENABLED", "1") };
     let (server, ws_url) = spawn_server_g3(&two_devices_yaml()).await;
     drop(server);
-    let mut ws_dave = raw_account_join(&ws_url, &account_token("dave", "operator", &[]), "car1-room").await;
-    let mut ws_carol = raw_account_join(&ws_url, &account_token("carol", "admin", &["ms-car1"]), "car1-room").await;
+    let mut ws_dave =
+        raw_account_join(&ws_url, &account_token("dave", "operator", &[]), "car1-room").await;
+    let mut ws_carol =
+        raw_account_join(&ws_url, &account_token("carol", "admin", &["ms-car1"]), "car1-room")
+            .await;
     // drain both join-time roster snapshots AND the registration floor_state so
     // the next reads are the mode-change frames
     let _ = recv_until(&mut ws_carol, "room_peers", 6).await;

@@ -110,12 +110,13 @@ async fn tick(server: &SignalingServer, empty_since: &mut HashMap<String, Instan
         // entry stays; it re-arms when the room is used again).
         .filter(|(room_id, _)| {
             let designated = std::env::var("MEDIASERVO_FLOOR_ROOMS")
-                .map(|raw| {
-                    raw.split(',').map(str::trim).any(|id| id == room_id.as_str())
-                })
+                .map(|raw| raw.split(',').map(str::trim).any(|id| id == room_id.as_str()))
                 .unwrap_or(false);
             if designated {
-                tracing::info!(room_id, "designated room idle past TTL -- entry kept, ledger reset");
+                tracing::info!(
+                    room_id,
+                    "designated room idle past TTL -- entry kept, ledger reset"
+                );
             }
             !designated
         })

@@ -112,10 +112,9 @@ mod tests {
             .build()
             .expect("runtime");
         rt.block_on(async {
-            let _watchdog =
-                StallWatchdog::start(Duration::from_millis(200), move || {
-                    let _ = tx.send(());
-                });
+            let _watchdog = StallWatchdog::start(Duration::from_millis(200), move || {
+                let _ = tx.send(());
+            });
             let mut blockers = Vec::new();
             for _ in 0..2 {
                 blockers.push(tokio::spawn(async {

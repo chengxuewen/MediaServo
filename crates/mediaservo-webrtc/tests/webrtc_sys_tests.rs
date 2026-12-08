@@ -4,7 +4,7 @@
 //! Run with: cargo test -p mediaservo-webrtc --features backend-webrtc-sys --test webrtc_sys_tests
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mediaservo_webrtc::factory::RTCPeerConnectionFactory;
 use mediaservo_webrtc::peer_connection::RTCConfiguration;

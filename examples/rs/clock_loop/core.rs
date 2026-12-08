@@ -46,7 +46,13 @@ pub fn digit_templates(font: &BitmapFont) -> [[u8; GW * GH]; 10] {
 /// Read the burned DateTime line ("YYYY-MM-DD HH:MM:SS.mmm") from the decoded Y
 /// plane -> UTC epoch ms. Only the 17 digit cells are recognized; separators are
 /// fixed by the format. Returns None on an implausible date (misread rejected).
-pub fn read_datetime_ms(y: &[u8], stride: usize, width: u32, height: u32, t: &[[u8; GW * GH]; 10]) -> Option<i64> {
+pub fn read_datetime_ms(
+    y: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+    t: &[[u8; GW * GH]; 10],
+) -> Option<i64> {
     if (width as usize) < OX + 23 * GW || (height as usize) < OY + GH {
         return None;
     }
@@ -61,8 +67,8 @@ pub fn read_datetime_ms(y: &[u8], stride: usize, width: u32, height: u32, t: &[[
         }
         let mut best = 0usize;
         let mut best_score = usize::MAX;
-        for d in 0..10 {
-            let score: usize = mask.iter().zip(t[d].iter()).map(|(a, b)| (*a ^ *b) as usize).sum();
+        for (d, row) in t.iter().enumerate().take(10) {
+            let score: usize = mask.iter().zip(row.iter()).map(|(a, b)| (*a ^ *b) as usize).sum();
             if score < best_score {
                 best_score = score;
                 best = d;
@@ -72,22 +78,34 @@ pub fn read_datetime_ms(y: &[u8], stride: usize, width: u32, height: u32, t: &[[
     }
     let num = |a: usize, b: usize| -> i64 {
         let mut v = 0i64;
-        for i in a..=b {
-            v = v * 10 + digits[i] as i64;
+        for &digit in &digits[a..=b] {
+            v = v * 10 + digit as i64;
         }
         v
     };
     let (year, month, day) = (num(0, 3), num(4, 5), num(6, 7));
     let (hour, min, sec, ms) = (num(8, 9), num(10, 11), num(12, 13), num(14, 16));
-    if !(1970..2100).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day)
-        || hour > 23 || min > 59 || sec > 60 || ms > 999
+    if !(1970..2100).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || min > 59
+        || sec > 60
+        || ms > 999
     {
         return None;
     }
-    Some(days_from_civil(year, month, day) * 86_400_000 + hour * 3_600_000 + min * 60_000 + sec * 1000 + ms)
+    Some(
+        days_from_civil(year, month, day) * 86_400_000
+            + hour * 3_600_000
+            + min * 60_000
+            + sec * 1000
+            + ms,
+    )
 }
 
 /// I420 (packed, stride==width) -> RGB8 for display.
+#[allow(dead_code)] // display helper kept alongside the other frame utilities
 pub fn i420_to_rgb(data: &[u8], width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let cw = w.div_ceil(2);

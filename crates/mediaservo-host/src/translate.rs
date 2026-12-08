@@ -1525,10 +1525,6 @@ sources:
         );
         assert_eq!(signaling_room(&with_room).unwrap().as_deref(), Some("ms-car7"));
         let ox2 = to_oxfile(CFG_V0).expect("to_oxfile default");
-        let agent_line2 = ox2
-            .lines()
-            .find(|l| l.contains("command") && l.contains("host-agent"))
-            .expect("agent command line: {ox2}");
         // C-ruling 2026-10-19: unset room now falls back to the system hostname
         // (fleet-safe default); "vehicle" only remains when the hostname is unreadable.
         let fallback =
@@ -1558,10 +1554,6 @@ sources:
             "host-audio should carry --room audio-ms-deploy-car1: {audio_line}"
         );
         let ox2 = to_oxfile(CFG_V0).expect("to_oxfile default");
-        let audio_line2 = ox2
-            .lines()
-            .find(|l| l.contains("command") && l.contains("host-audio"))
-            .expect("host-audio command line: {ox2}");
         // C-ruling: unset room -> audio-<hostname-fallback> (was audio-vehicle).
         let fallback =
             signaling_room(CFG_V0).unwrap().expect("unset room falls back to hostname/vehicle");

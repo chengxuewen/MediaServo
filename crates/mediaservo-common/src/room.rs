@@ -90,8 +90,7 @@ impl RoomStance {
     /// produce would be meaningless; surfaced by the O26 matrix) and explicit
     /// voice meets, plus the `audio-` legacy form they replace.
     pub fn is_voice_conference(&self) -> bool {
-        self.kind == RoomKind::Meet && self.video == Some(false)
-            || self.kind == RoomKind::Talk
+        self.kind == RoomKind::Meet && self.video == Some(false) || self.kind == RoomKind::Talk
     }
 }
 
@@ -206,9 +205,7 @@ fn managed_table() -> &'static RwLock<ManagedTable> {
 }
 
 /// Replace the whole managed table (config load / CRUD save-back path).
-pub fn set_managed_rooms(
-    entries: impl IntoIterator<Item = (String, (RoomKind, Option<bool>))>,
-) {
+pub fn set_managed_rooms(entries: impl IntoIterator<Item = (String, (RoomKind, Option<bool>))>) {
     let mut table = managed_table().write().unwrap_or_else(|e| e.into_inner());
     *table = entries.into_iter().collect();
 }

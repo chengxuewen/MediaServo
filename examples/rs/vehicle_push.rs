@@ -50,10 +50,8 @@ async fn main() {
 
     // 5. Monitor events + run for 30s (SFU_E2E_RUN_SECS overrides; the B0
     // browser-decode gate needs a longer sustained run than 30s).
-    let run_secs = std::env::var("SFU_E2E_RUN_SECS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(30);
+    let run_secs =
+        std::env::var("SFU_E2E_RUN_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(30);
     let run = tokio::time::timeout(Duration::from_secs(run_secs), async {
         while let Some(ev) = events.recv().await {
             match ev {

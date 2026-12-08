@@ -76,6 +76,8 @@ pub async fn exchange_sdp(
 ///
 /// # Panics
 /// If SDP exchange fails, this function panics.
+// Shared test helper: not every test binary that includes this module exercises it.
+#[allow(dead_code)]
 pub async fn create_connected_pair() -> Result<
     (
         mediaservo_webrtc::peer_connection::RTCPeerConnection,

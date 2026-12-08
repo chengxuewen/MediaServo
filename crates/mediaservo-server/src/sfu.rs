@@ -894,9 +894,10 @@ mod imp {
             temporal_layer: Option<u8>,
         ) -> Result<(), String> {
             // P5: the handle is cloned out under a short guard; no DashMap guard survives into the await.
-            let consumer = self.consumer_handle(room_id, peer_id, consumer_id).ok_or_else(|| {
-                format!("Consumer {consumer_id} not found for peer {peer_id} in room {room_id}")
-            })?;
+            let consumer =
+                self.consumer_handle(room_id, peer_id, consumer_id).ok_or_else(|| {
+                    format!("Consumer {consumer_id} not found for peer {peer_id} in room {room_id}")
+                })?;
             consumer
                 .set_preferred_layers(ConsumerLayers { spatial_layer, temporal_layer })
                 .await
@@ -1219,9 +1220,9 @@ mod imp {
 
             // P5: producer info under a short read guard; the recv transport is a cloned handle.
             // ponytail: read-lock first to get producer info, then write-lock for consumer insert
-            let producer = self.producer_handle(room_id, producer_id).ok_or_else(|| {
-                format!("Producer {} not found in room {}", producer_id, room_id)
-            })?;
+            let producer = self
+                .producer_handle(room_id, producer_id)
+                .ok_or_else(|| format!("Producer {} not found in room {}", producer_id, room_id))?;
             let producer_id_ms = producer.id();
             let producer_kind = producer.kind();
             drop(producer);
@@ -1348,9 +1349,10 @@ mod imp {
         ) -> Result<DataConsumeResult, String> {
             // P5: data producer id under a short read guard; recv transport is a cloned handle.
             // ponytail: read-lock first to get producer info, then write-lock for consumer insert
-            let data_producer = self.data_producer_handle(room_id, data_producer_id).ok_or_else(|| {
-                format!("DataProducer {} not found in room {}", data_producer_id, room_id)
-            })?;
+            let data_producer =
+                self.data_producer_handle(room_id, data_producer_id).ok_or_else(|| {
+                    format!("DataProducer {} not found in room {}", data_producer_id, room_id)
+                })?;
             let producer_id_ms = data_producer.id();
             drop(data_producer);
 
@@ -1441,10 +1443,11 @@ mod imp {
 
             // P5: transport handle cloned out (C1: by id across the send/recv registries);
             // no DashMap guard is held across connect()/dump().
-            let transport = self
-                .any_transport_handle(room_id, peer_id, transport_id)
-                .ok_or_else(|| {
-                    format!("Transport {transport_id} not found for peer {peer_id} in room {room_id}")
+            let transport =
+                self.any_transport_handle(room_id, peer_id, transport_id).ok_or_else(|| {
+                    format!(
+                        "Transport {transport_id} not found for peer {peer_id} in room {room_id}"
+                    )
                 })?;
 
             transport
@@ -1577,8 +1580,9 @@ mod imp {
             &self,
             producer_id: &str,
         ) -> Result<(protocol::MediaKind, u64, u64, u8), String> {
-            let producer =
-                self.producer_handle_any(producer_id).ok_or_else(|| format!("Producer {producer_id} not found"))?;
+            let producer = self
+                .producer_handle_any(producer_id)
+                .ok_or_else(|| format!("Producer {producer_id} not found"))?;
             let kind = match producer.kind() {
                 MediaKind::Audio => protocol::MediaKind::Audio,
                 MediaKind::Video => protocol::MediaKind::Video,
@@ -1598,8 +1602,9 @@ mod imp {
             &self,
             consumer_id: &str,
         ) -> Result<(protocol::MediaKind, u64, u64, u8), String> {
-            let consumer =
-                self.consumer_handle_any(consumer_id).ok_or_else(|| format!("Consumer {consumer_id} not found"))?;
+            let consumer = self
+                .consumer_handle_any(consumer_id)
+                .ok_or_else(|| format!("Consumer {consumer_id} not found"))?;
             let kind = match consumer.kind() {
                 MediaKind::Audio => protocol::MediaKind::Audio,
                 MediaKind::Video => protocol::MediaKind::Video,
@@ -1679,7 +1684,10 @@ mod imp {
                             kind: producer.kind(),
                             producer: Some(producer.clone()),
                             consumer: None,
-                            transport: Self::transport_of(peer, &producer.transport().id().to_string()),
+                            transport: Self::transport_of(
+                                peer,
+                                &producer.transport().id().to_string(),
+                            ),
                             label: sfu_room
                                 .producer_labels
                                 .get(pid.as_str())
@@ -2185,7 +2193,7 @@ mod imp {
         }
 
         // Not `#[test]`: this mutates process-global `MEDIASERVO_SFU_ANNOUNCED_IP`, and the parallel
-// suite has many SfuManager constructions that read it. Enabling it needs a serial guard first.
+        // suite has many SfuManager constructions that read it. Enabling it needs a serial guard first.
         fn announced_ips_prefers_env_and_falls_back() {
             // env priority (the host IP scenario)
             // SAFETY: set/restored serially inside the test; no concurrent readers

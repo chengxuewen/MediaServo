@@ -53,7 +53,8 @@ pub struct PeerPresence {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum SignalingMessage {    /// Request to join a room. Sent by Host or Remote to Server.
+pub enum SignalingMessage {
+    /// Request to join a room. Sent by Host or Remote to Server.
     RoomJoin {
         room_id: String,
         peer_role: PeerRole,
@@ -1974,14 +1975,20 @@ mod tests {
     /// on the wire, `None` after parse (skip_serializing_if contract).
     #[test]
     fn floor_request_omits_optional_keys_when_none() {
-        let json =
-            serde_json::to_value(SignalingMessage::FloorRequest { priority: None, preempt: None, source: None })
-                .unwrap();
+        let json = serde_json::to_value(SignalingMessage::FloorRequest {
+            priority: None,
+            preempt: None,
+            source: None,
+        })
+        .unwrap();
         assert_eq!(json["type"], "floor_request");
         assert!(json.get("priority").is_none(), "None must omit the key: {json}");
         assert!(json.get("preempt").is_none(), "None must omit the key: {json}");
         let parsed: SignalingMessage = serde_json::from_value(json).unwrap();
-        assert!(matches!(parsed, SignalingMessage::FloorRequest { priority: None, preempt: None, source: None }));
+        assert!(matches!(
+            parsed,
+            SignalingMessage::FloorRequest { priority: None, preempt: None, source: None }
+        ));
     }
 
     #[test]
@@ -2208,7 +2215,7 @@ mod tests {
             generation,
         })
         .unwrap();
-        assert_eq!(json["generation"], serde_json::to_value(&generation).unwrap());
+        assert_eq!(json["generation"], serde_json::to_value(generation).unwrap());
         let parsed: SignalingMessage = serde_json::from_value(json).unwrap();
         assert!(matches!(
             parsed,

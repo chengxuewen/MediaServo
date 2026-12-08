@@ -372,8 +372,7 @@ const AUDIT_RING_CAP: usize = 256;
 type AuditRing = std::collections::VecDeque<(u64, AuditEvent)>;
 
 fn recent_sink() -> &'static std::sync::Mutex<AuditRing> {
-    static RECENT: std::sync::OnceLock<std::sync::Mutex<AuditRing>> =
-        std::sync::OnceLock::new();
+    static RECENT: std::sync::OnceLock<std::sync::Mutex<AuditRing>> = std::sync::OnceLock::new();
     RECENT.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
 }
 
@@ -406,11 +405,14 @@ mod tests {
         let mut ring = recent_sink().lock().unwrap_or_else(|e| e.into_inner());
         ring.clear();
         for i in 0..300 {
-            ring.push_back((i as u64, AuditEvent::AuthorizationDenied {
-                action: "test".into(),
-                peer_id: format!("p{i}"),
-                detail: "d".into(),
-            }));
+            ring.push_back((
+                i as u64,
+                AuditEvent::AuthorizationDenied {
+                    action: "test".into(),
+                    peer_id: format!("p{i}"),
+                    detail: "d".into(),
+                },
+            ));
             if ring.len() > AUDIT_RING_CAP {
                 ring.pop_front();
             }

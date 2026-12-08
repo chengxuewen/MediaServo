@@ -503,7 +503,12 @@ async fn make_admin_state(devices_path: String) -> AdminState {
         accounts: Arc::new(AccountRegistry::empty()),
         accounts_path: format!("/tmp/ms-enroll-acc-{}.yaml", uuid::Uuid::new_v4()),
         psk_state: Arc::new(std::sync::RwLock::new(None)),
-        room_config: std::sync::Arc::new(mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!("/tmp/ms-rooms-{}.yaml", uuid::Uuid::new_v4()))),
+        room_config: std::sync::Arc::new(
+            mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!(
+                "/tmp/ms-rooms-{}.yaml",
+                uuid::Uuid::new_v4()
+            )),
+        ),
         turn_secret: String::new(),
         turn_uris: String::new(),
         turn_ttl_secs: 3600,

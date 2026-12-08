@@ -238,7 +238,8 @@ async fn field_pull_session_consumes_video() {
     // 5. Wait for decoded frames to flow out (≤15s; WebRtcTrackSink pushes frames → SFU relay → decode → FrameSink)
     let mut got_frame = false;
     for _ in 0..30 {
-        tokio::time::timeout(Duration::from_secs(1), frames.recv()).await.map(|opt| {
+        // Timeouts are deliberately retried; discard the Result explicitly (no frame yet = keep polling).
+        let _ = tokio::time::timeout(Duration::from_secs(1), frames.recv()).await.map(|opt| {
             if let Some(f) = opt {
                 assert!(f.width > 0 && f.height > 0, "frame dims");
                 assert!(!f.data.is_empty(), "frame data");

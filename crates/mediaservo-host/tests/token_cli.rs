@@ -112,7 +112,11 @@ fn issue_subscribe_role_puts_topics_in_subscribe_allow() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let claims = decode_claims(&tok);
     assert_eq!(claims.role, Role::Pusher);
-    assert_eq!(claims.acl.publish_allow, vec!["telemetry/*"], "pusher publish right for telemetry/*");
+    assert_eq!(
+        claims.acl.publish_allow,
+        vec!["telemetry/*"],
+        "pusher publish right for telemetry/*"
+    );
     assert_eq!(claims.acl.subscribe_allow, vec!["camera/cam0"]);
 }
 

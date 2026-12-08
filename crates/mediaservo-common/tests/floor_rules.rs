@@ -737,10 +737,7 @@ fn talk_room_is_voice_conference_ptt_domain() {
     // (4031 consume-only) -- PTT without produce is meaningless.
     for room in ["talk-o26", "talk-fleet1"] {
         let stance = mediaservo_common::room::resolve(room);
-        assert!(
-            stance.is_voice_conference(),
-            "{room} must be voice-domain (produce allowed)"
-        );
+        assert!(stance.is_voice_conference(), "{room} must be voice-domain (produce allowed)");
     }
     // the audio- legacy form stays voice-domain (meet(video=false)); a bare
     // meet (video unset) and view rooms stay consume-only
@@ -804,10 +801,8 @@ fn queue_clear_empties_the_queue_and_keeps_the_holder() {
     );
     assert_eq!(s.queue().len(), 2);
     let g = generation(&s);
-    let (s, _) = s.apply(
-        &FloorEvent::QueueClear { actor: pid("dispatcher") },
-        &FloorLimits::default(),
-    );
+    let (s, _) =
+        s.apply(&FloorEvent::QueueClear { actor: pid("dispatcher") }, &FloorLimits::default());
     assert!(s.queue().is_empty(), "the queue is emptied");
     assert_eq!(s.grants(), &[pid("holder")], "the sitting holder is untouched");
     assert!(generation(&s) > g, "a real mutation bumps the generation");
@@ -817,10 +812,8 @@ fn queue_clear_empties_the_queue_and_keeps_the_holder() {
 fn queue_clear_on_empty_queue_is_a_noop() {
     let s = state(FloorMode::Exclusive);
     let g = generation(&s);
-    let (s, out) = s.apply(
-        &FloorEvent::QueueClear { actor: pid("dispatcher") },
-        &FloorLimits::default(),
-    );
+    let (s, out) =
+        s.apply(&FloorEvent::QueueClear { actor: pid("dispatcher") }, &FloorLimits::default());
     assert!(out.is_empty());
     assert_eq!(generation(&s), g, "no-op keeps the generation");
 }

@@ -48,7 +48,12 @@ async fn make_state(config_path: String) -> (AdminState, String) {
         accounts: Arc::new(AccountRegistry::empty()),
         accounts_path,
         psk_state: Arc::clone(&psk_state),
-        room_config: std::sync::Arc::new(mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!("/tmp/ms-rooms-{}.yaml", uuid::Uuid::new_v4()))),
+        room_config: std::sync::Arc::new(
+            mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!(
+                "/tmp/ms-rooms-{}.yaml",
+                uuid::Uuid::new_v4()
+            )),
+        ),
         turn_secret: String::new(),
         turn_uris: String::new(),
         turn_ttl_secs: 3600,
@@ -83,7 +88,12 @@ async fn make_state(config_path: String) -> (AdminState, String) {
         accounts: Arc::new(AccountRegistry::empty()),
         accounts_path,
         psk_state: Arc::clone(&psk_state),
-        room_config: std::sync::Arc::new(mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!("/tmp/ms-rooms-{}.yaml", uuid::Uuid::new_v4()))),
+        room_config: std::sync::Arc::new(
+            mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!(
+                "/tmp/ms-rooms-{}.yaml",
+                uuid::Uuid::new_v4()
+            )),
+        ),
         turn_secret: String::new(),
         turn_uris: String::new(),
         turn_ttl_secs: 3600,

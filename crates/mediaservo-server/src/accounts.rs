@@ -532,10 +532,7 @@ mod tests {
             }
         }
         let buf = Arc::new(Mutex::new(Vec::new()));
-        let sub = tracing_subscriber::fmt()
-            .with_writer(Cap(buf.clone()))
-            .with_ansi(false)
-            .finish();
+        let sub = tracing_subscriber::fmt().with_writer(Cap(buf.clone())).with_ansi(false).finish();
         let reg = dev_registry();
         tracing::subscriber::with_default(sub, || {
             assert!(reg.guard_dev_credentials(true).is_ok());
