@@ -291,6 +291,7 @@
 | PIT-283 | host 发布包携带 build 机 identity.json → 站点 init 跳过、全站共用 device_id (2026-12-07) |
 | PIT-284 | 别用 install-over 语义断言"不清旧"；先读 cmake STALE_GLOB/keep-manifest 清扫 (2026-12-07) |
 | PIT-285 | 子仓 pre-commit 的 agents sync 重生成 AGENTS.md 但不自动暂存 → 提交记忆后生成层留脏 (2026-12-07) |
+| PIT-286 | cmake install manifest 与 prefix 脱节 → install(DIRECTORY) 静默跳过，头文件树冻结在旧版 (2026-12-08) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2692,3 +2693,10 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 改完记忆源后，先手动 `./msrtc.sh agents sync`，再 `git add` **记忆源 + AGENTS.md** 一起提交；或提交后补一笔生成层提交再 bump 父仓指针。
 - **验证**: 提交后 `git -C 3rdparty/MediaServo status --short` 应为空、`./msrtc.sh agents check` 绿。
 - **禁止**: 只提交记忆源、把重新生成的 AGENTS.md 留在工作树（父仓 ` m` 脏，易被漏掉/误扫）。
+
+## PIT-286: cmake install manifest 与 prefix 脱节 → install(DIRECTORY) 静默跳过，头文件树冻结在旧版 (2026-12-08)
+- **症状**: `out/bindings/lib/*.so` 是新的，但 `out/bindings/include/mediaservo/*.hpp` 仍是旧版（`attach_open` 0 命中、时间戳停在旧日期）；`deploy bindings` 每次都"成功"却不更新头。
+- **根因**: `build/<face>/install_manifest.txt` 记录了每条 install 的目标路径。它被某次用**别的 prefix**（如 `/tmp/s1a-dist`）的 install 写过；`cmake --install` 比对 manifest 与实际 prefix 不一致时，`install(DIRECTORY)` 判定"已安装"而**静默跳过**，只更新走另一条 install 行的 cdylib。
+- **解法**: 检测 manifest 是否含当前 prefix（`grep -qF "$prefix" install_manifest.txt`），不含则 `rm -rf` 该 build-dir 后重装。已在 `mediaservo.sh` 的 deploy bindings（shim 前置）与 `_ms_build_bindings` 的 install 前各加一处守卫。
+- **验证**: 制造 `/tmp/x` 的 archive manifest → `deploy bindings` 打印 `stale install_manifest (prefix mismatch)` 且目标 `link.hpp` 含新符号。
+- **禁止**: 跨 prefix 复用同一 `build/<face>` 做 install（尤其 `/tmp` 临时 staging 与 `out/...` 混用）；见脱节即清 manifest 重装，不要相信"deploy 成功"。
