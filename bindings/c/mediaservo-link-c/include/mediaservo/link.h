@@ -49,6 +49,10 @@ extern "C" {
 #define MEDIASERVO_LINK_ERR_STATE (-5)
 #define MEDIASERVO_LINK_ERR_INTERNAL (-6)
 #define MEDIASERVO_LINK_ERR_CLOSED (-7)
+#define MEDIASERVO_LINK_ERR_ACL_DENIED (-8) /* topic outside the entry's allowed set (attach_open: Monitor preset) */
+
+/* Capability ceiling for credential-free attaches (wire major the SDK can speak at most). */
+#define MEDIASERVO_LINK_WIRE_MAJOR_MAX 1
 
 /* -- Signaling config --
  * struct_size first field (R3): the caller must fill sizeof(mediaservo_link_signal_config_t);
@@ -121,7 +125,17 @@ mediaservo_err_t mediaservo_link_bus_attach_auth(const char *endpoint, const cha
                                                  const char *trusted_vk_path,
                                                  mediaservo_link_bus_t **out);
 
-/* Negotiated wire major for an attached bus: 0 = v0, 1 = v1; missing token claim = 0. */
+/* Credential-free read-only observer (link-open-subscribe): subscribe to `topics` with no token,
+ * no caps.json and no socket. Every topic must fall inside the Monitor preset (camera/* or
+ * telemetry/*) — anything else returns MEDIASERVO_LINK_ERR_ACL_DENIED. `n == 0` is a programming
+ * error (MEDIASERVO_LINK_ERR_INVALID_ARG), never "subscribe to everything". Read-only and
+ * cooperative: it depends on same-host iceoryx2 SHM access and performs no peer UID check. */
+mediaservo_err_t mediaservo_link_bus_attach_open(const char *const *topics, size_t n,
+                                                 mediaservo_link_bus_t **out);
+
+/* Negotiated wire major for an attached bus: for negotiated attaches 0 = v0, 1 = v1 (missing
+ * token claim = 0); a credential-free attach_open bus reports the capability ceiling
+ * (MEDIASERVO_LINK_WIRE_MAJOR_MAX). Read each frame's `meta.version` for the actual version. */
 mediaservo_err_t mediaservo_link_bus_wire_major(mediaservo_link_bus_t *b, uint8_t *out);
 
 /* Topic enumeration callback: topic is valid only inside the callback; alive_nodes counts all connected nodes

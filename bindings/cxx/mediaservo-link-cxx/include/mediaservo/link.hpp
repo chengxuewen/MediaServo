@@ -243,7 +243,9 @@ public:
         return h_ != nullptr;
     }
 
-    /// Negotiated wire major (0 = v0, 1 = v1; missing token claim = 0).
+    /// Negotiated wire major (0 = v0, 1 = v1; missing token claim = 0). A credential-free
+    /// `attach_open` bus reports the capability ceiling (`MEDIASERVO_LINK_WIRE_MAJOR_MAX`);
+    /// read each frame's `meta.version` for the actual version.
     std::uint8_t wire_major() const noexcept {
         if (!h_)
             return 0;

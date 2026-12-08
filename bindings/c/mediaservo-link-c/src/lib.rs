@@ -68,6 +68,7 @@ pub const MEDIASERVO_LINK_ERR_BUS: c_int = -4;
 pub const MEDIASERVO_LINK_ERR_STATE: c_int = -5;
 pub const MEDIASERVO_LINK_ERR_INTERNAL: c_int = -6;
 pub const MEDIASERVO_LINK_ERR_CLOSED: c_int = -7;
+pub const MEDIASERVO_LINK_ERR_ACL_DENIED: c_int = -8;
 
 thread_local! {
     /// Last error message of the calling thread (read via mediaservo_link_last_error).
@@ -689,6 +690,64 @@ pub extern "C" fn mediaservo_link_bus_attach_local(
     }))
     .unwrap_or_else(|_| {
         set_last_error("mediaservo_link_bus_attach_local: panic");
+        MEDIASERVO_LINK_ERR_INTERNAL
+    })
+}
+
+/// Credential-free read-only attach (link-open-subscribe B2): `topics` is a C array of `n`
+/// NUL-terminated UTF-8 strings. No token/caps/socket. Topics outside the Monitor preset
+/// (`camera/*` / `telemetry/*`) are refused with `MEDIASERVO_LINK_ERR_ACL_DENIED`.
+///
+/// `n == 0` is rejected here *before* calling the Rust core: the shared attach error mapping
+/// below would otherwise collapse it into `ERR_BUS` (the core reports `LinkError::Attach` for
+/// the empty list, but every C attach maps `Err` → `ERR_BUS`).
+#[unsafe(no_mangle)]
+pub extern "C" fn mediaservo_link_bus_attach_open(
+    topics: *const *const c_char,
+    n: usize,
+    out: *mut *mut mediaservo_link_bus_t,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if topics.is_null() || out.is_null() || n == 0 {
+            set_last_error("mediaservo_link_bus_attach_open: null args or n == 0");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        }
+        let ptrs = unsafe { std::slice::from_raw_parts(topics, n) };
+        let mut list: Vec<String> = Vec::with_capacity(n);
+        for &p in ptrs {
+            if p.is_null() {
+                set_last_error("mediaservo_link_bus_attach_open: null topic");
+                return MEDIASERVO_LINK_ERR_INVALID_ARG;
+            }
+            match cstr(p) {
+                Ok(Some(s)) => list.push(s.to_string()),
+                Ok(None) => {
+                    set_last_error("mediaservo_link_bus_attach_open: empty topic");
+                    return MEDIASERVO_LINK_ERR_INVALID_ARG;
+                }
+                Err(_) => {
+                    set_last_error("mediaservo_link_bus_attach_open: topic not UTF-8");
+                    return MEDIASERVO_LINK_ERR_INVALID_ARG;
+                }
+            }
+        }
+        match FrameBus::attach_open(list) {
+            Ok(bus) => {
+                unsafe { *out = new_bus_handle(bus) };
+                MEDIASERVO_OK
+            }
+            Err(e) => {
+                set_last_error(format!("mediaservo_link_bus_attach_open: {e}"));
+                if matches!(e, mediaservo_link::LinkError::AclDenied { .. }) {
+                    MEDIASERVO_LINK_ERR_ACL_DENIED
+                } else {
+                    MEDIASERVO_LINK_ERR_INVALID_ARG
+                }
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("mediaservo_link_bus_attach_open: panic");
         MEDIASERVO_LINK_ERR_INTERNAL
     })
 }
