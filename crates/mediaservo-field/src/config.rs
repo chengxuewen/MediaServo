@@ -65,9 +65,13 @@ impl std::str::FromStr for StreamMode {
 /// Primitive set after StreamMode expansion (translate consumes: explicit config > bundle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PresetBundle {
+    /// Sender-side RTCP degradation preference (Smooth = Framerate, the motion-preserving tier).
     pub degradation: RTCDegradationPreference,
+    /// RTCP content hint (Smooth = Fluid -- tells the encoder the content is motion).
     pub content_hint: RTCRtpContentHint,
+    /// Bitrate floor in kbps; None = no floor (the host derives one from the source fps for Smooth).
     pub min_bitrate_kbps: Option<u32>,
+    /// Encoder bitrate target override in kbps; None = keep the configured value.
     pub bitrate_kbps: Option<u32>,
 }
 

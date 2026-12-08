@@ -62,9 +62,14 @@ pub use sys::SysEngine;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum EngineDcEvent {
+    /// The data channel is open and ready to send/receive.
     Open,
+    /// The channel closed (peer teardown, transport failure, or an explicit `close`).
     Closed,
+    /// One complete inbound message (SCTP message boundaries are preserved; may be empty).
     Message(Vec<u8>),
+    /// A non-fatal channel error reported by the backend. The string is backend-specific
+    /// and not covered by any stability guarantee -- log it, do not parse it.
     Error(String),
 }
 

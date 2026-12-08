@@ -24,11 +24,13 @@ use crate::session::{VideoFrame, VideoStreamStats, fold_inbound_stats};
 /// for break identification, **never for business decisions** (plan §5 gate).
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct QoeSnapshot {
+    /// Decoded frames per second over the last differential window (0 on the first round).
     pub fps: u32,
     /// bitrate kbps (differential bytesReceived inside the SDK, rounded; first round placeholder 0)
     pub kbps: u32,
     /// loss % (packets_lost / (lost + received) x 100; 0 when received=0)
     pub lost_percent: f32,
+    /// Cumulative decoded frames since the session started (monotonic; resets when `epoch` bumps).
     pub decoded_total: u64,
     /// average decode ms/frame (delta totalDecodeTime x 1000 / delta framesDecoded; first round/no increment = 0)
     pub avg_decode_ms: u32,
@@ -43,7 +45,9 @@ pub struct QoeSnapshot {
     /// stale, clock skew (arrival before capture) or absurd (> 9999 ms); callers
     /// must show n/a rather than 0.
     pub e2e_valid: bool,
+    /// Negotiated decoded frame width in pixels (0 until the first decodable frame).
     pub width: u32,
+    /// Negotiated decoded frame height in pixels (0 until the first decodable frame).
     pub height: u32,
     pub epoch: u32,
 }

@@ -110,10 +110,15 @@ pub struct VideoStreamStats {
     pub fir_count: u64,
 }
 
+/// A video frame delivered by a [`Consumer`] (I420 planar: Y, then U, then V).
 #[derive(Debug, Clone)]
 pub struct VideoFrame {
+    /// Frame width in pixels.
     pub width: u32,
+    /// Frame height in pixels.
     pub height: u32,
+    /// I420 pixel data, tight stride: the Y plane is `width*height` bytes, each chroma plane
+    /// is `ceil(width/2)*ceil(height/2)` bytes.
     pub data: Vec<u8>,
     /// Frame arrival has no clock source (webrtc-sys exposes no rtp ts) -- always 0; upper layers consume in arrival order.
     pub ts_us: i64,

@@ -24,9 +24,14 @@ const EXCHANGE_PATH: &str = "/api/auth/exchange";
 /// The login success return (a minimal shape -- server `admin.rs:163` LoginResponse).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginOutcome {
+    /// Short-lived Bearer token for `/ws` and the authed REST surface; refresh by logging in again.
     pub jwt: String,
+    /// The authenticated account name.
     pub username: String,
+    /// The server-assigned role (admin / dispatcher / viewer / operator); the server owns
+    /// the permission matrix, the client does no secondary filtering.
     pub role: String,
+    /// Token lifetime in seconds, counted from issuance.
     pub expires_in_secs: u64,
 }
 

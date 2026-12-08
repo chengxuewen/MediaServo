@@ -392,8 +392,11 @@ pub struct PullSession {
 /// Decoded frame output by the pull session (I420 planar: Y + U + V).
 #[derive(Debug)]
 pub struct PullFrame {
+    /// Frame width in pixels.
     pub width: u32,
+    /// Frame height in pixels.
     pub height: u32,
+    /// I420 pixel data, tight stride (same layout as `mediaservo-client`'s VideoFrame).
     pub data: Vec<u8>,
     /// Monotonic-clock microsecond timestamp (C17 semantics).
     pub ts_us: i64,
