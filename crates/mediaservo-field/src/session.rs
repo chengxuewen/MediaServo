@@ -43,7 +43,7 @@ pub enum SessionEvent {
     Connected,
     /// A signaling message was received (pass-through; upper layers use it for SFU/device discovery etc.).
     Message(SignalingMessage),
-    /// Push session: track published successfully.
+    /// Push session: the produce request was submitted (the server's `Produced` confirmation is not awaited here).
     TrackPublished { track: String },
     /// Pull session: subscribed successfully.
     TrackSubscribed { track: String },
@@ -200,7 +200,8 @@ impl PushSession {
             clock_rate,
             fmtp,
             sfu::RemoteDirection::ServerRecvonly,
-        );
+        )
+        .map_err(FieldError::WebRtc)?;
         let remote_desc = RTCSessionDescription::new(RTCSdpType::Offer, remote_sdp);
         pc.set_remote_description(&remote_desc)
             .await
@@ -557,7 +558,8 @@ impl PullSession {
             codec.clock_rate,
             codec.fmtp,
             sfu::RemoteDirection::ServerSendonly,
-        );
+        )
+        .map_err(FieldError::WebRtc)?;
         // Inject a=ssrc (the consumer's encodings[0].ssrc)
         let remote_sdp = sfu::inject_remote_ssrc(&remote_sdp, &consumer_rtp);
         tracing::debug!("PullSession remote SDP (after ssrc inject):\n{remote_sdp}");
@@ -794,12 +796,8 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         // Capacity 1 + two sends before the bridge polls => the receiver lags by one.
         let (ev_tx, ev_rx) = tokio::sync::broadcast::channel(1);
-        ev_tx
-            .send(SignalEvent::Disconnected { reason: "stale-a".into() })
-            .expect("send a");
-        ev_tx
-            .send(SignalEvent::Disconnected { reason: "stale-b".into() })
-            .expect("send b");
+        ev_tx.send(SignalEvent::Disconnected { reason: "stale-a".into() }).expect("send a");
+        ev_tx.send(SignalEvent::Disconnected { reason: "stale-b".into() }).expect("send b");
         let handle = spawn_event_bridge(ev_rx, tx);
 
         match rx.recv().await.expect("an event") {

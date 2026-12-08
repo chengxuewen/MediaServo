@@ -56,8 +56,13 @@ pub fn build_remote_sdp(
     clock_rate: u32,
     fmtp: Option<&str>,
     direction: RemoteDirection,
-) -> String {
-    let fp = &dtls_parameters.fingerprints[0];
+) -> Result<String, String> {
+    // B7: the fingerprint list is remote-controlled input -- `[0]` used to panic on an empty
+    // list; refuse loudly instead of fabricating an SDP without a fingerprint.
+    let fp = dtls_parameters
+        .fingerprints
+        .first()
+        .ok_or_else(|| "DTLS parameters carry no fingerprint (remote input)".to_string())?;
     let conn_ip = ice_candidates
         .and_then(|cs| cs.iter().find(|c| !c.ip.contains(".local")))
         .map(|c| c.ip.clone())
@@ -137,9 +142,8 @@ pub fn build_remote_sdp(
     lines.push("a=end-of-candidates".to_string());
 
     lines.push(String::new());
-    lines.join("\r\n")
+    Ok(lines.join("\r\n"))
 }
-
 /// Inject the ssrc from the consumer's rtp_parameters (returned by Consumed) into the remote SDP.
 /// libwebrtc demux needs the remote offer to declare the received ssrc, otherwise RTP is dropped.
 pub fn inject_remote_ssrc(remote_sdp: &str, consumer_rtp: &serde_json::Value) -> String {
@@ -312,12 +316,31 @@ mod tests {
             90000,
             None,
             RemoteDirection::ServerRecvonly,
-        );
+        )
+        .expect("a valid fingerprint must build");
         assert!(sdp.contains(
             "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
         ));
         assert!(sdp.contains("a=rtcp-fb:96 nack pli"));
         assert!(sdp.contains("a=rtcp-fb:96 ccm fir"));
         assert!(sdp.contains("a=ice-lite"));
+    }
+
+    /// B7: an empty (remote-controlled) fingerprint list must be an error, never a panic.
+    #[test]
+    fn remote_sdp_refuses_empty_fingerprints() {
+        let dtls = DtlsParameters { fingerprints: vec![], role: "client".into() };
+        let err = build_remote_sdp(
+            &IceParameters { username_fragment: "ufrag".into(), password: "pwd".into() },
+            &dtls,
+            None,
+            96,
+            "VP8",
+            90000,
+            None,
+            RemoteDirection::ServerRecvonly,
+        )
+        .expect_err("empty fingerprints must be refused");
+        assert!(err.contains("no fingerprint"), "{err}");
     }
 }
