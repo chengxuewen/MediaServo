@@ -26,7 +26,10 @@ async fn main() {
     cfg.height = std::env::var("SFU_E2E_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(720);
     cfg.framerate = 30;
     cfg.bitrate_kbps = 2000;
-    cfg.keyframe_interval = 2;
+    #[allow(deprecated)] // kept for parity with the CLI flag; the SDK field is not wired
+    {
+        cfg.keyframe_interval = 2;
+    }
 
     // 2. Connect signaling + join the room
     let (mut session, mut events) =

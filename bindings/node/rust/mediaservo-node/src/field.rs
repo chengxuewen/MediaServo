@@ -58,7 +58,10 @@ impl JsPushSession {
             push_cfg.bitrate_kbps = b;
         }
         if let Some(k) = cfg.keyframe_interval {
-            push_cfg.keyframe_interval = k as u64;
+            #[allow(deprecated)] // passthrough kept for API compatibility (the SDK ignores it)
+            {
+                push_cfg.keyframe_interval = k as u64;
+            }
         }
         let (session, _events) = PushSession::connect(push_cfg.clone())
             .await

@@ -27,6 +27,7 @@ fn link_error_flows_into_field_error() {
 }
 
 #[tokio::test]
+#[allow(deprecated)] // asserts the not-wired-yet default (tracked in the §8 deprecation ledger)
 async fn session_connect_requires_cfg() {
     // connect now requires PushConfig/PullConfig (the signaling connection must know the server/room)
     use mediaservo_field::{PullConfig, PushConfig};

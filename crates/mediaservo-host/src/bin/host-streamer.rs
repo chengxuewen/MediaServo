@@ -658,7 +658,10 @@ async fn main() -> ExitCode {
         cfg.min_bitrate_kbps = Some(k);
     }
     if let Some(g) = args.keyframe_interval {
-        cfg.keyframe_interval = g as u64;
+        #[allow(deprecated)] // the CLI flag is kept for compatibility; the SDK field is not wired
+        {
+            cfg.keyframe_interval = g as u64;
+        }
     }
     // C fix: during an outage window a new connect straight eats 5001 → exiting immediately would cycle at
     // 1-2s per round and trip the oxmgr fuse (3/5min) → nobody re-lifts even after the server recovers. In-process

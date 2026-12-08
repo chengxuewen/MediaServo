@@ -87,6 +87,7 @@ pub struct mediaservo_push_config_t {
 pub const MEDIASERVO_PUSH_CONFIG_MIN_SIZE: usize = size_of::<mediaservo_push_config_t>();
 
 impl Default for mediaservo_push_config_t {
+    #[allow(deprecated)] // keyframe_interval stays in the C struct (D241 additive-only) though the SDK ignores it
     fn default() -> Self {
         Self {
             struct_size: MEDIASERVO_PUSH_CONFIG_MIN_SIZE,
@@ -202,7 +203,10 @@ pub extern "C" fn mediaservo_field_push_connect(
             push_cfg.bitrate_kbps = cfg_ref.bitrate_kbps;
         }
         if cfg_ref.keyframe_interval > 0 {
-            push_cfg.keyframe_interval = cfg_ref.keyframe_interval;
+            #[allow(deprecated)] // passthrough kept for ABI compatibility (the SDK ignores it)
+            {
+                push_cfg.keyframe_interval = cfg_ref.keyframe_interval;
+            }
         }
 
         let rt = new_runtime();

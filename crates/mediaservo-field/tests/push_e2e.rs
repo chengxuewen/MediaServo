@@ -189,6 +189,7 @@ async fn field_pull_session_consumes_video() {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     );
     let push_cfg = PushConfig::new(ws_url(), psk(), room.clone());
+    #[allow(deprecated)] // auto_subscribe is not wired yet (single-subscription only)
     let pull_cfg = PullConfig {
         url: ws_url(),
         psk: psk(),

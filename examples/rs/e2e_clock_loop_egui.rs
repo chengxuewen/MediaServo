@@ -71,7 +71,10 @@ async fn loop_async(latest: Latest, stats: SharedStats) -> Result<(), Box<dyn st
     let mut pcfg = PushConfig::new(url.clone(), psk, room.clone());
     pcfg.width = W; pcfg.height = H; pcfg.framerate = 30;
     pcfg.bitrate_kbps = env_parse("SFU_E2E_BITRATE", 2000);
-    pcfg.keyframe_interval = 2;
+    #[allow(deprecated)] // kept for parity with the CLI flag; the SDK field is not wired
+    {
+        pcfg.keyframe_interval = 2;
+    }
     let (mut push, _events) = PushSession::connect(pcfg.clone()).await?;
     let mut opts = PublishOptions::default();
     if let Ok(c) = std::env::var("SFU_E2E_CODEC") { opts.codec = c; }

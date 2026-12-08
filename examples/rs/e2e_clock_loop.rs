@@ -52,7 +52,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     pcfg.height = env_parse("SFU_E2E_HEIGHT", 180u32);
     pcfg.framerate = 30;
     pcfg.bitrate_kbps = env_parse("SFU_E2E_BITRATE", 2000); // burn resolution == SFU delivered layer keeps glyphs crisp
-    pcfg.keyframe_interval = 2;
+    #[allow(deprecated)] // kept for parity with the CLI flag; the SDK field is not wired
+    {
+        pcfg.keyframe_interval = 2;
+    }
     let (mut push, _events) = PushSession::connect(pcfg.clone()).await?;
     let mut opts = PublishOptions::default();
     if let Ok(c) = std::env::var("SFU_E2E_CODEC") {

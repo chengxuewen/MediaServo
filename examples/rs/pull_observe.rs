@@ -18,6 +18,7 @@ async fn main() {
     let room = format!("pull-obs-{}", std::process::id());
 
     // Pull joins the room first
+    #[allow(deprecated)] // auto_subscribe is not wired yet (single-subscription only)
     let pull_cfg = PullConfig {
         url: url.clone(),
         psk: psk.clone(),

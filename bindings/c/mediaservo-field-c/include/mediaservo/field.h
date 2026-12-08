@@ -55,7 +55,7 @@ typedef struct mediaservo_push_config_t {
         uint32_t height;              /* video height (default 720) */
         uint32_t framerate;           /* framerate (default 30) */
         uint32_t bitrate_kbps;        /* encoder bitrate kbps (default 2000) */
-        uint64_t keyframe_interval;   /* keyframe interval in seconds (default 2) */
+        uint64_t keyframe_interval;   /* NOT WIRED: currently ignored by the SDK; kept for ABI compatibility, removal in the next MAJOR */
 } mediaservo_push_config_t;
 
 #define MEDIASERVO_PUSH_CONFIG_DEFAULT { sizeof(mediaservo_push_config_t), NULL, NULL, NULL, 1280, 720, 30, 2000, 2 }
