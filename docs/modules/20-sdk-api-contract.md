@@ -129,93 +129,77 @@ impl Registry {
 
 ## 4. field — Composed SDK (session facade, the only public layer)
 
-> 🟡 **MVP implemented** (2026-08-17, 4 tests): error + re-export closed loop + session type skeletons.
-> Deltas: ① `PushSession`/`PullSession` `connect` explicitly reports "Phase 2 not implemented" (no silence —
-> callers must not think it already works); ② media methods like `publish_video/audio`, `subscribe`,
-> `control_channel`, `stats` are not implemented — they need the real webrtc-sys transport (mind Linux
-> builds); ③ config types `PushConfig/PullConfig` have not landed (connect has a no-arg placeholder).
+> ✅ Implemented: `PushSession` establishes signaling + one video track; `PullSession` establishes
+> one video subscription (VP8-only today — see the limit below). Frame delivery is the **weak
+> promise**: the newest frame is always delivered; a paused app may first see up to 3 stale frames.
 
 ```rust
-#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FieldError {
-    #[error("link: {0}")]      Link(#[from] LinkError),
-    #[error("webrtc: {0}")]    WebRtc(String),
-    #[error("codec: {0}")]     Codec(String),
-    #[error("track {0}: {1}")] Track(TrackId, String),
-    #[error("closed")]         Closed,
+    Link(LinkError), Deck(DeckError), WebRtc(String), Codec(String),
+    Closed, InvalidState(String),
 }
 
-// ── Push session (capture→encode→push, signaling built in) ────────────────
 pub struct PushSession;
 impl PushSession {
-    pub async fn connect(cfg: PushConfig) -> Result<(PushSession, SessionEvents), FieldError>;
-    pub async fn publish_video(&self, src: VideoSourceRef, opts: PublishOptions) -> Result<TrackId, FieldError>;
-    pub async fn publish_audio(&self, src: AudioSourceRef, opts: PublishOptions) -> Result<TrackId, FieldError>;
-    pub async fn unpublish(&self, track: TrackId) -> Result<(), FieldError>;
-    pub fn control_channel(&self) -> Result<ControlChannel, FieldError>;  // Control/telemetry (DC or relay)
-    pub async fn stats(&self) -> Result<SessionStats, FieldError>;
+    pub async fn connect(cfg: PushConfig) -> Result<(Self, SessionEvents), FieldError>;
+    pub async fn publish_video(&mut self, cfg: &PushConfig, opts: &PublishOptions) -> Result<String, FieldError>;
+    pub fn start_video_frames(&mut self, cfg: &PushConfig) -> Result<(), FieldError>; // built-in generator
+    pub fn stop_video_frames(&mut self);
+    pub fn video_sender(&self) -> Option<TrackSender>;  // external frame source escape hatch
+    pub fn signal(&self) -> &SignalSession;
+    pub fn peer_connection(&self) -> Option<&RTCPeerConnection>;
     pub async fn close(self) -> Result<(), FieldError>;
 }
 
-// ── Pull session (subscribe→decode→frame output) ──────────────────────────
 pub struct PullSession;
 impl PullSession {
-    pub async fn connect(cfg: PullConfig) -> Result<(PullSession, SessionEvents), FieldError>;
-    pub async fn subscribe(&self, producer: ProducerRef, opts: SubscribeOptions) -> Result<FrameStream, FieldError>;
-    pub async fn unsubscribe(&self, track: TrackId) -> Result<(), FieldError>;
-    pub fn control_channel(&self) -> Result<ControlChannel, FieldError>;  // Send control
+    pub async fn connect(cfg: PullConfig) -> Result<(Self, SessionEvents), FieldError>;
+    /// One subscription per session — a hard limit (one recv transport / one receiver / one outlet).
+    /// Codec limit: VP8 only (the SFU consumer declares video/VP8).
+    pub async fn subscribe(&mut self, cfg: &PullConfig, producer_id: &str)
+        -> Result<tokio::sync::mpsc::Receiver<PullFrame>, FieldError>;
+    pub fn peer_connection(&self) -> Option<&RTCPeerConnection>;
     pub async fn close(self) -> Result<(), FieldError>;
 }
-
-pub type SessionEvents = UnboundedReceiver<SessionEvent>;
-#[non_exhaustive]
-pub enum SessionEvent {
-    Connected,
-    StateChanged(SessionState),
-    TrackPublished { track: TrackId },
-    TrackSubscribed { track: TrackId },
-    ProducerAvailable { producer: ProducerRef },     // For subscribe
-    Disconnected { reason: DisconnectReason },
-    Error(FieldError),
-}
-
-// ── Config / rich Options (absorbing advanced needs, D233) ────────────────
-pub struct PushConfig {
-    pub url: String,
-    pub auth: AuthCredential,
-    pub room: RoomId,
-    pub role: PeerRole,                              // Host/Pusher
-}
-pub struct PullConfig {
-    pub url: String,
-    pub auth: AuthCredential,
-    pub room: RoomId,
-    pub role: PeerRole,                              // Client/Puller
-    pub auto_subscribe: bool,
-}
-impl Default for PullConfig { /* auto_subscribe = true */ }
-
-pub struct PublishOptions {
-    pub codec: VideoCodec,                           // VP8/H264/VP9/AV1
-    pub encoder_backend: EncoderBackend,             // Auto/Software/Hardware
-    pub encoding: Option<VideoEncoding>,             // bitrate/max_framerate/resolution
-    pub simulcast: bool,
-    pub degradation: Option<DegradationPreference>,
-}
-impl Default for PublishOptions { /* codec=VP8, backend=Auto, simulcast=false */ }
-
-pub struct SubscribeOptions { pub priority: u8, pub max_resolution: Option<Resolution> }
-impl Default for SubscribeOptions { /* ... */ }
-
-// ── Composed re-exports (one-line dependency closed loop) ──────────────────
-pub use mediaservo_link::{SignalClient, FrameBus, AuthCredential};
-pub use mediaservo_deck::{MediaDevices, CameraSource, AudioSource, ScreenSource, VideoSource};
 ```
 
-> **Escape hatch**: those needing low-level control (SDP/transceivers/fine-grained RTP) should depend directly on `mediaservo-webrtc` (RTCPeerConnection/TrackSender/PeerConnectionApi); field does not re-expose it.
+### 4.1 Events
 
----
+`pub type SessionEvents = UnboundedReceiver<SessionEvent>;` (`SessionEvent` is `#[non_exhaustive]`)
+
+| Variant | Meaning |
+|---|---|
+| `Connected` | connected and joined |
+| `Message(SignalingMessage)` | signaling pass-through |
+| `TrackPublished { track }` | produce request **submitted** (the server's `Produced` confirmation is not awaited) |
+| `TrackSubscribed { track }` | subscribe completed |
+| `Disconnected { reason }` | connection lost |
+| `Lagged { dropped }` | the internal event bus overflowed by `dropped` events; the session is still alive — resync if it matters (never reported as `Error`) |
+| `Error(FieldError)` | signaling errors with code != 0 and link errors |
+
+### 4.2 Config and options (truth)
+
+`PushConfig`: `url`, `psk`, `room`, `role`, `width`, `height`, `framerate`, `bitrate_kbps`,
+`min_bitrate_kbps`, `content_hint`, `degradation`, `keyframe_interval` (**⊘ NOT WIRED** —
+deprecated, removal in the next MAJOR), `gateway_src` (local gateway mode), `peer_suffix`
+(device-room label suffix). Constructors: `PushConfig::new(url, psk, room)` and the gateway form.
+
+`PullConfig`: `url`, `psk`, `room`, `role`, `auto_subscribe` (**⊘ NOT WIRED** — single
+subscription only; removal tracked in the same ledger).
+
+`PublishOptions { codec: String, encoder_backend: String, label: Option<String> }`, default
+`codec = "vp8"`, `encoder_backend = "auto"`.
+
+`StreamMode { Smooth, Balanced, Quality }` with `bundle() -> PresetBundle { degradation,
+content_hint, min_bitrate_kbps, bitrate_kbps }` (Smooth = Framerate degradation + Fluid hint +
+bitrate floor; Quality = a 3000 kbps ceiling).
+
+`PullFrame { width, height, data, ts_us }`: `data` is I420 with tight stride; `ts_us` has no clock
+source from webrtc-sys today (always 0 — consumers use arrival order).
+
+Re-exports: the config/options/preset types, `FieldError`, the two sessions and their event
+types, plus the deck source and link client types (see `lib.rs` for the exact list).
 
 ## 5. client — Cockpit-Side Consumption Orchestration
 
