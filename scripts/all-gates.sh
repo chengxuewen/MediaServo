@@ -54,6 +54,10 @@ gate "book structure"              python3 scripts/book/book-check.py --structur
 gate "english gate self-test"      bash scripts/check-english-only.sh --self-test
 gate "english only"               bash scripts/check-english-only.sh
 gate "brand neutrality"           bash scripts/gate-brand-neutrality.sh
+# field must not depend on deck again (D230 severance, ruling B 2026-12-09).
+gate "no deck in field"            bash scripts/gate-no-deck.sh
+# examples registry follows cargo metadata (T1); pure-manifest gate, quick-safe.
+gate "example registry"            bash scripts/gate-example-registry.sh
 gate "prod compose safety"        bash scripts/gate-prod-compose-safety.sh
 gate "docs link self-test"        python3 scripts/agents/check_docs_links.py --self-test
 gate "docs links"                 python3 scripts/agents/check_docs_links.py
@@ -120,10 +124,27 @@ gate "server stub --all-targets"  cargo test -p mediaservo-server --no-default-f
 gate "test --workspace (lib)"     cargo test --workspace --lib
 gate "v1 fuzz (frame_v1)"         cargo test -p mediaservo-link --lib frame_v1
 gate "openapi validate"           target/debug/mediaservo-gates openapi
+# ffmpeg edge stays on host-recorder only (T5). The gate script skips itself
+# (exit 2) when artifacts are missing, but gate() treats any nonzero as FAIL —
+# so the SKIP decision lives HERE (port_busy precedent): quick does not build
+# the 12 artifacts, full re-runs the same gate after its build legs (N3
+# backstop arrangement).
+if [ -f target/debug/host-recorder ] && [ -f target/debug/libmediaservo_deck.so ]; then
+    gate "ffmpeg isolation"       bash scripts/gate-ffmpeg-isolation.sh
+else
+    SKIP "ffmpeg isolation" "12 artifacts not built (quick builds none; full re-runs it)"
+fi
 
 # ── heavy gates (--full) ──
 if [ "$FULL" = 1 ]; then
     gate "build-c cdylibs"        "$PIXI" run build-c
+    # full backstop (N3): the build legs above have run; assert the matrix here.
+    # Same SKIP-shape rule as quick: the decision is made here, not exit-2.
+    if [ -f target/debug/host-recorder ] && [ -f target/debug/libmediaservo_deck.so ]; then
+        gate "ffmpeg isolation (full backstop)"  bash scripts/gate-ffmpeg-isolation.sh
+    else
+        SKIP "ffmpeg isolation (full backstop)" "artifacts still missing after build legs"
+    fi
     gate "test-cxx"               bash -c 'LD_LIBRARY_PATH=$PWD/target/debug bash scripts/test-cxx.sh'
     gate "abi drift+client"       bash -c 'bash scripts/check-abi-drift.sh && bash scripts/check-abi-client.sh'
     gate "delivery smoke"         bash scripts/e2e-delivery.sh

@@ -32,6 +32,8 @@ path = "src/bin/host-streamer.rs"
 [[bin]]
 name = "host-recorder"
 path = "src/bin/host-recorder.rs"
+# deck 禁用轮（2026-12-09 D1）：required-features 移除——recorder 随裸包构建，
+# 不再带 ffmpeg。恢复 deck 时加回 `required-features = ["backend-ffmpeg"]`。
 
 [[bin]]
 name = "host-controller"
@@ -55,8 +57,10 @@ mediaservo-link = { path = "../mediaservo-link" }
 mediaservo-media = { path = "../mediaservo-media" }
 # 推流会话门面（C2: host-streamer 复用 PushSession 信令+SFU 协商+track 发布）
 mediaservo-field = { path = "../mediaservo-field" }
-# 录制（C3: host-recorder 复用 deck Recorder; backend-ffmpeg = FFmpeg H264/MP4 mux）
-mediaservo-deck = { path = "../mediaservo-deck", features = ["backend-ffmpeg"] }
+# 录制（C3: host-recorder 复用 deck Recorder）— 裸依赖。
+# (2026-12-09 T5: ffmpeg 的 native lib 沿依赖边广播，只有切依赖边才能收窄；
+#  2026-12-09 deck 禁用轮 D1/D2: backend-ffmpeg 不再转发，recorder 走 deck 灭活态)
+mediaservo-deck = { path = "../mediaservo-deck" }
 mediaservo-codec = { path = "../mediaservo-codec" }
 # GStreamer (optional — requires system GStreamer on Linux/Jetson)
 gstreamer = { version = "0.23", optional = true }
@@ -113,6 +117,12 @@ libc = "0.2"
 default = ["capture-v4l2"]
 # V4L2 相机采集后端（mediaservo-media capture-v4l2 透传；cfg 门控 host-capturer camera 路径）
 capture-v4l2 = ["mediaservo-media/capture-v4l2"]
+# FFmpeg 录制后端 —— deck 禁用轮（2026-12-09 D1）：保留开关名但不再转发给 deck，
+# host 整包链接线上零 av（空 feature 不拉 ffmpeg-the-third）。
+# 保留空定义是为了让 host-recorder.rs 的 cfg!(feature = "backend-ffmpeg") 启动探测
+# 合法（删掉定义会触发 rustc 的 unexpected_cfgs 警告）。
+# deck ffmpeg 会话恢复时改回 ["mediaservo-deck/backend-ffmpeg"]。
+backend-ffmpeg = []
 gstreamer = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
 production = ["gstreamer"]
 # Legacy P2P WebRTC transport (webrtc-rs)

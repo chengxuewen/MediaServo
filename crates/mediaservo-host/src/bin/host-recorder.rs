@@ -208,6 +208,31 @@ async fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
+    // deck 禁用轮 (2026-12-09 D8): with deck's ffmpeg backend off, Recorder::record()
+    // would fail INSIDE its blocking worker, log one line, and still return Ok(()) —
+    // a silent "recorded nothing". Refuse up front instead, before any Recorder exists.
+    //
+    // Exit 0 ON PURPOSE: oxmgr runs the recorder with restart_policy=on_failure
+    // (translate.rs:820), so a non-zero code would turn this into a restart storm.
+    // The signal is still loud: this message goes to stderr (oxmgr captures it into
+    // run/logs/*.err.log) and topology monitoring reports ProcessMissing while
+    // [record] enabled=true (expected_process_names only drops the recorder when
+    // enabled=false).
+    //
+    // The probe reads the HOST feature (it forwards to deck). Restoring deck means
+    // putting the forward back in Cargo.toml AND re-adding --features backend-ffmpeg
+    // to the recorder face — flipping only the deck-c side would leave this stuck.
+    if !cfg!(feature = "backend-ffmpeg") {
+        eprintln!(
+            "recorder: [record] is enabled but this build carries no FFmpeg backend \
+             (deck's backend-ffmpeg is off) — recording is unavailable. Rebuild the host \
+             with --features backend-ffmpeg once the deck ffmpeg work lands, or set \
+             [record] enabled=false."
+        );
+        tracing::error!("recorder: refusing to start — no FFmpeg backend (silent-failure guard, deck 禁用轮 D8)");
+        return ExitCode::from(0);
+    }
+
     // token → FrameBus attach (verification failure / expiry / missing all exit with an explicit error)
     let token_bytes = match std::fs::read(&args.token) {
         Ok(b) => b,

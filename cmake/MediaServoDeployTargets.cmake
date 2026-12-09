@@ -324,6 +324,25 @@ function(_mediaservo_add_deploy_target)
         endif()
         set(RUST_BRAND "${_brand}")
         set(OXMGR_BIN "${MEDIASERVO_OXMGR_BIN}")   # D-H13 version-locked copy leg (host-legs.cmake.in)
+        # T3 (2026-12-09): runtime lib dir for the staged binary's own init —
+        # the host binary links the pixi/conda FFmpeg, which lives beside the
+        # cargo that linked it; a bare execute_process cannot find it. Sourced
+        # from whichever the polyorch find step filled; this branch runs where
+        # a rust *build* was never requested, so the cargo var can still be
+        # empty here (measured on the deploy-host dir).
+        set(RUNTIME_LIB_DIR "")
+        set(_host_bin_dir "${POLYORCH_RUST_BIN_DIR}")
+        if(NOT _host_bin_dir AND POLYORCH_RUST_CARGO)
+            get_filename_component(_host_bin_dir "${POLYORCH_RUST_CARGO}" DIRECTORY)
+        endif()
+        if(_host_bin_dir)
+            # REALPATH, not ABSOLUTE: ABSOLUTE does not collapse "..", so
+            # "<bin>/../lib" would silently land on "bin/lib" (measured).
+            get_filename_component(_cand "${_host_bin_dir}/../lib" REALPATH)
+            if(EXISTS "${_cand}")
+                set(RUNTIME_LIB_DIR "${_cand}")
+            endif()
+        endif()
         configure_file("${_MSDT_TEMPLATE_DIR}/pack-legs/host-legs.cmake.in"
                        "${CMAKE_BINARY_DIR}/deploy-${_name}-init.cmake" @ONLY)
         file(TO_CMAKE_PATH "${_pfx}" _pfx_cm)
@@ -335,6 +354,7 @@ function(_mediaservo_add_deploy_target)
                 -DRUN_ROOT=${_pfx}
                 -DHOST_BIN_NAME=${HOST_BIN_NAME}
                 -DRUST_BRAND=${_brand}
+                -DRUNTIME_LIB_DIR=${RUNTIME_LIB_DIR}
                 -P ${CMAKE_BINARY_DIR}/deploy-${_name}-init.cmake)
     elseif(_t STREQUAL "server")
         if(MDT_SERVER_OUT_DIR)
@@ -413,9 +433,16 @@ include(\"${CMAKE_BINARY_DIR}/deploy-${_name}-init-server-body.cmake\")
         # build-server-native precedent; button envs are naturally clean —
         # only the CLI shell rides the pixi activation, B5 measured).
         get_filename_component(_cargo_dir "${POLYORCH_RUST_CARGO}" DIRECTORY)
+        # T5 follow-up (2026-12-09): LIBRARY_PATH rides the goods env too.
+        # The webrtc-sys objects are built by the conda GCC14 toolchain and need
+        # its libstdc++ (GLIBCXX_3.4.29+); the sanitized button env resolves
+        # -lstdc++ against the older system copy and the link dies with 597
+        # undefined references (first exposed when field's severance forced a
+        # relink; PATH alone only fixes the compiler, not the link-time sysroot).
         set(_goods_env
             "PATH=${_cargo_dir}:/usr/bin:/bin"
-            "LIBCLANG_PATH=${_cargo_dir}/../lib/libclang.so")
+            "LIBCLANG_PATH=${_cargo_dir}/../lib/libclang.so"
+            "LIBRARY_PATH=${_cargo_dir}/../lib")
         # Pinned meson wrap layer (server goods build mediasoup-sys): the
         # sanitized button env never rides the CLI's proxy/cache wiring, so
         # the worker's meson wraps resolve offline from the parent's
@@ -445,6 +472,61 @@ include(\"${CMAKE_BINARY_DIR}/deploy-${_name}-init-server-body.cmake\")
             COMMAND ${CMAKE_COMMAND} -E echo
                 "deploy-${_t}: fresh goods — cargo build [${_goods_pkgs}] -> shared target/ (profile ${_profile})"
             COMMAND ${_goods_cmd})
+        # T5 ffmpeg narrowing (2026-12-09): the bare package build above no
+        # longer carries deck's ffmpeg — host-recorder was gated by
+        # required-features and cargo SKIPPED it silently, so this second pass
+        # built it. deck 禁用轮 (2026-12-09 D1/D7): required-features is gone —
+        # the recorder now rides the bare build and this face is an idempotent
+        # no-op (same env, same fingerprint → cargo skips it). Kept so restoring
+        # deck is a one-line change. The legal-form rule still holds: bare package
+        # build, or --bin host-recorder --features backend-ffmpeg — never a
+        # workspace-wide --features, which re-couples every bin.
+        #
+        # `-p mediaservo-host` below is MANDATORY (measured 2026-12-09): without it
+        # cargo resolves features in the WORKSPACE context, and two members
+        # (bindings/c/mediaservo-deck-c, bindings/node/rust/mediaservo-node) ask for
+        # mediaservo-deck/backend-ffmpeg — feature unification then switches deck's
+        # ffmpeg on for our bin too (recorder av NEEDED 6 vs 0). Same shape as the
+        # native-lib broadcast in PLAN §3, one layer up: required-features gates
+        # whether a target is BUILT, unification gates which features it LINKS with.
+        if(_t STREQUAL "host")
+            set(_rec_face
+                ${CMAKE_COMMAND} -E env
+                --unset=RUSTFLAGS --unset=CARGO_ENCODED_RUSTFLAGS
+                --unset=CFLAGS --unset=CXXFLAGS --unset=CC --unset=CXX
+                --unset=MESON --unset=MESON_ARGS
+                ${_goods_env}
+                "${POLYORCH_RUST_CARGO}" build -p mediaservo-host --bin host-recorder
+                --manifest-path "${MEDIASERVO_REPO_ROOT}/Cargo.toml"
+                --target-dir "${MEDIASERVO_REPO_ROOT}/target")
+            if(_cfg STREQUAL "Release")
+                list(APPEND _rec_face --release)
+            endif()
+            # Gate 1 (fail-fast, C49 exe-nucleus family): the recorder exe must be
+            # asserted before anything travels down the pipeline. It originally
+            # guarded required-features' silent skip; deck 禁用轮 removed that skip
+            # and the assertion still earns its place by catching a wrong profile
+            # path (Debug/Release spelling bit this round). Same script
+            # form as the guard leg (VERBATIM-safe; no shell quoting games).
+            # Profile dir is the cargo spelling (lowercase), not the
+            # MEDIASERVO_DEPLOY_PROFILE spelling (Debug/Release, AppTree
+            # lowercases it the same way at its own bin hunt).
+            if(_cfg STREQUAL "Release")
+                set(_rec_dir release)
+            else()
+                set(_rec_dir debug)
+            endif()
+            set(_rec_out "${MEDIASERVO_REPO_ROOT}/target/${_rec_dir}/host-recorder${CMAKE_EXECUTABLE_SUFFIX}")
+            configure_file("${_MSDT_TEMPLATE_DIR}/pack-legs/recorder-gate.cmake.in"
+                           "${CMAKE_BINARY_DIR}/deploy-${_name}-recorder-gate.cmake" @ONLY)
+            list(APPEND _goods_args
+                COMMAND ${CMAKE_COMMAND} -E echo
+                    "deploy-${_t}: recorder face — cargo build -p mediaservo-host --bin host-recorder (deck 禁用轮: no ffmpeg feature)"
+                COMMAND ${_rec_face}
+                COMMAND ${CMAKE_COMMAND}
+                    -DREC_OUT=${_rec_out}
+                    -P ${CMAKE_BINARY_DIR}/deploy-${_name}-recorder-gate.cmake)
+        endif()
     endif()
     add_custom_target(${_name}
         ${_goods_args}

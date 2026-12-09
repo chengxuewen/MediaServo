@@ -514,6 +514,77 @@ function(_mediaservo_app_tree_host)
         message(FATAL_ERROR
             "framebus tools landed but ${_srcdir}/libmediaservo_link.so* missing — run build bindings/build-c (D1)")
     endif()
+    # -- T5/R2-B: the recorder's av closure (2026-12-09) -----------------------
+    # recorder links pixi's FFmpeg; the deployed tree must be self-sufficient
+    # (bin/../lib rpath). The closure is COMPUTED at install time via ldd (the
+    # plan's iron rule: no hand-written lib list — the 5-lib guess measured
+    # 40+ deep). What ldd resolves INTO the pixi env is what we copy; the site
+    # carries whatever the build machine's system also provides. Runs in the
+    # deploy's own env, so .pixi resolution needs the env's LD_LIBRARY_PATH.
+    set(_rec_art "${_srcdir}/host-recorder${_exe}")
+    if(EXISTS "${_rec_art}")
+        install(CODE "
+            set(_rec \"${_rec_art}\")
+            set(_env_lib \"${MEDIASERVO_REPO_ROOT}/.pixi/envs/default/lib\")
+            if(NOT EXISTS \"\${_env_lib}\")
+                message(FATAL_ERROR \"recorder closure: pixi env lib \${_env_lib} not found — cannot compute ldd closure\")
+            endif()
+            execute_process(
+                COMMAND \${CMAKE_COMMAND} -E env \"LD_LIBRARY_PATH=\${_env_lib}\" ldd \"\${_rec}\"
+                OUTPUT_VARIABLE _ldd_out RESULT_VARIABLE _ldd_rc ERROR_QUIET)
+            if(NOT _ldd_rc EQUAL 0)
+                message(FATAL_ERROR \"recorder closure: ldd failed on \${_rec}\")
+            endif()
+            string(REGEX REPLACE \"\\n\" \";\" _ldd_lines \"\${_ldd_out}\")
+            set(_closure \"\")
+            # deck 禁用轮 (2026-12-09 D6): two kinds of empty closure must NOT be
+            # conflated. A recorder that links no av lib at all (deck edge off) is a
+            # normal skip; a recorder that DOES need av but resolved none into the
+            # pixi env is the original ldd-posture failure and must stay FATAL.
+            set(_saw_av FALSE)
+            foreach(_l IN LISTS _ldd_lines)
+                # \"<name> => <path> (0x...)\": split on whitespace, take field 3
+                # (the resolved path) — regex with parens dies inside install(CODE)
+                # string transmission (two rounds of escaping), so no regex.
+                separate_arguments(_f UNIX_COMMAND \"\${_l}\")
+                list(LENGTH _f _nf)
+                if(_nf GREATER_EQUAL 4 AND \"\${_f}\" MATCHES \";=>;\")
+                    list(GET _f 0 _name)
+                    # two plain prefixes, no parens — same escaping reason as the
+                    # field-split note below (a paren regex dies in here).
+                    if(_name MATCHES \"^libav\" OR _name MATCHES \"^libsw\")
+                        set(_saw_av TRUE)
+                    endif()
+                    list(GET _f 2 _p)
+                    if(NOT IS_ABSOLUTE \"\${_p}\")
+                        # relative resolutions are repo-root-relative (ldd cwd = repo)
+                        set(_p \"${MEDIASERVO_REPO_ROOT}/\${_p}\")
+                    endif()
+                    # Both the soname symlink (as ldd resolved it — the loader
+                    # searches NEEDED by soname) and its real target must
+                    # travel: file(COPY) copies a symlink as a symlink, so the
+                    # pair lands together and the relative link resolves in lib/.
+                    get_filename_component(_rp \"\${_p}\" REALPATH)
+                    if(_rp MATCHES \"/\\.pixi/\")
+                        list(APPEND _closure \"\${_p}\" \"\${_rp}\")
+                    endif()
+                endif()
+            endforeach()
+            list(REMOVE_DUPLICATES _closure)
+            if(NOT _closure)
+                if(_saw_av)
+                    message(FATAL_ERROR \"recorder closure: av libs appear in the ldd output but none resolved into the pixi env for \${_rec} — ldd posture wrong (LD_LIBRARY_PATH)\")
+                endif()
+                message(STATUS \"  lib/: no av closure staged (recorder links no av lib — deck ffmpeg edge off)\")
+            else()
+                file(COPY \${_closure} DESTINATION \"\${CMAKE_INSTALL_PREFIX}/lib\")
+                message(STATUS \"  lib/: recorder av closure staged (\${_closure} libs -> \${CMAKE_INSTALL_PREFIX}/lib)\")
+            endif()
+        ")
+    else()
+        message(FATAL_ERROR
+            "recorder artifact ${_rec_art} missing — the goods face's recorder leg must have built it (T5 gate 1 catches this earlier; landing here means the bins were cleaned between build and install)")
+    endif()
     # D3: static SDL3/ImGui licenses travel with the binary; no viewer = no licenses.
     if(_viewer_dn)
         file(GLOB _sdl_licenses "${MEDIASERVO_REPO_ROOT}/build/3rdparty/sdl3*/sdl3/source/LICENSE.txt")

@@ -30,6 +30,19 @@ for b in mediaservo-host host-agent host-capturer host-streamer host-recorder \
          host-controller host-emergency host-audio; do
     [ -x "$BIN/$b" ] || { echo "FAIL: bin/$b missing or not executable"; FAIL=1; }
 done
+# T5 gate 3 (R5 dual assertion): the recorder is additionally RUN — its av
+# closure must resolve from the tree's lib/ (rpath $ORIGIN/../lib). Exit 127
+# = "interpreter/lib not found" (the coupling failure shape); a usage error
+# (rc=2) is fine — we are testing the loader, not the CLI.
+if [ -x "$BIN/host-recorder" ]; then
+    _rrc=0
+    env -i "$BIN/host-recorder" --config /nonexistent >/dev/null 2>&1 || _rrc=$?
+    if [ "$_rrc" -eq 127 ]; then
+        echo "FAIL: host-recorder loader resolution failed (127) — av closure/rpath broken in the deployed tree"; FAIL=1
+    else
+        echo "OK: host-recorder runs from the tree (loader OK, rc=$_rrc)"
+    fi
+fi
 echo "OK: bin/ has $(ls "$BIN" | wc -l) executables"
 if [ -x "$BIN/oxmgr" ]; then
     echo "OK: oxmgr packaged ($("$BIN/oxmgr" --version 2>/dev/null || echo '?'))"
@@ -81,8 +94,15 @@ done
 [ -d "$TMP/recordings" ] || { echo "FAIL: recordings"; FAIL=1; }
 m600() { [ "$(stat -c %a "$1")" = "600" ]; }
 m600 "$TMP/etc/link/signing.pem" && echo "OK: signing.pem 0600" || { echo "FAIL: signing.pem permissions"; FAIL=1; }
-m600 "$TMP/identity.json" && echo "OK: identity.json 0600" || { echo "FAIL: identity.json permissions"; FAIL=1; }
-echo "OK: D-H13 layout complete (etc/ + run/logs + recordings + identity.json)"
+# PIT-283 (2026-12-07): a shipped identity.json would seed every site with
+# the build machine's device id; site init regenerates it per instance. So the
+# deploy tree must NOT carry it — the old "0600 present" assert flipped.
+if [ -f "$TMP/identity.json" ]; then
+    echo "FAIL: identity.json shipped (PIT-283 — a site must init its own, not inherit the build machine's id)"; FAIL=1
+else
+    echo "OK: no identity.json in the tree (PIT-283 — site init regenerates per instance)"
+fi
+echo "OK: D-H13 layout complete (etc/ + run/logs + recordings; identity = site-side)"
 
 # ── 3. <prefix>/host shortcut ─────────────────────────────
 if [ -L "$TMP/host" ] || [ -x "$TMP/host" ]; then
@@ -109,14 +129,20 @@ echo "$out"
 echo "$out" | grep -q "all checks passed" || { echo "FAIL: doctor did not pass everything"; FAIL=1; }
 
 # ── 6. idempotent re-deploy: identity/signing/host.yaml hashes unchanged ──
+# PIT-283: identity.json is not in the tree (site-side); the idempotency set is
+# signing.pem + host.yaml — the pair the re-deploy must preserve.
 note "re-deploy idempotency"
-SUM_BEFORE=$(sha256sum "$TMP/etc/link/signing.pem" "$TMP/identity.json" "$TMP/etc/host.yaml")
+SUM_BEFORE=$(sha256sum "$TMP/etc/link/signing.pem" "$TMP/etc/host.yaml")
 ./mediaservo.sh deploy host --prefix "$TMP" >/dev/null
-SUM_AFTER=$(sha256sum "$TMP/etc/link/signing.pem" "$TMP/identity.json" "$TMP/etc/host.yaml")
+SUM_AFTER=$(sha256sum "$TMP/etc/link/signing.pem" "$TMP/etc/host.yaml")
 if [ "$SUM_BEFORE" = "$SUM_AFTER" ]; then
-    echo "OK: hashes of signing.pem/identity.json/host.yaml unchanged after re-deploy (credentials preserved)"
+    echo "OK: hashes of signing.pem/host.yaml unchanged after re-deploy (credentials preserved)"
 else
     echo "FAIL: re-deploy broke credentials (hash changed)"; FAIL=1
+fi
+# and the PIT-283 shape survives the re-deploy too (nothing regenerates it build-side):
+if [ -f "$TMP/identity.json" ]; then
+    echo "FAIL: re-deploy shipped an identity.json (PIT-283 violated)"; FAIL=1
 fi
 
 # ── 7. start/status/stop smoke (C25: clear iceoryx2 + leftover processes first — an app

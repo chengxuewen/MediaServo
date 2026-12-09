@@ -26,7 +26,16 @@ message(STATUS "  oxmgr packaged: ${_oxv}")
 # host init: generate etc/ + identity.json + tokens — idempotent write-only, never
 # delete. init is a separate process: the device prefix must match the layout brand
 # (python's init_env MEDIASERVO_BRAND=rust_brand parity).
+#
+# LD_LIBRARY_PATH: the host binary links the pixi/conda FFmpeg (libav*/libsw*), which
+# lives in the build toolchain, not in /usr/lib. A bare execute_process inherits the
+# install-time env with no such path, so the staged binary fails to even start
+# ("libavdevice.so.63: cannot open shared object file") and the deploy dies at init.
+# Pick up the value the generator baked in from the same toolchain that linked it.
 set(ENV{MEDIASERVO_BRAND} "@RUST_BRAND@")
+if(DEFINED RUNTIME_LIB_DIR AND NOT RUNTIME_LIB_DIR STREQUAL "")
+    set(ENV{LD_LIBRARY_PATH} "${RUNTIME_LIB_DIR}")
+endif()
 execute_process(COMMAND "${_root}/bin/@HOST_BIN_NAME@" init "${_root}"
                 RESULT_VARIABLE _irc)
 if(NOT _irc EQUAL 0)
@@ -55,6 +64,29 @@ file(CHMOD "${_root}/env.sh"
                  WORLD_READ WORLD_EXECUTE)
 
 file(MAKE_DIRECTORY "${_root}/run/logs" "${_root}/recordings")
+
+# T5 gate 2 (2026-12-09): the recorder exe must be IN the deployed tree —
+# required-features skips it silently on a bare build, and the app-tree bin
+# hunt would too (its missing-src skip is a deliberate "continue"). Init ran
+# fine above, so a missing recorder here means the goods chain lost it: stop
+# before the tree ships hollow. Name follows the app-tree rename rule
+# (D269): brand -> <brand>-recorder; NO brand -> the bare cargo name.
+# PIT (2026-12-09): `if("@VAR@")` — a QUOTED literal — is FALSE even when the
+# substituted text is non-empty (CMP0054: quoted args are never variable-
+# dereferenced, so the literal never matches CMake's true-constant table).
+# The unquoted expansion `@RUST_BRAND@` is the correct truthiness probe; an
+# empty brand must be guarded (a bare `if()` is a syntax error).
+set(_rb "@RUST_BRAND@")
+if(_rb)
+    set(_rec_dn "@RUST_BRAND@-recorder")
+else()
+    set(_rec_dn "host-recorder")
+endif()
+if(NOT EXISTS "${_root}/bin/${_rec_dn}" OR NOT IS_EXECUTABLE "${_root}/bin/${_rec_dn}")
+    message(FATAL_ERROR
+        "GATE2: deployed tree lacks bin/${_rec_dn} — the recorder face/gate1 passed upstream, but the staging lost the exe; a host tree without the recorder is a hollow deployment (T5)")
+endif()
+message(STATUS "  GATE2: ${_rec_dn} present in deployed tree")
 
 # PIT-119 strip (python strip_package_binaries parity: bin/* executables, skip
 # symlinks; warning-only on failure; no-op when strip is absent)

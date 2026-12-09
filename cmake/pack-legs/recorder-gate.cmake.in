@@ -1,0 +1,11 @@
+# recorder-gate.cmake.in — Gate 1 of the T5 ffmpeg narrowing (2026-12-09).
+#
+# required-features skips host-recorder SILENTLY on a bare package build; the
+# deploy chain must never let a missing recorder exe travel further down the
+# pipeline (C49 exe-nucleus family). Runs at build time, right after the
+# recorder face. Called with -DREC_OUT=<path> -P.
+if(NOT EXISTS "${REC_OUT}" OR NOT IS_EXECUTABLE "${REC_OUT}")
+    message(FATAL_ERROR
+        "GATE1: recorder artifact missing or not executable: ${REC_OUT} — the recorder face (cargo build --bin host-recorder --features backend-ffmpeg) did not land it; required-features skip or a failed build must stop here, not at the site.")
+endif()
+message(STATUS "GATE1: recorder artifact present (${REC_OUT})")
