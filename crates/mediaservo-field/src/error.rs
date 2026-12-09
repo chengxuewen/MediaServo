@@ -1,6 +1,5 @@
 //! Field error types.
 
-use mediaservo_deck::DeckError;
 use mediaservo_link::LinkError;
 
 /// Errors for the field composition SDK (contract §4).
@@ -13,9 +12,6 @@ pub enum FieldError {
     /// Signaling/WS layer failure (connect, attach, send/receive).
     #[error("link: {0}")]
     Link(#[from] LinkError),
-    /// Deck-layer interop failure (the record/playback surface).
-    #[error("deck: {0}")]
-    Deck(#[from] DeckError),
     /// Peer-connection/track failure (offer/answer, ICE, transceiver, data channel).
     #[error("webrtc: {0}")]
     WebRtc(String),

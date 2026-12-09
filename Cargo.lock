@@ -4412,7 +4412,6 @@ version = "0.1.5"
 dependencies = [
  "mediaservo-codec",
  "mediaservo-common",
- "mediaservo-deck",
  "mediaservo-link",
  "mediaservo-media",
  "mediaservo-webrtc",

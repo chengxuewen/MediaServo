@@ -514,6 +514,8 @@ C++ 全链路 gcc 10.5；② **Jetson H264/AV1 硬编码器可用**（人工验�
 
 ## D230: field 组合 SDK 定位（修订 D223「纯会话面」表述）(2026-08-13)
 
+> **SUPERSEDED 2026-12-09（D311，用户裁决 B）**: deck re-export 面**已切断**——field = 信令+推拉会话 SDK（webrtc+link）。「一行依赖闭环」能力面收缩；采集/录制/回放由消费者直接依赖 mediaservo-deck。断时外部消费者实测为零。忠实守卫：`scripts/gate-no-deck.sh`（all-gates quick）。
+
 **决策**: field = **组合 SDK**：媒体（push/pull via mediaservo-webrtc, C12）+ 通信（re-export link 的 SignalClient/FrameBus/Registry/ControlSession/auth）+ 采集（re-export deck 的 MediaDevices/CameraSource/AudioSource/ScreenSource/VideoSource）。**一行依赖 field 即得 采集+信令+推流+总线 全链路闭环**。「纯」指实现归源（field 无自采/自编解码实现，单一事实源在 deck），非能力缺失。
 
 **原因**: ① 某些场景仅使用 field（相机采集+推流+信令）要求单依赖闭环（D69 facade 精神最终形态）; ② link/deck 仍是切片供轻量消费者（ROS/订阅/录放），field 是超集; ③ **re-export 白名单纪律**防 API 膨胀——只透会话级类型（SignalClient/FrameBus/MediaDevices/VideoSource/PushSession/PullSession 等），不透内部原语。
@@ -1198,3 +1200,14 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **实施状态（2026-12-07）**: 裁决1/2/3/4/5 已实施并验证——① 清交付目录 .env；② image 工作集 `out/images/<brand>-server-image-<tag>/` + 归档 `out/packages/<...>-<os>-<arch>.tar.gz`（MANIFEST 加 os/arch，.env 排除），父壳分流 `--dist out/images --packages out/packages`，`_ms_mark_superseded` 改扫 out/images，旧 0.1.3/0.1.4 目录迁移；③ sdk 归档 amd64/arm64 归一 + versioned wrapper（`--strip-components=1` 正确）+ node tgz 补 platform；④ native brand env 优先（`--brand > MEDIASERVO_BRAND > mediaservo`）。验证：sdk-native → `msrtc-sdk-native-0.1.5-linux-amd64.tar.gz` wrapper；image 端到端 → images/ 工作集 + packages arch 归档 + MANIFEST os=linux/arch=amd64 + 无 .env；`e2e-sdk-legs` 15/15；`gate-entry-contract` ✓。**裁决6/7（bindings 独立真实树/退窗口）未实施**，待 sdk-delivery 协调。
 - **PIT-279 裁定（2026-12-07 用户逐项裁决 A）**: `complete` 按**产物类别**划，不按语言出口——web 是纯 JS/TS 前端交付单元（`www/packages/*`，走 WS/REST，不链接 native 核心），移出 SDK 必需腿：`required` 收为 **native/python/node**（链接核心三类），web 保留 `--only web` 独立出包、不计入原生 SDK 完整度。依据：`mediaservo.sh:957` required、`docs/reference/sdk-layout.md` Manifest/Legs、社区主流（gRPC/gRPC-Web、TF/TF.js、OpenCV/opencv.js 将纯 JS/Web 面单列发版）。**PIT-279 解除**。
 - **实施状态补充（2026-12-07）**: 裁决6/7 已实施——`_ms_sdk_refresh_window`（窗口）及 `deploy sdk` 三处调用**移除**；`out/bindings` 改为**独立真实树**，由 `deploy bindings` 的 cmake install（含 `STALE_GLOB "libmediaservo_*.so.[0-9]*"` 清扫）填充，与 `deploy sdk` 解耦；`package sdk-field`/`sdk-client` 加 **drift 守卫**（bindings lib 版本 ≠ 工作区版本时告警）。迁移：旧窗口（真实 .so.0.1.4 + symlink .so.0.1.5）清空后经 `build:deploy bindings` 重建为纯 0.1.5 真实树（不再混版）。**外部消费者（examples/docs/scripts 的 `-I/-L out/bindings`）路径不变**。
+
+## D311: ffmpeg 边收窄到 host-recorder 单 bin；field 断 deck（D230 supersede）(2026-12-09, 用户逐项裁决 19 项)
+- **Context**: deploy host 失败开挖出一条因果链：ffmpeg-sys 的 `cargo:rustc-link-lib` 录入依赖方 rlib 元数据，最终链接时 rustc **无条件**把整包 native libs 追加进 ld——即使该 bin 的 av 符号引用为 0（实测 host-agent UND=0 但 NEEDED=5）。`required-features` 挡不住 native-lib 广播；只有切依赖边有效。计划 `deploy-ffmpeg-chain` 三轮评审（9+7+4 findings）+ 19 项用户亲裁。
+- **Decision**:
+  - **field 断 deck（裁决 B）**：D230 的 deck re-export 面切断，field = 信令+推拉会话 SDK（webrtc+link）；采集/录制/回放归 mediaservo-deck 直接依赖。断时外部消费者实测为零（八消费点全取 Push/Pull 面）。
+  - **host ffmpeg 收窄（全刀）**：deck 裸依赖 + `backend-ffmpeg` feature 转发 + host-recorder `required-features`——合法构建命令仅两条：裸包 / `--bin host-recorder --features backend-ffmpeg`；**禁** workspace 级 `--features`（实测整包连坐复发）。
+  - **双构建面 + 三级断言**：goods 面段二建 recorder + 闸 1（产物 fail-fast，profile 分叉）；闸 2 部署腿断言（brand 分叉命名）；闸 3 e2e 实跑（非 127 判据）。
+  - **闸 4 全矩阵（G2）**：`gate-ffmpeg-isolation.sh`——host 7 bin=0/recorder=6/deck.so=7（deck-c 开 backend-ffmpeg 的完整 av 集，含 avutil——首轮基线 4 系陈旧部分闭包产物，T2 复验轮更正）/其余 .so=0；12 产物缺任一整体 SKIP（仿 mediasoup 先例）；quick+full 双档同挂。
+  - **站点自足（R2-B）**：build.rs rpath `$ORIGIN/../lib`（广播全包无害注明）+ deploy 腿 ldd **闭包**拷贝（禁手写清单——5 个的手写猜测实测漏 40+ 传递依赖）。
+- **关键实测**: recorder NEEDED=6（非 5——PLAN 原记漏 libavformat，闭包问题的同源）；`--help` rc=2 非 0（无该子命令，判据改「非 127」）；G1 的 compile_fail doctest 在本机恒绿（rustdoc 把链接失败记作编译失败）→ 换 `gate-no-deck.sh`（cargo tree + git grep 双判据）。
+- **Consequences**: 7 bin 链接线零 av；部署树跨机自足（`env -i` 裸跑过 loader 层）；回潮四闸拦截（连坐/依赖回潮/注册表漂移/静默缺件）。G4 闸（example registry cargo↔磁盘比对）同刀挂 quick。

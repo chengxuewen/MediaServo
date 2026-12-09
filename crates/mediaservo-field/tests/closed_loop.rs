@@ -1,22 +1,14 @@
 //! Field composition SDK tests: re-export completeness + error delegation + session stub behavior.
 
-use mediaservo_field::{
-    CameraSource, CaptureOptions, DeviceId, FieldError, FrameBus, MediaDeviceKind, MediaDevices,
-    NodeAcl, Player, Recorder, Role, SignalClient,
-};
+use mediaservo_field::{FieldError, FrameBus, NodeAcl, Role, SignalClient};
 
 #[test]
-fn reexports_bring_entire_closed_loop() {
-    // Link surface: signaling + frame bus types reachable
+fn reexports_bring_link_surface() {
+    // Link surface: signaling + frame bus types reachable.
+    // Deck (capture/record/playback) is NOT re-exported since 2026-12-09 ruling B;
+    // its absence is asserted by the compile_fail doctest in src/lib.rs.
     let _: Option<SignalClient> = None;
     let _: Option<FrameBus> = None;
-
-    // Deck surface: capture/record/playback types reachable
-    let cams = MediaDevices::enumerate(MediaDeviceKind::Camera);
-    assert_eq!(cams.len(), 1);
-    let _ = CameraSource::open(DeviceId("stub:test-camera".into()), CaptureOptions::default());
-    let _: Option<Player> = None;
-    let _: Option<Recorder> = None;
 }
 
 #[test]

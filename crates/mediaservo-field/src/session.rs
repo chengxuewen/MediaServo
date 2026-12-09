@@ -11,7 +11,6 @@ use mediaservo_common::protocol::{
     DtlsParameters, Fingerprint, IceCandidate, IceParameters, MediaKind, PeerRole,
     SignalingMessage, TransportDirection,
 };
-use mediaservo_deck::DeckError;
 use mediaservo_link::{SignalClient, SignalEvent, SignalSession};
 use mediaservo_media::pipeline::generator::{
     Anchor, BitmapFont, ColorStrategy, PatternMode, SquaresConfig, TextBurner, TimestampFormat,
@@ -784,10 +783,6 @@ fn peer_id(role: &PeerRole, cfg: &PushConfig) -> String {
     }
 }
 
-#[allow(dead_code)] // conversion slots for some feature postures (PIT-203 family: unused in the default posture ≠ unused in all postures)
-pub(crate) fn deck_err(e: DeckError) -> FieldError {
-    FieldError::Deck(e)
-}
 
 #[cfg(test)]
 mod tests {
