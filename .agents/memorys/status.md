@@ -375,3 +375,12 @@
 - 两轮独立评审（evidence-critic + code-reviewer）共 3 Blocking + 多项 Optional，全部处理：PIT-286 根因更正为 mtime（原判 manifest 有误）、守卫改 `rm -f` 单文件并指向真的 presets 清单、C 头补 `<stdio.h>`、裸族名改为拒绝（消除静默 0 帧）、C ABI 三层错误码、`attach_local` 复用 helper（净 -16 行）、唯一 id 测试改真建两 bus。
 - 新增门：`scripts/check-link-discovery-parity.sh`（C/C++ 两份发现头的相对根表比对）。
 - 仍挂账：viewer 未真构建（需 X11/imgui）；`e2e-bindings` 的 server key-frame 段需活容器；O1/O2/O4 未裁。
+
+## 2026-12-09: deploy-ffmpeg-chain 全刀落地（T1–T7 完成）
+
+- deploy host 四层连环修全绿：T1 examples 注册表问 cargo（qoe_probe FATAL 根修）、T2 四 bindings build.rs 删 version-script 行（ABI 零泄漏 19/8/34 全 public）、T3 deploy init 注入 LD_LIBRARY_PATH（RUNTIME_LIB_DIR）、T5 ffmpeg 收窄到 host-recorder 单 bin（7 bin NEEDED=0、recorder=6）。
+- D311 十九项裁决全落地：field 断 deck（裁决 B，D230 supersede 注记在案）+ 双构建面 + 三级断言 + rpath `$ORIGIN/../lib` + ldd 闭包 bundle（禁手写清单）。
+- 四个常驻闸挂 all-gates：`gate-ffmpeg-isolation.sh`（全矩阵，quick+full 双档，12 产物缺=SKIP）、`gate-no-deck.sh`（G1 执行时修订：compile_fail doctest 实测恒绿假守卫→换 cargo tree+git grep 双判据）、`gate-example-registry.sh`（G4）+ e2e-deploy-host 闸 3（env -i 实跑，非 127 判据）。三闸全双向证伪。
+- e2e-deploy-host 全链 RC=0（含顺手修 PIT-283 欠的同步账：identity.json 断言翻转，用户裁决）。
+- 记忆四笔：D311、D230 supersede、PIT-290（native-lib 沿依赖边广播，required-features 挡不住）、C75（连坐排查纪律+守卫必须真跑证伪）。
+- 待办：T8 六批提交（§6 批次纪律）；all-gates quick 全量跑超时（570s）未完整过（编译段卡 server stub --all-targets，三新闸单验全绿）。

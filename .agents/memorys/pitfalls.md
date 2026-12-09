@@ -2731,3 +2731,10 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: ① 多行替换的 `oldString` **只取待改的那几行**，不要把上下文结构一起框进去；② 改完**立即**跑最小验证（`cargo check -p <crate>` / `cc -fsyntax-only` / `bash -n`），不通过就 `git checkout -- <file>` 重来，不叠加修；③ 删除函数/块时，连带检查其上方 doc comment 与下方空行。
 - **验证**: 每次多行替换后 `cargo check -p mediaservo-link`（或对应最小编译）必须通过；`git diff` 里不应出现无关的结构体/注释消失。
 - **禁止**: 多行替换后不编译就继续下一步；发现结构被吞后"在上面再补一段"（应回滚重做）。
+
+## PIT-290: ffmpeg-sys 的 native-lib 沿依赖边广播——required-features 挡不住 (2026-12-09)
+- **症状**: host 全部 9 个 bin 的 NEEDED 里出现 5 个 av 库，即使该 bin 的 av 符号引用为 0（readelf 实测 host-agent UND=0 但 NEEDED=5）。「每个 bin 都不该依赖 ffmpeg」的用户要求看似无解——cargo 层面没有任何开关能挡住。
+- **根因**: ffmpeg-sys 的 build.rs 发 `cargo:rustc-link-lib`，该指令录入**依赖方 rlib 的元数据**；最终链接时 rustc **无条件**把整包 native libs 追加给 ld——不管 bin 自身是否引用。`required-features` 只控制 target 是否构建，**不控制**已构建 target 的 native-lib 集合。native-lib 的传播沿**依赖边**走，唯一的收窄手段是切边。
+- **解法**: 依赖边分刀——deck 裸依赖（不带 feature），`backend-ffmpeg` 经 host 的 feature 转发，仅 host-recorder 的 `required-features` 引它。合法构建命令两条：裸包 / `--bin host-recorder --features backend-ffmpeg`；**任何 workspace 级 `--features` 都会整包连坐复发**（实测矩阵在案）。守卫 = `gate-ffmpeg-isolation.sh`（7+1+4 全矩阵 readelf 断言）。
+- **验证**: `readelf -d target/debug/<bin> | grep -c 'NEEDED.*lib(av|sw)'`——7 bin=0、recorder=6、deck.so=7、field/client/link.so=0（基线 2026-12-09 实测；deck 首轮记 4 系陈旧部分闭包产物，复验轮更正为 7——含 avutil。教训：基线数字取自全量重建后的产物，别拿历史 target/ 残留当基线）。
+- **禁止**: 以为 `required-features`/feature 开关能挡 native-lib 传播；bundle 清单手写（5 个的手写猜测漏 40+ 传递依赖——必须 ldd 闭包算）。
