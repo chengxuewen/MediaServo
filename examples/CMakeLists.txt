@@ -36,21 +36,79 @@
 # (return(), no cache flip) — a dirty shell costs the cxx buttons, never the rs face.
 # Pure-cargo rs users never touch CMake at all.
 get_filename_component(_EX_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)   # the submodule repo root
-set(_rs_items basic pull_observe push_observe vehicle_push square-gen square-gen-egui viewer webrtc_loopback_egui e2e_clock_loop e2e_clock_loop_egui)
-
-# disk<->table two-way audit (registry = the Cargo.toml [[example]] list; drift here
-# is build-time red for cargo, configure-time FATAL for the CMake face — VE discipline)
-file(GLOB _rsf CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/rs/*.rs")
-foreach(_f ${_rsf})
-    get_filename_component(_n ${_f} NAME_WE)
-    if(NOT _n IN_LIST _rs_items)
-        message(FATAL_ERROR "examples/rs/${_n}.rs is not in the registry (stale disk; comment-style disabling forbidden)")
-    endif()
-endforeach()
 
 if(NOT POLYORCH_RUST_FOUND)
     polyorch_rust_setup()
 endif()
+
+# --- registry = cargo's own [[example]] list (single source; MediaServoCrates
+# precedent for asking cargo instead of guessing) -----------------------------------
+# The old hand-written `_rs_items` had to be edited twice per example (Cargo.toml +
+# this line); a missed second edit was a configure-time FATAL whose wording ("stale
+# disk") pointed the reader at the wrong side of the drift — the disk was right, the
+# table was short (qoe_probe, fcc9a4f0 2026-12-03, was never registered). Deriving
+# removes the human errand instead of policing it.
+#
+# Soft-degrade posture preserved: no cargo → no examples, exactly as this band's
+# header promises ("no rust toolchain -> STATUS skip, zero invented targets"). The
+# previous fixed list was itself an invented list under that condition.
+set(_rs_items "")
+if(POLYORCH_RUST_FOUND)
+    set(_rs_manifest "${CMAKE_CURRENT_LIST_DIR}/rs/Cargo.toml")
+    execute_process(
+        COMMAND "${POLYORCH_RUST_CARGO}" metadata --format-version 1 --no-deps
+                --manifest-path "${_rs_manifest}"
+        OUTPUT_VARIABLE _rs_meta
+        RESULT_VARIABLE _rs_rc
+        ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(_rs_rc EQUAL 0 AND _rs_meta)
+        # --manifest-path still reports the whole workspace membership, so the walk
+        # filters on manifest_path REALPATH (that is what identifies OUR package).
+        get_filename_component(_rs_want "${_rs_manifest}" REALPATH)
+        string(JSON _rs_npkg ERROR_VARIABLE _rs_err LENGTH "${_rs_meta}" packages)
+        if(_rs_err)
+            message(FATAL_ERROR "examples: cannot read cargo metadata packages: ${_rs_err}")
+        endif()
+        foreach(_i RANGE 0 999)
+            if(_i GREATER_EQUAL _rs_npkg)
+                break()
+            endif()
+            string(JSON _rs_mpath ERROR_VARIABLE _rs_err
+                   GET "${_rs_meta}" packages ${_i} manifest_path)
+            if(_rs_err)
+                message(FATAL_ERROR "examples: cargo metadata shape changed: ${_rs_err}")
+            endif()
+            get_filename_component(_rs_mreal "${_rs_mpath}" REALPATH)
+            if(NOT _rs_mreal STREQUAL _rs_want)
+                continue()
+            endif()
+            string(JSON _rs_ntgt ERROR_VARIABLE _rs_err LENGTH "${_rs_meta}" packages ${_i} targets)
+            foreach(_j RANGE 0 999)
+                if(_j GREATER_EQUAL _rs_ntgt)
+                    break()
+                endif()
+                string(JSON _rs_kind ERROR_VARIABLE _rs_err
+                       GET "${_rs_meta}" packages ${_i} targets ${_j} kind 0)
+                if(NOT _rs_kind STREQUAL "example")
+                    continue()
+                endif()
+                string(JSON _rs_tname ERROR_VARIABLE _rs_err
+                       GET "${_rs_meta}" packages ${_i} targets ${_j} name)
+                list(APPEND _rs_items "${_rs_tname}")
+            endforeach()
+        endforeach()
+        if(_rs_items)
+            list(SORT _rs_items)
+            list(LENGTH _rs_items _rs_n)
+            message(STATUS "mediaservo examples rs: ${_rs_n} from cargo metadata")
+        else()
+            message(STATUS "mediaservo examples rs: STATUS skip (cargo metadata reported no examples)")
+        endif()
+    else()
+        message(STATUS "mediaservo examples rs: STATUS skip (cargo metadata unavailable, rc=${_rs_rc})")
+    endif()
+endif()
+
 set(_rs_mediators "")
 if(POLYORCH_RUST_FOUND)
     foreach(_n IN LISTS _rs_items)
