@@ -304,6 +304,10 @@
 | PIT-296 | CUDA_HOME 被 PATH 式冒号追加污染 → webrtc-sys 探针静默丢掉 NVIDIA 硬编腿 (2026-12-09) |
 | PIT-297 | dlopen 的依赖永不进 UND 符号——判"腿在不在"要看代码在场，不能用未定义符号计数否证 (2026-12-09) |
 | PIT-298 | `cargo build -p mediaservo-field` 不产出 `libmediaservo_field.so`——那是 field-c 绑定的 cdylib (2026-12-09) |
+| PIT-299 | cargo feature unification 跨 workspace 成员把 ffmpeg 拉回——`--bin` 不带 `-p` 就中招（PIT-290 的 feature 层同构） (2026-12-09) |
+| PIT-300 | 手改 sync 管理的投影面必被下次 sync 覆盖——要改单一源（websearch 死条目复发） (2026-12-09) |
+| PIT-301 | 跑二进制的探针要在它能启动的环境里跑——吞 stderr 把缺库误判成“外来二进制” (2026-12-09) |
+| PIT-302 | 异步 API log-and-return-Ok 隐藏失败——deck Recorder::record() 缺后端仍返回成功 (2026-12-09) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2762,3 +2766,31 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 先认领产物归属再断言——`grep -rn 'crate-type' bindings/c/*/Cargo.toml` 定位 cdylib 归属；重链用 `cargo build -p mediaservo-field-c`（实测 12.9s 出产物，nvidia 串 1682）。同族判据见 PIT-292（以干净重跑为准，别信截断输出）。
 - **验证**: `stat -c %y target/debug/libmediaservo_field.so` 在 `-p mediaservo-field-c` 后必须更新；`ls -li` 可见它与 `deps/libmediaservo_field.so` 同 inode（硬链）。
 - **禁止**: 拿"cargo 报 Finished + 时间戳没动"直接推"补丁没生效"——先证明你查的产物就是被改的那个包出的。
+
+## PIT-299: cargo feature unification 跨 workspace 成员把 ffmpeg 拉回——`--bin` 不带 `-p` 就中招 (2026-12-09)
+- **症状**: deck 禁用轮单包验证 recorder av NEEDED=0，但 `./msrtc.sh deploy host` 后 recorder 又变 av=6，部署树重新装满 av 闭包。
+- **根因**: deploy 第二段用 `cargo build --bin host-recorder`（无 `-p`）。无 `-p` 时 cargo 在 **workspace 上下文**解析 feature；成员 `bindings/c/mediaservo-deck-c`（Cargo.toml:14）与 `bindings/node/rust/mediaservo-node`（Cargo.toml:18）都开 `mediaservo-deck/backend-ffmpeg`，feature unification 把它统一给 host-recorder。与 PIT-290（native-lib 沿依赖边广播）同构、一层之差：required-features 管 target 会不会被**构建**，unification 管它带哪些 feature 去**链接**。
+- **解法**: 构建命令必带 `-p <package>`——`cargo build -p mediaservo-host --bin host-recorder`。段二已加 `-p mediaservo-host`（MediaServoDeployTargets.cmake）。
+- **验证**: `cargo build --bin host-recorder` → `readelf -d target/debug/host-recorder | grep -c 'NEEDED.*lib(av|sw)'`=6；加 `-p mediaservo-host` → 0。gate-ffmpeg-isolation.sh 基线 recorder=0 守结果。
+- **禁止**: 任何 `--bin`/`--features` 构建不带 `-p`；拿单包 `-p` 验证的 av=0 推断 deploy（可能无 `-p`）也干净。
+
+## PIT-300: 手改 sync 管理的投影面必被下次 sync 覆盖——要改单一源 (2026-12-09)
+- **症状**: 12-08 从 `.opencode/opencode.json` 删了 websearch 死条目并提交，19:02 它又回来（工作区被重写，撤销了清理）。
+- **根因**: opencode.json 的 MCP 段是 agents sync **整段由单一源重写**的（cli.py B4-1：`disk["mcp"]` 完全由 `.agents/mcp.json` 算出，源外孤儿消失）。12-08 只删了投影面，没删源 `.agents/mcp.json`（仍含 websearch enabled:false）→ 任何 sync 都把它投影回来。手改一个 sync 管理的段 = 手改渲染输出，必被覆盖（chezmoi/nix home-manager 同纪律）。
+- **解法**: 改源（子仓 `.agents/mcp.json` 删 websearch）→ re-sync（主仓 + 子仓各一次）→ 所有投影面一起掉。
+- **验证**: `grep -c websearch` 源 mcp.json / 主仓 opencode.json / 子仓 opencode.json 三处均 0；删源后 sync 不再现。
+- **禁止**: 手改 sync 管理的段（mcp/instructions/agents）来持久删除条目；只改投影不改源。改前先认该段是否 sync 管理（targets.json surfaces + cli.py 整段重写）。
+
+## PIT-301: 跑二进制的探针要在它能启动的环境里跑——吞 stderr 把缺库误判成"外来二进制" (2026-12-09)
+- **症状**: deploy 报 `Warning: ... version output anomalous — possible foreign byte-copy riding this deploy`，但二进制是本仓刚编的，并无外来拷贝。
+- **根因**: mediaservo.sh 守卫跑 `mediaservo-host version` 时 shell 无 LD_LIBRARY_PATH → 解析到系统旧 libstdc++ → `version GLIBCXX_3.4.29 not found`（stderr）→ 守卫 `2>/dev/null` 吞掉 → stdout 空 → 正则不匹配 → 误判外来二进制。缺库被报成安全问题。
+- **解法**: 探针补工具链 lib 路径（`LD_LIBRARY_PATH=$ROOT/.pixi/envs/default/lib`）让它能启动；失败时打印 probe stderr（别再吞）。
+- **验证**: `env -u LD_LIBRARY_PATH target/debug/mediaservo-host version` → GLIBCXX 错；补 lib 后 → `msrtc 0.1.5`。
+- **禁止**: 跑二进制的守卫用 `2>/dev/null` 吞 stderr 后只凭 stdout 形状下结论；不确认二进制能在探针环境里启动就判"输出异常=外来拷贝"。
+
+## PIT-302: 异步 API log-and-return-Ok 隐藏失败——deck Recorder::record() 缺后端仍返回成功 (2026-12-09)
+- **症状**: deck 禁用 ffmpeg 后，配 `[record] enabled=true` 的站点 recorder 正常退出（exit 0）、无录像文件，看着像录成功。
+- **根因**: `Recorder::record()`（record.rs:81-124）把 mux_worker 的错误吞进 `tracing::error!` 后仍返回 `Ok(())`；无 backend-ffmpeg 时 mux_worker（:313-320）返回 Err 但只进日志。失败被藏进日志，调用方拿到成功。
+- **解法**: 依赖某能力前先探能力——host-recorder.rs 启动时 `cfg!(feature = "backend-ffmpeg")` 探测，未开则明确提示并 exit 0（oxmgr 对 recorder 用 on_failure，translate.rs:820，非零会重启风暴，故零码）。
+- **验证**: 配 enabled=true + 无 ffmpeg 后端 → recorder 打印 "recording unavailable" 并 exit 0，日志有 ERROR；不再静默"成功"。
+- **禁止**: 拿异步 API 返回 Ok 当"操作成功"——它可能把 worker 失败吞进日志；用能力探测/产物核验代替返回值信任。
