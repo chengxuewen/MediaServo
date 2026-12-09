@@ -565,7 +565,13 @@ function(_mediaservo_app_tree_host)
                     # travel: file(COPY) copies a symlink as a symlink, so the
                     # pair lands together and the relative link resolves in lib/.
                     get_filename_component(_rp \"\${_p}\" REALPATH)
-                    if(_rp MATCHES \"/\\.pixi/\")
+                    # deck 禁用轮 follow-up (2026-12-09): the old pattern lost one
+                    # backslash across the install(CODE) string transmission and
+                    # landed as a bare dot-escape in cmake_install.cmake, where CMake
+                    # flags it as an invalid escape sequence (CMP0010) once per ldd
+                    # line - 30 warnings per deploy. A character class needs no
+                    # escaping at either layer and matches the same literal dot.
+                    if(_rp MATCHES \"/[.]pixi/\")
                         list(APPEND _closure \"\${_p}\" \"\${_rp}\")
                     endif()
                 endif()

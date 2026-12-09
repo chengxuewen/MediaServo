@@ -461,11 +461,27 @@ _ms_deploy_via_target() {
     # product token followed by a semantic version; a foreign binary's version
     # output will not coincidentally match that shape.
     if [ "$suffix" != bindings ]; then
-        local main_bin
+        local main_bin _ms_probe_lib _ms_probe_env
         main_bin="$ROOT/target/$(echo "$profile" | tr 'A-Z' 'a-z')/mediaservo-$suffix"
-        if [ -x "$main_bin" ] && ! env -u MEDIASERVO_BRAND "$main_bin" version 2>/dev/null \
+        # The probe must run where the binary can actually START: it links the
+        # toolchain's libstdc++ (needs GLIBCXX_3.4.29+), and a shell without
+        # LD_LIBRARY_PATH resolves the older system copy, so the binary dies with
+        # "version `GLIBCXX_3.4.29' not found" on stderr. The 2>/dev/null below
+        # swallowed that, turning a missing library into a byte-copy warning
+        # (measured 2026-12-09 on the build:deploy path).
+        _ms_probe_lib="$ROOT/.pixi/envs/default/lib"
+        [ -d "$_ms_probe_lib" ] || _ms_probe_lib=""
+        if [ -n "$_ms_probe_lib" ]; then
+            _ms_probe_env="LD_LIBRARY_PATH=${_ms_probe_lib}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        else
+            _ms_probe_env="LD_LIBRARY_PATH=${LD_LIBRARY_PATH}"
+        fi
+        if [ -x "$main_bin" ] && ! env -u MEDIASERVO_BRAND "$_ms_probe_env" "$main_bin" version 2>/dev/null \
             | grep -qE '^[A-Za-z0-9][A-Za-z0-9_-]* [0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "Warning: $main_bin version output anomalous — possible foreign byte-copy riding this deploy" >&2
+            # Show what the probe actually saw, so a library gap is not mistaken
+            # for a foreign binary again.
+            echo "  probe stderr: $(env -u MEDIASERVO_BRAND "$_ms_probe_env" "$main_bin" version 2>&1 >/dev/null | head -1)" >&2
         fi
     fi
 }
