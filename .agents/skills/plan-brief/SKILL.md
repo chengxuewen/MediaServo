@@ -11,6 +11,11 @@ metadata:
 > never hides a section the caller asked to see. It turns a long plan into the six
 > things a human actually reads: what it is, what was decided, what runs in what
 > order, one picture, how far along it is, and what is still open.
+>
+> **Plain language is a hard requirement, not a style preference.** A brief that
+> reads like the plan it compresses has failed — the reader came here *because*
+> the plan was unreadable. Explain in words a colleague outside this subsystem
+> would follow; keep the plan's paths, numbers and conditions intact.
 
 ## Trigger Conditions
 
@@ -62,6 +67,10 @@ One line per ruling: number, decision, and the *one* reason that decided it. Kee
 a rejected option only when one clause explains the choice; never re-argue it.
 Above 12 rulings, group by theme and give each group's count.
 
+**The reason must be plain words (Rule 9).** 「取证主体不能是被取证对象」 is a
+reason. 「L4=A 写归 oxmgr，tee 只回写不接管落盘」 is a term stack wearing a
+reason's clothes — rewrite it as 「日志由编排器写，诊断模块只抄一份，不自己落盘」.
+
 **3. Task graph (ASCII)**
 
 Group by batch; show dependencies, the longest chain, and the crossing point
@@ -72,6 +81,11 @@ own task ids; never invent new ones.
 
 Draw ASCII only for a before/after, a signal path, or a layer stack. One diagram,
 not three. If none applies, skip the block and write "no diagram earned".
+
+**Every node needs a plain label of what it DOES, not just its mechanism name.**
+「分流线程（把日志抄一份送去记录）」 beats a bare 「tee」; 「外部改名器（文件太大就
+换个名字，让写的人自动开新文件）」 beats 「janitor」. A diagram whose nodes are all
+mechanism names is a second plan, not a picture.
 
 **5. Acceptance progress**
 
@@ -116,6 +130,23 @@ grep -n '^| O[0-9]' <plan-file>        # open items
 7. **Delivered plans get three blocks**: result, deviations, open items. The task
    graph of a finished plan is history, not a plan.
 8. **Follow the user's language.** ASCII only; no images, no external renderers.
+9. **Say it in plain words.** Every explanatory sentence must survive being read
+   aloud to a colleague who does not work on this subsystem. Concretely:
+   - A term the reader cannot be expected to know (`tee`, `fd`, `mcap`, `janitor`,
+     `MSRV`, `fail-closed`, `payload`, `crate`, `rlib`, `unification`) gets **one
+     plain-language gloss on first use** — e.g. 「tee（把日志同时写去两处的分流
+     器）」. After that the bare term is fine.
+   - **Never stack three or more unglossed terms in one clause.**
+     「fd 接管 + tee 回写 + iceoryx2 发布」 is a failure;
+     「接管进程的输出句柄，一边照原样写回、一边发到共享内存」 is the same fact,
+     readable.
+   - Analogies are allowed and encouraged; jargon pileup is not.
+   - **Plain words apply to explanations, never to obligations.** Paths, counts,
+     thresholds, 「in a container」, 「= 30 runs」 stay exactly as the plan wrote
+     them (Rules 2 and 6). Glossing a risk is fine; softening it is not.
+   - Verbatim blocks (open items, acceptance items, risk rows) keep their original
+     wording; if a row is unreadable as-is, **append** a one-line plain gloss
+     after it rather than rewriting it.
 
 ## Verification (evidence)
 
@@ -128,6 +159,10 @@ Before sending the brief:
   labelled "inferred".
 - Every acceptance item and open item appears with its **original wording**; if
   you shortened one, diff it against the plan before sending.
+- **Plain-language pass**: read the brief aloud in your head. Any clause carrying
+  three or more unglossed terms gets rewritten before sending; every first-use
+  term must have its one-line gloss. A brief that needs the plan open beside it
+  to be understood has not compressed anything.
 
 ## Anti-excuses
 
@@ -139,6 +174,8 @@ Before sending the brief:
 | "A diagram per batch would be clearer" | Three diagrams is not a brief. One, or none. |
 | "I'll tick the boxes as I summarize" | Read-only. Ticking is execution. |
 | "The stale number is close enough" | Then say it is stale in one line. Silent drift is the one failure this skill exists to prevent. |
+| "The terms are precise; plain words would lose information" | Precision lives in the paths, numbers and conditions — keep those verbatim. The explanation around them is what the reader came for. A term stack is not precision, it is a wall. |
+| "The plan itself uses these terms, so I must too" | The plan is the source, not the audience. Quote its obligations verbatim; explain its mechanisms in words. |
 
 ## Relations
 
