@@ -80,6 +80,44 @@ function(mediaservo_setup_bindings)
             "$<BUILD_INTERFACE:${_root}/bindings/cxx/include>"                     # detail/ + 3rdparty/tl/
             "$<BUILD_INTERFACE:${_root}/bindings/cxx/mediaservo-${_sdk}-cxx/include>") # mediaservo/<sdk>.hpp
         target_link_libraries(mediaservo-${_sdk}-sdk INTERFACE mediaservo-${_sdk}-c)
+        # T1 re-verify (2026-12-09): the rebuilt deck.so carries 7 DYNAMIC av
+        # NEEDED (deck-c builds with backend-ffmpeg; the R10 "static FFmpeg"
+        # intent in build.rs is drifted — open item). An in-tree consumer
+        # linking deck.so bare fails ld's shlib-UNDEFINED check; seed the av
+        # family for the BUILD interface only — the install-tree consumer
+        # contract (25号卷: consumers carry their own runtime) stays unchanged.
+        if(_sdk STREQUAL "deck" AND UNIX AND NOT APPLE)
+            set(_av_lib "${MEDIASERVO_REPO_ROOT}/.pixi/envs/default/lib")
+            if(EXISTS "${_av_lib}/libavcodec.so")
+                # Full-path seeds (not -l/-L): conda's ld resolves -lavcodec
+                # against its own (older-glibc) sysroot siblings — pow@GLIBC_2.29
+                # / GLIBC_PRIVATE walls, measured; and -B/usr/bin/ would swap ld
+                # wholesale, which breaks CMake's --dependency-file on this box's
+                # older system binutils. Explicit .so paths sidestep both.
+                # OPEN ITEM B (2026-12-09 ruling): the real fix is deck-c going
+                # back to STATIC FFmpeg (R10 intent; build.rs note is drifted).
+                # --allow-shlib-undefined scoped to the deck face: under an
+                # activated pixi shell /usr/bin/cc's collect2 resolves conda ld,
+                # whose sysroot (glibc 2.28) cannot close GLIBC_PRIVATE refs
+                # between its own libpthread/libdl — a normal runtime-resolved
+                # shape (ld.so owns GLIBC_PRIVATE). Without it the deck C
+                # example cannot link in ANY pixi shell; with it the deck.so's
+                # av family resolves at runtime exactly as it already runs.
+                target_link_options(mediaservo-${_sdk}-sdk INTERFACE
+                    "-Wl,--allow-shlib-undefined")
+                target_link_libraries(mediaservo-${_sdk}-sdk INTERFACE
+                    "${_av_lib}/libavcodec.so"
+                    "${_av_lib}/libavutil.so"
+                    "${_av_lib}/libavformat.so"
+                    "${_av_lib}/libavdevice.so"
+                    "${_av_lib}/libavfilter.so"
+                    "${_av_lib}/libswscale.so"
+                    "${_av_lib}/libswresample.so")
+            else()
+                message(FATAL_ERROR
+                    "mediaservo-deck needs the av seed from ${_av_lib} but it is absent — build in the pixi environment (vendored static FFmpeg is the long-term fix, open item B)")
+            endif()
+        endif()
         if(UNIX AND NOT APPLE)
             # in-tree consumers skip LD_LIBRARY_PATH (VE Ffi:82-85 shape; the dir
             # derives from the handle, never re-spelled — C-1 discipline)

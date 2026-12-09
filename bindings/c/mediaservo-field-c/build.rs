@@ -8,7 +8,6 @@ fn main() {
         println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libmediaservo_field.so.{major}");
         // doc25 §5 T2+T1 — per-so export whitelist + vendored C++/GCC runtime (node build.rs:18 / deck-c R10 precedent).
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
-        println!("cargo:rustc-cdylib-link-arg=-Wl,--version-script,{dir}/mediaservo-field.map");
         // doc25 T1: conda's -static-libstdc++ is a silent NO-OP; cc-crate -lstdc++ binds the DSO and
         // leaves versioned UND (GLIBCXX_3.4.30 wall). Ask the compiler for libstdc++.a's absolute path
         // and bind statically (probe validated on client-c 2026-10-15: UND 78→0, NEEDED dropped).
