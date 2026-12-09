@@ -81,6 +81,24 @@ def pinned_browser_version(prefix, browser):
     return None, None
 
 
+def host_platform_override():
+    """Platform key for the pin's installer, derived from the real host.
+
+    The override exists because the pin's own detection picks a distro build the
+    CDN may not ship; it must never pin the ARCH -- a Jetson (aarch64) that reads
+    a hardcoded x64 key downloads an x86 chrome and dies with Exec format error.
+    Playwright ships linux-arm64 builds for ubuntu22.04+ only, so aarch64 hosts
+    older than 22.04 clamp up to 22.04 instead of falling back to x64.
+    """
+    import platform
+
+    arch = platform.machine().lower()
+    suffix = "arm64" if arch in ("aarch64", "arm64") else "x64"
+    if suffix == "x64":
+        return "ubuntu22.04-x64"
+    return "ubuntu22.04-arm64"
+
+
 def browser_ladder(name, spec):
     """Three rungs: pinned installer (host override) -> live system browser -> WARN.
 
@@ -98,7 +116,7 @@ def browser_ladder(name, spec):
         env = node_env()
         if sys.platform.startswith("linux") and not env.get("PLAYWRIGHT_HOST_PLATFORM_OVERRIDE"):
             env["PLAYWRIGHT_HOST_PLATFORM_OVERRIDE"] = os.environ.get(
-                "MCP_PLAYWRIGHT_HOST_OVERRIDE", "ubuntu22.04-x64")
+                "MCP_PLAYWRIGHT_HOST_OVERRIDE", host_platform_override())
         print(f"{PREFIX} {name:16s} rung 1: installer {browser} (pin build {revision or '?'}) ...")
         try:
             proc = subprocess.run([node_bin(), cli, "install", browser],
