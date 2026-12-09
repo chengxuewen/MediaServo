@@ -384,3 +384,11 @@
 - e2e-deploy-host 全链 RC=0（含顺手修 PIT-283 欠的同步账：identity.json 断言翻转，用户裁决）。
 - 记忆四笔：D311、D230 supersede、PIT-290（native-lib 沿依赖边广播，required-features 挡不住）、C75（连坐排查纪律+守卫必须真跑证伪）。
 - 待办：T8 六批提交（§6 批次纪律）；all-gates quick 全量跑超时（570s）未完整过（编译段卡 server stub --all-targets，三新闸单验全绿）。
+
+## 2026-12-09: webrtc-sys NVIDIA 硬编探针修复（未提交）
+
+- 根因：`CUDA_HOME` 被 PATH 式冒号追加污染（`~/.bashrc:121` → `:/usr/local/cuda-11.4:...`），`vendor/webrtc-sys/build.rs` 把整串当单一路径探测 `cuda.h` 失败 → 静默跳过 NVIDIA 腿（只打一行 warning，产物里工厂代码全无）。
+- 修法：探针改候选列表（第一个非空段，全空/未设回退默认 `/usr/local/cuda`），13 增 4 删；用户机器的 `.bashrc` 未代改。
+- 验证全链：webrtc-sys RC=0（GCC14×CUDA11.4 头文件墙实测未出现）· warning 归零 · 11 个 nvidia 源全编 · cxx 静态库 541 nvidia 符号 · field-c cdylib 1682 nvidia 串 · Jetson 腿（nvbufsurface/v4l2 NEEDED）未受影响。
+- 记忆三笔：PIT-296（脏环境变量骗过静默探针）、PIT-297（dlopen 依赖不能用 UND 符号否证）、PIT-298（产物归属认错：field rlib vs field-c cdylib）。
+- 仍挂账：deck 禁用语义未裁（用户喊停）、examples C 例 conda-ld 墙 A/B/C 未裁、T8 六批提交等令；memory-index 门在本轮之前已红（pitfalls 298≠293、conventions 67≠68、decisions 115≠116），本轮保持差值未加剧。

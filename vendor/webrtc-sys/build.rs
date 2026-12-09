@@ -306,10 +306,19 @@ fn main() {
             }
 
             if x86 || arm {
-                let cuda_home = PathBuf::from(match env::var("CUDA_HOME") {
-                    Ok(p) => p,
-                    Err(_) => "/usr/local/cuda".to_owned(),
-                });
+                // CUDA_HOME is a single path, but PATH-style colon accumulation
+                // ("export CUDA_HOME=$CUDA_HOME:...") yields junk like
+                // ":/usr/local/cuda-11.4:/usr/local/cuda-11.4" — every segment
+                // is then probed as one nonexistent dir and the NVIDIA leg is
+                // silently dropped. Read it as a candidate list: first
+                // non-empty segment, default when unset or all-empty.
+                let raw_cuda_home = env::var("CUDA_HOME").ok();
+                let cuda_home = PathBuf::from(
+                    raw_cuda_home
+                        .as_deref()
+                        .and_then(|p| p.split(':').find(|s| !s.is_empty()))
+                        .unwrap_or("/usr/local/cuda"),
+                );
                 let cuda_include_dir = cuda_home.join("include");
 
                 // libcuda and libnvcuvid are dlopened, so do not link them.

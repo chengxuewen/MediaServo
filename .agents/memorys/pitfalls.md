@@ -301,6 +301,9 @@
 | PIT-293 | 裁决引用的 API 必须先在代码里证实存在——`PcHandle::close` 实际不存在，A 方案落地即返工 (2026-12-08) |
 | PIT-294 | 父仓 commit-anchor 前向锁：历史改写（filter-branch/rebase）会让门禁 fail-closed；只允许子仓改写并留备份分支 (2026-12-08) |
 | PIT-295 | 计数断言的正则须容忍真实标题变体（无冒号/带后缀）；`^## C45:` 漏掉 `## C45 镜像（…` → 假差异 67≠65 (2026-12-08) |
+| PIT-296 | CUDA_HOME 被 PATH 式冒号追加污染 → webrtc-sys 探针静默丢掉 NVIDIA 硬编腿 (2026-12-09) |
+| PIT-297 | dlopen 的依赖永不进 UND 符号——判"腿在不在"要看代码在场，不能用未定义符号计数否证 (2026-12-09) |
+| PIT-298 | `cargo build -p mediaservo-field` 不产出 `libmediaservo_field.so`——那是 field-c 绑定的 cdylib (2026-12-09) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2738,3 +2741,24 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 依赖边分刀——deck 裸依赖（不带 feature），`backend-ffmpeg` 经 host 的 feature 转发，仅 host-recorder 的 `required-features` 引它。合法构建命令两条：裸包 / `--bin host-recorder --features backend-ffmpeg`；**任何 workspace 级 `--features` 都会整包连坐复发**（实测矩阵在案）。守卫 = `gate-ffmpeg-isolation.sh`（7+1+4 全矩阵 readelf 断言）。
 - **验证**: `readelf -d target/debug/<bin> | grep -c 'NEEDED.*lib(av|sw)'`——7 bin=0、recorder=6、deck.so=7、field/client/link.so=0（基线 2026-12-09 实测；deck 首轮记 4 系陈旧部分闭包产物，复验轮更正为 7——含 avutil。教训：基线数字取自全量重建后的产物，别拿历史 target/ 残留当基线）。
 - **禁止**: 以为 `required-features`/feature 开关能挡 native-lib 传播；bundle 清单手写（5 个的手写猜测漏 40+ 传递依赖——必须 ldd 闭包算）。
+
+## PIT-296: CUDA_HOME 被 PATH 式冒号追加污染 → webrtc-sys 探针静默丢掉 NVIDIA 硬编腿 (2026-12-09)
+- **症状**: 构建日志打 `cargo:warning=cuda.h not found; building without hardware accelerated video codec support for NVidia GPUs`，而机器上 CUDA 明明装着（`/usr/local/cuda*/include/cuda.h` 实测存在）；产物里 NVIDIA 编解码工厂代码完全不在（`strings -a` 命中 0）。
+- **根因**: `~/.bashrc:121` 的 `export CUDA_HOME=$CUDA_HOME:/usr/local/cuda-11.4` 把单值变量当 PATH 追加（空值起手 + 反复 source → `:/usr/local/cuda-11.4:/usr/local/cuda-11.4`）；`vendor/webrtc-sys/build.rs` 把整串当**单一路径**拼 `include/cuda.h` → 探测失败 → 只打一行 warning 就跳过整条腿（11 个 nvidia 源 + `-DUSE_NVIDIA_VIDEO_CODEC=1`）。变量**未设**反而命中默认 `/usr/local/cuda`——脏值比不设更坏。
+- **解法**: 探针按候选列表读——取第一个非空段，全空/未设回退默认（build.rs 13 增 4 删，2026-12-09 落地未提交）。用户机器的 `.bashrc` 那行属用户文件，未代改。
+- **验证**: `grep 'cuda.h not found' target/debug/build/webrtc-sys/*/output` 归零；`nm target/debug/build/webrtc-sys/*/out/libwebrtcsys-cxx.a | grep -c NvEnc` >0（实测 541）；`strings -a target/debug/libmediaservo_field.so | grep -ciE 'nvidia|nvcuvid'` >0（实测 1682）。同轮实测 GCC14×CUDA11.4 头文件墙**未出现**（构建 RC=0）。
+- **禁止**: 把 build script 的 `cargo:warning=... not found` 当事实——它是探测结论，可能被脏环境变量骗；只修自己机器的 bashrc 而不修探针（同类脏环境在别的机器/CI 复发，dGPU 机器会静默掉硬编）。
+
+## PIT-297: dlopen 的依赖永不进 UND 符号——判"腿在不在"要看代码在场，不能用未定义符号计数否证 (2026-12-09)
+- **症状**: 探针补丁落地并重编后，`nm -D --undefined-only libmediaservo_field.so | grep -cE 'cuInit|NvEnc|nvcuvid'` 仍是 0，差点据此判"腿没编进去"。
+- **根因**: webrtc-sys 的 build.rs 明写 "libcuda and libnvcuvid are dlopened, so do not link them"——dlopen 的库既无 NEEDED 也无 UND 符号；用 UND 计数当判据在这个设计下**恒为 0**，与编没编无关。
+- **解法**: 判据换成"代码在场"——静态库成员符号 / 产物字符串 / 运行时工厂日志三者任一。实测：cxx 静态库 541 个 nvidia 符号、产物 1682 条 nvidia 串、运行时 `NvidiaVideoDecoderFactory created without NVDEC support because the runtime library is unavailable.`（工厂已注册且 `IsSupported()` 在跑；本机 Jetson 无 libnvcuvid 故运行时不支持——编译在场 ≠ 运行时可用）。
+- **验证**: 同一产物上两种判据必须一致——UND=0 且 strings>0 = dlopen 腿在场；只有 strings=0 才是真没编。
+- **禁止**: 用 `nm -D --undefined-only` 的 0 计数否证一个 dlopen 依赖的在场；把"符号没引用"当"功能没编"。
+
+## PIT-298: `cargo build -p mediaservo-field` 不产出 `libmediaservo_field.so`——那是 field-c 绑定的 cdylib (2026-12-09)
+- **症状**: 改完 webrtc-sys 并 `cargo build -p mediaservo-field` 报 Finished，但 `target/debug/libmediaservo_field.so` 时间戳不动（停在 16:13）、查符号 0 命中 → 误判"没重链/补丁无效"，白跑多轮。
+- **根因**: 顶层那个 `.so` 是 `bindings/c/mediaservo-field-c`（`crate-type = ["cdylib"]`）的产物；`crates/mediaservo-field` 只出 rlib。同名族但不是同一个包，cargo 不会因前者变化重链后者。
+- **解法**: 先认领产物归属再断言——`grep -rn 'crate-type' bindings/c/*/Cargo.toml` 定位 cdylib 归属；重链用 `cargo build -p mediaservo-field-c`（实测 12.9s 出产物，nvidia 串 1682）。同族判据见 PIT-292（以干净重跑为准，别信截断输出）。
+- **验证**: `stat -c %y target/debug/libmediaservo_field.so` 在 `-p mediaservo-field-c` 后必须更新；`ls -li` 可见它与 `deps/libmediaservo_field.so` 同 inode（硬链）。
+- **禁止**: 拿"cargo 报 Finished + 时间戳没动"直接推"补丁没生效"——先证明你查的产物就是被改的那个包出的。
