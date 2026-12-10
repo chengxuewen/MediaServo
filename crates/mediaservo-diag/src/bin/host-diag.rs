@@ -1,4 +1,4 @@
-//! host-diag — the diag process (B2-1 closure + B2-2 slice 3 assembly).
+//! host-diag — the diag process (B2-1 closure + B2-2 assembly + B2-3 config).
 //!
 //! Assembles the delivered pieces into the resident process shape:
 //! - self-sampled loop (system/gpu, O1=B in-process channels) -> mcap
@@ -6,42 +6,56 @@
 //!   -> drain -> mcap (same-name channel per §1.5)
 //! - slice lifecycle: fixed duration rollover (B2-2: warden retention
 //!   pass after every slice close — quota/floor/locks)
-//! - janitor cycle (B2-2 slice 3): caps the text logs by external rename,
-//!   with the runtime self-check (`janitor_degraded` — the G5-guarded
-//!   premise: new file must reappear and grow after a rename)
+//! - janitor cycle: caps the text logs by external rename
+//! - config faces (B2-3): struct tier from `host.yaml`'s `diag:` section
+//!   (read once at startup — changes need the stop-window apply), runtime
+//!   tier from `diag.runtime.yaml` polled every second (10=B: changes
+//!   take effect on the next cycle, effective hash observable)
 //!
-//! B2-3 will replace the hardcoded defaults with the config faces;
-//! B2-4 wires the fd takeover into init_logging (ruling-8 boundary).
+//! B2-4 wires the fd takeover into init_logging (ruling-8 boundary) and
+//! the oxfile/roster faces (text paths for janitor/warden).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
+use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
 use mediaservo_diag::recorder::record_self_sampled;
 use mediaservo_diag::slice::SliceWriter;
 use mediaservo_diag::warden::{WardenFs, WardenParams, run_retention_pass};
+use mediaservo_diag::watch::RuntimeWatch;
 
-/// Defaults for the skeleton; B2-3 replaces them with the config faces.
-mod defaults {
-    use std::time::Duration;
+/// Drain poll between log frames (bounded liveness, not config-tier).
+const DRAIN_POLL: Duration = Duration::from_millis(50);
+/// Log roles to subscribe (L2: same-source with the oxfile roster is a
+/// B2-4 wiring; skeleton uses the fixed app bases — see plan §5.1
+/// "subscribed but not started").
+const LOG_ROLES: &[&str] = &["agent", "recorder", "controller", "emergency", "audio"];
 
-    pub const SLICE_DURATION: Duration = Duration::from_secs(60);
-    pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
-    pub const SEAL_INTERVAL: Duration = Duration::from_secs(1);
-    pub const DRAIN_POLL: Duration = Duration::from_millis(50);
-    pub const JANITOR_PERIOD: Duration = Duration::from_secs(5);
-    /// Log roles to subscribe (L2: same-source with the oxfile roster is a
-    /// B2-4 wiring; skeleton uses the fixed app bases minus recorder's
-    /// disable semantics — see plan §5.1 "subscribed but not started").
-    pub const LOG_ROLES: &[&str] = &["agent", "recorder", "controller", "emergency", "audio"];
+/// Load the struct-tier config: `--config <host.yaml>` if given, else
+/// `host.yaml` next to the binary's workdir, else defaults. The `diag:`
+/// section is optional (absent = defaults; unknown keys fail loudly).
+fn load_struct_config(explicit: Option<&str>) -> Result<DiagConfig, String> {
+    // Minimal yaml section extraction: serde_yaml needs the doc; we parse
+    // the whole file as serde_yaml::Value and pull `diag` (host.yaml has
+    // many other sections diag must not disturb).
+    let path = explicit.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("host.yaml"));
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("host.yaml: {e} (pass --config <path>)"))?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
+    let diag = doc.get("diag").cloned().unwrap_or(serde_yaml::Value::Null);
+    let cfg: DiagConfig =
+        serde_yaml::from_value(diag).map_err(|e| format!("host.yaml diag: section: {e}"))?;
+    cfg.validate()?;
+    Ok(cfg)
 }
 
-/// Production WardenFs over the diag dir (the fs is also the log dir's
-/// warden source via text files listed by the caller).
+/// Production WardenFs over the diag dir.
 struct FsWarden {
     diag_dir: PathBuf,
-    /// Text-log paths to guard (production: the [apps.logs] files; the
-    /// skeleton guards its own out dir's text streams).
+    /// Text-log paths to guard (production: the [apps.logs] files —
+    /// B2-4 wiring; empty here).
     text_paths: Vec<PathBuf>,
 }
 
@@ -92,23 +106,20 @@ impl WardenFs for FsWarden {
         });
         out
     }
-    fn delete(&self, path: &std::path::Path) -> std::io::Result<()> {
+    fn delete(&self, path: &Path) -> std::io::Result<()> {
         std::fs::remove_file(path)
     }
-    fn clear_text_current(&self, path: &std::path::Path) -> std::io::Result<()> {
-        // Rotate-and-clear per the janitor shape (D1 step ②: the stream's
-        // text history empties; oxmgr reopens per line so no writer break).
+    fn clear_text_current(&self, path: &Path) -> std::io::Result<()> {
+        // Rotate-and-clear per the janitor shape (D1 step ②).
         let params = JanitorParams::default();
         let _ = janitor_cycle(path, &params, &FsLogStat);
         Ok(())
     }
 }
 
-/// Free bytes on the volume holding `dir` via sysinfo::Disks (already
-/// a dep; no statvfs crate needed for the skeleton).
-fn free_bytes_of(dir: &std::path::Path) -> u64 {
+/// Free bytes on the volume holding `dir` via sysinfo::Disks.
+fn free_bytes_of(dir: &Path) -> u64 {
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    // mount containing dir, or the closest parent that mounts
     let mut cur = Some(dir.to_path_buf());
     while let Some(p) = cur {
         if let Some(d) = disks.list().iter().find(|d| d.mount_point() == p) {
@@ -120,37 +131,67 @@ fn free_bytes_of(dir: &std::path::Path) -> u64 {
 }
 
 fn main() {
-    let out_dir = PathBuf::from(std::env::var("DIAG_OUT_DIR").unwrap_or_else(|_| {
-        eprintln!("host-diag: DIAG_OUT_DIR unset — defaulting to ./diag-out");
-        "diag-out".to_string()
-    }));
+    // Args: host-diag [--config <host.yaml>] [--runtime <diag.runtime.yaml>]
+    let mut config_arg = None;
+    let mut runtime_arg = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--config" => config_arg = args.next(),
+            "--runtime" => runtime_arg = args.next(),
+            _ => eprintln!("host-diag: unknown arg {a:?} ignored"),
+        }
+    }
+
+    let struct_cfg = load_struct_config(config_arg.as_deref()).unwrap_or_else(|e| {
+        eprintln!("host-diag: {e} — using diag defaults");
+        DiagConfig::default()
+    });
+    let runtime_path =
+        runtime_arg.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("diag.runtime.yaml"));
+    let mut watch = RuntimeWatch::load(&runtime_path).unwrap_or_else(|e| {
+        eprintln!("host-diag: {e} — using runtime defaults");
+        let mut w = RuntimeWatch::load(Path::new("/nonexistent-never")).unwrap();
+        let _ = &mut w;
+        w
+    });
+
+    let out_dir = PathBuf::from(&struct_cfg.out_dir);
     std::fs::create_dir_all(&out_dir).expect("create diag out dir");
 
     let rt =
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("diag runtime");
 
-    println!("host-diag: out={} slice=60s sample=1s drain=50ms janitor=5s", out_dir.display());
+    let slice_duration = Duration::from_secs(struct_cfg.slice_duration_secs);
+    println!(
+        "host-diag: out={} slice={}s quota={}B floor={}B runtime_watch={}",
+        out_dir.display(),
+        struct_cfg.slice_duration_secs,
+        struct_cfg.quota_bytes,
+        struct_cfg.floor_bytes,
+        runtime_path.display()
+    );
 
     rt.block_on(async move {
         let mut slice_seq = 0u64;
         loop {
+            let rt_cfg = watch.effective().clone();
+
             let slice_path = out_dir.join(format!("2026-{slice_seq:04}.mcap"));
-            // Self-sampled channels: run the recorder for one slice duration
-            // on a worker thread (record_self_sampled blocks).
             let rec_path = slice_path.clone();
+            let sample_interval = Duration::from_secs(rt_cfg.sample_interval_secs);
             let rec = std::thread::spawn(move || {
                 record_self_sampled(
                     &rec_path,
-                    defaults::SAMPLE_INTERVAL,
-                    defaults::SLICE_DURATION,
-                    defaults::SEAL_INTERVAL,
+                    sample_interval,
+                    slice_duration,
+                    DRAIN_POLL.max(Duration::from_secs(1)),
                 )
             });
 
             // Log channel: attach + drain for the same slice window.
             let log_path = out_dir.join(format!("2026-log-{slice_seq:04}.mcap"));
-            let topics: Vec<String> =
-                defaults::LOG_ROLES.iter().map(|r| format!("diag/log/{r}")).collect();
+            let topics: Vec<String> = LOG_ROLES.iter().map(|r| format!("diag/log/{r}")).collect();
             let drain_task = tokio::task::spawn(async move {
                 if let Ok((bus, streams)) = attach_log_subscriber(&topics) {
                     let mut writer = SliceWriter::create(&log_path).expect("slice create");
@@ -162,7 +203,7 @@ fn main() {
                         })
                         .collect();
                     let slice_start = std::time::Instant::now();
-                    while slice_start.elapsed() < defaults::SLICE_DURATION {
+                    while slice_start.elapsed() < slice_duration {
                         let streams_v = streams.clone();
                         drain_logs(streams_v, |frame| {
                             let ts = std::time::SystemTime::now()
@@ -182,36 +223,44 @@ fn main() {
                             writer.write_message(ch, ts, payload.as_bytes()).ok();
                         })
                         .await;
-                        tokio::time::sleep(defaults::DRAIN_POLL).await;
+                        tokio::time::sleep(DRAIN_POLL).await;
                     }
                     writer.close().expect("log slice close");
                     drop(bus);
                 }
             });
 
-            // Janitor cycle (B2-2 slice 3): cap the text logs by external
-            // rename on the janitor period within the slice window; the
-            // runtime self-check premise is asserted inside janitor_cycle
-            // via the writer-reopen test (G5's registered dependency).
-            let janitor_dir = out_dir.clone();
+            // Janitor: runtime-tier caps, runtime-tier period (10=B: both
+            // hot-reload next-cycle). Text paths remain B2-4 wiring.
+            let janitor_params = JanitorParams {
+                max_bytes: rt_cfg.janitor_max_bytes,
+                max_generations: rt_cfg.janitor_max_generations,
+            };
+            let janitor_period = Duration::from_secs(rt_cfg.janitor_period_secs);
             let janitor = std::thread::spawn(move || {
-                let params = JanitorParams::default();
                 let text_paths: Vec<PathBuf> = Vec::new(); // production: [apps.logs]
-                let _ = text_paths;
-                let deadline = std::time::Instant::now() + defaults::SLICE_DURATION;
+                let deadline = std::time::Instant::now() + slice_duration;
                 while std::time::Instant::now() < deadline {
-                    std::thread::sleep(defaults::JANITOR_PERIOD);
-                    for p in text_paths.iter() {
-                        let report = janitor_cycle(p, &params, &FsLogStat);
-                        if report.rotations > 0 {
-                            // runtime self-check: the renamed path must
-                            // reappear (the writer reopens per line);
-                            // absence would mean janitor_degraded.
-                            let _ = janitor_dir;
-                        }
+                    std::thread::sleep(janitor_period);
+                    for p in &text_paths {
+                        let _ = janitor_cycle(p, &janitor_params, &FsLogStat);
                     }
                 }
             });
+
+            // Runtime watch: poll every second; changes apply NEXT cycle
+            // (sample interval / janitor shape read fresh at loop head).
+            let poll_deadline = std::time::Instant::now() + slice_duration;
+            while std::time::Instant::now() < poll_deadline {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if watch.poll_once() {
+                    println!(
+                        "host-diag: runtime config reloaded (hash={:#x}, rejected={})",
+                        watch.effective_hash(),
+                        watch.rejected_reloads
+                    );
+                }
+            }
 
             let rec = rec.join().expect("self-sample thread");
             let _ = drain_task.await;
@@ -224,10 +273,16 @@ fn main() {
                 Err(e) => eprintln!("host-diag: self-sample failed: {e:?}"),
             }
 
-            // B2-2: retention pass after every slice close (single
-            // executor; floor pass runs when the free gauge warrants).
+            // Warden retention after every slice close (struct-tier
+            // params — quota changes need the stop-window apply).
             let fs = FsWarden { diag_dir: out_dir.clone(), text_paths: Vec::new() };
-            let report = run_retention_pass(&fs, &WardenParams::default());
+            let params = WardenParams {
+                floor_bytes: struct_cfg.floor_bytes,
+                quota_bytes: struct_cfg.quota_bytes,
+                retention_secs: struct_cfg.retention_secs,
+                lock_budget_bytes: struct_cfg.lock_budget_bytes,
+            };
+            let report = run_retention_pass(&fs, &params);
             if report.mcap_deleted > 0 {
                 println!(
                     "host-diag: warden deleted {} slice(s) ({} bytes)",
@@ -238,3 +293,8 @@ fn main() {
         }
     });
 }
+
+// keep the runtime-tier type referenced even when defaults are used
+// (the watch field's type parameter is the reference).
+#[allow(dead_code)]
+fn _type_anchor(_: &DiagRuntimeConfig) {}
