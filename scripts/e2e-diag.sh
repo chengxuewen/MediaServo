@@ -139,6 +139,55 @@ else
     echo "FAIL: bundle missing: $(ls "$D4" 2>/dev/null | head -6)"; FAIL=1
 fi
 
+# ── 7. synthetic reproduction gate (B4, chaos standard: baseline vs injected) ─────
+note "synthetic gate: bundle separates known root cause from baseline"
+EVREAD="${EVREAD:-}"
+if [ -z "$EVREAD" ] && [ -x /tmp/opencode/evread/target/debug/evread ]; then
+    EVREAD=/tmp/opencode/evread/target/debug/evread
+fi
+if [ -n "$EVREAD" ]; then
+    # baseline run (no injection)
+    D5="$TMP/run5"
+    cat > "$TMP/host5.yaml" <<EOF
+diag:
+  out_dir: $D5
+  slice_duration_secs: 4
+  slice_size_bytes: 1048576
+EOF
+    timeout 6 target/debug/host-diag --config "$TMP/host5.yaml" --runtime /nonexistent >/dev/null 2>&1 || true
+    BASE=$("$EVREAD" "$D5/2026-0000.mcap" /diag/system | python3 -c "import json,sys
+vals=[json.loads(l)['cpu_percent'] for l in sys.stdin]
+print(f'{sum(vals)/len(vals):.1f}' if vals else 'none')")
+    # injected run: 4 busy loops + threshold 55% (parameter injection, X1 form)
+    D6="$TMP/run6"
+    cat > "$TMP/host6.yaml" <<EOF
+diag:
+  out_dir: $D6
+  slice_duration_secs: 4
+  slice_size_bytes: 1048576
+  trigger:
+    cpu_threshold_percent: 55
+    threshold_secs: 3
+    pre_window_secs: 10
+    post_window_secs: 5
+EOF
+    for i in 1 2 3 4; do timeout 10 bash -c 'while :; do :; done' & done
+    timeout 10 target/debug/host-diag --config "$TMP/host6.yaml" --runtime /nonexistent >"$TMP/diag6.log" 2>&1 &
+    wait
+    INJ=$("$EVREAD" "$D6/2026-0000.mcap" /diag/system | python3 -c "import json,sys
+vals=[json.loads(l)['cpu_percent'] for l in sys.stdin]
+print(f'{sum(vals)/len(vals):.1f}' if vals else 'none')")
+    FIRED=$(grep -c "trigger fired" "$TMP/diag6.log" || true)
+    if [ "$INJ" != "none" ] && [ "$BASE" != "none" ] && [ "$FIRED" -ge 1 ] \
+        && python3 -c "exit(0 if float('$INJ') > float('$BASE') * 1.5 else 1)"; then
+        echo "OK: synthetic gate (baseline ${BASE}% vs injected ${INJ}%, trigger fired ${FIRED}x)"
+    else
+        echo "FAIL: synthetic gate (baseline ${BASE}% vs injected ${INJ}%, fired ${FIRED}x)"; FAIL=1
+    fi
+else
+    echo "SKIP: synthetic gate — no evread reader binary (build /tmp/opencode/evread)"
+fi
+
 # verdict
 if [ "$FAIL" -ne 0 ]; then
     echo "DIAG-E2E ✗"
