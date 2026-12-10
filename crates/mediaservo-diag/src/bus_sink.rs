@@ -26,7 +26,9 @@ const BUS_LOG_PREFIX: &str = "diag/log/";
 
 /// mcap channel name for a log role (§1.5 form, leading slash).
 pub fn mcap_log_channel(role: &str) -> String {
-    format!("{}/{role}", channel::LOG_PREFIX)
+    // LOG_PREFIX already ends with '/': appending "/{role}" produced a
+    // double slash (`/diag/log//agent`), violating the §1.5 namespace.
+    format!("{}{role}", channel::LOG_PREFIX)
 }
 
 /// Publish diverted log lines to `diag/log/<role>` (FrameMeta::FORMAT_JSON
@@ -132,5 +134,19 @@ pub async fn drain_logs(
                 payload: f.payload().to_vec(),
             });
         } // quiet topic or shutdown — next poll takes the newest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_channel_has_single_slash_per_segment() {
+        // Regression: LOG_PREFIX ends with '/', so a naive format!("{}/{role}")
+        // produced `/diag/log//agent` (double slash, §1.5 violation).
+        let ch = mcap_log_channel("agent");
+        assert_eq!(ch, "/diag/log/agent");
+        assert!(!ch.contains("//"), "no doubled separator in the log namespace");
     }
 }
