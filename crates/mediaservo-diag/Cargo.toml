@@ -28,3 +28,7 @@ mcap = { version = "0.26", default-features = false, features = ["lz4"] }
 mediaservo-link = { path = "../mediaservo-link" }
 # FrameStream::recv is async — the diag drain loop drives it on a runtime.
 tokio = { version = "1", features = ["rt", "time"] }
+# Runtime-tier config parses yaml (B2-3; struct tier rides host.yaml's
+# existing serde path in host, diag itself only needs the runtime file).
+serde_yaml = "0.9"
+

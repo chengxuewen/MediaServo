@@ -1,0 +1,225 @@
+//! diag configuration faces (B2-3, plan §1.8: two tiers).
+//!
+//! Two tiers by the C2=B criterion ("does the change require a writer
+//! swap / quota recompute?"):
+//! - **Struct tier** (`DiagConfig`, lands in `host.yaml` `diag:` section):
+//!   output dir, slice duration/size, quota, floor, lock budget — changes
+//!   rebuild the recorder (offline semantics: a controlled stop-window
+//!   change; documented known-limitation, plan §1.8.3).
+//! - **Runtime tier** (`DiagRuntimeConfig`, `diag.runtime.yaml`): log
+//!   level, sample interval, janitor caps/period, warden params — changes
+//!   take effect on the next cycle, seconds-level, no restart, no apply.
+//!
+//! Both deny unknown keys and validate ranges (C4 landing form:
+//! `deny_unknown_fields` + explicit range checks, per the ruled-out
+//! schemars path). serde-strict: an unknown key or out-of-range value
+//! fails loudly naming the field.
+
+use serde::{Deserialize, Serialize};
+
+/// Struct-tier config (`host.yaml` `diag:` section).
+///
+/// Changing any of these rebuilds the recorder (quota/directory/slice
+/// shape) — offline semantics, done in a stop window (§1.8.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagConfig {
+    /// Output directory for mcap slices. Default `run/diag`.
+    #[serde(default = "default_out_dir")]
+    pub out_dir: String,
+    /// Slice close by duration (seconds) OR size, whichever first.
+    #[serde(default = "default_slice_secs")]
+    pub slice_duration_secs: u64,
+    /// Slice size cap in bytes.
+    #[serde(default = "default_slice_bytes")]
+    pub slice_size_bytes: u64,
+    /// Total mcap budget (quota trigger).
+    #[serde(default = "default_quota_bytes")]
+    pub quota_bytes: u64,
+    /// Disk floor: eviction ladder priority over every other setting.
+    #[serde(default = "default_floor_bytes")]
+    pub floor_bytes: u64,
+    /// Retention window (seconds).
+    #[serde(default = "default_retention_secs")]
+    pub retention_secs: u64,
+    /// Lock budget: refuse new locks above this total (bytes).
+    #[serde(default = "default_lock_budget_bytes")]
+    pub lock_budget_bytes: u64,
+}
+
+impl Default for DiagConfig {
+    fn default() -> Self {
+        Self {
+            out_dir: default_out_dir(),
+            slice_duration_secs: default_slice_secs(),
+            slice_size_bytes: default_slice_bytes(),
+            quota_bytes: default_quota_bytes(),
+            floor_bytes: default_floor_bytes(),
+            retention_secs: default_retention_secs(),
+            lock_budget_bytes: default_lock_budget_bytes(),
+        }
+    }
+}
+
+fn default_out_dir() -> String {
+    "run/diag".into()
+}
+fn default_slice_secs() -> u64 {
+    60
+}
+fn default_slice_bytes() -> u64 {
+    256 * 1024 * 1024
+}
+fn default_quota_bytes() -> u64 {
+    4 * 1024 * 1024 * 1024
+}
+fn default_floor_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
+}
+fn default_retention_secs() -> u64 {
+    7 * 24 * 3600
+}
+fn default_lock_budget_bytes() -> u64 {
+    1024 * 1024 * 1024
+}
+
+impl DiagConfig {
+    /// Range validation (C4 landing: explicit checks, loud field names).
+    /// B0b numbers pending (O2/O11) — bounds are shape guards, not tuned.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.slice_duration_secs == 0 {
+            return Err("diag.slice_duration_secs must be > 0".into());
+        }
+        if self.slice_size_bytes < 1024 * 1024 {
+            return Err("diag.slice_size_bytes must be >= 1 MiB".into());
+        }
+        if self.quota_bytes < self.slice_size_bytes {
+            return Err("diag.quota_bytes must be >= slice_size_bytes".into());
+        }
+        if self.floor_bytes == 0 {
+            return Err("diag.floor_bytes must be > 0".into());
+        }
+        if self.lock_budget_bytes > self.quota_bytes {
+            return Err("diag.lock_budget_bytes must be <= quota_bytes".into());
+        }
+        Ok(())
+    }
+}
+
+/// Runtime-tier config (`diag.runtime.yaml`) — C2=B: changes take effect
+/// on the next cycle without restarting anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagRuntimeConfig {
+    /// Log level filter (tracing EnvFilter syntax, e.g. "info").
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+    /// Self-sampled channel period (seconds).
+    #[serde(default = "default_sample_interval")]
+    pub sample_interval_secs: u64,
+    /// Janitor: per-file size cap (bytes).
+    #[serde(default = "default_janitor_max_bytes")]
+    pub janitor_max_bytes: u64,
+    /// Janitor: retained generations per file.
+    #[serde(default = "default_janitor_gens")]
+    pub janitor_max_generations: u32,
+    /// Janitor: cycle period (seconds).
+    #[serde(default = "default_janitor_period")]
+    pub janitor_period_secs: u64,
+}
+
+impl Default for DiagRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            log_level: default_log_level(),
+            sample_interval_secs: default_sample_interval(),
+            janitor_max_bytes: default_janitor_max_bytes(),
+            janitor_max_generations: default_janitor_gens(),
+            janitor_period_secs: default_janitor_period(),
+        }
+    }
+}
+
+fn default_log_level() -> String {
+    "info".into()
+}
+fn default_sample_interval() -> u64 {
+    1
+}
+fn default_janitor_max_bytes() -> u64 {
+    1024 * 1024
+}
+fn default_janitor_gens() -> u32 {
+    3
+}
+fn default_janitor_period() -> u64 {
+    5
+}
+
+impl DiagRuntimeConfig {
+    /// Range validation — invalid runtime config keeps the OLD values and
+    /// WARNs naming the field (C3 hard rule from the OTel lesson).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.sample_interval_secs == 0 || self.sample_interval_secs > 3600 {
+            return Err("diag.runtime sample_interval_secs must be in 1..=3600".into());
+        }
+        if self.janitor_max_bytes < 64 * 1024 {
+            return Err("diag.runtime janitor_max_bytes must be >= 64 KiB".into());
+        }
+        if self.janitor_max_generations == 0 || self.janitor_max_generations > 32 {
+            return Err("diag.runtime janitor_max_generations must be in 1..=32".into());
+        }
+        if self.janitor_period_secs == 0 || self.janitor_period_secs > 3600 {
+            return Err("diag.runtime janitor_period_secs must be in 1..=3600".into());
+        }
+        if self.log_level.is_empty() {
+            return Err("diag.runtime log_level must not be empty".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn struct_config_defaults_validate() {
+        let c = DiagConfig::default();
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn struct_config_unknown_key_is_denied_and_named() {
+        let yaml = "out_dir: /d\nquota_bytes: 100\nslice_size_bytes: 1\nunknown_key: 1\n";
+        let r: Result<DiagConfig, _> = serde_yaml::from_str(yaml);
+        let err = r.expect_err("unknown key must fail");
+        assert!(err.to_string().contains("unknown_key"), "error must name the field: {err}");
+    }
+
+    #[test]
+    fn struct_config_range_checks_name_their_field() {
+        let c = DiagConfig { quota_bytes: 1, ..Default::default() };
+        let e = c.validate().unwrap_err();
+        assert!(e.contains("quota_bytes"));
+    }
+
+    #[test]
+    fn runtime_defaults_validate() {
+        assert!(DiagRuntimeConfig::default().validate().is_ok());
+    }
+
+    #[test]
+    fn runtime_unknown_key_denied() {
+        let yaml = "log_level: debug\nnope: 1\n";
+        let r: Result<DiagRuntimeConfig, _> = serde_yaml::from_str(yaml);
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn runtime_range_check_names_field() {
+        let c = DiagRuntimeConfig { sample_interval_secs: 0, ..Default::default() };
+        let e = c.validate().unwrap_err();
+        assert!(e.contains("sample_interval_secs"));
+    }
+}
