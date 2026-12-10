@@ -5,6 +5,12 @@
 
 ## Living Reference (Reference — for lookup, by product module)
 
+### 🩺 diag module (diagnostic black-box)
+
+| Document | Content |
+|----------|---------|
+| `diag-channels.md` | **Channel/field registry** — diag-blackbox plan §1.5 field schemas (`/diag/system`, `/diag/gpu` landed in B1; others registered per batch). Single source for channel fields; the plan doc does not duplicate |
+
 ### 🌐 WebRTC module — `webrtc/`
 | Document | Content |
 |----------|---------|
