@@ -42,14 +42,17 @@ impl NodeAcl {
             Role::Capture => (vec!["camera/*".into()], vec![]),
             Role::Processor => (vec!["video/*".into()], vec!["camera/*".into()]),
             Role::Pusher => (
-                vec!["telemetry/*".into()],
+                // diag-blackbox L2 (adjudication 9=B): publish own diag/log/<role>
+                // (log channel namespace, rosbag2 /rosout form — never rides telemetry/*).
+                vec!["telemetry/*".into(), "diag/log/*".into()],
                 vec!["camera/*".into(), "video/*".into(), "vision/*".into()],
             ),
             Role::Puller => (vec![], vec![]),
             // E2 push-status reporting: Recorder subscribes frames + publishes telemetry/*
             // F3: subscribe vision results (vision/<camera-id>, D-H8 chain)
+            // diag-blackbox L2 (adjudication 9=B): also publishes own diag/log/<role>.
             Role::Recorder => (
-                vec!["telemetry/*".into()],
+                vec!["telemetry/*".into(), "diag/log/*".into()],
                 vec!["camera/*".into(), "video/*".into(), "vision/*".into()],
             ),
             Role::Control => (
@@ -61,7 +64,14 @@ impl NodeAcl {
             Role::Perception => {
                 (vec!["perception/*".into(), "vision/*".into()], vec!["camera/*".into()])
             }
-            Role::Monitor => (vec![], vec!["camera/*".into(), "telemetry/*".into()]),
+            // diag-blackbox L2 (adjudication 9=B, 2026-12-10): the log channel
+            // gets its own namespace (rosbag2 /rosout form) — never rides the
+            // telemetry namespace. Business processes (Pusher/Recorder presets)
+            // publish their own diag/log/<role>; the diag process subscribes via
+            // the Monitor preset.
+            Role::Monitor => {
+                (vec![], vec!["camera/*".into(), "telemetry/*".into(), "diag/log/*".into()])
+            }
         };
         Self { node_id, role, publish_allow, subscribe_allow }
     }
