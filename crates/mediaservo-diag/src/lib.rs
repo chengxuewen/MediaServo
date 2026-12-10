@@ -8,6 +8,7 @@
 pub mod bus_sink;
 pub mod channels;
 pub mod gpu;
+pub mod janitor;
 pub mod logchannel;
 pub mod recorder;
 pub mod sampler;
