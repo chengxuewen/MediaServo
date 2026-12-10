@@ -108,6 +108,37 @@ else
     echo "FAIL: trigger did not fire/lock ($n_locks locks): $(grep -E "trigger|slice .* closed" "$TMP/diag3.log" | head -3)"; FAIL=1
 fi
 
+# ── 6. session end exports the bundle (B3-2, ruling 16=A) ─────
+note "bundle export on session end"
+D4="$TMP/run4"
+cat > "$TMP/host4.yaml" <<EOF
+diag:
+  out_dir: $D4
+  slice_duration_secs: 2
+  slice_size_bytes: 1048576
+  trigger:
+    pre_window_secs: 60
+    post_window_secs: 3
+EOF
+timeout 12 target/debug/host-diag --config "$TMP/host4.yaml" --runtime /nonexistent >"$TMP/diag4.log" 2>&1 &
+DIAG_PID=$!
+sleep 3
+touch "$D4/trigger" 2>/dev/null || { mkdir -p "$D4"; touch "$D4/trigger"; }
+wait $DIAG_PID 2>/dev/null || true
+BUNDLE=$(ls -d "$D4"/bundle-* 2>/dev/null | head -1)
+if [ -n "$BUNDLE" ] && [ -f "$BUNDLE/manifest.json" ] && [ -f "$BUNDLE/checksums.sha256" ] && [ -f "$BUNDLE/system.txt" ]; then
+    n_mcap=$(ls "$BUNDLE" | grep -c "\.mcap$" || true)
+    # checksums verify: every ledger line's hash matches the copied file
+    ok_hash=$(cd "$BUNDLE" && sha256sum -c checksums.sha256 2>/dev/null | grep -c ": OK" || true)
+    if [ "$n_mcap" -ge 1 ] && [ "$ok_hash" -eq "$n_mcap" ]; then
+        echo "OK: bundle exported ($n_mcap slice(s), checksums verified)"
+    else
+        echo "FAIL: bundle checksum mismatch ($ok_hash/$n_mcap verified)"; FAIL=1
+    fi
+else
+    echo "FAIL: bundle missing: $(ls "$D4" 2>/dev/null | head -6)"; FAIL=1
+fi
+
 # verdict
 if [ "$FAIL" -ne 0 ]; then
     echo "DIAG-E2E ✗"

@@ -307,9 +307,8 @@ fn main() {
             let log_slice_path = out_dir.join(format!("2026-log-{slice_seq:04}.mcap"));
             let mut session_ended = false;
             for p in [&slice_path, &log_slice_path] {
-                match trigger.on_slice_closed(p) {
-                    SliceLockOutcome::SessionEnded => session_ended = true,
-                    _ => {}
+                if trigger.on_slice_closed(p) == SliceLockOutcome::SessionEnded {
+                    session_ended = true;
                 }
             }
 
