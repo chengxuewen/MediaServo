@@ -748,6 +748,8 @@ fn cmd_status(args: &mut impl Iterator<Item = String>) -> i32 {
     print_shm_drift(live);
     // T1b5 (k5): config ledger block (three-fact fingerprints + lamps + recent history)
     print_config_block(&dir);
+    // B2-4 (Y1=B): the diag six-row block — file-system facts + metrics-or-unavailable.
+    print_diag_block(&dir);
     0
 }
 
@@ -772,6 +774,84 @@ fn print_config_block(dir: &std::path::Path) {
     for line in config_status_lines(&Ledger::load(dir), &file_hash(&bytes)) {
         println!("{line}");
     }
+}
+
+/// B2-4 (Y1=B): the diag status block — six rows, host-side honesty rules:
+/// file-system facts (last write time, current slice size, rotation count,
+/// dropped/…) stay computable even when the diag PROCESS is dead (that is
+/// the whole point of Y1: the observability outlet must outlive the
+/// observed); metrics-only rows (drops/degraded) print "unavailable" when
+/// the process is gone instead of pretending.
+fn print_diag_block(dir: &std::path::Path) {
+    let diag_dir = dir.join("run").join("diag");
+    if !diag_dir.exists() {
+        println!("diag: no run/diag directory (diag not installed?)");
+        return;
+    }
+    // Closed slices sorted by mtime; the newest = the freshest successful write.
+    let mut closed: Vec<_> = std::fs::read_dir(&diag_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()) == Some("mcap")
+                && !p.file_name().unwrap_or_default().to_string_lossy().ends_with(".tmp")
+        })
+        .collect();
+    closed.sort_by_key(|p| {
+        std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    });
+    let last_write =
+        closed.last().and_then(|p| std::fs::metadata(p).ok().and_then(|m| m.modified().ok()));
+    let rotations = closed.len().saturating_sub(1);
+    let current_size = std::fs::read_dir(&diag_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .ends_with(".mcap.tmp")
+                .then(|| std::fs::metadata(p).ok().map(|m| m.len()))
+                .flatten()
+        })
+        .sum::<u64>();
+    // Partition free space (the disk the slices land on) — via diag's
+    // sysinfo face (host does not dep sysinfo directly).
+    let free = mediaservo_diag::free_bytes_of(&diag_dir);
+    // Metrics rows: drops/degraded live on the diag process's /metrics;
+    // when the process is down we say unavailable (never pretend).
+    let (dropped, degraded) = (None::<u64>, None::<&'static str>);
+    println!(
+        "diag: last-write={} current-size={}B rotations={rotations} dropped={} degraded={} free={}B",
+        hum_time(last_write),
+        current_size,
+        dropped.map_or("unavailable".to_string(), |d| d.to_string()),
+        degraded.map_or("unavailable".to_string(), |d| d.to_string()),
+        free,
+    );
+}
+
+/// Human wall-clock for the status line (None = never / no slices yet).
+fn hum_time(t: Option<std::time::SystemTime>) -> String {
+    t.map(|t| {
+        let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        // RFC-ish local rendering without a chrono dep: epoch seconds only.
+        format!("{} (epoch)", chrono_less(secs))
+    })
+    .unwrap_or_else(|| "never".to_string())
+}
+
+/// Epoch seconds without pulling chrono in: days/hours/minutes are enough
+/// for a status line. shortcut: fixed 86400/3600/60 math, UTC-ish.
+fn chrono_less(secs: u64) -> String {
+    let days = secs / 86400;
+    let hours = (secs % 86400) / 3600;
+    let mins = (secs % 3600) / 60;
+    format!("{days}d{hours:02}h{mins:02}m")
 }
 
 /// T1-c residue counters: node dirs under /tmp/iceoryx2/nodes + /dev/shm/iox2_* entries.

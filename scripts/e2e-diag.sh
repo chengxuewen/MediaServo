@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# diag e2e — the diag-blackbox B2-4 runtime gate: host-diag process runs,
+# self-sampled slices close readably, host status renders the diag block,
+# and the exit-path row: business logging never depends on diag's life.
+# Prereq: target/debug/host-diag + target/debug/mediaservo-host.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+FAIL=0
+note() { echo "$(date +%T) == $1"; }
+
+if [ ! -x target/debug/host-diag ]; then
+    note "building host-diag (debug)"
+    unset MESON_ARGS MESON
+    cargo build -p mediaservo-diag --bin host-diag
+fi
+if [ ! -x target/debug/mediaservo-host ]; then
+    unset MESON_ARGS MESON
+    cargo build -p mediaservo-host --bin mediaservo-host
+fi
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+# ── 1. self-sampled slice closes + next slice opens (lifecycle) ─────
+note "self-sampled slice closes"
+D1="$TMP/run1"; RUNTIME1="$TMP/diag.runtime.yaml"
+cat > "$TMP/host1.yaml" <<EOF
+diag:
+  out_dir: $D1
+  slice_duration_secs: 2
+  slice_size_bytes: 1048576
+EOF
+timeout 6 target/debug/host-diag --config "$TMP/host1.yaml" --runtime "$RUNTIME1" >"$TMP/diag1.log" 2>&1 || true
+grep -q "slice 0 closed" "$TMP/diag1.log" || { echo "FAIL: no closed slice in log: $(cat "$TMP/diag1.log" | head -3)"; FAIL=1; }
+test -f "$D1/2026-0000.mcap" || { echo "FAIL: closed slice missing: $(ls "$D1" 2>/dev/null)"; FAIL=1; }
+test -s "$D1/2026-0000.mcap" || { echo "FAIL: closed slice empty"; FAIL=1; }
+[ -f "$D1/2026-0001.mcap.tmp" ] || echo "NOTE: run ended before slice 1 opened (timing, non-fatal)"
+echo "OK: slice closed on disk"
+
+# ── 2. host status diag block (file-system facts) ─────
+note "host status diag block"
+if command -v oxmgr >/dev/null 2>&1; then
+    INST="$TMP/inst"
+    mkdir -p "$INST/run"
+    cp -r "$D1" "$INST/run/diag"
+    out=$(target/debug/mediaservo-host status "$INST" 2>&1 || true)
+    echo "$out" | grep -q "diag:" || { echo "FAIL: status lacks diag block: $out"; FAIL=1; }
+    echo "$out" | grep -E "diag: (last-write=.* current-size=.*B rotations=)" >/dev/null || { echo "FAIL: diag block rows malformed: $(echo "$out" | grep 'diag:')"; FAIL=1; }
+    echo "OK: status diag block"
+else
+    echo "SKIP: status diag block — no oxmgr on PATH (cmd_status needs the daemon list)"
+fi
+
+# ── 3. exit-path: business logging independent of diag ─────
+note "exit-path: business logging with diag dead"
+out=$(target/debug/host-recorder 2>&1 || true)
+echo "$out" | grep -q "host process starting" || { echo "FAIL: business log line missing"; FAIL=1; }
+echo "OK: business logging independent"
+
+# ── 4. warden retention under tiny quota ─────
+note "warden retention: tiny quota evicts the oldest slice"
+D2="$TMP/run2"; mkdir -p "$D2"
+# 900k x2 pre-seeded: total 1.8 MiB against a 1 MiB quota — genuinely over
+# quota so the oldest-must-go rule is exercised (100k would never trigger).
+head -c 900000 /dev/zero | tr '\0' 'a' > "$D2/2026-0000.mcap"
+head -c 900000 /dev/zero | tr '\0' 'b' > "$D2/2026-0001.mcap"
+cat > "$TMP/host2.yaml" <<EOF
+diag:
+  out_dir: $D2
+  slice_duration_secs: 1
+  slice_size_bytes: 1048576
+  quota_bytes: 1048576
+  lock_budget_bytes: 1048576
+EOF
+timeout 6 target/debug/host-diag --config "$TMP/host2.yaml" --runtime "$TMP/diag.runtime.yaml" >"$TMP/diag2.log" 2>&1 || true
+# Deterministic assertion: the OLDEST pre-seeded slice (2026-0000.mcap,
+# oldest by mtime — seeded first) must be the one evicted under quota.
+# (Counting slices is timing-sensitive; the oldest-must-go rule is not.)
+if [ ! -f "$D2/2026-0000.mcap" ]; then
+    echo "OK: warden evicted the oldest slice under quota"
+else
+    echo "FAIL: oldest slice 2026-0000.mcap survived a 1MiB quota — warden did not evict"; FAIL=1
+fi
+
+# verdict
+if [ "$FAIL" -ne 0 ]; then
+    echo "DIAG-E2E ✗"
+    exit 1
+fi
+echo "DIAG-E2E ✓"

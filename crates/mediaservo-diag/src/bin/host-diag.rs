@@ -173,7 +173,15 @@ fn main() {
     );
 
     rt.block_on(async move {
+        // Slice sequence continues from the existing files: never overwrite
+        // a landed slice (a restart after a crash must append, not truncate
+        // history — the evidence-collection rule).
         let mut slice_seq = 0u64;
+        while out_dir.join(format!("2026-{slice_seq:04}.mcap")).exists()
+            || out_dir.join(format!("2026-log-{slice_seq:04}.mcap")).exists()
+        {
+            slice_seq += 1;
+        }
         loop {
             let rt_cfg = watch.effective().clone();
 

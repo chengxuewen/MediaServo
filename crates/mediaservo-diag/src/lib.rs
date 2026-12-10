@@ -19,3 +19,17 @@ pub mod warden;
 pub mod watch;
 
 pub use channels::LogTier;
+
+/// Free bytes on the volume holding `dir` (sysinfo::Disks mount lookup;
+/// 0 when unresolvable — the caller decides honesty semantics).
+pub fn free_bytes_of(dir: &std::path::Path) -> u64 {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let mut cur = Some(dir.to_path_buf());
+    while let Some(p) = cur {
+        if let Some(d) = disks.list().iter().find(|d| d.mount_point() == p) {
+            return d.available_space();
+        }
+        cur = p.parent().map(|x| x.to_path_buf());
+    }
+    0
+}
