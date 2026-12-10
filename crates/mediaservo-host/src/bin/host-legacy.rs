@@ -99,14 +99,17 @@ async fn main() -> anyhow::Result<()> {
         None;
 
     // Phase 2: Start GStreamer pipeline
-    let pipeline = std::sync::Arc::new(
-        pipeline::Pipeline::new(&config.capture, width, height, framerate, bitrate, encoder)
-            .unwrap_or_else(|e| {
+    let (pipeline, pipeline_degraded) = {
+        let built =
+            pipeline::Pipeline::new(&config.capture, width, height, framerate, bitrate, encoder);
+        match built {
+            Ok(p) => (Arc::new(p), false),
+            Err(e) => {
                 tracing::warn!("Pipeline init failed: {e}, running headless");
-                // ponytail: return dummy pipeline for headless mode (E2E testing)
-                pipeline::Pipeline::dummy()
-            }),
-    );
+                (Arc::new(pipeline::Pipeline::dummy()), true)
+            }
+        }
+    };
     // ponytail: pipeline start may fail without GStreamer; non-fatal for E2E
     if let Err(e) = pipeline.start() {
         tracing::warn!("Pipeline start failed: {e}, continuing headless");
@@ -121,7 +124,27 @@ async fn main() -> anyhow::Result<()> {
     // Phase 5: Build axum router (metrics)
     let core_metrics = mediaservo_common::metrics::CoreMetrics::new();
     let shared_metrics = std::sync::Arc::new(std::sync::RwLock::new(core_metrics));
-    let metrics_router = metrics::metrics_router(shared_metrics.clone());
+    // Readiness source (B1 /ready fix): camera/encoder reflect pipeline
+    // health at startup (dummy/headless pipeline = degraded), signaling = the
+    // SignalingClient handshake flag set after a successful connect below.
+    let signaling_connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sig_flag = signaling_connected.clone();
+    let ready_checks = {
+        let camera_state = if pipeline_degraded { "degraded" } else { "ok" }.to_string();
+        Arc::new(move || {
+            let sig = if sig_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                "connected"
+            } else {
+                "unknown"
+            };
+            metrics::ReadyChecks {
+                camera: camera_state.clone(),
+                encoder: camera_state.clone(),
+                signaling: sig.to_string(),
+            }
+        })
+    };
+    let metrics_router = metrics::metrics_router(shared_metrics.clone(), Some(ready_checks));
 
     let app =
         axum::Router::new().merge(metrics_router).layer(TimeoutLayer::new(Duration::from_secs(30)));
@@ -172,7 +195,10 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         match result {
-            Some(pair) => pair,
+            Some(pair) => {
+                signaling_connected.store(true, std::sync::atomic::Ordering::Relaxed);
+                pair
+            }
             None => {
                 tracing::error!(
                     "Signaling connection failed after {MAX_RETRIES} attempts: {last_err:?}"

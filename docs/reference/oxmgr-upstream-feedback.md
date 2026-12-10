@@ -71,6 +71,28 @@ never be signaled directly.
   (we archive the tarball, but a runtime identity string would harden C49-style
   exe verification).
 
+## 6. Per-line reopen of app log files (janitor dependency, logged 2026-12-10)
+
+- **Observed**: the daemon re-opens an app's log file on every line
+  (`.create(true).append(true)`), holding no long-lived handle — oxmgr
+  `src/process_manager.rs`.
+- **Measured** (2026-11-27, oxmgr 0.5.0): at 9122 B, `mv x.log x.log.1` → 3 s later
+  the new file is 8970 B, `.1` frozen at its old size, process unaffected.
+- **Why we depend on it**: `diag-blackbox` ruling L6=B caps app logs at runtime with
+  an external renamer (janitor), because `OXMGR_LOG_MAX_*` does not rotate
+  `[apps.logs]` at runtime — it only rotates when the app restarts. After the
+  rename, the next line must land in a freshly created file.
+- **If upstream switches to a persistent handle**: the renamed file keeps receiving
+  writes (silent log loss + an empty new file) and the cap silently stops working.
+- **Our mitigation**: pinned version (`3rdparty/oxmgr` tarball + sha256) + a janitor
+  self-check "was a new file created within T2?" — otherwise stop rotating and raise
+  `janitor_degraded`. Until that runtime self-check ships (diag batch B2-2), a version
+  bump has **no** runtime guard, so the bump recipe in `3rdparty/oxmgr/README.md`
+  requires a manual rename re-test.
+- **Ask upstream**: document log-handle ownership as a contract (per-line reopen vs
+  persistent handle), or provide an official runtime rotation / rename-notification
+  mechanism.
+
 ## What we ship meanwhile (cross-reference)
 
 - k12: single-source daemon identity (unit env ≡ CLI env, canonicalize-once) +

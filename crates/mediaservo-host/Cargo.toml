@@ -51,6 +51,13 @@ path = "src/bin/host-audio.rs"
 name = "host-legacy"
 path = "src/bin/host-legacy.rs"
 
+# B1 (diag-blackbox §1.6.2): tee per-line cost baseline — stdlib timing loop,
+# same form as mediaservo-server benches (Z1 ruling); CI benchmark job covers it.
+[[bench]]
+name = "tee"
+harness = false
+path = "benches/tee.rs"
+
 [dependencies]
 mediaservo-common = { path = "../mediaservo-common" }
 mediaservo-link = { path = "../mediaservo-link" }

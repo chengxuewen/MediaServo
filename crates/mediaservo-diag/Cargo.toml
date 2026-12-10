@@ -1,0 +1,14 @@
+[package]
+name = "mediaservo-diag"
+version.workspace = true
+edition.workspace = true
+description = "Diagnostic black-box shared kernel: channel definitions, samplers, capability probes (GPU/disk) and (later) mcap writing/slicing/quota/tee/janitor -- host and server write their own files through it (diag-blackbox plan, ruling 8=A)"
+license = "Apache-2.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+# Resource collection face (R1/R2/R5): CPU/memory/disk/network/process via sysinfo.
+# Platform abstraction required by plan §1.4 (no direct /proc, no journald).
+sysinfo = "0.33"
