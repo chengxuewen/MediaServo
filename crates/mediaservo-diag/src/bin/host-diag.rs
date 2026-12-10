@@ -161,11 +161,8 @@ fn main() {
 
     // B3-1 trigger engine: three sources, session debounce, window locks
     // (rulings 13/14/15). The struct-tier lock budget prices the locks.
-    let mut trigger = TriggerEngine::new(
-        mediaservo_diag::trigger::TriggerConfig::default(),
-        &out_dir,
-        struct_cfg.lock_budget_bytes,
-    );
+    let mut trigger =
+        TriggerEngine::new(struct_cfg.trigger.clone(), &out_dir, struct_cfg.lock_budget_bytes);
     let event_q: EventQueue = trigger.pending();
 
     let rt =

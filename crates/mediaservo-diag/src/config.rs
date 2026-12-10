@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Changing any of these rebuilds the recorder (quota/directory/slice
 /// shape) — offline semantics, done in a stop window (§1.8.3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiagConfig {
     /// Output directory for mcap slices. Default `run/diag`.
@@ -45,6 +45,10 @@ pub struct DiagConfig {
     /// Lock budget: refuse new locks above this total (bytes).
     #[serde(default = "default_lock_budget_bytes")]
     pub lock_budget_bytes: u64,
+    /// Trigger engine shape (B3-1, rulings 13/14/15 — numbers are O2
+    /// placeholders until B0b measures).
+    #[serde(default = "default_trigger")]
+    pub trigger: crate::trigger::TriggerConfig,
 }
 
 impl Default for DiagConfig {
@@ -57,8 +61,13 @@ impl Default for DiagConfig {
             floor_bytes: default_floor_bytes(),
             retention_secs: default_retention_secs(),
             lock_budget_bytes: default_lock_budget_bytes(),
+            trigger: default_trigger(),
         }
     }
+}
+
+fn default_trigger() -> crate::trigger::TriggerConfig {
+    crate::trigger::TriggerConfig::default()
 }
 
 fn default_out_dir() -> String {
