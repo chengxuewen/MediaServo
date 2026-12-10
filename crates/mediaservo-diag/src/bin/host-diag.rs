@@ -20,9 +20,10 @@ use std::time::Duration;
 
 use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
 use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
+use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, export_bundle, sweep_bundles};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
 use mediaservo_diag::slice::SliceWriter;
-use mediaservo_diag::trigger::{EventQueue, TriggerEngine};
+use mediaservo_diag::trigger::{EventQueue, SliceLockOutcome, TriggerEngine};
 use mediaservo_diag::warden::{WardenFs, WardenParams, run_retention_pass};
 use mediaservo_diag::watch::RuntimeWatch;
 
@@ -301,9 +302,16 @@ fn main() {
 
             // B3-1 deferred post-window lock: the close hook is the B2-2
             // retention hook's slot — session live + in window -> lock.
-            let _ = trigger.on_slice_closed(&slice_path);
-            let log_slice = out_dir.join(format!("2026-log-{slice_seq:04}.mcap"));
-            let _ = trigger.on_slice_closed(&log_slice);
+            // B3-2: a finished session exports its bundle here (the
+            // session's evidence is fully on disk by now).
+            let log_slice_path = out_dir.join(format!("2026-log-{slice_seq:04}.mcap"));
+            let mut session_ended = false;
+            for p in [&slice_path, &log_slice_path] {
+                match trigger.on_slice_closed(p) {
+                    SliceLockOutcome::SessionEnded => session_ended = true,
+                    _ => {}
+                }
+            }
 
             match rec {
                 Ok((written, _bytes)) => {
@@ -327,6 +335,19 @@ fn main() {
                     "host-diag: warden deleted {} slice(s) ({} bytes)",
                     report.mcap_deleted, report.mcap_deleted_bytes
                 );
+            }
+            // B3-2: finished session -> export the bundle (copy-only,
+            // closed slices; recording never blocks), then lifecycle
+            // sweep (72h, A6=B).
+            if session_ended {
+                match export_bundle(&out_dir) {
+                    Ok(bundle) => println!("host-diag: bundle exported: {}", bundle.display()),
+                    Err(e) => eprintln!("host-diag: bundle export: {e}"),
+                }
+            }
+            let swept = sweep_bundles(&out_dir, BUNDLE_RETENTION_SECS);
+            if swept > 0 {
+                println!("host-diag: swept {swept} old bundle(s)");
             }
             slice_seq += 1;
         }

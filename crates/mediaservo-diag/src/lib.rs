@@ -8,6 +8,7 @@
 pub mod bus_sink;
 pub mod channels;
 pub mod config;
+pub mod export;
 pub mod gpu;
 pub mod janitor;
 pub mod logchannel;

@@ -54,6 +54,19 @@ pub fn trigger_file(out_dir: &Path) -> PathBuf {
     out_dir.join("trigger")
 }
 
+/// Outcome of a deferred post-window lock call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SliceLockOutcome {
+    /// No live session — nothing to do.
+    NoSession,
+    /// This call closed a finished session (wire: export the bundle).
+    SessionEnded,
+    /// The slice got locked.
+    Locked,
+    /// Budget refusal (counted, honest degradation).
+    Refused,
+}
+
 /// A trigger source (the "request" part of the three-part record).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TriggerSource {
@@ -266,31 +279,33 @@ impl TriggerEngine {
     }
 
     /// Deferred post-window lock — call on EVERY slice close (ruling 13:
-    /// the close hook from B2-2; the session owns the window).
-    pub fn on_slice_closed(&mut self, slice: &Path) -> bool {
+    /// the close hook from B2-2; the session owns the window). Returns
+    /// `SessionEnded::Ended` when this call CLOSED a finished session
+    /// (the wiring then exports the bundle — B3-2's entry point).
+    pub fn on_slice_closed(&mut self, slice: &Path) -> SliceLockOutcome {
         let live = match &self.session {
             Some(s) => Instant::now() <= s.post_deadline,
-            None => return false,
+            None => return SliceLockOutcome::NoSession,
         };
         if !live {
             // Post window elapsed: the session's evidence is on disk.
             self.session = None;
-            return false;
+            return SliceLockOutcome::SessionEnded;
         }
         if lock_would_exceed_budget(self.current_locked_bytes(), self.lock_budget_bytes) {
             if let Some(s) = self.session.as_mut() {
                 s.refused += 1;
             }
             eprintln!("host-diag: lock refused (budget) for {}", slice.display());
-            return false;
+            return SliceLockOutcome::Refused;
         }
         if create_lock(slice) {
             if let Some(s) = self.session.as_mut() {
                 s.locked += 1;
             }
-            true
+            SliceLockOutcome::Locked
         } else {
-            false
+            SliceLockOutcome::Refused
         }
     }
 
@@ -409,12 +424,12 @@ mod tests {
         let _ = eng.poll_manual().expect("fire");
         // A new slice closing while the session is live gets locked.
         let c = seed_closed_slice(&dir, "2026-0002.mcap", 100);
-        assert!(eng.on_slice_closed(&c));
+        assert_eq!(eng.on_slice_closed(&c), SliceLockOutcome::Locked);
         assert!(lock_path(&c).exists());
         // After the post deadline the session closes and stops locking.
         std::thread::sleep(Duration::from_millis(1100));
         let d = seed_closed_slice(&dir, "2026-0003.mcap", 100);
-        assert!(!eng.on_slice_closed(&d));
+        assert_eq!(eng.on_slice_closed(&d), SliceLockOutcome::SessionEnded);
         assert!(!lock_path(&d).exists());
         assert!(eng.session.is_none());
         std::fs::remove_dir_all(&dir).ok();
@@ -476,7 +491,11 @@ mod tests {
         // original deadline but within the union) still locks.
         std::thread::sleep(Duration::from_millis(600));
         let c = seed_closed_slice(&dir, "2026-0000.mcap", 10);
-        assert!(eng.on_slice_closed(&c), "union deadline still covers this close");
+        assert_eq!(
+            eng.on_slice_closed(&c),
+            SliceLockOutcome::Locked,
+            "union deadline still covers this close"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
