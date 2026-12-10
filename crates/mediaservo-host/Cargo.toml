@@ -61,6 +61,8 @@ path = "benches/tee.rs"
 [dependencies]
 mediaservo-common = { path = "../mediaservo-common" }
 mediaservo-link = { path = "../mediaservo-link" }
+# diag-blackbox B2-4: tee shim + FrameBusSink for init_logging's takeover.
+mediaservo-diag = { path = "../mediaservo-diag" }
 mediaservo-media = { path = "../mediaservo-media" }
 # 推流会话门面（C2: host-streamer 复用 PushSession 信令+SFU 协商+track 发布）
 mediaservo-field = { path = "../mediaservo-field" }

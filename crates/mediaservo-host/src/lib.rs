@@ -15,9 +15,17 @@ pub mod controller;
 pub mod emergency;
 /// host.yaml -> oxfile.toml translator (Task A2).
 pub mod translate;
+
+mod tee_install;
 /// Initializes the logging system; role is the identifying field of the first log event.
+///
+/// B2-4 slice 4a (ruling 8=B): also installs the tee takeover here — the
+/// ONE touch of the shared log entry. Business stdout/stderr flow into the
+/// tee; write-back to the orchestrator's fds is byte-identical; the mcap
+/// publish side goes dark (NopSink) until 4b wires the bus token.
 pub fn init_logging(role: &str) {
     mediaservo_common::logging::init(mediaservo_common::logging::LoggingConfig::default());
+    let _tee_stats = crate::tee_install::install_tee(role);
     tracing::info!(role, "host process starting");
 }
 /// Device identity identity.json generation/loading (Task G4, D-H13).

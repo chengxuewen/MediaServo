@@ -4613,6 +4613,7 @@ dependencies = [
  "mediaservo-codec",
  "mediaservo-common",
  "mediaservo-deck",
+ "mediaservo-diag",
  "mediaservo-field",
  "mediaservo-link",
  "mediaservo-media",
