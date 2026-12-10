@@ -7,6 +7,7 @@
 
 pub mod channels;
 pub mod gpu;
+pub mod recorder;
 pub mod sampler;
 pub mod slice;
 
