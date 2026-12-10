@@ -168,7 +168,7 @@ async fn shutdown_signal() -> std::io::Result<()> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    mediaservo_host::init_logging("recorder");
+    let tee = mediaservo_host::init_logging("recorder");
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -176,6 +176,11 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(tee) = tee.as_ref()
+        && let Err(e) = tee.attach_bus(&args.token)
+    {
+        eprintln!("recorder: diag bus attach failed (mcap side dark): {e}");
+    }
 
     // [record] enabled gate (before token read — when disabled, exit 0 with no credentials at all)
     let cfg_text = match std::fs::read_to_string(&args.config) {
@@ -229,7 +234,9 @@ async fn main() -> ExitCode {
              with --features backend-ffmpeg once the deck ffmpeg work lands, or set \
              [record] enabled=false."
         );
-        tracing::error!("recorder: refusing to start — no FFmpeg backend (silent-failure guard, deck 禁用轮 D8)");
+        tracing::error!(
+            "recorder: refusing to start — no FFmpeg backend (silent-failure guard, deck 禁用轮 D8)"
+        );
         return ExitCode::from(0);
     }
 

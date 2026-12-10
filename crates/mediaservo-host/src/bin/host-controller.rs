@@ -96,7 +96,7 @@ fn attach_bus(token: Option<&PathBuf>) -> Option<Arc<FrameBus>> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    mediaservo_host::init_logging("controller");
+    let _tee = mediaservo_host::init_logging("controller");
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {

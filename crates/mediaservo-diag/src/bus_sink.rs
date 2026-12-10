@@ -32,7 +32,7 @@ pub fn mcap_log_channel(role: &str) -> String {
 /// Publish diverted log lines to `diag/log/<role>` (FrameMeta::FORMAT_JSON
 /// marker — same wire form as the telemetry/stream precedent).
 pub struct FrameBusSink {
-    bus: FrameBus,
+    bus: std::sync::Arc<FrameBus>,
     topic: FrameTopic,
     seq: AtomicU64,
     started: std::time::Instant,
@@ -43,7 +43,9 @@ pub struct FrameBusSink {
 impl FrameBusSink {
     /// Attach with a token-carrying bus (business-process side; the
     /// Pusher/Recorder preset carries the diag/log/* publish right).
-    pub fn new(bus: FrameBus, role: &str) -> Self {
+    /// `bus` shared (two sinks of one process — stdout/stderr streams —
+    /// share one attach; publish is `&self`).
+    pub fn new(bus: std::sync::Arc<FrameBus>, role: &str) -> Self {
         Self {
             bus,
             topic: FrameTopic::new(format!("{BUS_LOG_PREFIX}{role}")),
@@ -56,6 +58,20 @@ impl FrameBusSink {
     /// Transport-side drop counter (for /metrics surfacing in B2-4).
     pub fn publish_failures(&self) -> u64 {
         self.publish_failures.load(Ordering::Relaxed)
+    }
+
+    /// Publish an already-wrapped payload (the host tee builds the L3
+    /// payload with role/stream fields; this skips the line double-wrap).
+    pub fn accept_pub(&self, payload: &[u8]) {
+        let meta = FrameMeta {
+            seq: self.seq.fetch_add(1, Ordering::Relaxed),
+            format: FrameMeta::FORMAT_JSON,
+            ts_mono_ns: self.started.elapsed().as_nanos() as u64,
+            ..Default::default()
+        };
+        if self.bus.publish(&self.topic, payload, &meta).is_err() {
+            self.publish_failures.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 

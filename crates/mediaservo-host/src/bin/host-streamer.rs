@@ -521,7 +521,7 @@ async fn log_stats(
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    mediaservo_host::init_logging("streamer");
+    let tee = mediaservo_host::init_logging("streamer");
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -529,6 +529,11 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(tee) = tee.as_ref()
+        && let Err(e) = tee.attach_bus(&args.token)
+    {
+        eprintln!("streamer: diag bus attach failed (mcap side dark): {e}");
+    }
 
     // stream config (camera/codec default to id/h264) + camera config (fps)
     let cfg_text = match std::fs::read_to_string(&args.config) {

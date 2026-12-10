@@ -187,7 +187,7 @@ async fn local_trigger(actuator: &dyn EmergencyActuator) {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    mediaservo_host::init_logging("emergency");
+    let _tee = mediaservo_host::init_logging("emergency");
     let (gateway, audit_path) = match parse_args() {
         Ok(a) => a,
         Err(e) => {

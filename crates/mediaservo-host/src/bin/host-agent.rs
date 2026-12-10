@@ -171,7 +171,7 @@ fn start_local_auth(_dir: Option<&Path>, _cfg: &str) -> Option<()> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    init_logging("agent");
+    let _tee = init_logging("agent");
     let (mut cfg, config_path, token_path) = match parse_args() {
         Ok(c) => c,
         Err(e) => {

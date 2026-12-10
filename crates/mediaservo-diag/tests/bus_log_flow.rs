@@ -33,7 +33,7 @@ async fn log_lines_flow_bus_to_mcap_closed_loop() {
 
     // 1) Publisher side: a Pusher bus carrying the FrameBusSink.
     let bus_pub = bus_for(Role::Pusher, &format!("pub-{role}"));
-    let mut sink = FrameBusSink::new(bus_pub, &role);
+    let mut sink = FrameBusSink::new(std::sync::Arc::new(bus_pub), &role);
 
     // 2) Subscriber side: attach_open (Monitor) on the diag/log namespace.
     //    Bus topics carry no leading slash (telemetry/* family form); the

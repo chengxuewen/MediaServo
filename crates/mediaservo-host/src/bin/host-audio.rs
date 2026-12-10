@@ -416,7 +416,7 @@ async fn subscribe_producer(
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    mediaservo_host::init_logging("audio");
+    let _tee = mediaservo_host::init_logging("audio");
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
