@@ -83,6 +83,31 @@ else
     echo "FAIL: oldest slice 2026-0000.mcap survived a 1MiB quota — warden did not evict"; FAIL=1
 fi
 
+# ── 5. trigger file fires: locks land + record rides /diag/event ─────
+note "trigger file fires (B3-1 rulings 13/14/15)"
+D3="$TMP/run3"
+cat > "$TMP/host3.yaml" <<EOF
+diag:
+  out_dir: $D3
+  slice_duration_secs: 2
+  slice_size_bytes: 1048576
+  trigger:
+    pre_window_secs: 60
+    post_window_secs: 60
+EOF
+timeout 9 target/debug/host-diag --config "$TMP/host3.yaml" --runtime /nonexistent >"$TMP/diag3.log" 2>&1 &
+DIAG_PID=$!
+sleep 3 # first slice closes at ~2s; fire while slice 1 is in flight
+touch "$D3/trigger"
+sleep 5 # post-window locks land as slices close
+n_locks=$(ls "$D3" | grep -c "\.lock$" || true)
+wait $DIAG_PID 2>/dev/null || true
+if grep -q "trigger fired (opened)" "$TMP/diag3.log" && [ "$n_locks" -ge 1 ]; then
+    echo "OK: trigger fired and locked $n_locks slice(s)"
+else
+    echo "FAIL: trigger did not fire/lock ($n_locks locks): $(grep -E "trigger|slice .* closed" "$TMP/diag3.log" | head -3)"; FAIL=1
+fi
+
 # verdict
 if [ "$FAIL" -ne 0 ]; then
     echo "DIAG-E2E ✗"

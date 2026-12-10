@@ -102,14 +102,31 @@ pub struct TriggerSession {
 #[serde(deny_unknown_fields)]
 pub struct TriggerConfig {
     /// Pre-window seconds (slices closed within this before the trigger).
+    #[serde(default = "default_pre_window_secs")]
     pub pre_window_secs: u64,
     /// Post-window seconds (slices closing within this after the trigger).
+    #[serde(default = "default_post_window_secs")]
     pub post_window_secs: u64,
     /// Resource path: CPU percent crossing this for `threshold_secs`
     /// consecutive samples fires (V4/A10: threshold held for T seconds).
+    #[serde(default = "default_cpu_threshold_percent")]
     pub cpu_threshold_percent: f32,
     /// Consecutive seconds the threshold must hold (T of V4).
+    #[serde(default = "default_threshold_secs")]
     pub threshold_secs: u64,
+}
+
+fn default_pre_window_secs() -> u64 {
+    120
+}
+fn default_post_window_secs() -> u64 {
+    120
+}
+fn default_cpu_threshold_percent() -> f32 {
+    90.0
+}
+fn default_threshold_secs() -> u64 {
+    10
 }
 
 impl Default for TriggerConfig {
