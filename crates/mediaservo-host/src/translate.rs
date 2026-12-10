@@ -417,7 +417,10 @@ pub fn signaling_gateway_url(cfg: &str) -> Result<String, String> {
 }
 
 /// Fixed 5 process base names (no brand prefix — the default brand maps to legacy "host-*", see brand.rs).
-const FIXED_APP_BASES: [&str; 5] = ["agent", "recorder", "controller", "emergency", "audio"];
+// diag-blackbox B2-4 (plan §1.6.2): diag joins the fixed roster — the 6th
+// resident process (binary host-diag from mediaservo-diag).
+const FIXED_APP_BASES: [&str; 6] =
+    ["agent", "recorder", "controller", "emergency", "audio", "diag"];
 
 /// app name = brand prefix + base (default "host-" → "host-agent"; branded "cp-agent").
 pub(crate) fn app_name(base: &str) -> String {
@@ -835,6 +838,21 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
         if name == app_name("audio") {
             let room = signaling_room(cfg)?.unwrap_or_else(|| "vehicle".to_string());
             cmd.push_str(&format!(" --room audio-{room}"));
+        }
+        // diag-blackbox B2-4: host-diag carries --config (the diag: struct-tier
+        // section) + --runtime (diag.runtime.yaml, generated beside it when
+        // absent — B2-3 watch defaults handle absence). No token: the diag
+        // process subscribes read-only via attach_open (Monitor preset).
+        if name == app_name("diag") && !config_path.as_os_str().is_empty() {
+            cmd.push_str(&format!(" --config {}", config_path.display()));
+            cmd.push_str(&format!(
+                " --runtime {}",
+                config_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("diag.runtime.yaml")
+                    .display()
+            ));
         }
         push_app(&mut out, &name, &cmd, policy, log_dir.as_deref());
     }

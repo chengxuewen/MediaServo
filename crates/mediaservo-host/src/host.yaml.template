@@ -91,3 +91,17 @@ record:
 
 control:
   enabled: false
+
+# -- diag: diagnostic black-box (diag-blackbox PLAN; B2-4) ---------------------
+# Struct tier: changes here rebuild the diag recorder (apply in a stop
+# window — the documented known limitation). Runtime tier (log level,
+# sample/janitor periods) lives in diag.runtime.yaml next to this file and
+# hot-reloads without restart. All keys optional — absent section = defaults.
+# diag:
+#   out_dir: run/diag            # mcap slice output directory
+#   slice_duration_secs: 60      # close slice by duration OR size, whichever first
+#   slice_size_bytes: 268435456  # 256 MiB
+#   quota_bytes: 4294967296      # total mcap budget (retention trigger)
+#   floor_bytes: 2147483648      # disk floor: eviction ladder priority
+#   retention_secs: 604800       # 7 days
+#   lock_budget_bytes: 1073741824

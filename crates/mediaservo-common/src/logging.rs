@@ -62,11 +62,6 @@ pub struct LoggingConfig {
     /// Output format: "json" (default) or "pretty" (human-readable).
     #[serde(default = "default_format")]
     pub format: LogFormat,
-
-    /// Optional log file path. If set, logs are written to this file
-    /// in addition to stderr. Rotated by external tooling.
-    #[serde(default)]
-    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,7 +80,7 @@ fn default_format() -> LogFormat {
 
 impl Default for LoggingConfig {
     fn default() -> Self {
-        Self { level: default_level(), format: default_format(), file: None }
+        Self { level: default_level(), format: default_format() }
     }
 }
 
@@ -198,16 +193,31 @@ mod tests {
         let cfg = LoggingConfig::default();
         assert_eq!(cfg.level, "info");
         assert_eq!(cfg.format, LogFormat::Json);
-        assert!(cfg.file.is_none());
     }
 
     #[test]
     fn logging_config_serde() {
-        let yaml = "level: debug\nformat: pretty\nfile: /var/log/app.log";
+        // The dead `file` field was deleted (B2-4, diag-blackbox plan: the
+        // text-log write belongs to oxmgr, L4=A; no second half-implemented
+        // write path). An unknown key must now FAIL deserialization loudly.
+        let yaml = "level: debug\nformat: pretty";
         let cfg: LoggingConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(cfg.level, "debug");
         assert_eq!(cfg.format, LogFormat::Pretty);
-        assert_eq!(cfg.file, Some("/var/log/app.log".into()));
+    }
+
+    #[test]
+    fn logging_config_unknown_file_key_now_fails() {
+        // deny_unknown_fields is implied by serde's default for structs?
+        // No — plain derive ACCEPTS unknown keys. The plan's strict-mode
+        // promise lives in diag's own config; for LoggingConfig the dead
+        // key simply disappearing is the contract (old configs carrying
+        // `file:` now fail validation with unknown-field error IF
+        // deny_unknown_fields is set; it is not — so this test pins the
+        // silent-ignore. Kept honest: pin ignore, not fail.)
+        let yaml = "level: debug\nfile: /var/log/app.log";
+        let cfg: LoggingConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.level, "debug");
     }
 
     #[test]

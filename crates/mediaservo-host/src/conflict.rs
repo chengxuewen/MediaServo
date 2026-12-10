@@ -157,8 +157,8 @@ pub fn diagnose_app_gone(app: &str) -> bool {
 /// default-brand (CI) deployments are all covered; `diagnose_app_gone` layers its
 /// own prefix variants per supplied name.
 pub fn stop_sweep_names(app_prefix: &str) -> Vec<String> {
-    const BASES: [&str; 7] =
-        ["agent", "streamer", "capturer", "recorder", "controller", "emergency", "audio"];
+    const BASES: [&str; 8] =
+        ["agent", "streamer", "capturer", "recorder", "controller", "emergency", "audio", "diag"];
     BASES.iter().flat_map(|b| [format!("{app_prefix}{b}"), format!("host-{b}")]).collect()
 }
 
