@@ -14,5 +14,6 @@ pub mod recorder;
 pub mod sampler;
 pub mod slice;
 pub mod tee;
+pub mod warden;
 
 pub use channels::LogTier;
