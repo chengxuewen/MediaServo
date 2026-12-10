@@ -1435,7 +1435,7 @@ _ms_host_plat_arch() {  # echo "<plat> <arch>" normalized like MediaServoPack.cm
 }
 _ms_tar_wrapped() {  # $1=out $2=wrapper $3=root $4..=items — versioned top-level dir
     local out="$1" wrapper="$2" root="$3"; shift 3
-    tar czf "$out" --transform "s|^|$wrapper/|" -C "$root" "$@" || return $?
+    tar czf "$out" --transform "s|^|$wrapper/|S" -C "$root" "$@" || return $?
 }
 _ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  (S5)
     # shortcut: interim per-leg tar; R6 ecosystem-native formats (wheel/npm/.so tar) are the refinement.
