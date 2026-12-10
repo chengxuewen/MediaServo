@@ -21,8 +21,8 @@ use std::time::Duration;
 use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
 use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
-use mediaservo_diag::recorder::record_self_sampled;
 use mediaservo_diag::slice::SliceWriter;
+use mediaservo_diag::trigger::{EventQueue, TriggerEngine};
 use mediaservo_diag::warden::{WardenFs, WardenParams, run_retention_pass};
 use mediaservo_diag::watch::RuntimeWatch;
 
@@ -159,6 +159,15 @@ fn main() {
     let out_dir = PathBuf::from(&struct_cfg.out_dir);
     std::fs::create_dir_all(&out_dir).expect("create diag out dir");
 
+    // B3-1 trigger engine: three sources, session debounce, window locks
+    // (rulings 13/14/15). The struct-tier lock budget prices the locks.
+    let mut trigger = TriggerEngine::new(
+        mediaservo_diag::trigger::TriggerConfig::default(),
+        &out_dir,
+        struct_cfg.lock_budget_bytes,
+    );
+    let event_q: EventQueue = trigger.pending();
+
     let rt =
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("diag runtime");
 
@@ -188,12 +197,14 @@ fn main() {
             let slice_path = out_dir.join(format!("2026-{slice_seq:04}.mcap"));
             let rec_path = slice_path.clone();
             let sample_interval = Duration::from_secs(rt_cfg.sample_interval_secs);
+            let event_q_clone = event_q.clone();
             let rec = std::thread::spawn(move || {
-                record_self_sampled(
+                mediaservo_diag::recorder::record_with_events(
                     &rec_path,
                     sample_interval,
                     slice_duration,
                     DRAIN_POLL.max(Duration::from_secs(1)),
+                    Some(event_q_clone),
                 )
             });
 
@@ -256,9 +267,13 @@ fn main() {
                 }
             });
 
-            // Runtime watch: poll every second; changes apply NEXT cycle
-            // (sample interval / janitor shape read fresh at loop head).
+            // Runtime watch + trigger feeds: poll every second; config
+            // changes apply NEXT cycle; trigger sources (cpu streak /
+            // manual file) feed the engine (B3-1 rulings 13/14/15).
             let poll_deadline = std::time::Instant::now() + slice_duration;
+            // One lightweight cpu probe (refresh-only) shared across polls.
+            let mut cpu_probe = sysinfo::System::new();
+            cpu_probe.refresh_cpu_usage();
             while std::time::Instant::now() < poll_deadline {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if watch.poll_once() {
@@ -268,11 +283,30 @@ fn main() {
                         watch.rejected_reloads
                     );
                 }
+                cpu_probe.refresh_cpu_usage();
+                if let Some(rec) = trigger.feed_cpu(cpu_probe.global_cpu_usage()) {
+                    println!(
+                        "host-diag: trigger fired ({}), locked={} refused={}",
+                        rec.result, rec.locked_now, rec.locked_refused
+                    );
+                }
+                if let Some(rec) = trigger.poll_manual() {
+                    println!(
+                        "host-diag: trigger fired ({}), locked={} refused={}",
+                        rec.result, rec.locked_now, rec.locked_refused
+                    );
+                }
             }
 
             let rec = rec.join().expect("self-sample thread");
             let _ = drain_task.await;
             let _ = janitor.join();
+
+            // B3-1 deferred post-window lock: the close hook is the B2-2
+            // retention hook's slot — session live + in window -> lock.
+            let _ = trigger.on_slice_closed(&slice_path);
+            let log_slice = out_dir.join(format!("2026-log-{slice_seq:04}.mcap"));
+            let _ = trigger.on_slice_closed(&log_slice);
 
             match rec {
                 Ok((written, _bytes)) => {

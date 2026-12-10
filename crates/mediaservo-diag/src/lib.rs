@@ -15,6 +15,7 @@ pub mod recorder;
 pub mod sampler;
 pub mod slice;
 pub mod tee;
+pub mod trigger;
 pub mod warden;
 pub mod watch;
 

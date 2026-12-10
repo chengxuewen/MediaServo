@@ -15,6 +15,7 @@ use sysinfo::System;
 use crate::channels::channel;
 use crate::sampler::{sample_gpu, sample_system};
 use crate::slice::{SliceError, SliceWriter};
+use crate::trigger::{EventQueue, take_pending};
 
 /// Wall-clock nanoseconds since epoch (the mcap `log_time`; the dual
 /// timestamp discipline keeps `ts_mono_ns` inside payloads).
@@ -37,12 +38,26 @@ pub fn record_self_sampled(
     slice_duration: Duration,
     seal_interval: Duration,
 ) -> Result<(u64, u64), SliceError> {
+    record_with_events(path, interval, slice_duration, seal_interval, None)
+}
+
+/// `record_self_sampled` + the trigger-event queue (B3-1: trigger records
+/// ride the `/diag/event` channel of the SAME slice the samples write
+/// into — one timeline).
+pub fn record_with_events(
+    path: &std::path::Path,
+    interval: Duration,
+    slice_duration: Duration,
+    seal_interval: Duration,
+    events: Option<EventQueue>,
+) -> Result<(u64, u64), SliceError> {
     let mut sys = System::new();
     sys.refresh_cpu_usage(); // prime the usage rate (needs two points)
 
     let mut writer = SliceWriter::create(path)?;
     let system_ch = writer.add_channel(channel::SYSTEM)?;
     let gpu_ch = writer.add_channel(channel::GPU)?;
+    let event_ch = writer.add_channel(channel::EVENT)?;
 
     let started = Instant::now();
     let mut last_seal = Instant::now();
@@ -58,6 +73,14 @@ pub fn record_self_sampled(
         let gpu_json = serde_json::to_string(&sample_gpu()).unwrap_or_else(|_| "{}".to_string());
         writer.write_message(gpu_ch, ts, gpu_json.as_bytes())?;
         written += 2;
+
+        // B3-1: trigger records drained once per tick onto /diag/event.
+        if let Some(q) = &events {
+            for json in take_pending(q) {
+                writer.write_message(event_ch, ts, json.as_bytes())?;
+                written += 1;
+            }
+        }
 
         if last_seal.elapsed() >= seal_interval {
             writer.seal_chunk()?;
