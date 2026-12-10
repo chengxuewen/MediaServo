@@ -4546,10 +4546,12 @@ name = "mediaservo-diag"
 version = "0.1.5"
 dependencies = [
  "mcap",
+ "mediaservo-link",
  "serde",
  "serde_json",
  "sysinfo",
  "thiserror 2.0.18",
+ "tokio",
  "tracing",
 ]
 

@@ -17,3 +17,10 @@ thiserror = "2"
 # no-default-features excludes the zstd C binding (W2=A ruled LZ4; zstd would
 # add a cross-platform C dep to container/Windows build faces for nothing).
 mcap = { version = "0.26", default-features = false, features = ["lz4"] }
+# FrameBus transport (B2-1 slice 1d-ii, adjudication 9=B): the log channel
+# rides iceoryx2 via the link crate — publish (tee sink side) and subscribe
+# (diag side) of `diag/log/<role>`. link itself is unchanged (ACL presets
+# already landed with 7714b0a4).
+mediaservo-link = { path = "../mediaservo-link" }
+# FrameStream::recv is async — the diag drain loop drives it on a runtime.
+tokio = { version = "1", features = ["rt", "time"] }

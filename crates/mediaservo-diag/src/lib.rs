@@ -5,6 +5,7 @@
 //! B2-1). `mediaservo-common` stays free of mcap/compression deps (ruling 8=A:
 //! common is depended on by 5 crates + node/c bindings).
 
+pub mod bus_sink;
 pub mod channels;
 pub mod gpu;
 pub mod logchannel;
