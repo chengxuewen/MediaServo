@@ -304,10 +304,11 @@
 | PIT-296 | CUDA_HOME 被 PATH 式冒号追加污染 → webrtc-sys 探针静默丢掉 NVIDIA 硬编腿 (2026-12-09) |
 | PIT-297 | dlopen 的依赖永不进 UND 符号——判"腿在不在"要看代码在场，不能用未定义符号计数否证 (2026-12-09) |
 | PIT-298 | `cargo build -p mediaservo-field` 不产出 `libmediaservo_field.so`——那是 field-c 绑定的 cdylib (2026-12-09) |
-| PIT-299 | cargo feature unification 跨 workspace 成员把 ffmpeg 拉回——`--bin` 不带 `-p` 就中招（PIT-290 的 feature 层同构） (2026-12-09) |
+| PIT-299 | cargo feature unification 跨 workspace 成员把 ffmpeg 拉回——`--bin` 不带 `-p` 就中招（PIT-303 的 feature 层同构） (2026-12-09) |
 | PIT-300 | 手改 sync 管理的投影面必被下次 sync 覆盖——要改单一源（websearch 死条目复发） (2026-12-09) |
 | PIT-301 | 跑二进制的探针要在它能启动的环境里跑——吞 stderr 把缺库误判成“外来二进制” (2026-12-09) |
 | PIT-302 | 异步 API log-and-return-Ok 隐藏失败——deck Recorder::record() 缺后端仍返回成功 (2026-12-09) |
+| PIT-303 | ffmpeg-sys 的 native-lib 沿依赖边广播——required-features 挡不住（原误编 PIT-290，2026-12-10 重编号解同号冲突） (2026-12-09) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2739,7 +2740,7 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **验证**: 每次多行替换后 `cargo check -p mediaservo-link`（或对应最小编译）必须通过；`git diff` 里不应出现无关的结构体/注释消失。
 - **禁止**: 多行替换后不编译就继续下一步；发现结构被吞后"在上面再补一段"（应回滚重做）。
 
-## PIT-290: ffmpeg-sys 的 native-lib 沿依赖边广播——required-features 挡不住 (2026-12-09)
+## PIT-303: ffmpeg-sys 的 native-lib 沿依赖边广播——required-features 挡不住 (2026-12-09；原误编为 PIT-290，与索引「编辑器缓冲区/gen」同号冲突，2026-12-10 重编号)
 - **症状**: host 全部 9 个 bin 的 NEEDED 里出现 5 个 av 库，即使该 bin 的 av 符号引用为 0（readelf 实测 host-agent UND=0 但 NEEDED=5）。「每个 bin 都不该依赖 ffmpeg」的用户要求看似无解——cargo 层面没有任何开关能挡住。
 - **根因**: ffmpeg-sys 的 build.rs 发 `cargo:rustc-link-lib`，该指令录入**依赖方 rlib 的元数据**；最终链接时 rustc **无条件**把整包 native libs 追加给 ld——不管 bin 自身是否引用。`required-features` 只控制 target 是否构建，**不控制**已构建 target 的 native-lib 集合。native-lib 的传播沿**依赖边**走，唯一的收窄手段是切边。
 - **解法**: 依赖边分刀——deck 裸依赖（不带 feature），`backend-ffmpeg` 经 host 的 feature 转发，仅 host-recorder 的 `required-features` 引它。合法构建命令两条：裸包 / `--bin host-recorder --features backend-ffmpeg`；**任何 workspace 级 `--features` 都会整包连坐复发**（实测矩阵在案）。守卫 = `gate-ffmpeg-isolation.sh`（7+1+4 全矩阵 readelf 断言）。
@@ -2769,7 +2770,7 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 
 ## PIT-299: cargo feature unification 跨 workspace 成员把 ffmpeg 拉回——`--bin` 不带 `-p` 就中招 (2026-12-09)
 - **症状**: deck 禁用轮单包验证 recorder av NEEDED=0，但 `./msrtc.sh deploy host` 后 recorder 又变 av=6，部署树重新装满 av 闭包。
-- **根因**: deploy 第二段用 `cargo build --bin host-recorder`（无 `-p`）。无 `-p` 时 cargo 在 **workspace 上下文**解析 feature；成员 `bindings/c/mediaservo-deck-c`（Cargo.toml:14）与 `bindings/node/rust/mediaservo-node`（Cargo.toml:18）都开 `mediaservo-deck/backend-ffmpeg`，feature unification 把它统一给 host-recorder。与 PIT-290（native-lib 沿依赖边广播）同构、一层之差：required-features 管 target 会不会被**构建**，unification 管它带哪些 feature 去**链接**。
+- **根因**: deploy 第二段用 `cargo build --bin host-recorder`（无 `-p`）。无 `-p` 时 cargo 在 **workspace 上下文**解析 feature；成员 `bindings/c/mediaservo-deck-c`（Cargo.toml:14）与 `bindings/node/rust/mediaservo-node`（Cargo.toml:18）都开 `mediaservo-deck/backend-ffmpeg`，feature unification 把它统一给 host-recorder。与 PIT-303（native-lib 沿依赖边广播）同构、一层之差：required-features 管 target 会不会被**构建**，unification 管它带哪些 feature 去**链接**。
 - **解法**: 构建命令必带 `-p <package>`——`cargo build -p mediaservo-host --bin host-recorder`。段二已加 `-p mediaservo-host`（MediaServoDeployTargets.cmake）。
 - **验证**: `cargo build --bin host-recorder` → `readelf -d target/debug/host-recorder | grep -c 'NEEDED.*lib(av|sw)'`=6；加 `-p mediaservo-host` → 0。gate-ffmpeg-isolation.sh 基线 recorder=0 守结果。
 - **禁止**: 任何 `--bin`/`--features` 构建不带 `-p`；拿单包 `-p` 验证的 av=0 推断 deploy（可能无 `-p`）也干净。

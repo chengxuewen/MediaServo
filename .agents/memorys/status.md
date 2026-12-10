@@ -382,7 +382,7 @@
 - D311 十九项裁决全落地：field 断 deck（裁决 B，D230 supersede 注记在案）+ 双构建面 + 三级断言 + rpath `$ORIGIN/../lib` + ldd 闭包 bundle（禁手写清单）。
 - 四个常驻闸挂 all-gates：`gate-ffmpeg-isolation.sh`（全矩阵，quick+full 双档，12 产物缺=SKIP）、`gate-no-deck.sh`（G1 执行时修订：compile_fail doctest 实测恒绿假守卫→换 cargo tree+git grep 双判据）、`gate-example-registry.sh`（G4）+ e2e-deploy-host 闸 3（env -i 实跑，非 127 判据）。三闸全双向证伪。
 - e2e-deploy-host 全链 RC=0（含顺手修 PIT-283 欠的同步账：identity.json 断言翻转，用户裁决）。
-- 记忆四笔：D311、D230 supersede、PIT-290（native-lib 沿依赖边广播，required-features 挡不住）、C75（连坐排查纪律+守卫必须真跑证伪）。
+- 记忆四笔：D311、D230 supersede、PIT-303（native-lib 沿依赖边广播，required-features 挡不住）、C75（连坐排查纪律+守卫必须真跑证伪）。
 - 待办：T8 六批提交（§6 批次纪律）；all-gates quick 全量跑超时（570s）未完整过（编译段卡 server stub --all-targets，三新闸单验全绿）。
 
 ## 2026-12-09: webrtc-sys NVIDIA 硬编探针修复（未提交）

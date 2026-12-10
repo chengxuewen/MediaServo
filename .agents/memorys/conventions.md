@@ -943,7 +943,7 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **来源**: sdk-contract-alignment T4.6/T4.1——28→34 计数漂移、0.1.1 版本漂移、§7 手抄签名与头文件不符三例。
 
 ## C75: ffmpeg 连坐排查纪律——先 readelf 分层，再切依赖边；守卫必须真跑证伪 (2026-12-09)
-- **约束**: ①「bin 不该带某动态库」问题一律 `readelf -d` 看 NEEDED 起手（对照 `nm -u` 符号面）——UNED=0 但 NEEDED>0 即 native-lib 广播形态（PIT-290）；②守卫/闸选形态前必须**真跑**一轮：本会话 compile_fail doctest 三轮文本评审全过，真跑即露（链接失败被 rustdoc 记作「编译失败」→ 恒绿假守卫）；③闸必须**双向证伪**（故意改错一个断言看红）才算数。
+- **约束**: ①「bin 不该带某动态库」问题一律 `readelf -d` 看 NEEDED 起手（对照 `nm -u` 符号面）——UNED=0 但 NEEDED>0 即 native-lib 广播形态（PIT-303）；②守卫/闸选形态前必须**真跑**一轮：本会话 compile_fail doctest 三轮文本评审全过，真跑即露（链接失败被 rustdoc 记作「编译失败」→ 恒绿假守卫）；③闸必须**双向证伪**（故意改错一个断言看红）才算数。
 - **检查**: `bash scripts/gate-ffmpeg-isolation.sh` 全绿 + `bash scripts/gate-no-deck.sh` 全绿（all-gates quick 挂载）；改守卫后必须各跑一次「改错→红→还原→绿」循环。
 - **来源**: deploy-ffmpeg-chain 计划轮——compile_fail 假守卫（G1 执行时推翻）+ 三闸双向证伪实践；复审漏抓根因 = 评审只读文本不执行。
 
