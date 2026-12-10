@@ -51,6 +51,10 @@ path = "src/bin/host-audio.rs"
 name = "host-legacy"
 path = "src/bin/host-legacy.rs"
 
+[[bin]]
+name = "host-diag"
+path = "src/bin/host-diag.rs"
+
 # B1 (diag-blackbox §1.6.2): tee per-line cost baseline — stdlib timing loop,
 # same form as mediaservo-server benches (Z1 ruling); CI benchmark job covers it.
 [[bench]]

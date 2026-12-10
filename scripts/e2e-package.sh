@@ -65,7 +65,7 @@ LIST=$(tar tzf "$HOST_TGZ" || true)
 # CPack does not emit a standalone top-dir entry; the first path carries the prefix.
 echo "$LIST" | head -1 | grep -q "^$HOST_ROOT/" || { echo "FAIL: package lacks versioned top dir $HOST_ROOT/"; FAIL=1; }
 for b in mediaservo-host host-agent host-capturer host-streamer host-recorder \
-         host-controller host-emergency host-audio; do
+         host-controller host-emergency host-audio host-diag; do
     echo "$LIST" | grep -q "^$HOST_ROOT/bin/$b$" || { echo "FAIL: package lacks $HOST_ROOT/bin/$b"; FAIL=1; }
 done
 # Root shortcuts (host + mediaservo-host) — bin/ holds mediaservo-host; shortcuts hang at the versioned top-dir root

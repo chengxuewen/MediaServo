@@ -5,10 +5,6 @@ edition.workspace = true
 description = "Diagnostic black-box shared kernel: channel definitions, samplers, capability probes (GPU/disk) and (later) mcap writing/slicing/quota/tee/janitor -- host and server write their own files through it (diag-blackbox plan, ruling 8=A)"
 license = "Apache-2.0"
 
-[[bin]]
-name = "host-diag"
-path = "src/bin/host-diag.rs"
-
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -62,7 +62,7 @@ set(MEDIASERVO_APP_ENTRY_LINKS OFF CACHE BOOL "register the root entry-link legs
 # The eight host-tree bin names as cargo spells them (the CLI's HOST_BINS mirror —
 # D269 names: host-<app> -> <brand>-<app>, mediaservo-host -> <brand>-host).
 set(MEDIASERVO_HOST_BINS mediaservo-host host-agent host-streamer host-capturer
-    host-recorder host-controller host-emergency host-audio)
+    host-recorder host-controller host-emergency host-audio host-diag)
 
 function(mediaservo_setup_app_tree)
     # The web fast lane rides the same gate: staging=web registers ONLY the web

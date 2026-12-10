@@ -27,7 +27,7 @@ BIN="$TMP/bin"
 
 # ── 1. bin/: 8 process binaries executable + oxmgr packaged ─────
 for b in mediaservo-host host-agent host-capturer host-streamer host-recorder \
-         host-controller host-emergency host-audio; do
+         host-controller host-emergency host-audio host-diag; do
     [ -x "$BIN/$b" ] || { echo "FAIL: bin/$b missing or not executable"; FAIL=1; }
 done
 # T5 gate 3 (R5 dual assertion): the recorder is additionally RUN — its av

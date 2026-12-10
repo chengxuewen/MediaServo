@@ -21,6 +21,7 @@ use std::time::Duration;
 use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
 use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
 use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, export_bundle, sweep_bundles};
+use mediaservo_diag::free_bytes_of;
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
 use mediaservo_diag::slice::SliceWriter;
 use mediaservo_diag::trigger::{EventQueue, SliceLockOutcome, TriggerEngine};
@@ -116,19 +117,6 @@ impl WardenFs for FsWarden {
         let _ = janitor_cycle(path, &params, &FsLogStat);
         Ok(())
     }
-}
-
-/// Free bytes on the volume holding `dir` via sysinfo::Disks.
-fn free_bytes_of(dir: &Path) -> u64 {
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    let mut cur = Some(dir.to_path_buf());
-    while let Some(p) = cur {
-        if let Some(d) = disks.list().iter().find(|d| d.mount_point() == p) {
-            return d.available_space();
-        }
-        cur = p.parent().map(|x| x.to_path_buf());
-    }
-    0
 }
 
 fn main() {
@@ -270,8 +258,7 @@ fn main() {
             // manual file) feed the engine (B3-1 rulings 13/14/15).
             let poll_deadline = std::time::Instant::now() + slice_duration;
             // One lightweight cpu probe (refresh-only) shared across polls.
-            let mut cpu_probe = sysinfo::System::new();
-            cpu_probe.refresh_cpu_usage();
+
             while std::time::Instant::now() < poll_deadline {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if watch.poll_once() {
@@ -281,8 +268,7 @@ fn main() {
                         watch.rejected_reloads
                     );
                 }
-                cpu_probe.refresh_cpu_usage();
-                if let Some(rec) = trigger.feed_cpu(cpu_probe.global_cpu_usage()) {
+                if let Some(rec) = trigger.feed_cpu(mediaservo_diag::cpu_percent_now()) {
                     println!(
                         "host-diag: trigger fired ({}), locked={} refused={}",
                         rec.result, rec.locked_now, rec.locked_refused

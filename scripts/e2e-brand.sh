@@ -51,7 +51,7 @@ MEDIASERVO_BRAND=cp ./mediaservo.sh deploy host --prefix "$TMP" >/dev/null 2>&1
 for link in cp-host; do
     [ -L "$TMP/$link" ] || { echo "FAIL: missing root shortcut $TMP/$link"; FAIL=1; }
 done
-for app in agent recorder controller emergency audio capturer streamer; do
+for app in agent recorder controller emergency audio capturer streamer diag; do
     # AppTree swap-leg lands regular files (COPY+RENAME), not symlinks —
     # the -L assertion predated SR7 (stale-assert debt, P3b ruling: fix all)
     [ -s "$TMP/bin/cp-$app" ] && [ -x "$TMP/bin/cp-$app" ] || { echo "FAIL: missing bin/cp-$app"; FAIL=1; }

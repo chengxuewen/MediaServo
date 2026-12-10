@@ -12,7 +12,7 @@ note() { echo "$(date +%T) == $1"; }
 if [ ! -x target/debug/host-diag ]; then
     note "building host-diag (debug)"
     unset MESON_ARGS MESON
-    cargo build -p mediaservo-diag --bin host-diag
+    cargo build -p mediaservo-host --bin host-diag
 fi
 if [ ! -x target/debug/mediaservo-host ]; then
     unset MESON_ARGS MESON

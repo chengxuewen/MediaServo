@@ -22,6 +22,18 @@ pub mod watch;
 
 pub use channels::LogTier;
 
+/// Current global CPU percent (one cheap probe; the caller keeps its own
+/// `sysinfo::System` when polling — this is for the once-per-batch faces).
+pub fn cpu_percent_now() -> f32 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_cpu_usage();
+    // Second read: the usage rate needs two points (0 is the honest first
+    // answer, not a fake number).
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_cpu_usage();
+    sys.global_cpu_usage()
+}
+
 /// Free bytes on the volume holding `dir` (sysinfo::Disks mount lookup;
 /// 0 when unresolvable — the caller decides honesty semantics).
 pub fn free_bytes_of(dir: &std::path::Path) -> u64 {
