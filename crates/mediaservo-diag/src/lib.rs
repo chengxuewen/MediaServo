@@ -8,5 +8,6 @@
 pub mod channels;
 pub mod gpu;
 pub mod sampler;
+pub mod slice;
 
 pub use channels::LogTier;
