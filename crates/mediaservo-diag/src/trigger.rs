@@ -50,7 +50,7 @@ pub fn wall_ns() -> u64 {
 }
 
 /// Where the manual trigger file lives: `<out_dir>/trigger`.
-pub fn trigger_file(out_dir: &Path) -> PathBuf {
+pub(crate) fn trigger_file(out_dir: &Path) -> PathBuf {
     out_dir.join("trigger")
 }
 

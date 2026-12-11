@@ -274,10 +274,7 @@ mod tests {
             false
         }
         fn rotate(&self, _path: &Path, _max_generations: u32) -> std::io::Result<u32> {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "injected live->.1 rename failure",
-            ))
+            Err(std::io::Error::other("injected live->.1 rename failure"))
         }
         fn trim(&self, _path: &Path, _generation: u32) -> std::io::Result<()> {
             Ok(())

@@ -16,12 +16,8 @@
 //! poll never observes a half-written file (size/mtime still gate it).
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::config::DiagRuntimeConfig;
-
-/// Poll period. 1s (adjudication 10=B: second-level effectiveness).
-pub const POLL_PERIOD: Duration = Duration::from_secs(1);
 
 /// The hot-reload watch: keeps the current effective config, re-reads the
 /// file each period, and reports changes/failures observably.
@@ -138,6 +134,7 @@ impl RuntimeWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn tmpdir() -> PathBuf {
         let d = std::env::temp_dir().join(format!(

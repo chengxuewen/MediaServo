@@ -23,24 +23,6 @@ fn wall_ns() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or_default()
 }
 
-/// Record self-sampled channels (system/gpu) into one slice at `path`,
-/// sampling at `interval` until `slice_duration` elapses, sealing a chunk
-/// every `seal_interval`. Returns messages written and bytes of the closed
-/// slice — both observable for the acceptance gate (real mcap file holds
-/// system/gpu JSON messages, closed slice readable).
-///
-/// Never panics: sampling folds into defaults (capability-predicate rule);
-/// write errors propagate as `SliceError` to the caller (observable
-/// degradation, not a crash).
-pub fn record_self_sampled(
-    path: &std::path::Path,
-    interval: Duration,
-    slice_duration: Duration,
-    seal_interval: Duration,
-) -> Result<(u64, u64), SliceError> {
-    record_with_events(path, interval, slice_duration, seal_interval, None)
-}
-
 /// `record_self_sampled` + the trigger-event queue (B3-1: trigger records
 /// ride the `/diag/event` channel of the SAME slice the samples write
 /// into — one timeline).
@@ -99,6 +81,17 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// No-event-queue shape of [`record_with_events`] (test-only: production
+    /// records through the event-queue form).
+    fn record_self_sampled(
+        path: &std::path::Path,
+        interval: Duration,
+        slice_duration: Duration,
+        seal_interval: Duration,
+    ) -> Result<(u64, u64), SliceError> {
+        record_with_events(path, interval, slice_duration, seal_interval, None)
+    }
 
     #[test]
     fn records_self_sampled_slice_readable() {

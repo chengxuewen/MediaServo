@@ -27,4 +27,7 @@ tokio = { version = "1", features = ["rt", "time"] }
 # Runtime-tier config parses yaml (B2-3; struct tier rides host.yaml's
 # existing serde path in host, diag itself only needs the runtime file).
 serde_yaml = "0.9"
+# Bundle checksum ledger (ruling S-5=A, 2026-12-11): sha2 was already
+# in Cargo.lock via common/host/server — this adds the edge, not a crate.
+sha2 = "0.10"
 
