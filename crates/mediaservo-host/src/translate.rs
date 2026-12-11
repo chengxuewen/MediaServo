@@ -856,6 +856,13 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
         if name == app_name("audio") {
             let room = signaling_room(cfg)?.unwrap_or_else(|| "vehicle".to_string());
             cmd.push_str(&format!(" --room audio-{room}"));
+            // 2026-12-11: log-channel token (Role::Logger — publish diag/log
+            // only, no data-plane rights; audio is not a bus participant).
+            cmd.push_str(&format!(" --token {}/audio.token", token_dir.display()));
+        }
+        // 2026-12-11: emergency log-channel token (Role::Logger — log only).
+        if name == app_name("emergency") {
+            cmd.push_str(&format!(" --token {}/emergency.token", token_dir.display()));
         }
         // diag-blackbox B2-4: host-diag carries --config (the diag: struct-tier
         // section) + --runtime (diag.runtime.yaml, generated beside it when
