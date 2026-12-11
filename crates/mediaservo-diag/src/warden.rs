@@ -252,9 +252,7 @@ mod tests {
             text_current: Vec<(PathBuf, u64)>,
             mcap: Vec<(PathBuf, u64, bool)>,
         ) -> Self {
-            Self {
-                state: std::cell::RefCell::new(MemState { free, text_old, text_current, mcap }),
-            }
+            Self { state: std::cell::RefCell::new(MemState { free, text_old, text_current, mcap }) }
         }
     }
 

@@ -283,11 +283,8 @@ mod tests {
 
     #[test]
     fn injected_rotate_failure_is_counted_not_silent() {
-        let report = janitor_cycle(
-            Path::new("/l/app.out.log"),
-            &JanitorParams::default(),
-            &FailingRotate,
-        );
+        let report =
+            janitor_cycle(Path::new("/l/app.out.log"), &JanitorParams::default(), &FailingRotate);
         assert_eq!(report.rotations, 0, "no rotation when live->.1 failed");
         assert_eq!(report.rename_failures, 1, "the failure must be observable");
     }
@@ -312,11 +309,8 @@ mod tests {
 
     #[test]
     fn shift_failures_are_counted_and_rotation_still_happens() {
-        let report = janitor_cycle(
-            Path::new("/l/app.out.log"),
-            &JanitorParams::default(),
-            &ShiftFailures,
-        );
+        let report =
+            janitor_cycle(Path::new("/l/app.out.log"), &JanitorParams::default(), &ShiftFailures);
         assert_eq!(report.rotations, 1, "live->.1 succeeded");
         assert_eq!(report.rename_failures, 2, "shift failures counted");
     }
