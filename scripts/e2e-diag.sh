@@ -139,13 +139,100 @@ else
     echo "FAIL: bundle missing: $(ls "$D4" 2>/dev/null | head -6)"; FAIL=1
 fi
 
+# ── 6b. floor ladder order (T-1 ruling: the D1=B acceptance gate) ─────
+note "floor ladder: text-old -> text-current -> unlocked mcap; locked never moves"
+# Needs a volume where the floor can be set ABOVE the current free space while
+# staying under half the volume (the W2 reachability ceiling). On a mostly
+# empty disk that is impossible without filling it, so the leg SKIPs and says
+# why. Nothing outside TMP is touched: the guarded text paths are derived from
+# the child's cwd, so we run it inside a scratch tree.
+LF_FREE=$(df -B1 --output=avail / | tail -1 | tr -d ' ')
+LF_TOTAL=$(df -B1 --output=size / | tail -1 | tr -d ' ')
+LF_FLOOR=$((LF_FREE + LF_FREE / 10))
+[ "$LF_FLOOR" -gt "$((LF_TOTAL / 2))" ] && LF_FLOOR=$((LF_TOTAL / 2))
+if [ "$LF_FLOOR" -le "$LF_FREE" ]; then
+    echo "SKIP: floor ladder — free ${LF_FREE}B is already above half of ${LF_TOTAL}B; set the floor higher would break the W2 ceiling"
+else
+    L="$TMP/ladder"; mkdir -p "$L/diag" "$L/run/logs"
+    head -c 200000 /dev/zero | tr '\0' 'u' > "$L/diag/2026-0000.mcap"   # unlocked
+    head -c 200000 /dev/zero | tr '\0' 'l' > "$L/diag/2026-0001.mcap"   # locked
+    : > "$L/diag/2026-0001.mcap.lock"
+    head -c 100000 /dev/zero | tr '\0' 'c' > "$L/run/logs/host-agent.out.log"
+    for g in 1 2 3 4 5 6 7; do
+        head -c 50000 /dev/zero | tr '\0' "$g" > "$L/run/logs/host-agent.out.log.$g"
+    done
+    head -c 50000 /dev/zero | tr '\0' 'b' > "$L/run/logs/host-agent.out.log.bak"
+    cat > "$L/host.yaml" <<EOF
+diag:
+  out_dir: $L/diag
+  slice_duration_secs: 5
+  slice_size_bytes: 1048576
+  quota_bytes: 33554432
+  floor_bytes: $LF_FLOOR
+  lock_budget_bytes: 8388608
+EOF
+    # janitor cannot trim during the run (1h period) so the ladder is the only actor
+    cat > "$L/diag.runtime.yaml" <<EOF
+log_level: info
+sample_interval_secs: 1
+janitor_max_bytes: 1000000000
+janitor_max_generations: 32
+janitor_period_secs: 3600
+EOF
+    # the child's cwd must be the scratch tree (guarded text paths derive from
+    # cwd), so the binary needs an absolute path here.
+    DIAG_BIN="$PWD/target/debug/host-diag"
+    ( cd "$L" && timeout 13 "$DIAG_BIN" --config "$L/host.yaml" > "$L/out.log" 2>&1 ) || true
+    LADDER=$(grep -c "floor ladder evicted" "$L/out.log" || true)
+    if [ "$LADDER" -lt 1 ]; then
+        echo "FAIL: floor ladder never ran (floor ${LF_FLOOR}B, free ${LF_FREE}B): $(head -3 "$L/out.log")"; FAIL=1
+    else
+        grep -E "floor ladder evicted" "$L/out.log" | head -1
+        # order: every rotation gone (including .7 — the T-3 defect) ...
+        if ls "$L/run/logs" | grep -qE '\.log\.[0-9]+$'; then
+            echo "FAIL: a rotated text generation survived the ladder"; FAIL=1
+        else
+            echo "OK: all rotated text generations evicted first"
+        fi
+        # ... the live file cleared ...
+        [ -s "$L/run/logs/host-agent.out.log" ] \
+            && { echo "FAIL: live text file was not cleared"; FAIL=1; } \
+            || echo "OK: live text file cleared"
+        # ... deletion stays inside what we own ...
+        [ -f "$L/run/logs/host-agent.out.log.bak" ] \
+            && echo "OK: .bak untouched (ownership is name-shape, not a prefix guess)" \
+            || { echo "FAIL: .bak was deleted — ownership too wide"; FAIL=1; }
+        # ... and the locked slice never moves while the unlocked one goes
+        [ -f "$L/diag/2026-0001.mcap" ] \
+            && echo "OK: locked slice survived" \
+            || { echo "FAIL: locked slice was deleted"; FAIL=1; }
+        [ -f "$L/diag/2026-0000.mcap" ] \
+            && { echo "FAIL: unlocked slice survived (ladder stopped early)"; FAIL=1; } \
+            || echo "OK: unlocked slice evicted"
+    fi
+fi
+
 # ── 7. synthetic reproduction gate (B4, chaos standard: baseline vs injected) ─────
 note "synthetic gate: bundle separates known root cause from baseline"
-EVREAD="${EVREAD:-}"
-if [ -z "$EVREAD" ] && [ -x /tmp/opencode/evread/target/debug/evread ]; then
-    EVREAD=/tmp/opencode/evread/target/debug/evread
+# T-4 (ruling 2026-12-11): read back through the official Python `mcap`
+# library (MIT, already installed) instead of a hand-built reader that lived
+# outside the repo at a hardcoded /tmp path (deleted by a cleanup, gate blind).
+# Prints one JSON payload per message, which is what the assertions below parse.
+if python3 -c "import mcap.reader" >/dev/null 2>&1; then
+    evread() {
+        python3 - "$@" <<'PYEOF'
+import sys
+from mcap.reader import make_reader
+
+path, topic = sys.argv[1], sys.argv[2]
+with open(path, "rb") as fh:
+    for _schema, channel, message in make_reader(fh, validate_crcs=True).iter_messages():
+        if channel.topic == topic:
+            sys.stdout.write(message.data.decode("utf-8") + "\n")
+PYEOF
+    }
 fi
-if [ -n "$EVREAD" ]; then
+if command -v evread >/dev/null 2>&1 || declare -F evread >/dev/null; then
     # baseline run (no injection)
     D5="$TMP/run5"
     cat > "$TMP/host5.yaml" <<EOF
@@ -155,7 +242,7 @@ diag:
   slice_size_bytes: 1048576
 EOF
     timeout 6 target/debug/host-diag --config "$TMP/host5.yaml" --runtime /nonexistent >/dev/null 2>&1 || true
-    BASE=$("$EVREAD" "$D5/2026-0000.mcap" /diag/system | python3 -c "import json,sys
+    BASE=$(evread "$D5/2026-0000.mcap" /diag/system | python3 -c "import json,sys
 vals=[json.loads(l)['cpu_percent'] for l in sys.stdin]
 print(f'{sum(vals)/len(vals):.1f}' if vals else 'none')")
     # injected run: 4 busy loops + threshold 55% (parameter injection, X1 form)
@@ -174,7 +261,7 @@ EOF
     for i in 1 2 3 4; do timeout 10 bash -c 'while :; do :; done' & done
     timeout 10 target/debug/host-diag --config "$TMP/host6.yaml" --runtime /nonexistent >"$TMP/diag6.log" 2>&1 &
     wait
-    INJ=$("$EVREAD" "$D6/2026-0000.mcap" /diag/system | python3 -c "import json,sys
+    INJ=$(evread "$D6/2026-0000.mcap" /diag/system | python3 -c "import json,sys
 vals=[json.loads(l)['cpu_percent'] for l in sys.stdin]
 print(f'{sum(vals)/len(vals):.1f}' if vals else 'none')")
     FIRED=$(grep -c "trigger fired" "$TMP/diag6.log" || true)
@@ -185,7 +272,7 @@ print(f'{sum(vals)/len(vals):.1f}' if vals else 'none')")
         echo "FAIL: synthetic gate (baseline ${BASE}% vs injected ${INJ}%, fired ${FIRED}x)"; FAIL=1
     fi
 else
-    echo "SKIP: synthetic gate — no evread reader binary (build /tmp/opencode/evread)"
+    echo "SKIP: synthetic gate — python mcap library not installed (pip install mcap)"
 fi
 
 # verdict
