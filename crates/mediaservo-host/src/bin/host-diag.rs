@@ -75,11 +75,22 @@ impl FsWarden {
             if path == tp.as_path() {
                 return true;
             }
-            (1..=6).any(|g| {
-                let mut s = tp.as_os_str().to_owned();
-                s.push(format!(".{g}"));
-                std::path::PathBuf::from(s) == path
-            })
+            // T-3 (ruling 2026-12-11): a rotated generation is "same directory +
+            // <log name>.<digits>" (W5's prefix comparison). The old 1..=6 cap
+            // silently refused generation 7+, so the ladder deleted unlocked mcap
+            // while the cheapest evidence survived.
+            let (Some(dir), Some(tp_dir), Some(name), Some(tp_name)) =
+                (path.parent(), tp.parent(), path.file_name(), tp.file_name())
+            else {
+                return false;
+            };
+            if dir != tp_dir {
+                return false;
+            }
+            let (name, tp_name) = (name.to_string_lossy(), tp_name.to_string_lossy());
+            name.strip_prefix(tp_name.as_ref()).and_then(|rest| rest.strip_prefix('.')).is_some_and(
+                |digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
+            )
         })
     }
 }
@@ -297,7 +308,11 @@ fn main() {
                 // keeps growing `.1`; an idle process does not).
                 let mut rotated_last: Vec<(PathBuf, u64)> = Vec::new();
                 while std::time::Instant::now() < deadline {
-                    std::thread::sleep(janitor_period);
+                    // T-2 (ruling 2026-12-11): never sleep past the deadline —
+                    // the main loop joins this thread after the slice, so a
+                    // period longer than the slice silently stopped recording.
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    std::thread::sleep(janitor_period.min(remaining));
                     // Check BEFORE this cycle's rotations so `.1` is still last
                     // cycle's file.
                     for (p, size_at_rotation) in &rotated_last {
