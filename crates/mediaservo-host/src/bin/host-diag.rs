@@ -21,12 +21,14 @@ use std::time::Duration;
 use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
 use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
 use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, export_bundle, sweep_bundles};
-use mediaservo_diag::{free_bytes_of, total_bytes_of};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
 use mediaservo_diag::slice::SliceWriter;
 use mediaservo_diag::trigger::{EventQueue, SliceLockOutcome, TriggerEngine};
-use mediaservo_diag::warden::{WardenFs, WardenParams, check_floor_reachable, run_retention_pass};
+use mediaservo_diag::warden::{
+    WardenFs, WardenParams, check_floor_reachable, run_floor_ladder, run_retention_pass,
+};
 use mediaservo_diag::watch::RuntimeWatch;
+use mediaservo_diag::{free_bytes_of, total_bytes_of};
 
 /// Drain poll between log frames (bounded liveness, not config-tier).
 const DRAIN_POLL: Duration = Duration::from_millis(50);
@@ -412,6 +414,25 @@ fn main() {
             ) {
                 eprintln!("host-diag: warden retention pass skipped — {e}");
             } else {
+                // S-1 (2026-12-11 ruling): the floor ladder is the ONLY floor
+                // judge (D1=B single executor) and had no production caller —
+                // run it before the quota/retention pass.
+                let ladder = run_floor_ladder(&fs, &params);
+                if ladder.text_old_deleted + ladder.text_current_cleared + ladder.mcap_deleted > 0 {
+                    println!(
+                        "host-diag: floor ladder evicted {} text-old, cleared {} text-current, deleted {} slice(s) ({} bytes)",
+                        ladder.text_old_deleted,
+                        ladder.text_current_cleared,
+                        ladder.mcap_deleted,
+                        ladder.mcap_deleted_bytes
+                    );
+                }
+                if ladder.floor_exhausted {
+                    eprintln!(
+                        "host-diag: free space still below floor {}B after the ladder — degraded",
+                        params.floor_bytes
+                    );
+                }
                 let report = run_retention_pass(&fs, &params);
                 if report.mcap_deleted > 0 {
                     println!(
