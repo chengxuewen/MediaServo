@@ -22,6 +22,11 @@ pub enum Role {
     Perception,
     /// Monitor node (host-agent data-plane monitoring, E2): subscribes camera frames + push stats, never publishes.
     Monitor,
+    /// Log-only node (2026-12-11): publishes its own diag/log/<role> and
+    /// nothing else — no data-plane publish, no subscribe. For processes that
+    /// are not bus participants but must still get their logs into the blackbox
+    /// (audio, emergency). Least privilege: they cannot read camera/telemetry.
+    Logger,
 }
 
 /// Node ACL (static, D237).
@@ -94,6 +99,9 @@ impl NodeAcl {
                     vec!["camera/*".into(), "telemetry/*".into(), "diag/log/*".into()],
                 )
             }
+            // Log-only: publish its own log channel, read nothing (least
+            // privilege for non-data-plane processes).
+            Role::Logger => (vec!["diag/log/*".into()], vec![]),
         };
         Self { node_id, role, publish_allow, subscribe_allow }
     }

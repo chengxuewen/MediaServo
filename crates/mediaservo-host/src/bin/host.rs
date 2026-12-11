@@ -1196,6 +1196,8 @@ fn role_name(r: &Role) -> &'static str {
         Role::Control => "control",
         Role::Perception => "perception",
         Role::Monitor => "monitor",
+        Role::Logger => "logger",
+        // Role is #[non_exhaustive], so a wildcard is required here.
         _ => "unknown",
     }
 }
@@ -1303,6 +1305,28 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 ) {
                     Ok(()) => issued += 1,
                     Err(e) => first_err = Some(format!("failed to issue {}: {e}", agent.display())),
+                }
+            }
+        }
+        if first_err.is_none() {
+            for (file, role, node) in [
+                ("controller.token", Role::Control, "host-controller"),
+                // Log-only tokens (2026-12-11): audio/emergency are not bus
+                // participants but must still get their logs into the blackbox.
+                // Logger = publish diag/log only, no data-plane rights.
+                ("audio.token", Role::Logger, "host-audio"),
+                ("emergency.token", Role::Logger, "host-emergency"),
+            ] {
+                let out = link.join(file);
+                if out.exists() {
+                    continue;
+                }
+                match issue_one(dir, role, node.to_string(), Vec::new(), &out, ttl) {
+                    Ok(()) => issued += 1,
+                    Err(e) => {
+                        first_err = Some(format!("failed to issue {}: {e}", out.display()));
+                        break;
+                    }
                 }
             }
         }
@@ -1481,8 +1505,9 @@ fn parse_role(s: &str) -> Result<Role, String> {
         "control" => Ok(Role::Control),
         "perception" => Ok(Role::Perception),
         "monitor" => Ok(Role::Monitor),
+        "logger" => Ok(Role::Logger),
         _ => Err(format!(
-            "unknown role: {s} (choices: capture/processor/pusher/puller/recorder/control/perception/monitor)"
+            "unknown role: {s} (choices: capture/processor/pusher/puller/recorder/control/perception/monitor/logger)"
         )),
     }
 }
