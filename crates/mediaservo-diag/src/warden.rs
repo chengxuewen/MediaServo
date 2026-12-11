@@ -210,70 +210,120 @@ pub fn run_retention_pass(fs: &dyn WardenFs, params: &WardenParams) -> WardenRep
 mod tests {
     use super::*;
 
-    /// In-memory WardenFs for injection tests (X1): mutable state behind a
-    /// RefCell-free shape (test-local single thread).
+    /// Faithful in-memory WardenFs (W3/W4): `delete`/`clear_text_current`
+    /// actually free space, so the ladder's stop-early and cheapest-first
+    /// properties are testable. Interior mutability because the trait takes
+    /// `&self` (test-local, single thread).
     struct MemFs {
+        state: std::cell::RefCell<MemState>,
+    }
+
+    struct MemState {
         free: u64,
-        text_old: Vec<PathBuf>,
-        text_current: Vec<PathBuf>,
+        text_old: Vec<(PathBuf, u64)>,
+        text_current: Vec<(PathBuf, u64)>,
         mcap: Vec<(PathBuf, u64, bool)>,
+    }
+
+    impl MemFs {
+        fn new(
+            free: u64,
+            text_old: Vec<(PathBuf, u64)>,
+            text_current: Vec<(PathBuf, u64)>,
+            mcap: Vec<(PathBuf, u64, bool)>,
+        ) -> Self {
+            Self {
+                state: std::cell::RefCell::new(MemState { free, text_old, text_current, mcap }),
+            }
+        }
     }
 
     impl WardenFs for MemFs {
         fn free_bytes(&self) -> u64 {
-            self.free
+            self.state.borrow().free
         }
         fn text_old_files(&self) -> Vec<(PathBuf, u64)> {
-            self.text_old.iter().map(|p| (p.clone(), 100)).collect()
+            self.state.borrow().text_old.clone()
         }
         fn text_current_files(&self) -> Vec<(PathBuf, u64)> {
-            self.text_current.iter().map(|p| (p.clone(), 100)).collect()
+            self.state.borrow().text_current.clone()
         }
         fn mcap_slices(&self) -> Vec<(PathBuf, u64, bool)> {
-            self.mcap.clone()
+            self.state.borrow().mcap.clone()
         }
-        fn delete(&self, _path: &Path) -> std::io::Result<()> {
-            Ok(())
+        fn delete(&self, path: &Path) -> std::io::Result<()> {
+            let mut st = self.state.borrow_mut();
+            if let Some(pos) = st.mcap.iter().position(|(p, _, _)| p == path) {
+                let (_, size, _) = st.mcap.remove(pos);
+                st.free = st.free.saturating_add(size);
+                return Ok(());
+            }
+            if let Some(pos) = st.text_old.iter().position(|(p, _)| p == path) {
+                let (_, size) = st.text_old.remove(pos);
+                st.free = st.free.saturating_add(size);
+                return Ok(());
+            }
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
         }
-        fn clear_text_current(&self, _path: &Path) -> std::io::Result<()> {
+        fn clear_text_current(&self, path: &Path) -> std::io::Result<()> {
+            let mut st = self.state.borrow_mut();
+            if let Some(pos) = st.text_current.iter().position(|(p, _)| p == path) {
+                let (_, size) = st.text_current.remove(pos);
+                st.free = st.free.saturating_add(size);
+            }
             Ok(())
         }
     }
 
-    /// MemFs is immutable in the trait (Ok(()) on every action); the
-    /// report is the assertion surface.
+    /// W3: deleting the one text-old file restores the floor, so the ladder must
+    /// stop after step ① -- current text and mcap stay untouched (no over-delete).
     #[test]
-    fn ladder_step_one_text_old_first() {
-        // Floor pressure; text-old exists -> step ① only.
-        let fs = MemFs {
-            free: 0,
-            text_old: vec![PathBuf::from("/l/app.out.log.1")],
-            text_current: vec![PathBuf::from("/l/app.out.log")],
-            mcap: vec![(PathBuf::from("/d/s0.mcap"), 1000, false)],
-        };
-        // The report asserts the ordering via what was deleted: with free=0
-        // the ladder consumes everything; use a floor that frees after ①.
+    fn ladder_stops_when_text_old_restores_the_floor() {
+        let fs = MemFs::new(
+            0,
+            vec![(PathBuf::from("/l/app.out.log.1"), 100)],
+            vec![(PathBuf::from("/l/app.out.log"), 100)],
+            vec![(PathBuf::from("/d/s0.mcap"), 1000, false)],
+        );
         let params = WardenParams { floor_bytes: 1, ..Default::default() };
         let report = run_floor_ladder(&fs, &params);
+        assert_eq!(report.text_old_deleted, 1, "cheapest evidence goes first");
+        assert_eq!(report.text_current_cleared, 0, "current text untouched once floor restored");
+        assert_eq!(report.mcap_deleted, 0, "mcap untouched once floor restored");
+        assert!(!report.floor_exhausted, "floor was restored");
+    }
+
+    /// W4: when the floor needs more than step ① can give, the order is
+    /// text-old -> current text -> mcap (mcap is the last resort).
+    #[test]
+    fn ladder_order_is_text_old_then_current_then_mcap() {
+        let fs = MemFs::new(
+            0,
+            vec![(PathBuf::from("/l/app.out.log.1"), 100)],
+            vec![(PathBuf::from("/l/app.out.log"), 100)],
+            vec![(PathBuf::from("/d/s0.mcap"), 1000, false)],
+        );
+        // floor 150: text-old alone (100) is not enough -> step ② runs; after
+        // ② free=200 >= 150 so mcap is never touched.
+        let params = WardenParams { floor_bytes: 150, ..Default::default() };
+        let report = run_floor_ladder(&fs, &params);
         assert_eq!(report.text_old_deleted, 1);
-        // free()=0 stays under floor=1 forever -> floor_exhausted=true, and
-        // ② ③ also ran:
-        assert_eq!(report.text_current_cleared, 1);
-        assert_eq!(report.mcap_deleted, 1);
-        assert!(report.floor_exhausted);
+        assert_eq!(report.text_current_cleared, 1, "step ② only after ① is exhausted");
+        assert_eq!(report.mcap_deleted, 0, "mcap is the last resort");
+        assert!(!report.floor_exhausted);
     }
 
     #[test]
     fn ladder_skips_locked_slices() {
-        let fs = MemFs {
-            free: 0,
-            text_old: vec![],
-            text_current: vec![],
-            mcap: vec![
+        let fs = MemFs::new(
+            0,
+            vec![],
+            vec![],
+            vec![
                 (PathBuf::from("/d/s-old.mcap"), 100, true), // locked
                 (PathBuf::from("/d/s-new.mcap"), 200, false),
             ],
-        };
+        );
         let params = WardenParams { floor_bytes: u64::MAX / 2, ..Default::default() };
         let report = run_floor_ladder(&fs, &params);
         // Only the unlocked slice went; locked bytes counted.
@@ -285,12 +335,12 @@ mod tests {
     #[test]
     fn ladder_restores_and_stops_early() {
         // free=500 vs floor=50: above floor -> nothing evicted.
-        let fs = MemFs {
-            free: 500,
-            text_old: vec![PathBuf::from("/l/app.out.log.1")],
-            text_current: vec![],
-            mcap: vec![(PathBuf::from("/d/s0.mcap"), 100, false)],
-        };
+        let fs = MemFs::new(
+            500,
+            vec![(PathBuf::from("/l/app.out.log.1"), 100)],
+            vec![],
+            vec![(PathBuf::from("/d/s0.mcap"), 100, false)],
+        );
         let params = WardenParams { floor_bytes: 50, ..Default::default() };
         let report = run_floor_ladder(&fs, &params);
         assert_eq!(report.text_old_deleted, 0);
@@ -299,16 +349,16 @@ mod tests {
 
     #[test]
     fn retention_pass_deletes_over_quota_unlocked_only() {
-        let fs = MemFs {
-            free: u64::MAX,
-            text_old: vec![],
-            text_current: vec![],
-            mcap: vec![
+        let fs = MemFs::new(
+            u64::MAX,
+            vec![],
+            vec![],
+            vec![
                 (PathBuf::from("/d/a.mcap"), 600, false),
                 (PathBuf::from("/d/b.mcap"), 500, false),
                 (PathBuf::from("/d/lock.mcap"), 300, true),
             ],
-        };
+        );
         // quota 1000: total unlocked=1100 -> oldest (a) goes, 500 left.
         let params = WardenParams {
             quota_bytes: 1000,
