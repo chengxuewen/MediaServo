@@ -96,7 +96,7 @@ fn attach_bus(token: Option<&PathBuf>) -> Option<Arc<FrameBus>> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let _tee = mediaservo_host::init_logging("controller");
+    let tee = mediaservo_host::init_logging("controller");
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -104,6 +104,20 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Blackbox log channel (2026-12-11): attach the tee so this process's logs
+    // reach diag (Control carries the diag/log publish right as of the
+    // cross-cutting log grant). The data-plane bus attach happens below.
+    if let Some(p) = args.token.as_deref() {
+        if let Some(h) = tee.as_ref() {
+            if let Err(e) = h.attach_bus(p) {
+                tracing::warn!(path = %p.display(), "tee bus attach failed: {e} -- logs stay write-back only");
+            }
+        } else {
+            tracing::warn!("tee not installed (non-unix or pipe failure); logs stay write-back only");
+        }
+    } else {
+        tracing::warn!("--token not provided; tee stays write-back only (logs will not reach diag)");
+    }
     let gateway = args.gateway.unwrap_or_else(|| "ws://127.0.0.1:17980/ws".to_string());
 
     // Signaling: via local gateway (D2 envelope wire; gateway intercepts RoomJoin and synthesizes RoomJoined)
