@@ -59,9 +59,10 @@ pub trait LogStat {
     fn size(&self, path: &Path) -> Option<u64>;
     /// Whether a rotated generation exists.
     fn generation_exists(&self, path: &Path, generation: u32) -> bool;
-    /// Rename the live file to its `.1` slot (and shift older ones up).
-    /// Production renames on the fs; tests simulate.
-    fn rotate(&self, path: &Path) -> std::io::Result<()>;
+    /// Rotate the live file to its `.1` slot, shifting older generations up.
+    /// Returns the number of shift renames that failed (0 = clean); `Err` when
+    /// the live -> `.1` rename itself failed (no rotation happened).
+    fn rotate(&self, path: &Path, max_generations: u32) -> std::io::Result<u32>;
     /// Delete a rotated generation.
     fn trim(&self, path: &Path, generation: u32) -> std::io::Result<()>;
 }
@@ -86,12 +87,17 @@ impl LogStat for FsLogStat {
     fn generation_exists(&self, path: &Path, generation: u32) -> bool {
         gen_path(path, generation).exists()
     }
-    fn rotate(&self, path: &Path) -> std::io::Result<()> {
-        // Placeholder: rotation shifting happens in janitor_cycle (it needs
-        // params, not just the path); this trait method is the injection
-        // seam for tests, unused by the production cycle.
-        let _ = path;
-        Ok(())
+    fn rotate(&self, path: &Path, max_generations: u32) -> std::io::Result<u32> {
+        let mut failures = 0u32;
+        for generation in (1..max_generations).rev() {
+            let from = gen_path(path, generation);
+            let to = gen_path(path, generation + 1);
+            if from.exists() && fs::rename(&from, &to).is_err() {
+                failures += 1;
+            }
+        }
+        fs::rename(path, gen_path(path, 1))?;
+        Ok(failures)
     }
     fn trim(&self, path: &Path, generation: u32) -> std::io::Result<()> {
         fs::remove_file(gen_path(path, generation))
@@ -109,10 +115,16 @@ pub fn janitor_cycle(path: &Path, params: &JanitorParams, stat: &dyn LogStat) ->
     let mut report = JanitorReport::default();
 
     // 1) Trim first (so the shift has room — matches "修剪到保留份数").
-    let highest: u32 = (1..=params.max_generations + 1)
-        .rev()
-        .find(|g| stat.generation_exists(path, *g))
-        .unwrap_or(0);
+    // J3: scan upward past max_generations+1 until a gap (with a safety cap), so
+    // generations that piled up beyond the retained count are actually trimmed
+    // instead of staying invisible forever.
+    let scan_cap = params.max_generations.saturating_add(64);
+    let mut highest = params.max_generations;
+    let mut g = params.max_generations + 1;
+    while g <= scan_cap && stat.generation_exists(path, g) {
+        highest = g;
+        g += 1;
+    }
     for generation in (params.max_generations + 1..=highest).rev() {
         if stat.trim(path, generation).is_ok() {
             report.trimmed += 1;
@@ -128,19 +140,20 @@ pub fn janitor_cycle(path: &Path, params: &JanitorParams, stat: &dyn LogStat) ->
         return report;
     }
 
-    // 3) Shift generations up (largest first), then live -> .1.
-    for generation in (1..params.max_generations).rev() {
-        let from = gen_path(path, generation);
-        let to = gen_path(path, generation + 1);
-        if from.exists() && fs::rename(&from, &to).is_err() {
+    // 3) Rotate through the injection seam (J2): the shift + live -> .1 lives in
+    // LogStat::rotate so tests can inject a failing rename. Descending order is
+    // for shift correctness (never overwrite a newer generation with an older
+    // one) — NOT for Windows "fail if target exists": std::fs::rename replaces
+    // the destination on both Unix and Windows (MoveFileExW on Windows).
+    match stat.rotate(path, params.max_generations) {
+        Ok(shift_failures) => {
+            report.rename_failures += shift_failures;
+            report.rotations += 1;
+        }
+        Err(_) => {
             report.rename_failures += 1;
         }
     }
-    if fs::rename(path, gen_path(path, 1)).is_err() {
-        report.rename_failures += 1;
-        return report;
-    }
-    report.rotations += 1;
     report
 }
 
@@ -248,5 +261,66 @@ mod tests {
         assert!(log.exists());
         assert_eq!(fs::metadata(&log).unwrap().len(), 42);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// J2: rotation goes through the `LogStat` seam, so a failing rename is
+    /// injectable. A `rotate` that errors must be counted, never silent.
+    struct FailingRotate;
+    impl LogStat for FailingRotate {
+        fn size(&self, _path: &Path) -> Option<u64> {
+            Some(u64::MAX) // over any cap -> rotation is attempted
+        }
+        fn generation_exists(&self, _path: &Path, _generation: u32) -> bool {
+            false
+        }
+        fn rotate(&self, _path: &Path, _max_generations: u32) -> std::io::Result<u32> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "injected live->.1 rename failure",
+            ))
+        }
+        fn trim(&self, _path: &Path, _generation: u32) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn injected_rotate_failure_is_counted_not_silent() {
+        let report = janitor_cycle(
+            Path::new("/l/app.out.log"),
+            &JanitorParams::default(),
+            &FailingRotate,
+        );
+        assert_eq!(report.rotations, 0, "no rotation when live->.1 failed");
+        assert_eq!(report.rename_failures, 1, "the failure must be observable");
+    }
+
+    /// Shift failures (older generations) do not abort the rotation: live->.1
+    /// still lands, and the shift failures are counted.
+    struct ShiftFailures;
+    impl LogStat for ShiftFailures {
+        fn size(&self, _path: &Path) -> Option<u64> {
+            Some(u64::MAX)
+        }
+        fn generation_exists(&self, _path: &Path, _generation: u32) -> bool {
+            false
+        }
+        fn rotate(&self, _path: &Path, _max_generations: u32) -> std::io::Result<u32> {
+            Ok(2)
+        }
+        fn trim(&self, _path: &Path, _generation: u32) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn shift_failures_are_counted_and_rotation_still_happens() {
+        let report = janitor_cycle(
+            Path::new("/l/app.out.log"),
+            &JanitorParams::default(),
+            &ShiftFailures,
+        );
+        assert_eq!(report.rotations, 1, "live->.1 succeeded");
+        assert_eq!(report.rename_failures, 2, "shift failures counted");
     }
 }
