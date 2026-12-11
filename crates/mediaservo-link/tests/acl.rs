@@ -88,29 +88,34 @@ fn monitor_sub_frames_and_stats_no_pub() {
     assert!(!a.can_publish(&FrameTopic::new("telemetry/stream/s0")));
 }
 
-// diag-blackbox L2 (adjudication 9=B, 2026-12-10): the log channel gets its
-// own namespace — business processes publish diag/log/<role>, the diag
-// process (Monitor preset) subscribes. Never rides telemetry/*.
+// diag-blackbox L2 (adjudication 9=B, 2026-12-10) + the 2026-12-11 cross-cutting
+// log right: the log channel has its own namespace (never rides telemetry/*),
+// and every process that installs a tee must be able to emit its OWN
+// diag/log/<role> — so the publish right is granted per role regardless of the
+// data-plane preset. It is still a wildcard (see the KNOWN LIMITATION note in
+// acl.rs). Data-plane ACLs are unchanged.
 #[test]
 fn diag_log_namespace_permissions() {
-    // Pusher/Recorder publish their own log topics...
-    for role in [Role::Pusher, Role::Recorder] {
+    // Every tee-bearing role can publish the log namespace.
+    for role in [Role::Pusher, Role::Recorder, Role::Capture, Role::Control, Role::Monitor] {
         let a = NodeAcl::for_role(NodeId::new("n0"), role);
         assert!(a.can_publish(&FrameTopic::new("diag/log/streamer")));
-        assert!(a.can_publish(&FrameTopic::new("diag/log/recorder")));
-        // ...but still not other processes' namespaces beyond the wildcard.
+        assert!(a.can_publish(&FrameTopic::new("diag/log/capturer")));
+        // ...but not the sibling diag namespaces.
         assert!(!a.can_publish(&FrameTopic::new("diag/system")));
         assert!(!a.can_publish(&FrameTopic::new("diag/event")));
     }
-    // Monitor (the diag process attach) subscribes the log namespace...
+    // Monitor (the diag process attach) subscribes the log namespace and, since
+    // 2026-12-11, may also publish its own log channel — but its DATA-PLANE
+    // publish stays empty (read-only observer for camera/telemetry).
     let m = NodeAcl::for_role(NodeId::new("diag"), Role::Monitor);
     assert!(m.can_subscribe(&FrameTopic::new("diag/log/agent")));
     assert!(m.can_subscribe(&FrameTopic::new("diag/log/capturer-cam0")));
-    // ...and never publishes anything (read-only observer).
-    assert!(!m.can_publish(&FrameTopic::new("diag/log/agent")));
-    // Other roles do NOT get the log namespace uninvited.
-    let c = NodeAcl::for_role(NodeId::new("cap"), Role::Capture);
-    assert!(!c.can_publish(&FrameTopic::new("diag/log/capturer")));
+    assert!(m.can_publish(&FrameTopic::new("diag/log/agent")));
+    assert!(!m.can_publish(&FrameTopic::new("camera/front/raw")));
+    assert!(!m.can_publish(&FrameTopic::new("telemetry/stream/s0")));
+    // Roles without a tee still do not get the log namespace.
     let p = NodeAcl::for_role(NodeId::new("pc"), Role::Processor);
+    assert!(!p.can_publish(&FrameTopic::new("diag/log/agent")));
     assert!(!p.can_subscribe(&FrameTopic::new("diag/log/agent")));
 }

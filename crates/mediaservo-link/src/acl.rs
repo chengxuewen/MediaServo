@@ -39,7 +39,11 @@ impl NodeAcl {
     /// D237 permission-matrix presets.
     pub fn for_role(node_id: NodeId, role: Role) -> Self {
         let (publish_allow, subscribe_allow): (Vec<String>, Vec<String>) = match role {
-            Role::Capture => (vec!["camera/*".into()], vec![]),
+            // Log-channel publish is a cross-cutting right (2026-12-11): every
+            // process must be able to emit its OWN diag/log/<role>, so it is
+            // granted per role regardless of the data-plane preset. It is still
+            // a wildcard (see the KNOWN LIMITATION note on Role::Pusher).
+            Role::Capture => (vec!["camera/*".into(), "diag/log/*".into()], vec![]),
             Role::Processor => (vec!["video/*".into()], vec!["camera/*".into()]),
             Role::Pusher => (
                 // diag-blackbox L2 (adjudication 9=B): log channel namespace
@@ -67,7 +71,8 @@ impl NodeAcl {
             ),
             Role::Control => (
                 // S1 bus mirror: controller publishes cmd+ack topics; consumers (ROS nodes/replay) subscribe cmd.
-                vec!["control/cmd".into(), "control/ack".into()],
+                // diag/log/* added 2026-12-11 (cross-cutting log right, see Role::Capture).
+                vec!["control/cmd".into(), "control/ack".into(), "diag/log/*".into()],
                 vec!["control/cmd".into(), "control/telemetry".into(), "status/*".into()],
             ),
             // F3: ROS vision node publishes vision/<camera-id> (D-H7/D-H8, single-source bridge config)
@@ -80,7 +85,14 @@ impl NodeAcl {
             // Pusher/Recorder presets (wildcard — see the limitation note there);
             // the diag process subscribes via this Monitor preset.
             Role::Monitor => {
-                (vec![], vec!["camera/*".into(), "telemetry/*".into(), "diag/log/*".into()])
+                // Publish side was empty ("never publishes") until 2026-12-11:
+                // the agent installs a tee and must emit its own diag/log/agent,
+                // so the log-channel right is granted here too (cross-cutting,
+                // see Role::Capture). Data-plane publish stays empty.
+                (
+                    vec!["diag/log/*".into()],
+                    vec!["camera/*".into(), "telemetry/*".into(), "diag/log/*".into()],
+                )
             }
         };
         Self { node_id, role, publish_allow, subscribe_allow }
