@@ -51,24 +51,30 @@ const USAGE: &str =
     "Usage: host-emergency [--gateway <local gateway ws url>] [--audit <audit file>]";
 
 /// Pure arg parsing (unit-testable): `--gateway <url>` / `--audit <path>`, both with defaults.
-fn args_from(args: impl Iterator<Item = String>) -> Result<(String, PathBuf), String> {
+fn args_from(
+    args: impl Iterator<Item = String>,
+) -> Result<(String, PathBuf, Option<PathBuf>), String> {
     let mut args = args.peekable();
     let mut gateway: Option<String> = None;
     let mut audit: Option<PathBuf> = None;
+    let mut token: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--gateway" => gateway = Some(args.next().ok_or("--gateway missing value")?),
             "--audit" => audit = Some(args.next().ok_or("--audit missing value")?.into()),
+            // Log-channel token (2026-12-11); None = tee stays write-back only.
+            "--token" => token = Some(args.next().ok_or("--token missing value")?.into()),
             _ => return Err(format!("unknown arg: {arg}\n{USAGE}")),
         }
     }
     Ok((
         gateway.unwrap_or_else(|| DEFAULT_GATEWAY.to_string()),
         audit.unwrap_or_else(|| PathBuf::from(DEFAULT_AUDIT)),
+        token,
     ))
 }
 
-fn parse_args() -> Result<(String, PathBuf), String> {
+fn parse_args() -> Result<(String, PathBuf, Option<PathBuf>), String> {
     args_from(std::env::args().skip(1))
 }
 
@@ -187,14 +193,29 @@ async fn local_trigger(actuator: &dyn EmergencyActuator) {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let _tee = mediaservo_host::init_logging("emergency");
-    let (gateway, audit_path) = match parse_args() {
+    let tee = mediaservo_host::init_logging("emergency");
+    let (gateway, audit_path, token) = match parse_args() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
+    // Blackbox log channel (2026-12-11): the tee was bound to `_tee` and never
+    // attached, so this process's logs never reached diag. emergency is not a
+    // bus participant, so it uses the log-only Role::Logger token (publish
+    // diag/log only, no data-plane rights).
+    if let Some(p) = token.as_deref() {
+        if let Some(h) = tee.as_ref() {
+            if let Err(e) = h.attach_bus(p) {
+                tracing::warn!(path = %p.display(), "tee bus attach failed: {e} -- logs stay write-back only");
+            }
+        } else {
+            tracing::warn!("tee not installed (non-unix or pipe failure); logs stay write-back only");
+        }
+    } else {
+        tracing::warn!("--token not provided; tee stays write-back only (logs will not reach diag)");
+    }
 
     // Strong audit (D-H11 local side): file unavailable = cannot run (fail at startup)
     let actuator: Arc<dyn EmergencyActuator> = match StubEmergencyActuator::new(&audit_path) {
@@ -421,14 +442,14 @@ mod tests {
 
     #[test]
     fn args_from_defaults() {
-        let (gw, audit) = args_from(vec![].into_iter()).unwrap();
+        let (gw, audit, _) = args_from(vec![].into_iter()).unwrap();
         assert_eq!(gw, DEFAULT_GATEWAY);
         assert_eq!(audit, PathBuf::from(DEFAULT_AUDIT));
     }
 
     #[test]
     fn args_from_override_wins() {
-        let (gw, audit) = args_from(
+        let (gw, audit, _) = args_from(
             vec![
                 "--gateway".into(),
                 "ws://127.0.0.1:18888/ws".into(),

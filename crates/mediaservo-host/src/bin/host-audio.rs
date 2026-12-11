@@ -42,6 +42,9 @@ struct Args {
     psk: Option<String>,
     duration_secs: Option<u64>,
     tone_hz: u16,
+    /// FrameBus token for the log channel (2026-12-11); None = tee stays
+    /// write-back only.
+    token: Option<std::path::PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -52,12 +55,14 @@ fn parse_args() -> Result<Args, String> {
     let mut psk = None;
     let mut duration_secs = None;
     let mut tone_hz = 440u16;
+    let mut token = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--room" => room = args.next(),
             "--gateway" => gateway = args.next(),
             "--server" => server = args.next(),
             "--psk" => psk = args.next(),
+            "--token" => token = args.next().map(std::path::PathBuf::from),
             "--duration" => {
                 duration_secs = args.next().and_then(|v| v.parse().ok());
             }
@@ -74,7 +79,7 @@ fn parse_args() -> Result<Args, String> {
             "--room must be of form audio-<vehicle> (H2 audio room convention), got {room}"
         ));
     }
-    Ok(Args { room, gateway, server, psk, duration_secs, tone_hz })
+    Ok(Args { room, gateway, server, psk, duration_secs, tone_hz, token })
 }
 
 /// Await one signaling event of the given kind (skipping unrelated broadcasts/acks).
@@ -416,7 +421,7 @@ async fn subscribe_producer(
 
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let _tee = mediaservo_host::init_logging("audio");
+    let tee = mediaservo_host::init_logging("audio");
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -424,6 +429,21 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             return Ok(ExitCode::from(2));
         }
     };
+    // Blackbox log channel (2026-12-11): the tee was bound to `_tee` and never
+    // attached, so this process's logs never reached diag. audio is not a bus
+    // participant, so it uses the log-only Role::Logger token (publish
+    // diag/log only, no data-plane rights).
+    if let Some(p) = args.token.as_deref() {
+        if let Some(h) = tee.as_ref() {
+            if let Err(e) = h.attach_bus(p) {
+                tracing::warn!(path = %p.display(), "tee bus attach failed: {e} -- logs stay write-back only");
+            }
+        } else {
+            tracing::warn!("tee not installed (non-unix or pipe failure); logs stay write-back only");
+        }
+    } else {
+        tracing::warn!("--token not provided; tee stays write-back only (logs will not reach diag)");
+    }
 
     // Signaling connect (gateway mode = vehicle session child process; --server = direct)
     let signal = match (&args.gateway, &args.server) {
