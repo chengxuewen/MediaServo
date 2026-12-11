@@ -252,17 +252,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Blackbox log channel (2026-12-11): the tee was bound to `_tee` and never
     // attached, so this process's logs never reached diag. Monitor now carries
     // the diag/log publish right, so attaching the bus is enough.
-    if let Some(p) = token_path.as_deref() {
-        if let Some(h) = tee.as_ref() {
-            if let Err(e) = h.attach_bus(std::path::Path::new(p)) {
-                tracing::warn!(path = %p, "tee bus attach failed: {e} -- logs stay write-back only");
-            }
-        } else {
-            tracing::warn!("tee not installed (non-unix or pipe failure); logs stay write-back only");
-        }
-    } else {
-        tracing::warn!("--token not provided; tee stays write-back only (logs will not reach diag)");
-    }
+    mediaservo_host::attach_log_bus(
+        tee.as_ref(),
+        token_path.as_deref().map(std::path::Path::new),
+        "agent",
+    );
     // E1-E3: topology + data-flow + signaling monitoring + StatusReport reporting (single loop, 5s)
     // E4: the config version (= the most recent ConfigPush.version after a successful apply; associated in StatusReport)
     // F1: restore from the etc/host.yaml.bak-<version> backup at startup -- the agent is watched by oxfile

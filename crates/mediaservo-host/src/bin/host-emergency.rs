@@ -205,17 +205,7 @@ async fn main() -> ExitCode {
     // attached, so this process's logs never reached diag. emergency is not a
     // bus participant, so it uses the log-only Role::Logger token (publish
     // diag/log only, no data-plane rights).
-    if let Some(p) = token.as_deref() {
-        if let Some(h) = tee.as_ref() {
-            if let Err(e) = h.attach_bus(p) {
-                tracing::warn!(path = %p.display(), "tee bus attach failed: {e} -- logs stay write-back only");
-            }
-        } else {
-            tracing::warn!("tee not installed (non-unix or pipe failure); logs stay write-back only");
-        }
-    } else {
-        tracing::warn!("--token not provided; tee stays write-back only (logs will not reach diag)");
-    }
+    mediaservo_host::attach_log_bus(tee.as_ref(), token.as_deref(), "emergency");
 
     // Strong audit (D-H11 local side): file unavailable = cannot run (fail at startup)
     let actuator: Arc<dyn EmergencyActuator> = match StubEmergencyActuator::new(&audit_path) {

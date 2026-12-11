@@ -433,17 +433,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     // attached, so this process's logs never reached diag. audio is not a bus
     // participant, so it uses the log-only Role::Logger token (publish
     // diag/log only, no data-plane rights).
-    if let Some(p) = args.token.as_deref() {
-        if let Some(h) = tee.as_ref() {
-            if let Err(e) = h.attach_bus(p) {
-                tracing::warn!(path = %p.display(), "tee bus attach failed: {e} -- logs stay write-back only");
-            }
-        } else {
-            tracing::warn!("tee not installed (non-unix or pipe failure); logs stay write-back only");
-        }
-    } else {
-        tracing::warn!("--token not provided; tee stays write-back only (logs will not reach diag)");
-    }
+    mediaservo_host::attach_log_bus(tee.as_ref(), args.token.as_deref(), "audio");
 
     // Signaling connect (gateway mode = vehicle session child process; --server = direct)
     let signal = match (&args.gateway, &args.server) {

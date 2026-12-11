@@ -192,6 +192,33 @@ pub fn install_tee(_role: &str) -> Option<TeeHandle> {
 // S4: this test reads /proc/self/fd, which does not exist on macOS — cfg(unix)
 // would compile it there and fail at runtime (both reads are None, so
 // assert_ne! fails). Linux-only.
+/// Attach the tee's log bus (ruling S-3=A, 2026-12-11): the one shape the
+/// seven business processes used to copy. Any failure only warns — the bus
+/// is a sidecar and never blocks startup (L5: never block, never panic).
+pub fn attach_log_bus(tee: Option<&TeeHandle>, token: Option<&Path>, role: &str) {
+    let Some(token) = token else {
+        tracing::warn!(
+            role,
+            "--token not provided; tee stays write-back only (logs will not reach diag)"
+        );
+        return;
+    };
+    let Some(handle) = tee else {
+        tracing::warn!(
+            role,
+            "tee not installed (non-unix or pipe failure); logs stay write-back only"
+        );
+        return;
+    };
+    if let Err(e) = handle.attach_bus(token) {
+        tracing::warn!(
+            role,
+            path = %token.display(),
+            "tee bus attach failed: {e} -- logs stay write-back only"
+        );
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

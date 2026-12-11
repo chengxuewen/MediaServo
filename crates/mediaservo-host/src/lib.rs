@@ -17,6 +17,7 @@ pub mod emergency;
 pub mod translate;
 
 mod tee_install;
+pub use crate::tee_install::attach_log_bus;
 
 /// Initializes the logging system; role is the identifying field of the first log event.
 ///

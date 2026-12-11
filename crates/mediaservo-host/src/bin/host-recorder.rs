@@ -176,11 +176,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Some(tee) = tee.as_ref()
-        && let Err(e) = tee.attach_bus(&args.token)
-    {
-        eprintln!("recorder: diag bus attach failed (mcap side dark): {e}");
-    }
+    mediaservo_host::attach_log_bus(tee.as_ref(), Some(args.token.as_path()), "recorder");
 
     // [record] enabled gate (before token read — when disabled, exit 0 with no credentials at all)
     let cfg_text = match std::fs::read_to_string(&args.config) {

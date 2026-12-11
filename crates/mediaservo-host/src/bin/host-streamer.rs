@@ -529,11 +529,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Some(tee) = tee.as_ref()
-        && let Err(e) = tee.attach_bus(&args.token)
-    {
-        eprintln!("streamer: diag bus attach failed (mcap side dark): {e}");
-    }
+    mediaservo_host::attach_log_bus(tee.as_ref(), Some(args.token.as_path()), "streamer");
 
     // stream config (camera/codec default to id/h264) + camera config (fps)
     let cfg_text = match std::fs::read_to_string(&args.config) {
