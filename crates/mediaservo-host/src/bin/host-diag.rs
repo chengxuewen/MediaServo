@@ -21,11 +21,11 @@ use std::time::Duration;
 use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
 use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
 use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, export_bundle, sweep_bundles};
-use mediaservo_diag::free_bytes_of;
+use mediaservo_diag::{free_bytes_of, total_bytes_of};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
 use mediaservo_diag::slice::SliceWriter;
 use mediaservo_diag::trigger::{EventQueue, SliceLockOutcome, TriggerEngine};
-use mediaservo_diag::warden::{WardenFs, WardenParams, run_retention_pass};
+use mediaservo_diag::warden::{WardenFs, WardenParams, check_floor_reachable, run_retention_pass};
 use mediaservo_diag::watch::RuntimeWatch;
 
 /// Drain poll between log frames (bounded liveness, not config-tier).
@@ -59,6 +59,27 @@ struct FsWarden {
     /// Text-log paths to guard (production: the [apps.logs] files —
     /// B2-4 wiring; empty here).
     text_paths: Vec<PathBuf>,
+}
+
+impl FsWarden {
+    /// W5: is `path` inside a root this warden owns — the diag dir, or a
+    /// guarded text-log path or one of its rotated generations? A listing bug
+    /// must not become "deleted a system file".
+    fn owns(&self, path: &Path) -> bool {
+        if path.starts_with(&self.diag_dir) {
+            return true;
+        }
+        self.text_paths.iter().any(|tp| {
+            if path == tp.as_path() {
+                return true;
+            }
+            (1..=6).any(|g| {
+                let mut s = tp.as_os_str().to_owned();
+                s.push(format!(".{g}"));
+                std::path::PathBuf::from(s) == path
+            })
+        })
+    }
 }
 
 impl WardenFs for FsWarden {
@@ -109,6 +130,13 @@ impl WardenFs for FsWarden {
         out
     }
     fn delete(&self, path: &Path) -> std::io::Result<()> {
+        // W5: refuse to delete anything outside the roots we own.
+        if !self.owns(path) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing to delete outside owned roots: {}", path.display()),
+            ));
+        }
         std::fs::remove_file(path)
     }
     fn clear_text_current(&self, path: &Path) -> std::io::Result<()> {
@@ -338,12 +366,21 @@ fn main() {
                 retention_secs: struct_cfg.retention_secs,
                 lock_budget_bytes: struct_cfg.lock_budget_bytes,
             };
-            let report = run_retention_pass(&fs, &params);
-            if report.mcap_deleted > 0 {
-                println!(
-                    "host-diag: warden deleted {} slice(s) ({} bytes)",
-                    report.mcap_deleted, report.mcap_deleted_bytes
-                );
+            // W2: an unreachable floor would make every run delete all text and
+            // all unlocked mcap. Refuse (skip the pass) instead of wiping evidence.
+            if let Err(e) = check_floor_reachable(
+                params.floor_bytes,
+                total_bytes_of(&out_dir),
+            ) {
+                eprintln!("host-diag: warden retention pass skipped — {e}");
+            } else {
+                let report = run_retention_pass(&fs, &params);
+                if report.mcap_deleted > 0 {
+                    println!(
+                        "host-diag: warden deleted {} slice(s) ({} bytes)",
+                        report.mcap_deleted, report.mcap_deleted_bytes
+                    );
+                }
             }
             // B3-2: finished session -> export the bundle (copy-only,
             // closed slices; recording never blocks), then lifecycle

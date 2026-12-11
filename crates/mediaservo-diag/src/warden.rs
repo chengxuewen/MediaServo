@@ -94,6 +94,26 @@ pub fn lock_budget_exceeded(total_locked_bytes: u64, params: &WardenParams) -> b
     total_locked_bytes > params.lock_budget_bytes
 }
 
+/// W2: the floor has absolute priority, so an unreachable floor makes every
+/// ladder run delete all text and all unlocked mcap. Refuse a floor that
+/// cannot be reached: it must leave at least half the volume free-able
+/// (`floor_bytes <= total_bytes / 2`). `total_bytes == 0` means the volume
+/// size is unresolvable, so the check is skipped (same honesty semantics as
+/// `free_bytes_of`).
+pub fn check_floor_reachable(floor_bytes: u64, total_bytes: u64) -> Result<(), String> {
+    if total_bytes == 0 {
+        return Ok(());
+    }
+    let ceiling = total_bytes / 2;
+    if floor_bytes > ceiling {
+        return Err(format!(
+            "floor_bytes {floor_bytes} exceeds half the volume ({ceiling} of {total_bytes}); \
+             an unreachable floor makes the ladder delete all text and all unlocked mcap on every run"
+        ));
+    }
+    Ok(())
+}
+
 /// One eviction ladder run under floor pressure. Single executor: this is
 /// the ONLY place that judges the floor (janitor supplies actions ① and
 /// ②'s rotate; the mcap side supplies ③).
@@ -388,5 +408,18 @@ mod tests {
             1000,
             &WardenParams { lock_budget_bytes: 1000, ..Default::default() }
         ));
+    }
+
+    /// W2: an unreachable floor must be refused, not silently accepted -- it
+    /// would make every ladder run delete all text and all unlocked mcap.
+    #[test]
+    fn floor_reachability_guard() {
+        // total 100 -> floor must be <= 50.
+        assert!(check_floor_reachable(50, 100).is_ok());
+        assert!(check_floor_reachable(51, 100).is_err(), "floor over half the volume is refused");
+        // floor bigger than the whole disk is the catastrophic case.
+        assert!(check_floor_reachable(2 * 1024 * 1024 * 1024, 1024 * 1024 * 1024).is_err());
+        // unresolvable volume size -> skip the check (free_bytes_of honesty).
+        assert!(check_floor_reachable(u64::MAX, 0).is_ok());
     }
 }
