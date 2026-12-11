@@ -1,6 +1,7 @@
 //! Inspection face (T18): status (oxmgr rows + /ready probe column + exit-code contract), doctor (PATH/yaml/dist/
 //! announced, exit code = failure count), logs (oxmgr logs passthrough) + port/process contention probe helpers.
 
+use mediaservo_common::path_safe;
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -186,7 +187,14 @@ pub(super) fn find_other_server_dir(my_dir: &Path) -> Option<PathBuf> {
 
 /// cmdline -> instance dir (exe ends in -server AND contains `--config <x>/etc/server.yaml`). Pure function, unit-testable.
 pub fn parse_server_cmdline(cmdline: &str) -> Option<PathBuf> {
-    let mut parts = cmdline.split_whitespace();
+    // NUL-separated argv on Linux (ruling 6): splitting on whitespace truncated a --config path that
+    // contains a space. A space-joined string (legacy callers/tests) still works.
+    let argv = if cmdline.contains('\0') {
+        path_safe::proc_argv(cmdline.as_bytes())
+    } else {
+        cmdline.split(char::is_whitespace).map(str::to_string).filter(|s| !s.is_empty()).collect()
+    };
+    let mut parts = argv.iter().map(String::as_str);
     let exe = parts.next()?;
     let fname = Path::new(exe).file_name()?.to_str()?;
     if !fname.ends_with("-server") {

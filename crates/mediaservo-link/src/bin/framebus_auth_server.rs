@@ -7,6 +7,7 @@
 //! Starts LocalAuthServer, optionally shares the socket with a group (root: chown+0660),
 //! prints one ready line, and runs until killed. Test-only; host-agent owns production startup.
 
+use mediaservo_common::path_safe;
 use std::path::PathBuf;
 
 use mediaservo_link::{ConsumerPolicy, Ed25519SigningKey, LocalAuthPolicy, LocalAuthServer, Role};
@@ -53,7 +54,12 @@ fn main() {
     let mut group: Option<String> = None;
     let mut ttl: u64 = 300;
     let mut consumers = Vec::new();
-    let mut args = std::env::args().skip(1);
+    let mut args = path_safe::utf8_args_tail()
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2)
+        })
+        .into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socket" => socket = args.next().map(PathBuf::from),

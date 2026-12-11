@@ -6,6 +6,7 @@
 //! startup-hardening S1: conflict gate v2 -- identity checks (brand-aware prefix, contains-matching forbidden --
 //! the TalkServo same-family unit misidentification incident surface) + port comparison (three-source intersection) + interactive takeover discipline (PLAN S2.1).
 
+use mediaservo_common::path_safe;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -202,27 +203,34 @@ pub(super) fn decide_v2(conflicts: &[Conflict], mine: &[u16], tty: bool) -> Deci
 
 /// Unit name (derived from the dir slug -- multiple instances can each install; global-uniqueness detection reverse-looks-up by prefix).
 pub fn startup_unit_name(dir: &Path) -> String {
-    let raw = dir.to_string_lossy().replace(['/', '\\', ' '], "-");
-    let raw = raw.trim_start_matches('-');
-    format!("oxmgr-{}-{raw}.service", server_namespace())
+    // Ruling 8/12 (host mirror): systemd's own escaping + hash suffix when over 255 bytes. The same
+    // input as before yields the same name, so installed units keep theirs; CJK/percent/overlong paths
+    // now produce a valid name instead of "Failed to prepare filename".
+    let prefix = format!("oxmgr-{}-", server_namespace());
+    let escaped = path_safe::unit_name_escape_path(&dir.to_string_lossy());
+    path_safe::unit_name_within_limit(&prefix, &escaped)
 }
 
 /// Unit content (ExecStart=oxmgr daemon run + instance env -- design revised model: the anchor brings up the daemon,
 /// the daemon persists app state and revives the whole cluster at boot; Restart=always watches the daemon.
 /// Note: the task brief once proposed ExecStart=`bin start <dir>` -- start exits quickly x Restart=always = a restart storm,
 /// and the host production precedent (oxmgr-*-host unit) is exactly daemon run; follow the design.md revised model).
-pub fn render_startup_unit(dir: &Path, oxmgr: &str, cli: &str) -> String {
-    // k12 mirror: env block generated from the SINGLE source (unit face ≡ CLI face, key-for-key).
+pub fn render_startup_unit(dir: &Path, oxmgr: &str, cli: &str) -> Result<String, String> {
+    // host-path-space-safety ruling 8: same rules as the host crate — Environment=/ExecStart= quoted,
+    // ConditionPathExists= NOT quoted, every setting %%-escaped (an unescaped %n is silently replaced).
     let env_block = super::oxmgr_env(dir)
         .iter()
-        .map(|(k, v)| format!("Environment={k}={v}"))
+        .map(|(k, v)| format!("Environment={}", path_safe::systemd_env_assignment(k, v)))
         .collect::<Vec<_>>()
         .join("\n");
-    format!(
+    // Ruling 5: refuse instead of silently substituting a lossy form.
+    let oxmgr_disp = path_safe::validate_render_path(oxmgr)?;
+    let dir_disp = path_safe::validate_render_path(dir)?;
+    Ok(format!(
         "[Unit]
-Description={product} oxmgr daemon ({dir})
+Description={product} oxmgr daemon ({dir_esc})
 After=network.target
-ConditionPathExists={oxmgr}
+ConditionPathExists={oxmgr_pct}
 
 [Service]
 Type=simple
@@ -230,7 +238,7 @@ Type=simple
 Environment=OXMGR_LOG_MAX_SIZE_MB=10
 Environment=OXMGR_LOG_MAX_FILES=3
 Environment=OXMGR_LOG_MAX_DAYS=7
-ExecStart={oxmgr} daemon run
+ExecStart={oxmgr_quoted} daemon run
 Restart=always
 RestartSec=2
 TimeoutStartSec=240
@@ -240,20 +248,26 @@ TimeoutStartSec=240
 WantedBy=default.target
 ",
         product = server_product(),
-        dir = dir.to_string_lossy(),
+        dir_esc = path_safe::systemd_escape_percent(&dir_disp),
+        oxmgr_pct = path_safe::systemd_escape_percent(&oxmgr_disp),
+        oxmgr_quoted =
+            path_safe::quote_systemd_item(&path_safe::systemd_escape_percent(&oxmgr_disp)),
         post = if cli.is_empty() {
             String::new()
         } else {
             // k19 boot hook (host same cut, PIT-236): cold daemon may start before NTP
             // sync and drop the registry — our idempotent apply revives the fleet;
             // always exit 0 (failing ExecStartPost x Restart=always = restart storm).
+            // Inside single quotes for /bin/sh, an embedded ' must be closed and escaped; both values are
+            // also %%-escaped for systemd's specifier expansion.
+            let sh_sq = |s: &str| path_safe::systemd_escape_percent(s).replace('\'', "'\\''");
             format!(
                 "ExecStartPost=/bin/sh -c 'for i in $(seq 1 90); do if [ \"$i\" -ge 60 ] || timedatectl show-properties --value -p NTPSynchronized 2>/dev/null | grep -q yes; then \"{}\" apply \"{}\" && break; fi; sleep 2; done; exit 0'",
-                cli,
-                dir.to_string_lossy()
+                sh_sq(cli),
+                sh_sq(&dir_disp)
             )
         },
-    )
+    ))
 }
 
 // -- k14: linger self-enable (mirror of host 491d5fa9; write face only — read face linger_enabled :370 feeds status) --
@@ -363,10 +377,11 @@ fn scan_product_units(dir: &Path) -> (Vec<(PathBuf, PathBuf, UnitIdentity)>, Vec
 
 /// The first whitespace-delimited token of the unit text's ExecStart= (the bin path -- used by the status liveness check).
 fn first_token(unit_text: &str) -> Option<String> {
+    // Quoted form (ruling 8): take the first argv item, not the first whitespace fragment.
     unit_text
         .lines()
         .find_map(|l| l.trim().strip_prefix("ExecStart="))
-        .and_then(|v| v.split_whitespace().next().map(String::from))
+        .and_then(|v| path_safe::split_systemd_argv(v).into_iter().next())
 }
 
 /// A single unit's health-face line group (pure rendering -- the sole criterion of the S2 four-shape pin tests).
@@ -663,7 +678,14 @@ fn startup_install(dir: &Path) -> i32 {
     }
     let oxmgr = oxmgr_path.to_string_lossy().into_owned();
     let cli = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Err(e) = std::fs::write(&unit_path, render_startup_unit(dir, &oxmgr, &cli)) {
+    let unit = match render_startup_unit(dir, &oxmgr, &cli) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("startup on: {e}");
+            return 2;
+        }
+    };
+    if let Err(e) = std::fs::write(&unit_path, unit) {
         eprintln!("startup on: failed to write the unit: {e}");
         return 1;
     }
@@ -1033,7 +1055,8 @@ mod tests {
     #[test]
     fn unit_env_equals_cli_env() {
         let dir = std::env::temp_dir().join(format!("msrtc-k12-pin-{}", std::process::id()));
-        let unit = render_startup_unit(&dir, "/usr/bin/oxmgr", "/x/bin/msrtc-server");
+        let unit =
+            render_startup_unit(&dir, "/usr/bin/oxmgr", "/x/bin/msrtc-server").expect("render");
         // k19/k20 shapes ride along in every rendered unit
         assert!(unit.contains("ConditionPathExists=/usr/bin/oxmgr"), "{unit}");
         assert!(unit.contains("TimeoutStartSec=240"), "{unit}");
@@ -1090,11 +1113,12 @@ mod tests {
             Path::new("/opt/msr"),
             "/opt/msr/bin/oxmgr",
             "/opt/msr/bin/msrtc-server",
-        );
-        assert!(u.contains("ExecStart=/opt/msr/bin/oxmgr daemon run"));
+        )
+        .expect("render");
+        assert!(u.contains("ExecStart=\"/opt/msr/bin/oxmgr\" daemon run"), "{u}");
         assert!(u.contains("After=network.target"));
         assert!(u.contains("Restart=always"));
-        assert!(u.contains("Environment=OXMGR_HOME=/opt/msr/run/oxmgr"));
+        assert!(u.contains("Environment=OXMGR_HOME=\"/opt/msr/run/oxmgr\""), "{u}");
         // k19/k20: deleted-tree guard + boot apply hook (mirror of the host cut)
         assert!(u.contains("ConditionPathExists=/opt/msr/bin/oxmgr"));
         assert!(u.contains("ExecStartPost=/bin/sh -c"));

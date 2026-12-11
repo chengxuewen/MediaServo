@@ -11,6 +11,7 @@
 //! 8. Serve until shutdown signal
 
 #![allow(unused_assignments, unused_variables, dead_code)] // frame_generator = Drop-guard (PIT-81: being alive IS the semantics, no reader)
+use mediaservo_common::path_safe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower_http::timeout::TimeoutLayer;
@@ -53,7 +54,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Parse config — collect args once for bounds-safe access
     let config_path = {
-        let args: Vec<String> = std::env::args().collect();
+        let args: Vec<String> = path_safe::utf8_args().unwrap_or_else(|e| fail_exit(&e, 2));
         if args.len() > 2 && args[1] == "--config" {
             args[2].clone()
         } else if std::path::Path::new("crates/mediaservo-host/config/host.conf").exists() {
@@ -871,4 +872,10 @@ room:
 psk: "mediaservo-dev"
 "#
     .to_string()
+}
+
+/// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+fn fail_exit(msg: &str, code: i32) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(code)
 }

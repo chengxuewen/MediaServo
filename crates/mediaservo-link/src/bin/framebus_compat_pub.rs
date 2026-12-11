@@ -12,6 +12,7 @@
 //!
 //! Frames are 16x16 I420 (384 bytes) except v2 (32 opaque bytes); default 20 fps.
 
+use mediaservo_common::path_safe;
 use mediaservo_link::frame_v1::{EXT_FIXED_LEN, MAGIC, PLANE_DESC_LEN};
 use mediaservo_link::{
     CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, FrameBus, FrameMeta, FrameTopic,
@@ -64,7 +65,10 @@ fn payload(ext: &[u8], video: usize) -> Vec<u8> {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = path_safe::utf8_args_tail().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
     let mode = args.first().cloned().unwrap_or_else(|| "v0".into());
     let topic = args.get(1).cloned().unwrap_or_else(|| "camera/compat/raw".into());
     let fps: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(20);

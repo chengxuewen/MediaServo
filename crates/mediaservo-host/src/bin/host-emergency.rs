@@ -20,6 +20,7 @@
 //! session error → log and exit 1; deployment-side restart_policy=always relaunches.
 //! Audit file unwritable → exit 2 at startup (cannot run without strong audit).
 
+use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -75,7 +76,7 @@ fn args_from(
 }
 
 fn parse_args() -> Result<(String, PathBuf, Option<PathBuf>), String> {
-    args_from(std::env::args().skip(1))
+    args_from(path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter())
 }
 
 /// Wait for SIGINT/SIGTERM (unix main path; other platforms only ctrl_c).
@@ -418,6 +419,12 @@ async fn main() -> ExitCode {
     pc.close().await;
     tracing::info!("emergency stopped (exit={exit_code})");
     ExitCode::from(exit_code)
+}
+
+/// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+fn fail_exit(msg: &str, code: i32) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(code)
 }
 
 #[cfg(test)]

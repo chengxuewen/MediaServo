@@ -15,6 +15,7 @@
 //! B2-4 wires the fd takeover into init_logging (ruling-8 boundary) and
 //! the oxfile/roster faces (text paths for janitor/warden).
 
+use mediaservo_common::path_safe;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -169,11 +170,17 @@ impl WardenFs for FsWarden {
     }
 }
 
+/// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+fn fail_exit(msg: &str, code: i32) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(code)
+}
+
 fn main() {
     // Args: host-diag [--config <host.yaml>] [--runtime <diag.runtime.yaml>]
     let mut config_arg = None;
     let mut runtime_arg = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--config" => config_arg = args.next(),

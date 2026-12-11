@@ -139,9 +139,11 @@ pub fn execute(
     // Render the roster IN MEMORY first: the token set is exactly what the roster
     // references (the T1-e tri-state drops the recorder slot from the render when
     // explicitly disabled, so its token is only demanded when the slot lives).
+    // The renderer hands back the token set it actually referenced — never scraped out of the text
+    // again (plan host-path-space-safety, ruling 3: scraping silently stopped checking once quoting landed).
     let rendered = translate::to_oxfile_in_dir(&cfg, dir)?;
     let missing: Vec<String> =
-        token_paths(&rendered).into_iter().filter(|p| !Path::new(p).exists()).collect();
+        rendered.tokens.iter().filter(|p| !Path::new(p.as_str()).exists()).cloned().collect();
     if !missing.is_empty() {
         return Ok(Outcome::Refused {
             reason: format!(
@@ -154,7 +156,7 @@ pub fn execute(
 
     // ── step2 — staging render (the live oxfile is untouched until the step6 rename) ──
     let staging = dir.join("run").join(STAGING_NAME);
-    write_staging(&staging, &rendered)?;
+    write_staging(&staging, &rendered.text)?;
 
     // ── step3 — reverse-order teardown; source = LIVE registry (only the registry
     // contains F11 ghosts — never the old/new roster) minus the executor's own agent. ──
@@ -560,23 +562,6 @@ fn remove_quiet(p: &Path) {
     let _ = std::fs::remove_file(p);
 }
 
-/// Extract every `--token <path>` argument from the rendered roster text (C40 pre-check
-/// input). Paths in rendered commands are unquoted; a quote/newline ends the value.
-fn token_paths(rendered: &str) -> Vec<String> {
-    const NEEDLE: &str = "--token ";
-    let mut out = Vec::new();
-    let mut rest = rendered;
-    while let Some(rel) = rest.find(NEEDLE) {
-        rest = &rest[rel + NEEDLE.len()..];
-        let end = rest.find([' ', '"', '\n', '\r', '\t']).unwrap_or(rest.len());
-        if end > 0 {
-            out.push(rest[..end].to_string());
-        }
-        rest = &rest[end..];
-    }
-    out
-}
-
 /// step3 order (pure): consumers (streamer/audio/controller/emergency/recorder) first,
 /// then producers (capturer), agent last (only CliRun ever carries it — apply swaps the
 /// agent declaratively instead, never via the teardown loop).
@@ -737,20 +722,6 @@ mod tests {
         assert!(idx("msrtc-streamer-t1") < idx("host-capturer-cam0"));
         assert!(idx("msrtc-audio") < idx("host-capturer-cam0"));
         assert!(idx("msrtc-controller") < idx("msrtc-agent"));
-    }
-
-    #[test]
-    fn token_paths_extracts_every_occurrence() {
-        let rendered = "[[apps]]\ncommand = \"bin/x --token /opt/h/etc/link/cam0.token\"\ncommand = \"bin/y --token /opt/h/etc/link/recorder.token\"\n";
-        assert_eq!(
-            token_paths(rendered),
-            s(&["/opt/h/etc/link/cam0.token", "/opt/h/etc/link/recorder.token"])
-        );
-    }
-
-    #[test]
-    fn token_paths_is_empty_without_token_args() {
-        assert!(token_paths("command = \"bin/x --camera cam0\"").is_empty());
     }
 
     #[test]

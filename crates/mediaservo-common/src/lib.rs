@@ -17,6 +17,7 @@ pub mod error;
 pub mod floor;
 pub mod logging;
 pub mod metrics;
+pub mod path_safe;
 pub mod protocol;
 pub mod room;
 

@@ -303,6 +303,9 @@
 | PIT-301 | 跑二进制的探针要在它能启动的环境里跑——吞 stderr 把缺库误判成“外来二进制” (2026-12-09) |
 | PIT-302 | 异步 API log-and-return-Ok 隐藏失败——deck Recorder::record() 缺后端仍返回成功 (2026-12-09) |
 | PIT-303 | ffmpeg-sys 的 native-lib 沿依赖边广播——required-features 挡不住（原误编 PIT-290，2026-12-10 重编号解同号冲突） (2026-12-09) |
+| PIT-304 | 改渲染就改了回读的前提——`ExecStart=` 加引号后 `strip_prefix("OXMGR_HOME=")` 当场失配 (2026-12-11) |
+| PIT-305 | `oxmgr daemon` 常驻，`stop` 不杀它——日志句柄不放，临时树永远删不掉（假象是 `Directory not empty`） (2026-12-11) |
+| PIT-306 | `systemctl start` 同步等 `ExecStartPost`——固定 sleep 判"启动失败"是假阴性；要 `--no-block` + 轮询 `Result` (2026-12-11) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2789,3 +2792,24 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 依赖某能力前先探能力——host-recorder.rs 启动时 `cfg!(feature = "backend-ffmpeg")` 探测，未开则明确提示并 exit 0（oxmgr 对 recorder 用 on_failure，translate.rs:820，非零会重启风暴，故零码）。
 - **验证**: 配 enabled=true + 无 ffmpeg 后端 → recorder 打印 "recording unavailable" 并 exit 0，日志有 ERROR；不再静默"成功"。
 - **禁止**: 拿异步 API 返回 Ok 当"操作成功"——它可能把 worker 失败吞进日志；用能力探测/产物核验代替返回值信任。
+
+## PIT-304: 改渲染就改了回读的前提——`ExecStart=` 加引号后 `strip_prefix("OXMGR_HOME=")` 当场失配 (2026-12-11)
+- **症状**: 给 systemd 单元的 `Environment=` 加引号（`Environment="OXMGR_HOME=/x"`）后，`host startup status` 的实例目录变 `None`、server 的 `oxfile_cmd_stem` 把 `msrtc-server` 读成 `msrtc-server\"`——漂移检测静默失效、weaknet 条目每次 init 都判 stale。
+- **根因**: 文本格式的"写"与"读"是两个函数，改了一侧，另一侧的前提（值未被引号包裹、`%` 未被转义）就错了。同一轮还牵出 `token_paths()`（`--token` 值以 `"` 开头 → `end == 0` → 一个都不检查，C40 门空转）。
+- **解法**: 渲染与回读**成对**放进同一个模块（`mediaservo-common/src/path_safe.rs`：`quote_systemd_item` ↔ `split_systemd_argv`、`quote_oxmgr_arg` ↔ `split_oxmgr_command`），并给每一对写往返测试；回读端不再假设"裸值"。
+- **验证**: `cargo test -p mediaservo-common path_safe`（12 个往返/矩阵用例）；真跑见 `scripts/e2e-path-safety.sh` 的 "unit name matches systemd-escape" + "ExecStart is quoted"。
+- **禁止**: 改一个文本格式的渲染器而不搜同格式的回读点（`grep -n 'strip_prefix("<KEY>=")\|split_whitespace'`）；把"渲染"和"解析"分散在两个 crate 各自手写。
+
+## PIT-305: `oxmgr daemon` 常驻，`stop` 不杀它——日志句柄不放，临时树永远删不掉 (2026-12-11)
+- **症状**: 真跑脚本 `cleanup()` 里 `rm -rf` 反复失败：`rm: cannot remove '…/run/logs': Directory not empty`，但 `ls` 看不到任何文件；反复清理 6 轮仍残留 6 个目录 + 55 个 `oxmgr` daemon 进程。
+- **根因**: `mediaservo-host stop` 只停**应用**，每个实例的 `oxmgr daemon` 还活着（设计如此：daemon 持久化 app 状态、负责开机复活），它继续持有 `run/logs/*.log` 的写句柄 → 目录永远非空。叠加上 `restart_policy=always`，杀 app 也会被拉回。
+- **解法**: 清理顺序必须是 `stop <inst>` → `oxmgr daemon stop`（带该实例的 `OXMGR_HOME`）→ 等进程真死 → 再 `rm -rf`；兜底再加一条"按 `OXMGR_HOME` 前缀扫残留 daemon 并 kill"。
+- **验证**: 跑完 `scripts/e2e-path-safety.sh` 后 `ls -d /tmp/path-safety.* | wc -l` 为 0，且 `pgrep -f oxmgr` 里没有 `OXMGR_HOME=/tmp/path-safety*` 的项。
+- **禁止**: 把 `rm -rf` 失败当成"文件系统怪癖"而加 `-f` 重试；先确认是哪个进程还开着该目录下的文件（`lsof +D <dir>` 或看 `/proc/*/environ` 的 `OXMGR_HOME`）。
+
+## PIT-306: `systemctl start` 同步等 `ExecStartPost`——固定 sleep 判"启动失败"是假阴性 (2026-12-11)
+- **症状**: 真跑脚本里 `systemctl --user start` 之后 `sleep 4` 读 `Result`，结果 unit 还在 `activating (start-post)`，判成 "unit could not be started"——而同一用例上一轮是通过的。
+- **根因**: `systemctl start` 会**同步等待** `ExecStartPost=` 执行完；我们的 `ExecStartPost` 跑 `… apply <dir>`（含 NTP 等待与整套 reconcile），耗时数十秒，4 秒必然不足。描述性失败信息指向"启动失败"，实际是"还没结束"。
+- **解法**: 用 `systemctl start --no-block` 起 job，然后轮询 `systemctl show -p Result --value` 直到非空（配 60×2s 上限），最后再读 `is-active` 区分 success/failed。
+- **验证**: `scripts/e2e-path-safety.sh` 的 "quoted/backslashed path: unit loads for real (Result=success)" 连续两次通过。
+- **禁止**: 对带 `ExecStartPost`/`Type=notify` 的 unit 用固定 `sleep` 判定启动结果；用 `Result=`/`is-active` 这类终态字段。

@@ -2,6 +2,7 @@
 //!
 //! Usage: framebus_pub <topic>
 
+use mediaservo_common::path_safe;
 use mediaservo_link::{
     CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, FrameBus, FrameMeta, FrameTopic,
     NodeAcl, NodeId, Role,
@@ -11,7 +12,16 @@ const PRIV_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b
 const PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgXprEbnahCZoZtLpiUqR0ruqtzEfRXk/Gl/6F6PEm4o=\n-----END PUBLIC KEY-----\n";
 
 fn main() {
-    let topic = std::env::args().nth(1).unwrap_or_else(|| "camera/mp/raw".to_string());
+    // A non-UTF-8 argument is an error, not "fall back to the default topic" (that would publish to
+    // the wrong topic silently).
+    let topic = path_safe::utf8_args_tail()
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2)
+        })
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "camera/mp/raw".to_string());
     let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
     let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
     let acl = NodeAcl::for_role(NodeId::new("capture-mp"), Role::Capture);

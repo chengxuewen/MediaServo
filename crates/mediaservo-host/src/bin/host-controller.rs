@@ -16,6 +16,7 @@
 //! Failure semantics (C15 + PIT-87 self-heal convention): signaling disconnect / ICE Failed /
 //! setup failure → log and exit 1; deployment-side restart_policy=always relaunches.
 
+use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -46,7 +47,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    args_from(std::env::args().skip(1))
+    args_from(path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter())
 }
 
 /// Pure arg parsing (unit-testable): `--gateway <url>` / `--token <path>`; defaults to the local gateway (D2).
@@ -153,6 +154,12 @@ async fn main() -> ExitCode {
     }
     let code = control_loop(signal, ControllerConfig::default(), actuator, bus, policy).await;
     ExitCode::from(code)
+}
+
+/// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+fn fail_exit(msg: &str, code: i32) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(code)
 }
 
 #[cfg(test)]

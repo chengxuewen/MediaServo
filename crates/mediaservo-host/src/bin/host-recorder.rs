@@ -13,6 +13,7 @@
 //! gaps are preserved by MP4 timestamps). Beyond 10s without frames only a stall warning is
 //! logged (inside the `LinkFrames` adapter); at SIGTERM, even 0 frames finalizes cleanly.
 
+use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -39,7 +40,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter();
     let mut config: Option<PathBuf> = None;
     let mut token: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
@@ -333,4 +334,10 @@ async fn main() -> ExitCode {
     }
     tracing::info!("recorder stopped");
     ExitCode::from(0)
+}
+
+/// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+fn fail_exit(msg: &str, code: i32) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(code)
 }

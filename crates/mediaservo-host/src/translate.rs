@@ -1,5 +1,12 @@
 //! host.yaml → oxfile.toml translator (Task A2 + C1).
 //!
+//! Every rendered value goes through `mediaservo_common::path_safe` (see that module for the quoting
+//! rules). **If you change how the roster is rendered, grep the readers in the same round** — the
+//! rendered text is parsed back by `config_core` (token pre-check), `host.rs` (`ExecStart=`,
+//! `/proc` cmdlines) and the server's `oxfile_migration_needed`. Quoting silently broke all of them
+//! once (PIT-304): `strip_prefix("OXMGR_HOME=")` stopped matching `"OXMGR_HOME=…"` and the C40 token
+//! gate went from "checks every token" to "checks none", without an error.
+//!
 //! Input: host.yaml text. Output: OxMgr oxfile.toml text (`version = 1` + `[defaults]` +
 //! `[[apps]]`, fields aligned with the official [OXFILE.md](https://github.com/Vladimir-Urik/OxMgr).
 //! apps cover the 7 host process kinds + one capturer instance per source + one streamer
@@ -7,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
+use mediaservo_common::path_safe;
 use mediaservo_common::protocol::SignalingMessage;
 use serde::Deserialize;
 
@@ -452,12 +460,23 @@ pub fn app_log_paths(log_dir: &str) -> Vec<std::path::PathBuf> {
 /// OxMgr validate rejects duplicate app names (CLI.md "duplicate app name" hard error).
 /// Pathless variant: capturer instances get only `--camera <id>` (A2 shape, for doctor/tests).
 pub fn to_oxfile(cfg: &str) -> Result<String, String> {
-    to_oxfile_with_paths(cfg, Path::new(""), Path::new(""))
+    Ok(to_oxfile_with_paths(cfg, Path::new(""), Path::new(""))?.text)
+}
+
+/// Rendered oxfile plus the token files it references (plan host-path-space-safety, ruling 3).
+///
+/// The token list is produced by the renderer itself, never scraped back out of the text: the C40
+/// pre-check must see exactly the tokens the roster points at, and text scraping silently broke once
+/// quoting was introduced. Only [`to_oxfile_in_dir`] exposes it — the pathless `to_oxfile` (doctor)
+/// has no token paths to offer and therefore cannot hand a garbage list to the pre-check.
+pub struct RenderedOxfile {
+    pub text: String,
+    pub tokens: Vec<String>,
 }
 
 /// host.yaml → oxfile.toml; capturer instances get absolute `--config <dir>/etc/host.yaml`
 /// and `--token <dir>/etc/link/<cam>.token` paths appended (Task C1).
-pub fn to_oxfile_in_dir(cfg: &str, dir: &Path) -> Result<String, String> {
+pub fn to_oxfile_in_dir(cfg: &str, dir: &Path) -> Result<RenderedOxfile, String> {
     let config_path = std::path::absolute(dir.join("etc").join("host.yaml"))
         .unwrap_or_else(|_| dir.join("etc").join("host.yaml"));
     let token_dir = std::path::absolute(dir.join("etc").join("link"))
@@ -527,7 +546,7 @@ pub fn write_oxfile(cfg: &str, dir: &Path) -> Result<PathBuf, String> {
             ));
         }
     }
-    let ox = to_oxfile_in_dir(cfg, dir)?;
+    let ox = to_oxfile_in_dir(cfg, dir)?.text;
     let run_dir = dir.join("run");
     std::fs::create_dir_all(&run_dir)
         .map_err(|e| format!("create {} failed: {e}", run_dir.display()))?;
@@ -762,7 +781,11 @@ fn resolved_encoder_backend<'a>(codec: &str, backend: Option<&'a str>) -> Option
     }
 }
 
-fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Result<String, String> {
+fn to_oxfile_with_paths(
+    cfg: &str,
+    config_path: &Path,
+    token_dir: &Path,
+) -> Result<RenderedOxfile, String> {
     // capturer instances need the full source config (reconnect_ms passthrough); streams need only their id.
     let sources = camera_configs(cfg)?;
     let (_, streams) = camera_and_stream_ids(cfg)?;
@@ -771,10 +794,22 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
     // must stay distinguishable here. Only explicit `enabled: false` drops the recorder app.
     let record_enabled = record_enabled_raw(cfg)?;
 
+    // Every path that reaches a renderer goes through the single gate (ruling 5/7): UTF-8 only and no
+    // control characters — a newline would split both line-oriented formats apart.
+    let mut tokens: Vec<String> = Vec::new();
+    let config_abs = path_safe::validate_render_path(config_path)?;
+    let token_dir_abs = path_safe::validate_render_path(token_dir)?;
+    let mut config_path_display = String::new();
+    if !config_path.as_os_str().is_empty() {
+        config_path_display = config_abs;
+    }
+
     let mut out = format!(
-        "version = 1\n\n[defaults]\nnamespace = \"{}\"\nrestart_policy = \"always\"\n",
-        mediaservo_common::brand::media_brand().namespace
+        "version = 1\n\n[defaults]\nnamespace = {}\nrestart_policy = \"always\"\n",
+        path_safe::toml_string(mediaservo_common::brand::media_brand().namespace)
     );
+    // 2026-12-11 (host-path-space-safety): every argv value is quoted, so OxMgr sees the exact bytes —
+    // an unquoted path containing a space used to reach oxmgr as two args (No such file or directory).
 
     // T1b7 (A‴): the vendor oxmgr watch is RETIRED — [defaults] renders no watch/watch_delay_secs. Both reload
     // paths converge on config_core (validate + flock + teardown-verification gate + ledger): the E4 cloud loop
@@ -787,7 +822,7 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
     let inst_root =
         config_path.parent().and_then(|p| p.parent()).map(|d| d.to_string_lossy().into_owned());
     if let Some(cwd) = inst_root.as_deref() {
-        out.push_str(&format!("cwd = \"{cwd}\"\n"));
+        out.push_str(&format!("cwd = {}\n", path_safe::toml_string(cwd)));
     }
     out.push('\n');
     // PIT: absolute log paths (instance run/logs) — OxMgr resolves relative paths against the daemon cwd, and a leftover
@@ -803,37 +838,38 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
             continue;
         }
         let name = app_name(base);
-        let mut cmd = exe_cmd(&name);
+        let mut cmd = path_safe::quote_oxmgr_arg(&exe_cmd(&name)?);
         // C3: the fixed recorder app gets --config/--token appended like capturer/streamer
         // (subscribes camera/* for recording; token file recorder.token).
         if name == app_name("recorder") && !config_path.as_os_str().is_empty() {
-            cmd.push_str(&format!(
-                " --config {} --token {}/recorder.token",
-                config_path.display(),
-                token_dir.display()
-            ));
+            let token = format!("{token_dir_abs}/recorder.token");
+            tokens.push(token.clone());
+            path_safe::push_flag(&mut cmd, "--config", &config_path_display);
+            path_safe::push_flag(&mut cmd, "--token", &token);
         }
         // D1: agent gateway local port ([signaling] local_port config; default = agent builtin 17980)
         // E1: agent gets --config appended (topology-monitor desired-state data source, same shape as recorder).
         // G1: agent gets --token agent.token appended (Monitor ACL) — data-flow monitoring is no longer tokenless.
         if name == app_name("agent") {
             if let Some(port) = signaling_local_port(cfg)? {
-                cmd.push_str(&format!(" --port {port}"));
+                path_safe::push_flag(&mut cmd, "--port", &port.to_string());
             }
             // I1 review (D3 TODO closed): [signaling] room → --room (default = agent builtin "vehicle")
             if let Some(room) = signaling_room(cfg)? {
-                cmd.push_str(&format!(" --room {room}"));
+                path_safe::push_flag(&mut cmd, "--room", &room);
             }
             // Remote server config: [signaling] server_url/psk → --remote/--psk (default = agent builtin)
             if let Some(url) = signaling_server_url(cfg)? {
-                cmd.push_str(&format!(" --remote {url}"));
+                path_safe::push_flag(&mut cmd, "--remote", &url);
             }
             if let Some(psk) = signaling_psk(cfg)? {
-                cmd.push_str(&format!(" --psk {psk}"));
+                path_safe::push_flag(&mut cmd, "--psk", &psk);
             }
             if !config_path.as_os_str().is_empty() {
-                cmd.push_str(&format!(" --config {}", config_path.display()));
-                cmd.push_str(&format!(" --token {}/agent.token", token_dir.display()));
+                let token = format!("{token_dir_abs}/agent.token");
+                tokens.push(token.clone());
+                path_safe::push_flag(&mut cmd, "--config", &config_path_display);
+                path_safe::push_flag(&mut cmd, "--token", &token);
             }
         }
         // C4: with recorder [record] enabled=false it exits 0 by design — under oxmgr
@@ -850,60 +886,65 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
                 }
                 _ => rel,
             };
-            cmd.push_str(&format!(" --hmac-key-file {abs}"));
+            path_safe::push_flag(&mut cmd, "--hmac-key-file", &abs);
         }
         // 2026-12-11: controller log-channel token. Control carries the diag/log
         // publish right (cross-cutting log grant) AND the control data-plane
         // rights -- the oxfile previously passed no token, so the controller
         // data-plane bus was off too. One Control token fixes both.
-        if name == app_name("controller") {
-            cmd.push_str(&format!(" --token {}/controller.token", token_dir.display()));
+        if name == app_name("controller") && !config_path.as_os_str().is_empty() {
+            let token = format!("{token_dir_abs}/controller.token");
+            tokens.push(token.clone());
+            path_safe::push_flag(&mut cmd, "--token", &token);
         }
         // H2: host-audio must carry --room audio-<room> ([signaling] room or the default vehicle).
         if name == app_name("audio") {
             let room = signaling_room(cfg)?.unwrap_or_else(|| "vehicle".to_string());
-            cmd.push_str(&format!(" --room audio-{room}"));
+            path_safe::push_flag(&mut cmd, "--room", &format!("audio-{room}"));
             // 2026-12-11: log-channel token (Role::Logger — publish diag/log
             // only, no data-plane rights; audio is not a bus participant).
-            cmd.push_str(&format!(" --token {}/audio.token", token_dir.display()));
+            if !config_path.as_os_str().is_empty() {
+                let token = format!("{token_dir_abs}/audio.token");
+                tokens.push(token.clone());
+                path_safe::push_flag(&mut cmd, "--token", &token);
+            }
         }
         // 2026-12-11: emergency log-channel token (Role::Logger — log only).
-        if name == app_name("emergency") {
-            cmd.push_str(&format!(" --token {}/emergency.token", token_dir.display()));
+        if name == app_name("emergency") && !config_path.as_os_str().is_empty() {
+            let token = format!("{token_dir_abs}/emergency.token");
+            tokens.push(token.clone());
+            path_safe::push_flag(&mut cmd, "--token", &token);
         }
         // diag-blackbox B2-4: host-diag carries --config (the diag: struct-tier
         // section) + --runtime (diag.runtime.yaml, generated beside it when
         // absent — B2-3 watch defaults handle absence). No token: the diag
         // process subscribes read-only via attach_open (Monitor preset).
         if name == app_name("diag") && !config_path.as_os_str().is_empty() {
-            cmd.push_str(&format!(" --config {}", config_path.display()));
-            cmd.push_str(&format!(
-                " --runtime {}",
-                config_path
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."))
-                    .join("diag.runtime.yaml")
-                    .display()
-            ));
+            path_safe::push_flag(&mut cmd, "--config", &config_path_display);
+            let runtime = config_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("diag.runtime.yaml");
+            let runtime = path_safe::validate_render_path(runtime)?;
+            path_safe::push_flag(&mut cmd, "--runtime", &runtime);
         }
         push_app(&mut out, &name, &cmd, policy, log_dir.as_deref());
     }
     for src in &sources {
         let name = instance_name(&app_name("capturer"), &src.id);
-        let mut cmd = format!("{} --camera {}", exe_cmd(&app_name("capturer")), src.id);
+        let mut cmd = path_safe::quote_oxmgr_arg(&exe_cmd(&app_name("capturer"))?);
+        path_safe::push_flag(&mut cmd, "--camera", &src.id);
         // T7: mode=camera with reconnect_ms configured → pass through --reconnect-ms (generator: never)
         if src.mode == SourceMode::Camera
             && let Some(ms) = src.reconnect_ms
         {
-            cmd.push_str(&format!(" --reconnect-ms {ms}"));
+            path_safe::push_flag(&mut cmd, "--reconnect-ms", &ms.to_string());
         }
         if !config_path.as_os_str().is_empty() {
-            cmd.push_str(&format!(
-                " --config {} --token {}/{}.token",
-                config_path.display(),
-                token_dir.display(),
-                src.id
-            ));
+            let token = format!("{token_dir_abs}/{}.token", src.id);
+            tokens.push(token.clone());
+            path_safe::push_flag(&mut cmd, "--config", &config_path_display);
+            path_safe::push_flag(&mut cmd, "--token", &token);
         }
         push_app(&mut out, &name, &cmd, "always", log_dir.as_deref());
     }
@@ -915,14 +956,15 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
         sources.iter().map(|s| (s.id.as_str(), s.fps)).collect();
     for stream in &streams {
         let name = instance_name(&app_name("streamer"), stream);
-        let mut cmd = format!("{} --stream {}", exe_cmd(&app_name("streamer")), stream);
+        let mut cmd = path_safe::quote_oxmgr_arg(&exe_cmd(&app_name("streamer"))?);
+        path_safe::push_flag(&mut cmd, "--stream", stream);
         // D2: child-process WS target = local gateway ([signaling] local_port or default 17980)
-        cmd.push_str(&format!(" --gateway {}", signaling_gateway_url(cfg)?));
+        path_safe::push_flag(&mut cmd, "--gateway", &signaling_gateway_url(cfg)?);
         // encoder-param passthrough (streams config surface — encoder_backend/bitrate/gop; defaults fall back on the streamer side)
         if let Some(sc) = stream_cfgs.get(stream) {
             // backend decision (truth table): h264 × unset/auto → pin explicit software (PIT-156 root fix)
             if let Some(b) = resolved_encoder_backend(&sc.codec, sc.encoder_backend.as_deref()) {
-                cmd.push_str(&format!(" --encoder-backend {b}"));
+                path_safe::push_flag(&mut cmd, "--encoder-backend", b);
             }
             // qos-framerate-priority AD-2: the single merge decision point — explicit keys > stream_mode bundle;
             // stream_mode legality was already enforced in stream_configs(), so this expect is only a guard.
@@ -951,32 +993,30 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
                     Deg::MaintainResolution => "resolution",
                     Deg::Balanced => "balanced",
                 };
-                cmd.push_str(&format!(" --degradation {d}"));
+                path_safe::push_flag(&mut cmd, "--degradation", d);
             }
             if bundle.content_hint == Hint::Fluid {
-                cmd.push_str(" --content-hint fluid");
+                path_safe::push_flag(&mut cmd, "--content-hint", "fluid");
             }
             if let Some(k) = bitrate {
-                cmd.push_str(&format!(" --bitrate-kbps {k}"));
+                path_safe::push_flag(&mut cmd, "--bitrate-kbps", &k.to_string());
             }
             if let Some(k) = min_bitrate {
-                cmd.push_str(&format!(" --min-bitrate-kbps {k}"));
+                path_safe::push_flag(&mut cmd, "--min-bitrate-kbps", &k.to_string());
             }
             if let Some(g) = sc.keyframe_interval {
-                cmd.push_str(&format!(" --keyframe-interval {g}"));
+                path_safe::push_flag(&mut cmd, "--keyframe-interval", &g.to_string());
             }
         }
         if !config_path.as_os_str().is_empty() {
-            cmd.push_str(&format!(
-                " --config {} --token {}/{}-stream.token",
-                config_path.display(),
-                token_dir.display(),
-                stream
-            ));
+            let token = format!("{token_dir_abs}/{stream}-stream.token");
+            tokens.push(token.clone());
+            path_safe::push_flag(&mut cmd, "--config", &config_path_display);
+            path_safe::push_flag(&mut cmd, "--token", &token);
         }
         push_app(&mut out, &name, &cmd, "always", log_dir.as_deref());
     }
-    Ok(out)
+    Ok(RenderedOxfile { text: out, tokens })
 }
 
 /// Expected process names (E1 topology-monitor desired state; same instance-naming source as oxfile generation, DRY).
@@ -1184,11 +1224,13 @@ fn instance_name(kind: &str, id: &str) -> String {
 /// Process executable path: the host CLI's own directory (same target artifacts); under test current_exe lives
 /// in deps/, so fall back to the bare name (tests only assert command-line substrings).
 // ponytail: the bare name relies on PATH; pin absolute paths at the deployment stage (A4 script/packaging).
-fn exe_cmd(name: &str) -> String {
+fn exe_cmd(name: &str) -> Result<String, String> {
+    // Same gate as every other rendered path: a non-UTF-8 install dir used to be lossily mangled
+    // here and the app then failed to spawn with no explanation.
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join(name).to_string_lossy().into_owned()))
-        .unwrap_or_else(|| name.to_string())
+        .and_then(|p| p.parent().map(|d| path_safe::validate_render_path(d.join(name))))
+        .unwrap_or_else(|| Ok(name.to_string()))
 }
 
 fn push_app(
@@ -1199,7 +1241,10 @@ fn push_app(
     log_dir: Option<&str>,
 ) {
     out.push_str(&format!(
-        "[[apps]]\nname = \"{name}\"\ncommand = \"{command}\"\nrestart_policy = \"{restart_policy}\"\n"
+        "[[apps]]\nname = {}\ncommand = {}\nrestart_policy = {}\n",
+        path_safe::toml_string(name),
+        path_safe::toml_string(command),
+        path_safe::toml_string(restart_policy)
     ));
     // D-H13 + PIT: absolute log paths (instance run/logs) — OxMgr resolves relative paths against the daemon cwd,
     // and a leftover daemon with misaligned reuse yields failed to create ./run/logs; the pathless variant (doctor) keeps them relative.
@@ -1208,7 +1253,11 @@ fn push_app(
         Some(d) => (format!("{d}/{name}.out.log"), format!("{d}/{name}.err.log")),
         None => (format!("logs/{name}.out.log"), format!("logs/{name}.err.log")),
     };
-    out.push_str(&format!("[apps.logs]\nstdout = \"{stdout}\"\nstderr = \"{stderr}\"\n\n"));
+    out.push_str(&format!(
+        "[apps.logs]\nstdout = {}\nstderr = {}\n\n",
+        path_safe::toml_string(&stdout),
+        path_safe::toml_string(&stderr)
+    ));
 }
 
 #[cfg(test)]
@@ -1475,11 +1524,12 @@ sources:
     fn oxfile_wires_remote_server_and_psk() {
         let cfg = "host:\n  device_id: \"x\"\nsignaling:\n  server_url: \"ws://192.168.2.127:9800/ws\"\n  psk: \"prod-psk\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n";
         let ox = to_oxfile(cfg).unwrap();
-        assert!(ox.contains("--remote ws://192.168.2.127:9800/ws"));
-        assert!(ox.contains("--psk prod-psk"));
+        let agent = argv_line(&ox, &app_name("agent"));
+        assert!(agent.contains("--remote ws://192.168.2.127:9800/ws"), "agent: {agent}");
+        assert!(agent.contains("--psk prod-psk"), "agent: {agent}");
         // unset → not generated (agent builtin default)
         let ox2 = to_oxfile("host:\n  device_id: \"x\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n").unwrap();
-        assert!(!ox2.contains("--remote"));
+        assert!(!argv_line(&ox2, &app_name("agent")).contains("--remote"));
         assert!(!ox2.contains("--psk"));
     }
 
@@ -1510,8 +1560,9 @@ sources:
         // daemon-cwd independence) and carries NO vendor oxmgr watch — the agent file-watch bell invoking
         // config_core is the sole local-edit path.
         let dir = tempfile::tempdir().unwrap();
-        let ox = to_oxfile_in_dir(CFG_V0, dir.path()).expect("to_oxfile_in_dir");
-        let expected_cwd = format!("cwd = \"{}\"", dir.path().display());
+        let ox = to_oxfile_in_dir(CFG_V0, dir.path()).expect("to_oxfile_in_dir").text;
+        let expected_cwd =
+            format!("cwd = {}", path_safe::toml_string(&dir.path().to_string_lossy()));
         assert!(ox.contains(&expected_cwd), "the oxfile should pin the instance cwd: {ox}");
         assert!(ox.contains("\n[apps") || ox.contains("[apps"), "roster still renders: {ox}");
         assert!(!ox.contains("watch"), "vendor watch retired — no watch lines may render: {ox}");
@@ -1519,19 +1570,29 @@ sources:
         // the pathless variant (for doctor) carries neither cwd nor watch
         let pathless = to_oxfile(CFG_V0).unwrap();
         assert!(!pathless.contains("watch"), "the to_oxfile pathless variant should not watch");
-        assert!(!pathless.contains("cwd = \""), "the to_oxfile pathless variant carries no cwd");
+        assert!(!pathless.contains("cwd = "), "the to_oxfile pathless variant carries no cwd");
     }
 
     /// G1: host-agent carries --token like the recorder (agent.token, Monitor ACL) —
     /// every oxfile process is fully credentialed; agent data-flow monitoring is no longer tokenless.
+    /// Ruling 3 guard: every `--token` the rendered text references must also be in the structured
+    /// token list. A future append site that forgets to record its token would otherwise disarm the
+    /// C40 pre-check silently.
+    #[test]
+    fn token_list_matches_every_token_arg_in_the_rendered_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let rendered = to_oxfile_in_dir(CFG_V0, dir.path()).expect("to_oxfile_in_dir");
+        let in_text = rendered.text.matches("--token").count();
+        assert_eq!(in_text, rendered.tokens.len(), "text: {}", rendered.text);
+        // the pathless variant never carries token paths (ruling 11)
+        assert!(!to_oxfile(CFG_V0).unwrap().contains("--token"));
+    }
+
     #[test]
     fn oxfile_wires_agent_token() {
         let dir = tempfile::tempdir().unwrap();
-        let ox = to_oxfile_in_dir(CFG_V0, dir.path()).expect("to_oxfile_in_dir");
-        let agent_line = ox
-            .lines()
-            .find(|l| l.contains("command") && l.contains("host-agent"))
-            .expect("agent command line: {ox}");
+        let ox = to_oxfile_in_dir(CFG_V0, dir.path()).expect("to_oxfile_in_dir").text;
+        let agent_line = argv_line(&ox, &app_name("agent"));
         assert!(
             agent_line.contains("--token") && agent_line.contains("agent.token"),
             "host-agent should carry --token agent.token: {agent_line}"
@@ -1565,10 +1626,7 @@ sources:
     fn oxfile_wires_signaling_room_to_agent() {
         let with_room = format!("{CFG_V0}signaling:\n  room: \"ms-car7\"\n");
         let ox = to_oxfile(&with_room).expect("to_oxfile");
-        let agent_line = ox
-            .lines()
-            .find(|l| l.contains("command") && l.contains("host-agent"))
-            .expect("agent command line: {ox}");
+        let agent_line = argv_line(&ox, &app_name("agent"));
         assert!(
             agent_line.contains("--room ms-car7"),
             "host-agent should carry --room ms-car7: {agent_line}"
@@ -1579,10 +1637,7 @@ sources:
         // (fleet-safe default); "vehicle" only remains when the hostname is unreadable.
         let fallback =
             signaling_room(CFG_V0).unwrap().expect("unset room falls back to hostname/vehicle");
-        let agent_line2 = ox2
-            .lines()
-            .find(|l| l.contains("command") && l.contains("host-agent"))
-            .expect("agent command line: {ox2}");
+        let agent_line2 = argv_line(&ox2, &app_name("agent"));
         assert!(
             agent_line2.contains(&format!("--room {fallback}")),
             "agent must carry the derived room ({fallback}): {agent_line2}"
@@ -1595,10 +1650,7 @@ sources:
     fn oxfile_wires_audio_room_to_host_audio() {
         let with_room = format!("{CFG_V0}signaling:\n  room: \"ms-deploy-car1\"\n");
         let ox = to_oxfile(&with_room).expect("to_oxfile");
-        let audio_line = ox
-            .lines()
-            .find(|l| l.contains("command") && l.contains("host-audio"))
-            .expect("host-audio command line: {ox}");
+        let audio_line = argv_line(&ox, &app_name("audio"));
         assert!(
             audio_line.contains("--room audio-ms-deploy-car1"),
             "host-audio should carry --room audio-ms-deploy-car1: {audio_line}"
@@ -1607,10 +1659,7 @@ sources:
         // C-ruling: unset room -> audio-<hostname-fallback> (was audio-vehicle).
         let fallback =
             signaling_room(CFG_V0).unwrap().expect("unset room falls back to hostname/vehicle");
-        let audio_line2 = ox2
-            .lines()
-            .find(|l| l.contains("command") && l.contains("host-audio"))
-            .expect("host-audio command line: {ox2}");
+        let audio_line2 = argv_line(&ox2, &app_name("audio"));
         assert!(
             audio_line2.contains(&format!("--room audio-{fallback}")),
             "host-audio must carry the derived audio room: {audio_line2}"
@@ -1760,18 +1809,12 @@ streams:
     source: "cam0"
 "#;
         let ox = to_oxfile(cfg).unwrap();
-        let cam_line = ox
-            .lines()
-            .find(|l| l.contains("command") && l.contains("--camera cam0"))
-            .expect("cam0 capturer command line");
+        let cam_line = argv_line(&ox, &instance_name(&app_name("capturer"), "cam0"));
         assert!(
             cam_line.contains("--reconnect-ms 3000"),
             "a camera source should pass reconnect_ms through: {cam_line}"
         );
-        let gen_line = ox
-            .lines()
-            .find(|l| l.contains("command") && l.contains("--camera gen0"))
-            .expect("gen0 capturer command line");
+        let gen_line = argv_line(&ox, &instance_name(&app_name("capturer"), "gen0"));
         assert!(
             !gen_line.contains("--reconnect-ms"),
             "a generator source must not add --reconnect-ms: {gen_line}"
@@ -1780,10 +1823,7 @@ streams:
         let no_reconnect =
             "sources:\n  - id: \"cam1\"\n    mode: \"camera\"\n    input: \"/dev/video0\"\n";
         let ox2 = to_oxfile(no_reconnect).unwrap();
-        let cam1_line = ox2
-            .lines()
-            .find(|l| l.contains("command") && l.contains("--camera cam1"))
-            .expect("cam1 capturer command line");
+        let cam1_line = argv_line(&ox2, &instance_name(&app_name("capturer"), "cam1"));
         assert!(
             !cam1_line.contains("--reconnect-ms"),
             "unset reconnect_ms emits nothing: {cam1_line}"
@@ -1808,20 +1848,14 @@ streams:
     fn oxfile_wires_stream_encoder_params() {
         let cfg = "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    source: \"cam0\"\n    codec: \"h264\"\n    encoder_backend: \"hardware\"\n    bitrate_kbps: 3500\n    keyframe_interval: 4\n  - id: \"s1\"\n    source: \"cam0\"\n";
         let ox = to_oxfile(cfg).unwrap();
-        let s0_line = ox
-            .lines()
-            .find(|l| l.contains("command") && l.contains("--stream s0"))
-            .expect("s0 streamer command line");
+        let s0_line = streamer_cmd(&ox, "s0");
         assert!(
             s0_line.contains("--encoder-backend hardware"),
             "encoder_backend should pass through: {s0_line}"
         );
         assert!(s0_line.contains("--bitrate-kbps 3500"), "bitrate should pass through: {s0_line}");
         assert!(s0_line.contains("--keyframe-interval 4"), "gop should pass through: {s0_line}");
-        let s1_line = ox
-            .lines()
-            .find(|l| l.contains("command") && l.contains("--stream s1"))
-            .expect("s1 streamer command line");
+        let s1_line = streamer_cmd(&ox, "s1");
         // s1 writes no codec → default h264 → the truth table pins software (D282; explicit backends are still passed through)
         assert!(
             s1_line.contains("--encoder-backend software"),
@@ -1833,11 +1867,30 @@ streams:
 
     // ── qos-framerate-priority T4: stream_mode bundle merge / flag emission (table-driven) ──
 
-    fn streamer_cmd(ox: &str, stream: &str) -> String {
-        ox.lines()
-            .find(|l| l.contains("command") && l.contains(&format!("--stream {stream}")))
-            .expect("streamer command line")
+    /// Decode the oxfile the way OxMgr does: parse the TOML, then take `[[apps]] command` verbatim.
+    /// Assertions against this never have to know about TOML escaping.
+    fn command_of(ox: &str, app: &str) -> String {
+        let val: toml::Value = toml::from_str(ox).expect("oxfile must be valid TOML");
+        val.get("apps")
+            .and_then(|a| a.as_array())
+            .and_then(|apps| {
+                apps.iter()
+                    .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(app))
+                    .and_then(|a| a.get("command").and_then(|c| c.as_str()))
+            })
+            .unwrap_or_else(|| panic!("app {app} has no command in:\n{ox}"))
             .to_string()
+    }
+
+    /// A command string joined back with single spaces after OxMgr's own splitting — so assertions can
+    /// search for `--flag value` without knowing either the TOML or the argv quoting rules.
+    fn argv_line(ox: &str, app: &str) -> String {
+        path_safe::split_oxmgr_command(&command_of(ox, app)).join(" ")
+    }
+
+    /// The streamer app for a stream id.
+    fn streamer_cmd(ox: &str, stream: &str) -> String {
+        argv_line(ox, &instance_name(&app_name("streamer"), stream))
     }
 
     fn qos_cfg(stream_body: &str) -> String {
@@ -2252,16 +2305,19 @@ control:
 
     #[test]
     fn control_key_file_injected_into_controller_app() {
-        let ox = to_oxfile_in_dir(CFG_CONTROL, Path::new("/opt/h")).unwrap();
+        let ox = to_oxfile_in_dir(CFG_CONTROL, Path::new("/opt/h")).unwrap().text;
         // the relative path is absolutized against the instance root; only the controller app carries the arg
-        assert!(ox.contains("--hmac-key-file /opt/h/etc/control.hmac.key"), "{ox}");
+        let line = argv_line(&ox, &app_name("controller"));
+        assert!(line.contains("--hmac-key-file /opt/h/etc/control.hmac.key"), "controller: {line}");
+        // one occurrence in the command value + one in the TOML-escaped command key context is not possible;
+        // the flag appears exactly once because only the controller app receives it.
         assert_eq!(ox.matches("--hmac-key-file").count(), 1);
     }
 
     #[test]
     fn control_absent_means_byte_identical_oxfile() {
         // absent-section zero perturbation (same provable shape as stream_mode balanced): the old config renders without the new arg
-        let ox = to_oxfile_in_dir(CFG_V0, Path::new("/opt/h")).unwrap();
+        let ox = to_oxfile_in_dir(CFG_V0, Path::new("/opt/h")).unwrap().text;
         assert!(!ox.contains("--hmac-key-file"));
         assert!(!ox.contains("hmac"));
     }

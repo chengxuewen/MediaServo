@@ -5,6 +5,7 @@
 //!   wire_major=1: v1 payload (MSF1 extension + 3 I420 planes), meta.version=1;
 //!                 frame_bytes is derived from 1920x1080 (3110400) and the argument is ignored.
 
+use mediaservo_common::path_safe;
 use mediaservo_link::{
     CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, FrameBus, FrameMeta, FrameTopic,
     NodeAcl, NodeId, Role,
@@ -44,7 +45,10 @@ fn v1_payload() -> Vec<u8> {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = path_safe::utf8_args_tail().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
     let topic = args.first().cloned().unwrap_or_else(|| "camera/crash/raw".to_string());
     let wire: u8 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
     let frame_bytes: usize = if wire == 1 {

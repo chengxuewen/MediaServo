@@ -16,6 +16,7 @@
 //!   (**no** `stop/delete --namespace` flags; the config target auto-resolves all apps
 //!   inside the oxfile, see the "Lifecycle" section of CLI.md).
 
+use mediaservo_common::path_safe;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -71,7 +72,13 @@ fn eprint_usage() {
 }
 
 fn main() {
-    let mut args = std::env::args();
+    // args_os + explicit refusal: std::env::args() panics (exit 101, no message) on a path in a legacy
+    // encoding; every path we render lands in UTF-8 config files, so refusing up front is honest.
+    let argv = path_safe::utf8_args().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    let mut args = argv.into_iter();
     let _prog = args.next();
     let Some(cmd) = args.next() else {
         print_usage();
@@ -2025,17 +2032,28 @@ fn render_unit_text(
     dir: &std::path::Path,
     oxmgr: &std::path::Path,
     cli: &std::path::Path,
-) -> String {
+) -> Result<String, String> {
+    // host-path-space-safety ruling 8: Environment=/ExecStart= are quoted (systemd splits on whitespace
+    // otherwise), ConditionPathExists= must NOT be quoted (it is a whole-line path), and every setting
+    // expands specifiers — an unescaped `%` is silently replaced (measured: %n became the unit name).
     let env_block = startup_daemon_env(dir)
         .iter()
-        .map(|(k, v)| format!("         Environment={k}={v}"))
+        .map(|(k, v)| format!("         Environment={}", path_safe::systemd_env_assignment(k, v)))
         .collect::<Vec<_>>()
         .join("\n");
-    format!(
+    // Ruling 5: refuse instead of silently substituting a lossy form.
+    let ox_disp = path_safe::validate_render_path(oxmgr)?;
+    let cli_disp = if cli.as_os_str().is_empty() {
+        String::new()
+    } else {
+        path_safe::validate_render_path(cli)?
+    };
+    let dir_disp = path_safe::validate_render_path(dir)?;
+    Ok(format!(
         "[Unit]
-         Description=MediaServo host oxmgr daemon ({dir})
+         Description=MediaServo host oxmgr daemon ({dir_esc})
          After=network.target
-         ConditionPathExists={ox}
+         ConditionPathExists={ox_pct}
          
          [Service]
          Type=simple
@@ -2043,7 +2061,7 @@ fn render_unit_text(
          Environment=OXMGR_LOG_MAX_SIZE_MB=10
          Environment=OXMGR_LOG_MAX_FILES=3
          Environment=OXMGR_LOG_MAX_DAYS=7
-         ExecStart={ox} daemon run
+         ExecStart={ox_quoted} daemon run
          Restart=always
          RestartSec=2
          TimeoutStartSec=240
@@ -2052,7 +2070,9 @@ fn render_unit_text(
          [Install]
          WantedBy=default.target
 ",
-        ox = oxmgr.display(),
+        ox_pct = path_safe::systemd_escape_percent(&ox_disp),
+        ox_quoted = path_safe::quote_systemd_item(&path_safe::systemd_escape_percent(&ox_disp)),
+        dir_esc = path_safe::systemd_escape_percent(&dir_disp),
         post = if cli.as_os_str().is_empty() {
             String::new()
         } else {
@@ -2061,14 +2081,16 @@ fn render_unit_text(
             // run our own idempotent `apply` (k13 liveness guard does the rest). Wait up
             // to ~120s for a synced clock, then proceed best-effort; ALWAYS exit 0 (a
             // failing ExecStartPost x Restart=always = restart storm, the L209 lesson).
+            // The body sits inside single quotes for /bin/sh, so an embedded ' must be closed and escaped;
+            // both values are also %%-escaped for systemd's specifier expansion.
+            let sh_sq = |s: &str| path_safe::systemd_escape_percent(s).replace('\'', "'\\''");
             format!(
                 "ExecStartPost=/bin/sh -c 'for i in $(seq 1 90); do if [ \"$i\" -ge 60 ] || timedatectl show-properties --value -p NTPSynchronized 2>/dev/null | grep -q yes; then \"{}\" apply \"{}\" && break; fi; sleep 2; done; exit 0'",
-                cli.display(),
-                dir.display()
+                sh_sq(&cli_disp),
+                sh_sq(&dir_disp)
             )
-        },
-        dir = dir.display()
-    )
+        }
+    ))
 }
 
 fn run_oxmgr_in(dir: Option<&std::path::Path>, args: &[&str]) -> i32 {
@@ -2793,10 +2815,14 @@ fn startup_uninstall_unit(unit: &str) -> i32 {
 
 /// Autostart unit name (derived from the instance dir — each instance autostarts on its own, no overwrite contention by design)
 fn startup_unit_name(dir: &std::path::Path) -> String {
-    let raw = dir.to_string_lossy().replace(['/', '\\', ' '], "-");
-    let raw = raw.trim_start_matches('-');
-    // the default brand keeps the legacy "oxmgr-host-*" form (brand.rs mapping); branded is "oxmgr-<brand>-*"
-    format!("{}{raw}.service", mediaservo_common::brand::media_brand().unit_prefix)
+    // host-path-space-safety ruling 8/12: systemd's own escaping (a unit name may only contain ASCII
+    // alphanumerics plus `: - _ . \`), plus a hash suffix when the result would exceed 255 bytes.
+    // The same input as before yields the same name (verified against `systemd-escape --path`), so
+    // installed units keep their names; CJK / percent / overlong paths now produce a valid name.
+    let prefix = mediaservo_common::brand::media_brand().unit_prefix;
+    let path = dir.to_string_lossy();
+    let escaped = path_safe::unit_name_escape_path(&path);
+    path_safe::unit_name_within_limit(prefix, &escaped)
 }
 
 /// oxmgr binary path of the instance daemon (same dir as the host CLI)
@@ -2924,7 +2950,13 @@ fn startup_install(dir: &std::path::Path) -> i32 {
     };
     // idempotent: overwrite own unit (rerunning on for the same instance = refresh)
     let cli = std::env::current_exe().unwrap_or_default();
-    let unit = render_unit_text(dir, &oxmgr, &cli);
+    let unit = match render_unit_text(dir, &oxmgr, &cli) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("startup on: {e}");
+            return 2;
+        }
+    };
     let home = mediaservo_host::translate::oxmgr_home(dir);
     if let Some(parent) = unit_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -3145,12 +3177,24 @@ fn agent_port_in_use(dir: &std::path::Path) -> Option<u16> {
     .ok()
 }
 
+/// argv of a `/proc/<pid>/cmdline` blob (NUL-separated). A space-joined string from a legacy caller or a
+/// test fixture still splits on whitespace, so both shapes work.
+fn cmdline_argv(cmdline: &str) -> Vec<String> {
+    if cmdline.contains('\0') {
+        return path_safe::proc_argv(cmdline.as_bytes());
+    }
+    cmdline.split(char::is_whitespace).map(str::to_string).filter(|s| !s.is_empty()).collect()
+}
+
 /// Extract the host instance dir from a process cmdline (brand-compat: an exe name ending in "-agent" hits, PIT-155).
 fn probe_agent_dir(cmdline: &str) -> Option<std::path::PathBuf> {
-    let cfg_marker = "--config";
-    let mut parts = cmdline.split_whitespace();
+    // The cmdline is NUL-separated on Linux; splitting on whitespace used to truncate a `--config` path
+    // containing a space (ruling 6). Callers that only have a space-joined string still work, because an
+    // empty NUL split just yields one item.
+    let argv = cmdline_argv(cmdline);
+    let mut parts = argv.iter();
     while let Some(p) = parts.next() {
-        if p == cfg_marker
+        if p == "--config"
             && let Some(path) = parts.next()
         {
             let cfg = std::path::Path::new(path);
@@ -3164,9 +3208,8 @@ fn probe_agent_dir(cmdline: &str) -> Option<std::path::PathBuf> {
 
 /// Decide whether a process cmdline is a host agent (brand-compat: exe name ends with "-agent").
 fn is_agent_cmdline(cmdline: &str) -> bool {
-    cmdline
-        .split_whitespace()
-        .next()
+    let argv = cmdline_argv(cmdline);
+    argv.first()
         .and_then(|exe| std::path::Path::new(exe).file_name())
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.ends_with("-agent"))
@@ -3181,8 +3224,11 @@ fn find_other_instance_dir() -> Option<std::path::PathBuf> {
             for e in entries.flatten() {
                 let pid = e.file_name();
                 let Some(pid) = pid.to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-                let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?;
-                let cmdline = cmdline.replace('\0', " ");
+                // Read as bytes and keep the NUL separators: replacing them with spaces lost the
+                // argument boundaries for any path containing a space (ruling 6).
+                let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+                let argv = path_safe::proc_argv(&raw);
+                let cmdline = argv.join("\0");
                 if is_agent_cmdline(&cmdline)
                     && let Some(d) = probe_agent_dir(&cmdline)
                 {
@@ -3389,7 +3435,8 @@ mod k12_surface_tests {
             &root,
             std::path::Path::new("/usr/bin/oxmgr"),
             std::path::Path::new("/x/bin/mediaservo-host"),
-        );
+        )
+        .expect("render unit");
         // k19/k20: deleted-tree guard + boot apply hook must be in every rendered unit
         assert!(unit.contains("ConditionPathExists=/usr/bin/oxmgr"), "{unit}");
         assert!(unit.contains("TimeoutStartSec=240"), "{unit}");
@@ -3404,7 +3451,10 @@ mod k12_surface_tests {
                     .any(|k| kv.starts_with(*k))
             })
             .map(|kv| {
-                let (k, v) = kv.split_once('=').unwrap();
+                // Ruling 8: the assignment is quoted as a whole; read it back through the paired parser
+                // instead of assuming a bare `KEY=value` (that assumption is what the fix removes).
+                let item = path_safe::split_systemd_argv(kv).into_iter().next().unwrap_or_default();
+                let (k, v) = item.split_once('=').unwrap();
                 (k.to_string(), v.to_string())
             })
             .collect();

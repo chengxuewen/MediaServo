@@ -1,5 +1,6 @@
 use futures_util::FutureExt;
 use mediaservo_common::auth::JwtAuth;
+use mediaservo_common::path_safe;
 use mediaservo_server::admin;
 use mediaservo_server::config;
 use mediaservo_server::floor;
@@ -48,7 +49,12 @@ fn print_usage() {
 /// `run` -> daemon (explicit form); no args/`--config`/unknown -> daemon fallback (hard backward-compat gate:
 /// systemd/compose/docker direct-start chain behavior is byte-identical).
 fn main() {
-    let argv: Vec<String> = std::env::args().collect();
+    // args_os + explicit refusal (ruling 7): std::env::args() panics on a non-UTF-8 argument, which
+    // used to abort the server CLI with exit 101 and no message.
+    let argv: Vec<String> = path_safe::utf8_args().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
     let first = argv.get(1).map(String::as_str);
     if matches!(first, Some("-h") | Some("-H") | Some("--help")) {
         print_usage();

@@ -12,6 +12,7 @@
 //! T1b3 (k2/k11/EX-3): all three config bells (push-immediate, file-watch, boot) execute through
 //! [`mediaservo_host::config_core`] -- the file write is the bell, the core is the executor.
 
+use mediaservo_common::path_safe;
 use mediaservo_host::config_core::{
     self, ExecuteOpts, Outcome, Topology, WatchAction, file_hash, short12, watch_tick,
 };
@@ -30,7 +31,7 @@ fn parse_args() -> Result<(GatewayConfig, Option<String>, Option<String>), Strin
     let mut cfg = GatewayConfig::default();
     let mut config_path: Option<String> = None;
     let mut token_path: Option<String> = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--port" => {
@@ -446,4 +447,10 @@ async fn wait_shutdown() {
     {
         tokio::signal::ctrl_c().await.expect("ctrl_c handler");
     }
+}
+
+/// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+fn fail_exit(msg: &str, code: i32) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(code)
 }

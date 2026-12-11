@@ -353,8 +353,13 @@ fn write_oxfile(run_dir: &Path) -> Result<(), String> {
         .ok()
         .and_then(|c| serde_yaml::from_str::<mediaservo_common::config::ServerConfig>(&c).ok());
     let (_, _, weaknet_port) = resolved_ports(yaml_cfg.as_ref());
-    let new_text =
-        render_oxfile(&absolute(dir), &bin, &caddy_command(), &sfu_env_passthrough(), weaknet_port);
+    let new_text = render_oxfile(
+        &absolute(dir),
+        &bin,
+        &caddy_command(),
+        &sfu_env_passthrough(),
+        weaknet_port,
+    )?;
     let path = run_dir.join("oxfile.toml");
     let bak = run_dir.join("oxfile.toml.bak");
     let (old, source) = match std::fs::read_to_string(&path) {
@@ -1543,7 +1548,8 @@ mod tests {
             "caddy",
             &[],
             templates::WEAKNET_SERVE_PORT,
-        );
+        )
+        .expect("render_oxfile");
         std::fs::write(run.join("oxfile.toml"), &old_ox).expect("oxfile");
         std::fs::write(etc.join("Caddyfile"), "8080 {\n\treverse_proxy 127.0.0.1:9800\n}\n")
             .expect("caddy");

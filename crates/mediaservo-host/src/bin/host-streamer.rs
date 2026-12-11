@@ -15,6 +15,7 @@
 //! 127.0.0.1); the whole-vehicle PSK lives on host-agent's remote connection. Room = `stream-<id>`
 //! (the gateway intercepts RoomJoin and rewrites it to the vehicle room, folding multiple streams into one vehicle session).
 
+use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -71,7 +72,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter();
     let mut stream: Option<String> = None;
     let mut config: Option<PathBuf> = None;
     let mut token: Option<PathBuf> = None;
@@ -924,6 +925,12 @@ async fn main() -> ExitCode {
     }
     tracing::info!("streamer stopped (exit={exit_code})");
     ExitCode::from(exit_code)
+}
+
+/// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+fn fail_exit(msg: &str, code: i32) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(code)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@
 //! (payload = FrameMeta 36B + packed I420, matching the deck closed_loop wire format). desktop / subscriber
 //! unimplemented — explicit error exit (no silent downgrade, C36).
 
+use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -50,7 +51,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    parse_args_from(std::env::args().skip(1))
+    parse_args_from(path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter())
 }
 
 fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Args, String> {
@@ -463,6 +464,12 @@ async fn main() -> ExitCode {
         }
         BackendKind::Unsupported(_) => unreachable!("handled before dispatch"),
     }
+}
+
+/// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+fn fail_exit(msg: &str, code: i32) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(code)
 }
 
 #[cfg(test)]

@@ -72,11 +72,14 @@ fn legacy_cameras_and_camera_keys_still_parse() {
 fn to_oxfile_in_dir_appends_config_and_token_paths() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n";
-    let ox = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
-    // absolute paths + per-source token file
+    let rendered = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
+    let ox = &rendered.text;
+    // absolute paths + per-source token file — now quoted (host-path-space-safety ruling 4)
     let abs = std::path::absolute(dir.path()).unwrap();
-    assert!(ox.contains(&format!("--config {}/etc/host.yaml", abs.display())));
-    assert!(ox.contains(&format!("--token {}/etc/link/cam0.token", abs.display())));
+    assert!(ox.contains(&format!("\"--config\" \"{}/etc/host.yaml\"", abs.display())));
+    assert!(ox.contains(&format!("\"--token\" \"{}/etc/link/cam0.token\"", abs.display())));
+    // the renderer reports the same token set structurally (ruling 3)
+    assert_eq!(rendered.tokens, vec![format!("{}/etc/link/cam0.token", abs.display())]);
     // streamer lines append --gateway/--config/--token (D2 gateway + C2 same shape). Between --gateway and
     // --config encoding flags may be inserted (D282 default h264 -> --encoder-backend software), hence separate pins.
     assert!(
@@ -152,11 +155,14 @@ fn to_oxfile_in_dir_recorder_appends_config_and_token_paths() {
     // C3: the recorder fixed app appends --config/--token in the same shape as capturer/streamer
     let dir = tempfile::tempdir().unwrap();
     let cfg = "sources:\n  - id: \"cam0\"\nrecord:\n  enabled: true\n";
-    let ox = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
+    let rendered = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
+    let ox = &rendered.text;
     let abs = std::path::absolute(dir.path()).unwrap();
-    assert!(ox.contains("host-recorder --config"));
-    assert!(ox.contains(&format!("--config {}/etc/host.yaml", abs.display())));
-    assert!(ox.contains(&format!("--token {}/etc/link/recorder.token", abs.display())));
+    assert!(ox.contains("\"host-recorder\" \"--config\""));
+    assert!(ox.contains(&format!("\"--config\" \"{}/etc/host.yaml\"", abs.display())));
+    assert!(
+        ox.contains(&format!("\"--token\" \"{}/etc/link/host-recorder.token\"", abs.display()))
+    );
     // the no-paths variant keeps the A2 shape(no args)
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
     assert!(ox.contains("name = \"host-recorder\""));
@@ -196,10 +202,13 @@ fn signaling_gateway_url_resolution_and_streamer_arg() {
         "ws://127.0.0.1:17980/ws"
     );
     // the streamer command appends --gateway (consistent across with-paths and no-paths variants)
-    let ox =
-        mediaservo_host::translate::to_oxfile_in_dir(cfg, std::path::Path::new("/tmp/x")).unwrap();
+    let ox = mediaservo_host::translate::to_oxfile_in_dir(cfg, std::path::Path::new("/tmp/x"))
+        .unwrap()
+        .text;
     assert!(
-        ox.contains("--stream s0 --gateway ws://127.0.0.1:18000/ws") && ox.contains("--config"),
+        ox.contains("\"--stream\" \"s0\"")
+            && ox.contains("\"--gateway\" \"ws://127.0.0.1:18000/ws\"")
+            && ox.contains("--config"),
         "the streamer line should carry --gateway, got:\n{ox}"
     );
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
@@ -214,13 +223,14 @@ fn to_oxfile_in_dir_passes_config_to_host_agent() {
     // E1: agent topology-monitor desired-state data source - appends --config in the same shape as recorder
     let dir = tempfile::tempdir().unwrap();
     let cfg = "sources:\n  - id: \"cam0\"\n";
-    let ox = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
+    let rendered = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
+    let ox = &rendered.text;
     let abs = std::path::absolute(dir.path()).unwrap();
     assert!(
-        ox.contains("host-agent --config"),
+        ox.contains("\"host-agent\" \"--config\""),
         "the agent command should carry --config, got:\n{ox}"
     );
-    assert!(ox.contains(&format!("--config {}/etc/host.yaml", abs.display())));
+    assert!(ox.contains(&format!("\"--config\" \"{}/etc/host.yaml\"", abs.display())));
     // the no-paths variant keeps the A2 shape(no args)
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
     assert!(!ox.contains("host-agent --config"));
