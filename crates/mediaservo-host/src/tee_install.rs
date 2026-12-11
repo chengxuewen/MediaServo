@@ -25,16 +25,15 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 use mediaservo_diag::tee::TeeStats;
 
 /// The process's tee handle: stats observability + late bus attach.
 pub struct TeeHandle {
     stats: Arc<TeeStats>,
-    /// The publish switch both streams consult (None until attach).
-    publish: Arc<Mutex<Option<PublishSlot>>>,
-    attached: Mutex<bool>,
+    /// The publish switch both streams consult (unset until attach).
+    publish: Arc<OnceLock<PublishSlot>>,
     role: String,
 }
 
@@ -48,8 +47,10 @@ impl TeeHandle {
     /// before the attach were write-back only (startup noise — acceptable
     /// and documented). Idempotent: a second call is a no-op.
     pub fn attach_bus(&self, token_path: &Path) -> Result<(), String> {
-        let mut attached = self.attached.lock().expect("attach lock");
-        if *attached {
+        // F1: OnceLock::set is the idempotency guard (a second attach is a
+        // no-op) and readers never take a lock — no poison, no contention, and
+        // no lock held across the bus publish.
+        if self.publish.get().is_some() {
             return Ok(());
         }
         let bytes = std::fs::read(token_path).map_err(|e| e.to_string())?;
@@ -57,12 +58,13 @@ impl TeeHandle {
             mediaservo_link::TokenFile::decode(&bytes).map_err(|e| e.to_string())?;
         let bus = mediaservo_link::FrameBus::attach("", &token, &verifying_key)
             .map_err(|e| e.to_string())?;
-        *self.publish.lock().expect("publish slot") = Some(PublishSlot {
+        let slot = PublishSlot {
             // The bus is shared by both streams' publish path — one
             // FrameBusSink (one topic, one seq counter for the process).
             sink: mediaservo_diag::bus_sink::FrameBusSink::new(Arc::new(bus), &self.role),
-        });
-        *attached = true;
+        };
+        // A concurrent second attach loses the race; both outcomes are fine.
+        let _ = self.publish.set(slot);
         Ok(())
     }
 
@@ -77,13 +79,15 @@ impl TeeHandle {
 struct StreamSink {
     role: String,
     stream: &'static str,
-    publish: Arc<Mutex<Option<PublishSlot>>>,
+    publish: Arc<OnceLock<PublishSlot>>,
 }
 
 impl mediaservo_diag::tee::LineSink for StreamSink {
     fn accept(&mut self, line: &[u8]) {
-        let slot = self.publish.lock().expect("publish slot");
-        if let Some(PublishSlot { sink }) = slot.as_ref() {
+        // F1: lock-free read — no mutex held across the bus publish, so a slow
+        // publish can never stall the other stream's write-back (L5=B: the
+        // business path must never block).
+        if let Some(PublishSlot { sink }) = self.publish.get() {
             // Payload: L3 mixed form + the stream field (§1.9.3).
             let payload = serde_json::json!({
                 "role": self.role,
@@ -102,7 +106,7 @@ impl mediaservo_diag::tee::LineSink for StreamSink {
 fn stream_sink(
     role: &str,
     stream: &'static str,
-    publish: Arc<Mutex<Option<PublishSlot>>>,
+    publish: Arc<OnceLock<PublishSlot>>,
 ) -> Box<dyn mediaservo_diag::tee::LineSink> {
     Box::new(StreamSink { role: role.to_string(), stream, publish })
 }
@@ -119,54 +123,64 @@ pub fn install_tee(role: &str) -> Option<TeeHandle> {
 
     use mediaservo_diag::tee::divert_loop;
 
-    // SAFETY: dup'd fds become owned File wrappers immediately (the
-    // write-back targets — oxmgr's pipes, view must stay byte-identical).
-    let stdout_orig = unsafe { std::fs::File::from_raw_fd(libc::dup(1)) };
-    let stderr_orig = unsafe { std::fs::File::from_raw_fd(libc::dup(2)) };
+    // B1: check dup's return before from_raw_fd — from_raw_fd(-1) would
+    // violate the unsafe contract (the fd must be valid and owned).
+    let fd1 = unsafe { libc::dup(1) };
+    let fd2 = unsafe { libc::dup(2) };
+    if fd1 < 0 || fd2 < 0 {
+        if fd1 >= 0 {
+            unsafe { libc::close(fd1) };
+        }
+        if fd2 >= 0 {
+            unsafe { libc::close(fd2) };
+        }
+        return None;
+    }
+    // SAFETY: both fds are valid (checked above) and owned by the File.
+    let stdout_orig = unsafe { std::fs::File::from_raw_fd(fd1) };
+    let stderr_orig = unsafe { std::fs::File::from_raw_fd(fd2) };
 
     let stats = Arc::new(TeeStats::default());
     let shutdown = Arc::new(AtomicBool::new(false));
-    let publish = Arc::new(Mutex::new(None));
+    let publish = Arc::new(OnceLock::new());
 
-    // stdout pipe: fd1 -> pipe-write; divert writes back to stdout_orig.
-    {
-        let (read_end, write_end) = std::io::pipe().ok()?;
-        // SAFETY: dup2 atomically swaps the fd number onto the pipe's
-        // write end; the old fd1 is preserved in stdout_orig above.
-        unsafe {
-            if libc::dup2(write_end.as_raw_fd(), 1) < 0 {
-                return None;
-            }
+    // F2: prepare BOTH pipes and spawn BOTH divert threads BEFORE swapping any
+    // fd, so a failure here leaves the process's stdout/stderr untouched — no
+    // half-installed tee, and never "fd swapped but no reader" (the old order
+    // dup2'd first, so a failed spawn left writes going into an unread pipe).
+    let (out_read, out_write) = std::io::pipe().ok()?;
+    let (err_read, err_write) = std::io::pipe().ok()?;
+    let out_sink = stream_sink(role, "out", publish.clone());
+    let err_sink = stream_sink(role, "err", publish.clone());
+    let out_stats = stats.clone();
+    let err_stats = stats.clone();
+    let out_shutdown = shutdown.clone();
+    let err_shutdown = shutdown.clone();
+    std::thread::Builder::new()
+        .name("tee-stdout".into())
+        .spawn(move || divert_loop(out_read, stdout_orig, out_sink, out_stats, out_shutdown))
+        .ok()?;
+    std::thread::Builder::new()
+        .name("tee-stderr".into())
+        .spawn(move || divert_loop(err_read, stderr_orig, err_sink, err_stats, err_shutdown))
+        .ok()?;
+
+    // Now swap the fds — both readers are already running. A dup2 failure here
+    // is the rare residual: the readers stay alive until the write ends drop.
+    unsafe {
+        if libc::dup2(out_write.as_raw_fd(), 1) < 0 {
+            return None;
         }
-        std::mem::forget(write_end); // its fd IS fd1 now — never close
-        let sink = stream_sink(role, "out", publish.clone());
-        let stats = stats.clone();
-        let shutdown = shutdown.clone();
-        std::thread::Builder::new()
-            .name("tee-stdout".into())
-            .spawn(move || divert_loop(read_end, stdout_orig, sink, stats, shutdown))
-            .ok()?;
-    }
-
-    // stderr pipe: fd2 -> pipe-write; divert writes back to stderr_orig.
-    {
-        let (read_end, write_end) = std::io::pipe().ok()?;
-        unsafe {
-            if libc::dup2(write_end.as_raw_fd(), 2) < 0 {
-                return None;
-            }
+        if libc::dup2(err_write.as_raw_fd(), 2) < 0 {
+            return None;
         }
-        std::mem::forget(write_end);
-        let sink = stream_sink(role, "err", publish.clone());
-        let stats = stats.clone();
-        let shutdown = shutdown.clone();
-        std::thread::Builder::new()
-            .name("tee-stderr".into())
-            .spawn(move || divert_loop(read_end, stderr_orig, sink, stats, shutdown))
-            .ok()?;
     }
+    // S2: dup2 made fd1/fd2 copies; the original write ends are redundant now.
+    // Dropping them closes those fds — fd1/fd2 keep the pipes open.
+    drop(out_write);
+    drop(err_write);
 
-    Some(TeeHandle { stats, publish, attached: Mutex::new(false), role: role.to_string() })
+    Some(TeeHandle { stats, publish, role: role.to_string() })
 }
 
 #[cfg(not(unix))]
@@ -175,12 +189,19 @@ pub fn install_tee(_role: &str) -> Option<TeeHandle> {
     None // non-unix: no takeover (module docs)
 }
 
-#[cfg(all(test, unix))]
+// S4: this test reads /proc/self/fd, which does not exist on macOS — cfg(unix)
+// would compile it there and fail at runtime (both reads are None, so
+// assert_ne! fails). Linux-only.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
 
-    /// Evidence: fd1 swaps onto a pipe; a println round-trips through the
-    /// tee into the harness capture (write-back proof); handle returned.
+    /// Evidence: fd1 swaps onto a pipe; a println round-trips through the tee
+    /// (F3: wait for the diverted-line counter instead of a fixed sleep —
+    /// §1.10 gate 2 forbids sleep-based assertions); handle returned.
     #[test]
     fn takeover_swaps_fd_topology() {
         let before1 = std::fs::read_link("/proc/self/fd/1").ok();
@@ -188,12 +209,29 @@ mod tests {
         assert!(handle.is_some(), "unix takeover must install");
         let after1 = std::fs::read_link("/proc/self/fd/1").ok();
         assert_ne!(before1, after1, "fd1 must have been swapped onto the pipe");
-        println!("takeover_evidence_line");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let h = handle.as_ref().unwrap();
+        let before_lines = h.stats().lines.load(Ordering::Relaxed);
+        // F3: write to fd1 DIRECTLY. `println!` is captured by the test harness
+        // under `cargo test` and never reaches fd1, so the tee would never see
+        // it (that is why the old sleep-based test proved nothing).
+        std::io::stdout().write_all(b"takeover_evidence_line\n").unwrap();
+        std::io::stdout().flush().unwrap();
+        // F3: wait for the divert thread to actually process the line, with a
+        // bounded deadline and a clear failure message (no fixed sleep).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.stats().lines.load(Ordering::Relaxed) == before_lines {
+            assert!(
+                Instant::now() < deadline,
+                "not processed in 5s: lines={} heartbeat={} dropped={}",
+                h.stats().lines.load(Ordering::Relaxed),
+                h.stats().heartbeat.load(Ordering::Relaxed),
+                h.stats().dropped_bytes.load(Ordering::Relaxed)
+            );
+            std::thread::yield_now();
+        }
         let fd1 = std::fs::read_link("/proc/self/fd/1").unwrap();
         assert!(fd1.to_string_lossy().contains("pipe"), "fd1 -> {fd1:?}");
         // attach with a nonexistent token: graceful error, publish stays dark
-        let h = handle.as_ref().unwrap();
         assert!(h.attach_bus(std::path::Path::new("/nonexistent.token")).is_err());
         // stats observable on the handle
         let _ = h.stats();
