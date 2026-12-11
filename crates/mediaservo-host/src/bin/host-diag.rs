@@ -478,3 +478,40 @@ fn main() {
 // (the watch field's type parameter is the reference).
 #[allow(dead_code)]
 fn _type_anchor(_: &DiagRuntimeConfig) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn warden(diag: &str, texts: &[&str]) -> FsWarden {
+        FsWarden {
+            diag_dir: PathBuf::from(diag),
+            text_paths: texts.iter().map(PathBuf::from).collect(),
+        }
+    }
+
+    #[test]
+    fn owns_the_diag_dir_and_any_rotation_beyond_six() {
+        let w = warden("/d", &["/l/host-agent.out.log"]);
+        assert!(w.owns(Path::new("/d/2026-0000.mcap")), "diag dir is owned");
+        assert!(w.owns(Path::new("/l/host-agent.out.log")), "the live file is owned");
+        assert!(w.owns(Path::new("/l/host-agent.out.log.1")), "generation 1");
+        // T-3 regression: the old 1..=6 cap refused these, so the ladder
+        // deleted unlocked mcap while the cheapest evidence survived.
+        assert!(w.owns(Path::new("/l/host-agent.out.log.7")), "generation 7 must be owned");
+        assert!(w.owns(Path::new("/l/host-agent.out.log.42")), "any digit count");
+    }
+
+    #[test]
+    fn refuses_paths_that_only_look_like_rotations() {
+        let w = warden("/d", &["/l/host-agent.out.log"]);
+        // reverse assertions: ownership is a name shape, not a loose prefix
+        assert!(!w.owns(Path::new("/l/host-agent.out.log.bak")), ".bak is not a generation");
+        assert!(!w.owns(Path::new("/l/host-agent.out.log.1.tmp")), "suffix after digits");
+        assert!(!w.owns(Path::new("/l/host-agent.out.logs.1")), "name must match exactly");
+        assert!(!w.owns(Path::new("/l/host-agent.out.log.")), "empty generation");
+        assert!(!w.owns(Path::new("/l/host-agent.out.log.x1")), "non-digit generation");
+        assert!(!w.owns(Path::new("/other/host-agent.out.log.1")), "different directory");
+        assert!(!w.owns(Path::new("/etc/passwd")), "unrelated file");
+    }
+}
