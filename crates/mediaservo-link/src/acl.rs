@@ -42,15 +42,25 @@ impl NodeAcl {
             Role::Capture => (vec!["camera/*".into()], vec![]),
             Role::Processor => (vec!["video/*".into()], vec!["camera/*".into()]),
             Role::Pusher => (
-                // diag-blackbox L2 (adjudication 9=B): publish own diag/log/<role>
-                // (log channel namespace, rosbag2 /rosout form — never rides telemetry/*).
+                // diag-blackbox L2 (adjudication 9=B): log channel namespace
+                // (rosbag2 /rosout form — never rides telemetry/*).
+                // KNOWN LIMITATION (2026-12-11): this is a WILDCARD grant, NOT
+                // "own channel only" — a Pusher/Recorder process can publish to
+                // ANY diag/log/<role>. The receiver cannot verify the sender
+                // (FrameMeta carries no sender identity), so cross-role log
+                // spoofing is possible if a business process misbehaves. Kept as
+                // a wildcard because tightening needs each process's own channel
+                // plumbed into the ACL, and the Role enum does not map to the
+                // channel names (node_id is often empty). See PLAN §2.11 V-F4.
                 vec!["telemetry/*".into(), "diag/log/*".into()],
                 vec!["camera/*".into(), "video/*".into(), "vision/*".into()],
             ),
             Role::Puller => (vec![], vec![]),
             // E2 push-status reporting: Recorder subscribes frames + publishes telemetry/*
             // F3: subscribe vision results (vision/<camera-id>, D-H8 chain)
-            // diag-blackbox L2 (adjudication 9=B): also publishes own diag/log/<role>.
+            // diag-blackbox L2 (adjudication 9=B): also publishes diag/log/*
+            // (wildcard, not own-channel-only — see the KNOWN LIMITATION note on
+            // Role::Pusher).
             Role::Recorder => (
                 vec!["telemetry/*".into(), "diag/log/*".into()],
                 vec!["camera/*".into(), "video/*".into(), "vision/*".into()],
@@ -66,9 +76,9 @@ impl NodeAcl {
             }
             // diag-blackbox L2 (adjudication 9=B, 2026-12-10): the log channel
             // gets its own namespace (rosbag2 /rosout form) — never rides the
-            // telemetry namespace. Business processes (Pusher/Recorder presets)
-            // publish their own diag/log/<role>; the diag process subscribes via
-            // the Monitor preset.
+            // telemetry namespace. Business processes publish diag/log/* via the
+            // Pusher/Recorder presets (wildcard — see the limitation note there);
+            // the diag process subscribes via this Monitor preset.
             Role::Monitor => {
                 (vec![], vec!["camera/*".into(), "telemetry/*".into(), "diag/log/*".into()])
             }
