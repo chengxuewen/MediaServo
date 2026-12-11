@@ -427,6 +427,24 @@ pub(crate) fn app_name(base: &str) -> String {
     format!("{}{}", mediaservo_common::brand::media_brand().app_prefix, base)
 }
 
+/// The `[apps.logs]` stdout/stderr paths for every roster app — the same
+/// derivation `push_app` renders into the oxfile (`{log_dir}/{app}.{out,err}.log`).
+///
+/// host-diag uses this so its guarded text-log set cannot drift from the
+/// oxfile (plan L2: the list must be single-source, never hand-duplicated).
+pub fn app_log_paths(log_dir: &str) -> Vec<std::path::PathBuf> {
+    FIXED_APP_BASES
+        .iter()
+        .flat_map(|base| {
+            let name = app_name(base);
+            [
+                std::path::PathBuf::from(format!("{log_dir}/{name}.out.log")),
+                std::path::PathBuf::from(format!("{log_dir}/{name}.err.log")),
+            ]
+        })
+        .collect()
+}
+
 /// host.yaml → oxfile.toml text.
 ///
 /// Instance names are always `type-id` (e.g. `host-capturer-cam0`) — E4 keeps app identity stable across config evolution:

@@ -89,15 +89,21 @@ impl WardenFs for FsWarden {
     fn text_old_files(&self) -> Vec<(PathBuf, u64)> {
         let mut out = Vec::new();
         for p in &self.text_paths {
-            for g in 1..=6 {
+            // N2: scan upward to the first gap (with a safety cap) instead of a
+            // hardcoded 1..=6, so generations beyond 6 are not invisible to the
+            // floor ladder's step ①.
+            let mut g = 1u32;
+            while g <= 64 {
                 let gen_file = {
                     let mut s = p.as_os_str().to_owned();
                     s.push(format!(".{g}"));
                     PathBuf::from(s)
                 };
-                if let Ok(m) = std::fs::metadata(&gen_file) {
-                    out.push((gen_file, m.len()));
+                match std::fs::metadata(&gen_file) {
+                    Ok(m) => out.push((gen_file, m.len())),
+                    Err(_) => break, // generations are contiguous — a gap ends the scan
                 }
+                g += 1;
             }
         }
         out
@@ -140,22 +146,12 @@ impl WardenFs for FsWarden {
         std::fs::remove_file(path)
     }
     fn clear_text_current(&self, path: &Path) -> std::io::Result<()> {
-        // Rotate-and-clear per the janitor shape (D1 step ②).
-        // N1 (open): uses JanitorParams::default() — FsWarden has no janitor
-        // config plumbed in yet, so the clear ignores the runtime cap.
-        let params = JanitorParams::default();
-        // J1: the report used to be discarded (`let _ =`), so a broken
-        // rotation was silent. Surface rename failures instead.
-        let rep = janitor_cycle(path, &params, &FsLogStat);
-        if rep.rename_failures > 0 {
-            eprintln!(
-                "host-diag: text-clear rename failures on {}: rotations={} trimmed={} failures={}",
-                path.display(),
-                rep.rotations,
-                rep.trimmed,
-                rep.rename_failures
-            );
-        }
+        // N1: this step must CLEAR (free space under floor pressure), not cap.
+        // janitor_cycle is cap-oriented (`size <= max_bytes` returns early), so
+        // a small file freed nothing. Truncate instead: frees immediately and
+        // does not depend on the writer's per-line reopen.
+        let f = std::fs::OpenOptions::new().write(true).open(path)?;
+        f.set_len(0)?;
         Ok(())
     }
 }
@@ -283,11 +279,43 @@ fn main() {
                 max_generations: rt_cfg.janitor_max_generations,
             };
             let janitor_period = Duration::from_secs(rt_cfg.janitor_period_secs);
+            // N3: derive the guarded text-log set from the oxfile renderer's own
+            // derivation (single source, plan L2) instead of leaving it empty —
+            // an empty list meant runtime text-log capping never ran.
+            let log_dir = std::env::current_dir()
+                .map(|d| d.join("run/logs").to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "run/logs".to_string());
+            let text_paths = mediaservo_host::translate::app_log_paths(&log_dir);
+            let janitor_paths = text_paths.clone();
             let janitor = std::thread::spawn(move || {
-                let text_paths: Vec<PathBuf> = Vec::new(); // production: [apps.logs]
+                let text_paths = janitor_paths;
                 let deadline = std::time::Instant::now() + slice_duration;
+                // J1b: remember paths rotated last cycle + their `.1` size right
+                // after rotation, to detect a writer that stopped reopening (it
+                // keeps growing `.1`; an idle process does not).
+                let mut rotated_last: Vec<(PathBuf, u64)> = Vec::new();
                 while std::time::Instant::now() < deadline {
                     std::thread::sleep(janitor_period);
+                    // Check BEFORE this cycle's rotations so `.1` is still last
+                    // cycle's file.
+                    for (p, size_at_rotation) in &rotated_last {
+                        let gen1 = {
+                            let mut s = p.as_os_str().to_owned();
+                            s.push(".1");
+                            PathBuf::from(s)
+                        };
+                        if let Ok(m) = std::fs::metadata(&gen1) {
+                            if m.len() > *size_at_rotation {
+                                eprintln!(
+                                    "host-diag: janitor degraded — {} did not reopen after rotation (.1 grew {} -> {}); text capping bypassed",
+                                    p.display(),
+                                    size_at_rotation,
+                                    m.len()
+                                );
+                            }
+                        }
+                    }
+                    rotated_last.clear();
                     for p in &text_paths {
                         // J1: read the report instead of discarding it, so
                         // rename failures are visible rather than silent.
@@ -300,6 +328,16 @@ fn main() {
                                 rep.trimmed,
                                 rep.rename_failures
                             );
+                        }
+                        if rep.rotations > 0 {
+                            let gen1 = {
+                                let mut s = p.as_os_str().to_owned();
+                                s.push(".1");
+                                PathBuf::from(s)
+                            };
+                            if let Ok(m) = std::fs::metadata(&gen1) {
+                                rotated_last.push((p.clone(), m.len()));
+                            }
                         }
                     }
                 }
@@ -359,7 +397,7 @@ fn main() {
 
             // Warden retention after every slice close (struct-tier
             // params — quota changes need the stop-window apply).
-            let fs = FsWarden { diag_dir: out_dir.clone(), text_paths: Vec::new() };
+            let fs = FsWarden { diag_dir: out_dir.clone(), text_paths: text_paths.clone() };
             let params = WardenParams {
                 floor_bytes: struct_cfg.floor_bytes,
                 quota_bytes: struct_cfg.quota_bytes,
