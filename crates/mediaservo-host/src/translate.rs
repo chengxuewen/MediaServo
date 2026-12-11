@@ -852,6 +852,13 @@ fn to_oxfile_with_paths(cfg: &str, config_path: &Path, token_dir: &Path) -> Resu
             };
             cmd.push_str(&format!(" --hmac-key-file {abs}"));
         }
+        // 2026-12-11: controller log-channel token. Control carries the diag/log
+        // publish right (cross-cutting log grant) AND the control data-plane
+        // rights -- the oxfile previously passed no token, so the controller
+        // data-plane bus was off too. One Control token fixes both.
+        if name == app_name("controller") {
+            cmd.push_str(&format!(" --token {}/controller.token", token_dir.display()));
+        }
         // H2: host-audio must carry --room audio-<room> ([signaling] room or the default vehicle).
         if name == app_name("audio") {
             let room = signaling_room(cfg)?.unwrap_or_else(|| "vehicle".to_string());
