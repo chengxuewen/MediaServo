@@ -113,8 +113,21 @@ impl WardenFs for FsWarden {
     }
     fn clear_text_current(&self, path: &Path) -> std::io::Result<()> {
         // Rotate-and-clear per the janitor shape (D1 step ②).
+        // N1 (open): uses JanitorParams::default() — FsWarden has no janitor
+        // config plumbed in yet, so the clear ignores the runtime cap.
         let params = JanitorParams::default();
-        let _ = janitor_cycle(path, &params, &FsLogStat);
+        // J1: the report used to be discarded (`let _ =`), so a broken
+        // rotation was silent. Surface rename failures instead.
+        let rep = janitor_cycle(path, &params, &FsLogStat);
+        if rep.rename_failures > 0 {
+            eprintln!(
+                "host-diag: text-clear rename failures on {}: rotations={} trimmed={} failures={}",
+                path.display(),
+                rep.rotations,
+                rep.trimmed,
+                rep.rename_failures
+            );
+        }
         Ok(())
     }
 }
@@ -248,7 +261,18 @@ fn main() {
                 while std::time::Instant::now() < deadline {
                     std::thread::sleep(janitor_period);
                     for p in &text_paths {
-                        let _ = janitor_cycle(p, &janitor_params, &FsLogStat);
+                        // J1: read the report instead of discarding it, so
+                        // rename failures are visible rather than silent.
+                        let rep = janitor_cycle(p, &janitor_params, &FsLogStat);
+                        if rep.rename_failures > 0 {
+                            eprintln!(
+                                "host-diag: janitor rename failures on {}: rotations={} trimmed={} failures={}",
+                                p.display(),
+                                rep.rotations,
+                                rep.trimmed,
+                                rep.rename_failures
+                            );
+                        }
                     }
                 }
             });
