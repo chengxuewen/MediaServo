@@ -129,6 +129,13 @@ pub fn run_floor_ladder(fs: &dyn WardenFs, params: &WardenParams) -> WardenRepor
         if fs.free_bytes() >= params.floor_bytes {
             return report;
         }
+        // W1: re-check the lock immediately before deleting. The listing-time
+        // `locked` flag alone is a TOCTOU window — B3 locks concurrently, so a
+        // slice can gain its `.lock` sidecar between `mcap_slices()` and here.
+        if is_locked(&path) {
+            report.locked_bytes_seen += size;
+            continue;
+        }
         if fs.delete(&path).is_ok() {
             report.mcap_deleted += 1;
             report.mcap_deleted_bytes += size;
@@ -155,22 +162,34 @@ pub fn run_retention_pass(fs: &dyn WardenFs, params: &WardenParams) -> WardenRep
     }
 
     // Quota trigger: oldest unlocked slices go until under quota.
+    // W6: track what the quota pass deleted so the retention pass below does
+    // not re-walk (and re-count) already-deleted slices via the original list.
+    let mut deleted: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     if total > params.quota_bytes {
         for (path, size, locked) in &slices {
             if *locked || total <= params.quota_bytes {
+                continue;
+            }
+            // W1: re-check the lock right before deleting (TOCTOU).
+            if is_locked(path) {
                 continue;
             }
             if fs.delete(path).is_ok() {
                 report.mcap_deleted += 1;
                 report.mcap_deleted_bytes += *size;
                 total -= size;
+                deleted.insert(path.clone());
             }
         }
     }
 
     // Retention-age trigger: unlocked slices older than the window go.
     for (path, size, locked) in &slices {
-        if *locked {
+        if *locked || deleted.contains(path) {
+            continue;
+        }
+        // W1: re-check the lock right before deleting (TOCTOU).
+        if is_locked(path) {
             continue;
         }
         let age_ok = fs::metadata(path)
