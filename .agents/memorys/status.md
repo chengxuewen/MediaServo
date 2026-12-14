@@ -392,3 +392,11 @@
 - 验证全链：webrtc-sys RC=0（GCC14×CUDA11.4 头文件墙实测未出现）· warning 归零 · 11 个 nvidia 源全编 · cxx 静态库 541 nvidia 符号 · field-c cdylib 1682 nvidia 串 · Jetson 腿（nvbufsurface/v4l2 NEEDED）未受影响。
 - 记忆三笔：PIT-296（脏环境变量骗过静默探针）、PIT-297（dlopen 依赖不能用 UND 符号否证）、PIT-298（产物归属认错：field rlib vs field-c cdylib）。
 - 仍挂账：deck 禁用语义未裁（用户喊停）、examples C 例 conda-ld 墙 A/B/C 未裁、T8 六批提交等令；memory-index 门在本轮之前已红（pitfalls 298≠293、conventions 67≠68、decisions 115≠116），本轮保持差值未加剧。
+
+## 2026-12-14: decision-lenses 技能移植（mechanism-porting，user-ruled A）
+- 机制：任何“选项集”出现时三视角默认开启——社区/主流做法（**每行标注证据口径**：本会话一手核对 vs 模型记忆）、跨版本视野的长期账、明确推荐或 no-contest。
+- 来源：用户提供的提案文本；机制移植而非内容移植——正文改英文（C49 英文门），去掉来源仓的触发标记与决策编号引用，“适用范围”重映射到本仓实际技能。
+- 落点：`.agents/skills/decision-lenses/SKILL.md`（新，技能数 39→40）；`adjudication-walkthrough` 第 3 条新增证据口径要求、第 5 条指向本技能、Relations 加一行；`TRIGGERS.md` 加一行 + 一条边界说明；来源台账 `docs/reference/visiaengine.md` 登记。
+- 验证：英文门对本轮 4 个文件无新增 CJK（门本身红是既存：`23-binding-guide.md` / `fake_drills.rs`）；新技能引用的 5 个技能目录均存在；`agents check` 识别到新技能（需 sync 生成层）。
+- 开放项（非本轮范围，user-ruled A 登记）：`CONSTRAINTS.md` 门清单计数由 `cli.py sync` 生成，当前输出 61，而 `all-gates.sh` 的 `gate "` 字面站点为 60（HEAD 与工作树一致），HEAD 中旧值 57 三者互不一致——生成器计数口径与字面不同（疑含内联/条件调用）。生成层按纪律随 sync 提交；口径核对另立。
+- 适配面复核（用户质询后）：子仓自身生成层（`SKILL.md` 目录块 / `AGENTS.md` / `.codebuddy`+`.qoder` 链接）此前**漏 sync**，已补齐（`cli.py check` 5 处漂移→clean，二次 sync 0 写入）。`PolyOrch/.agents/skills/` 是独立仓库的冻结分叉（10 技能，2026-10-16 后未动，无生成器同步），**不镜像**新技能，留给其所有者。

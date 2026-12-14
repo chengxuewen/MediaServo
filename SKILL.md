@@ -38,6 +38,7 @@ Skills are auto-activated by AI agents based on task context. No manual invocati
 | `code-simplification` | Reduce complexity in MediaServo Rust/TS code. |
 | `context-engineering` | Feed MediaServo agents the right context for a 7-crate polyglot workspace. |
 | `debugging-and-error-recovery` | Systematic debugging for MediaServo: reproduce, capture evidence, localize the layer, narrow with bisect or a minimal input, fix minimally,  |
+| `decision-lenses` | Three lenses are ALWAYS ON whenever options are presented for a choice: community/mainstream practice (with an evidence-caliber column), lon |
 | `deprecation-and-migration` | Deprecate and migrate MediaServo surfaces safely: mark the old surface, publish a migration path, keep an alias until consumers move, then r |
 | `design-library` | Design intelligence library (ported from ui-ux-pro-max, MIT). |
 | `design-system` | Govern the MediaServo design-token layer (@mediaservo/ui). |

@@ -27,11 +27,12 @@ description: "裁决逐项过 -- one-at-a-time adjudication protocol. Use when t
    - **Options with pros/cons**: each option gets its own subsection (A/B/C); pros and cons appear in pairs; never hide one side's weakness
    - **Community practice**: what mainstream projects/crates/tools actually do here. Researched BEFORE the options are designed, presented after them. Comparison table: name / form (library vs tool vs vendor SDK) / coverage / license / cost. Cite official docs (docs.rs, upstream README, project docs). **Never assert "no existing solution" or "library X does not support Y" from memory.**
    - **Sources**: official docs / repo anchors (file:line) / verified assets -- every claim has provenance
+   - **Evidence caliber** (from `decision-lenses`): every community-practice row declares first-hand (opened this session) vs model knowledge; online-not-run is disclosed once per session
    - **Impact**: what changes for code / docs / users if chosen
    - **Long-term view**: each option's consequence beyond this round -- restore cost, maintenance burden, evolution path, whether it becomes dead code or tech debt. Distinguish "temporary make-way" from "permanent decision". Ask: is this still the right choice in three years?
    - **Recommendation**: an explicit stand + one-line reason; if there is no room for debate, say "no-contest". Must state why this is the most reasonable/elegant choice **long-term**, not merely the cheapest now. If a more elegant option exists at higher cost, name the trade-off explicitly.
 4. **Plain language**: no jargon pileup; every paragraph must survive being read aloud to a colleague outside the CMake/compiler domain. Analogies allowed, jargon stacking forbidden.
-5. **Borrow before build**: research community practice BEFORE designing options. If a mainstream crate/tool already covers the need, "write our own" is not a default option -- it must justify itself against the existing supplier. Claiming a library lacks a feature without checking its official docs is a rework-level failure (live lesson: misjudged `sysinfo` as not exposing per-process IO; it does, via `Process::disk_usage()` -- the whole adjudication's premise was nearly built on that error).
+5. **Borrow before build** (lenses supplied by `decision-lenses`): research community practice BEFORE designing options. If a mainstream crate/tool already covers the need, "write our own" is not a default option -- it must justify itself against the existing supplier. Claiming a library lacks a feature without checking its official docs is a rework-level failure (live lesson: misjudged `sysinfo` as not exposing per-process IO; it does, via `Process::disk_usage()` -- the whole adjudication's premise was nearly built on that error).
 6. **Long-term over convenient**: every option carries its restore/maintenance cost. A choice that is cheapest now but expensive to undo or evolve must say so. "Temporary make-way" decisions are judged by restore cost, not by implementation effort alone.
 
 ## Output Template (follow verbatim)
@@ -84,6 +85,7 @@ After all adjudications are walked:
 - `think-before-act` governs WHETHER to ask before acting (the decision gate) -- this skill governs the PRESENTATION protocol once asking is warranted. They stack: gate triggers, this protocol presents.
 - `lesson-review`: if the user corrects format or method during a walkthrough, file the PIT/rule afterward per lesson-review.
 - `skill-router`: routes explicit how-do-I-decide questions here (the Adjudication row).
+- `decision-lenses`: supplies the always-on content of Community Practice (evidence caliber), Long-term View and Recommendation; this skill supplies the seven-part protocol that presents them.
 - `source-driven-development`: supplies the official-doc grounding that Community Practice requires -- every external-dependency claim traces to upstream docs, not memory.
 - `reuse-first`: supplies the "prove the existing supplier face cannot take it" evidence chain before any build-our-own option is allowed.
 - `plan-brief`: reports decisions already made; this skill produces them. Both now share the plain-language requirement.

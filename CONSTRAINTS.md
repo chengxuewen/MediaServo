@@ -18,7 +18,7 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
   gates are not retrofitted.
 
 <!-- BEGIN:ci-gates -->
-## Gate list (generated from `scripts/all-gates.sh`; 57 sites)
+## Gate list (generated from `scripts/all-gates.sh`; 61 sites)
 
 1. `build mediaservo-gates`
 2. `agent single source`
@@ -29,52 +29,56 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
 7. `english gate self-test`
 8. `english only`
 9. `brand neutrality`
-10. `prod compose safety`
-11. `docs link self-test`
-12. `docs links`
-13. `docs numbering`
-14. `promises self-test`
-15. `doc promises`
-16. `fmt --check (incremental)`
-17. `changelog markers (F11-X)`
-18. `wire changelog pairing (G3)`
-19. `bindings version parity`
-20. `release pins (D303)`
-21. `crate literal versions`
-22. `crate lanes reconciliation`
-23. `python retirement closure`
-24. `entry contract (E1-E3+golden)`
-25. `shellcheck mediaservo.sh (warning+)`
-26. `shellcheck verify-deploy.sh`
-27. `shellcheck parent shell (warning+)`
-28. `verify-deploy self-test`
-29. `check --workspace`
-30. `frame meta layout`
-31. `viewer x11 gate`
-32. `clippy -D --workspace`
-33. `server stub --all-targets`
-34. `test --workspace (lib)`
-35. `v1 fuzz (frame_v1)`
-36. `openapi validate`
-37. `build-c cdylibs`
-38. `test-cxx`
-39. `abi drift+client`
-40. `delivery smoke`
-41. `deploy host e2e`
-42. `package e2e`
-43. `sdk examples (B1)`
-44. `sdk tree (S1a)`
-45. `sdk legs (S3)`
-46. `link compat matrix`
-47. `auth multiuser`
-48. `multipublish bench`
-49. `gui example`
-50. `viewer dummy`
-51. `viewer ui layout`
-52. `framebus tools (G4)`
-53. `gstreamer`
-54. `mediasoup`
-55. `cxx header format`
-56. `tracked-file leaks`
-57. `leaks self-test`
+10. `no deck in field`
+11. `example registry`
+12. `prod compose safety`
+13. `docs link self-test`
+14. `docs links`
+15. `docs numbering`
+16. `promises self-test`
+17. `doc promises`
+18. `fmt --check (incremental)`
+19. `changelog markers (F11-X)`
+20. `wire changelog pairing (G3)`
+21. `bindings version parity`
+22. `release pins (D303)`
+23. `crate literal versions`
+24. `crate lanes reconciliation`
+25. `python retirement closure`
+26. `entry contract (E1-E3+golden)`
+27. `shellcheck mediaservo.sh (warning+)`
+28. `shellcheck verify-deploy.sh`
+29. `shellcheck parent shell (warning+)`
+30. `verify-deploy self-test`
+31. `check --workspace`
+32. `frame meta layout`
+33. `viewer x11 gate`
+34. `clippy -D --workspace`
+35. `server stub --all-targets`
+36. `test --workspace (lib)`
+37. `v1 fuzz (frame_v1)`
+38. `openapi validate`
+39. `ffmpeg isolation`
+40. `build-c cdylibs`
+41. `ffmpeg isolation (full backstop)`
+42. `test-cxx`
+43. `abi drift+client`
+44. `delivery smoke`
+45. `deploy host e2e`
+46. `package e2e`
+47. `sdk examples (B1)`
+48. `sdk tree (S1a)`
+49. `sdk legs (S3)`
+50. `link compat matrix`
+51. `auth multiuser`
+52. `multipublish bench`
+53. `gui example`
+54. `viewer dummy`
+55. `viewer ui layout`
+56. `framebus tools (G4)`
+57. `gstreamer`
+58. `mediasoup`
+59. `cxx header format`
+60. `tracked-file leaks`
+61. `leaks self-test`
 <!-- END:ci-gates -->

@@ -25,6 +25,7 @@
 | Design exploration / style selection / palette candidates / industry anti-patterns | `design-library` | Token/theme landing -> `design-system`; acceptance -> `ui-ux-review`; quality floor -> design-quality.md |
 | Pick the right context for a polyglot task | `context-engineering` | Which layer/files -> `repo-triage`; symbol impact -> `lsp-code-analysis` |
 | Audit .agents/ or scan the community for adoptables | `repo-audit` | Internal doc consistency -> `doc-audit`; whether to adopt -> `think-before-act` |
+| Three lenses on an option set outside a formal adjudication (dependency pick, config A/B/C, library A vs B) | `decision-lenses` | One-at-a-time protocol with seven parts -> `adjudication-walkthrough`; whether to ask at all -> `think-before-act` |
 | Execute a ruled mechanism adoption/port | `mechanism-porting` | Discovery -> `repo-audit`; whether to adopt -> `think-before-act` (user ruling required) |
 | Execute a plan by dispatching subagents task by task | `parallel-subagent-delivery` | Slicing one implementation -> `incremental-implementation`; adjudicating one artifact across roles -> `expert-panel-review`; landing a ruled port -> `mechanism-porting` |
 | Isolate work in a worktree / close out a branch | `branch-isolation-and-closeout` | Release and rollback -> `shipping-and-launch`; pipeline mechanics -> `ci-cd-automation` |
@@ -46,6 +47,7 @@
 - `shipping-and-launch` owns the release decision; `ci-cd-automation` owns the pipeline that executes it.
 - `lsp-code-analysis` owns the symbol impact map; `repo-triage` owns the layer/file map.
 - `reuse-first` owns "build vs borrow" for in-repo faces (C60 ladder); `source-driven-development` owns upstream/external docs; `think-before-act` owns the act gate that follows both.
+- `adjudication-walkthrough` owns the one-at-a-time protocol; `decision-lenses` owns the lens content (community practice with evidence caliber / long-term / stand) and also serves ad-hoc option sets outside a formal adjudication.
 - `expert-panel-review` owns running one multi-role review (execution engine); `doc-audit` owns whole-corpus audits; `think-before-act` owns the convene-or-not gate; `adjudication-walkthrough` owns presenting disagreements for user verdicts.
 - `book-to-skill` owns document-to-skill conversion (the retired `create-skill` reference is dropped -- no such skill ships).
 - `browser-testing` owns browser-facing verification; `weaknet-testing` owns network-impairment measurement (tc netem + the weaknet agent).
