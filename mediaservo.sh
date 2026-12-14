@@ -1353,7 +1353,11 @@ _ms_reap_dist_daemons() {  # $1=dist $2=staging — staging hygiene: a run again
         [ -r "/proc/$pid/environ" ] || continue
         home=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^OXMGR_HOME=//p' | head -1)
         case "$home" in "$1"*) ;; *) continue ;; esac
-        comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
+        # race: the pid can vanish between the -r test and the read; a bare
+        # $(cat) failure under set -e aborts the whole package verb with rc=1
+        # after a SUCCESSFUL tar (measured 2026-12-14). Treat unreadable as gone.
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null) || comm=""
+        [ -n "$comm" ] || continue
         if [ "$comm" = oxmgr ]; then
             echo "  note: reaping staging-scoped daemon pid=$pid home=$home"
             kill "$pid" 2>/dev/null || true

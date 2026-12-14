@@ -572,6 +572,34 @@ function(_mediaservo_app_tree_host)
                     # line - 30 warnings per deploy. A character class needs no
                     # escaping at either layer and matches the same literal dot.
                     if(_rp MATCHES \"/[.]pixi/\")
+                        # ABI ceiling follow-up (2026-12-14): LD_LIBRARY_PATH aims at
+                        # the pixi env, so ldd resolves SYSTEM libraries (libstdc++,
+                        # libglib, libz...) into the env too. Shipping those plants the
+                        # build box's toolchain on the site and lets the package RUNPATH
+                        # override the system libstdc++ -- the mask that hid the 0.1.5
+                        # GLIBCXX failure. Skip anything ldconfig already resolves; only
+                        # libs the system lacks (the av set this closure exists for) go.
+                        # Substring search on the tab-anchored row (no regex: sonames
+                        # carry metacharacters, and this text crosses two escape layers).
+                        # ldconfig lives in /usr/sbin, which a sanitized install PATH
+                        # does not carry -- resolve it, never call it bare (measured:
+                        # a bare call fails to find it and the filter is silently
+                        # skipped). NOTE: no double quotes inside this block, not even
+                        # in comments -- the whole block is one quoted install(CODE)
+                        # string and a stray quote closes it early.
+                        find_program(_ldc NAMES ldconfig PATHS /usr/sbin /sbin /usr/bin)
+                        if(NOT _ldc)
+                            message(FATAL_ERROR \"recorder closure: ldconfig not found -- cannot tell system libs from pixi libs\")
+                        endif()
+                        execute_process(
+                            COMMAND \"\${_ldc}\" -p
+                            OUTPUT_VARIABLE _ldc_out ERROR_QUIET RESULT_VARIABLE _ldc_rc)
+                        string(ASCII 9 _row)
+                        string(CONCAT _row \"\${_row}\${_name} \")
+                        string(FIND \"\${_ldc_out}\" \"\${_row}\" _hit)
+                        if(_ldc_rc EQUAL 0 AND NOT _hit EQUAL -1)
+                            continue()
+                        endif()
                         list(APPEND _closure \"\${_p}\" \"\${_rp}\")
                     endif()
                 endif()
