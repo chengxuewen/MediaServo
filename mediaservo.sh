@@ -1487,6 +1487,14 @@ _ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  
     fi
     for d in $tdirs; do [ -e "$root/$d" ] && present="$present $d"; done
     [ -n "$present" ] || { echo "package sdk: nothing to pack under $root" >&2; exit 1; }
+    # ABI ceiling (2026-12-14, ruling 38): SDK .so files carry the same C++
+    # bridge as the host bins; a consumer linking them inherits every version
+    # demand. Scan only the items that go into the tar.
+    local _sd_scan=(); for d in $present; do _sd_scan+=("$root/$d"); done
+    if ! bash "$ROOT/scripts/gate-abi-ceiling.sh" "${_sd_scan[@]}"; then
+        echo "Error: package sdk: ABI ceiling exceeded — refusing to ship $out (see scripts/gate-abi-ceiling.sh)." >&2
+        exit 1
+    fi
     _ms_tar_wrapped "$out" "${base}-${ver}-${plat}-${arch}" "$root" $present \
         || { echo "package sdk: tar failed" >&2; exit 1; }
     echo "✓ packaged: $out (versioned wrapper, from $root)"
@@ -1535,9 +1543,28 @@ _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
     fi
     if [ $rc = 0 ]; then
         local out="$dist/$package_root.tar.gz"
-        echo "✓ packaged: $out ($(( $(stat -c%s "$out") / 1024 )) KiB)"
-        echo "  top-level dir: $package_root/"
-        echo "  contents: $(cd "$staging" && ls -1 | sort | paste -sd, - | sed 's/,/, /g')"
+        # ABI ceiling (2026-12-14): the 0.1.5 package shipped bins demanding
+        # GLIBCXX_3.4.29 and died on Ubuntu 20.04 while looking fine on the
+        # build box (the package carried its own libstdc++, so RUNPATH hid it).
+        # Hard block for every bare-metal target this function stages (host,
+        # sdk-field, sdk-client; also the deprecated `bindings` alias): a
+        # wrong-toolchain package must never reach users, and the sdk .so files
+        # carry the same C++ bridge as the bins (ruling 38). `server` is the
+        # documented exception — it ships inside its own container image
+        # (doc25 §10: "server 族 = 容器自含"), so the 20.04 ceiling does not apply.
+        # Falls through to the shared reap + non-zero exit below.
+        if [ "$1" != server ] && ! bash "$ROOT/scripts/gate-abi-ceiling.sh" "$staging"; then
+            echo "Error: package $1: ABI ceiling exceeded — the artifacts above cannot load on Ubuntu 20.04." >&2
+            echo "  Likely cause: the C++ bridge was built by conda's gcc 14 instead of the system gcc 10" >&2
+            echo "  (check CC/CXX in cmake/MediaServoDeployTargets.cmake _goods_env). Refusing to ship $out." >&2
+            rm -f "$out"
+            rc=1
+        fi
+        if [ $rc = 0 ]; then
+            echo "✓ packaged: $out ($(( $(stat -c%s "$out") / 1024 )) KiB)"
+            echo "  top-level dir: $package_root/"
+            echo "  contents: $(cd "$staging" && ls -1 | sort | paste -sd, - | sed 's/,/, /g')"
+        fi
     fi
     _ms_reap_dist_daemons "$dist" "$staging"
     [ $rc = 0 ] || exit $rc

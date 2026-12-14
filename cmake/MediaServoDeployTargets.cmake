@@ -433,16 +433,29 @@ include(\"${CMAKE_BINARY_DIR}/deploy-${_name}-init-server-body.cmake\")
         # build-server-native precedent; button envs are naturally clean —
         # only the CLI shell rides the pixi activation, B5 measured).
         get_filename_component(_cargo_dir "${POLYORCH_RUST_CARGO}" DIRECTORY)
-        # T5 follow-up (2026-12-09): LIBRARY_PATH rides the goods env too.
-        # The webrtc-sys objects are built by the conda GCC14 toolchain and need
-        # its libstdc++ (GLIBCXX_3.4.29+); the sanitized button env resolves
-        # -lstdc++ against the older system copy and the link dies with 597
-        # undefined references (first exposed when field's severance forced a
-        # relink; PATH alone only fixes the compiler, not the link-time sysroot).
+        # ABI ceiling (2026-12-14): CC/CXX pinned to the SYSTEM toolchain. PATH
+        # above puts conda's bin first, so the cc crate would resolve gcc 14.4,
+        # whose C++ objects demand GLIBCXX_3.4.29+ — unloadable on Ubuntu 20.04
+        # (gcc 10.5, ceiling 3.4.28). Measured: pinning gcc 10 lands every host
+        # bin at <= 3.4.26 with no other build change.
+        # Scope: Linux only. /usr/bin/g++ does not exist on macOS (clang) — the
+        # deploy targets below are not registered for macOS today; if that ever
+        # changes, this pin must grow an APPLE branch or the C++ bridge build dies.
+        # LIBRARY_PATH used to point at the conda lib dir (the 2026-12-09
+        # 597-undefined-reference workaround): it let -lstdc++ resolve conda's
+        # 3.4.36 copy while the C++ objects were conda-built. Both sides are
+        # gcc 10 now, so it is gone on purpose — re-adding it would silently
+        # satisfy a future ABI creep instead of failing the ceiling gate.
+        if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+            set(_goods_toolchain "CC=/usr/bin/gcc" "CXX=/usr/bin/g++")
+        else()
+            set(_goods_toolchain "")
+            message(STATUS "deploy goods: non-Linux host — CC/CXX left to the ambient toolchain (ABI ceiling gate is Ubuntu 20.04 aarch64 only)")
+        endif()
         set(_goods_env
             "PATH=${_cargo_dir}:/usr/bin:/bin"
             "LIBCLANG_PATH=${_cargo_dir}/../lib/libclang.so"
-            "LIBRARY_PATH=${_cargo_dir}/../lib")
+            ${_goods_toolchain})
         # Pinned meson wrap layer (server goods build mediasoup-sys): the
         # sanitized button env never rides the CLI's proxy/cache wiring, so
         # the worker's meson wraps resolve offline from the parent's

@@ -72,6 +72,10 @@ if-addrs = "0.15.0"
 libc = "0.2"
 [features]
 default = ["sfu-mediasoup"]  # frontend-process-split T3: 默认=不嵌入分离变体；模式②(Dockerfile)显式 --features admin-dashboard 嵌入
+# Unused today (no build entry point enables it) and NOT ABI-verified: enabling it
+# pulls the C++ bridge through cxx, and the package build pins gcc 10 — verify the
+# result with scripts/gate-abi-ceiling.sh before shipping. See
+# docs/plans/host-abi-glibcxx-ceiling §2.32.
 webrtc = ["dep:mediaservo-webrtc"]
 sfu-mediasoup = ["dep:mediasoup"]
 admin-dashboard = ["dep:rust-embed"]

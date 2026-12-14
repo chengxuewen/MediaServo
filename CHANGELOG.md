@@ -4,6 +4,24 @@ This file records behavior changes aimed at consumers (deployment, ops, cockpit/
 teams); for development process details, consult git log directly. Newest version first.
 
 ## v0.1.6 (unreleased) — FrameBus topic namespace
+### Fixed
+- **Host artifacts no longer demand a libstdc++ newer than Ubuntu 20.04 ships.** The 0.1.5 host
+  package failed to start on 20.04 with ``GLIBCXX_3.4.29' not found (required by msrtc-host)`.
+  Cause: the package build unset `CC`/`CXX` while putting conda's bin first on `PATH`, so the C++
+  bridge was compiled by conda's gcc 14.4 instead of the system gcc 10.5. The failure was invisible
+  on the build machine because the package also carried its own `libstdc++.so.6` and `RUNPATH`
+  loaded it before the system copy.
+
+  Every host binary now tops out at `GLIBCXX_3.4.26`, `CXXABI_1.3.12`, `GLIBC_2.30` — all within
+  20.04's ceilings (3.4.28 / 1.3.12 / 2.30). Two consequences for operators:
+
+  - If you run a package older than this fix, upgrade: it cannot start on 20.04.
+  - Packages no longer need to ship `lib/libstdc++.so.6*`. When one does, that copy silently masks
+    ABI problems on the build host, which is how 0.1.5 shipped broken. `scripts/gate-abi-ceiling.sh`
+    now enforces the ceilings at package time for every bare-metal package (host and SDK) and
+    refuses to produce a tarball otherwise. Server images are exempt: they ship inside their own
+    container image with its own glibc.
+
 ### Changed (breaking: no cross-version interoperability)
 - [link] **FrameBus topics moved into one pixel tree with an explicit pipeline stage.** Old names
   and new names do not see each other: every publisher and subscriber must be upgraded in the same

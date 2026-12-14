@@ -147,6 +147,11 @@ if [ "$FULL" = 1 ]; then
     fi
     gate "test-cxx"               bash -c 'LD_LIBRARY_PATH=$PWD/target/debug bash scripts/test-cxx.sh'
     gate "abi drift+client"       bash -c 'bash scripts/check-abi-drift.sh && bash scripts/check-abi-client.sh'
+    # Ceiling self-test only (2026-12-14): the daily lane has no package to
+    # scan (out/packages is a gitignored build product), so this proves the
+    # detector can fail rather than pretending to have checked anything. The
+    # real scan rides the package verbs (mediaservo.sh _ms_package).
+    gate "abi ceiling self-test"  bash scripts/gate-abi-ceiling.sh --self-test
     gate "delivery smoke"         bash scripts/e2e-delivery.sh
     gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
     # Packaging lane (host + sdk-field tars, extraction, doctor + start/stop
