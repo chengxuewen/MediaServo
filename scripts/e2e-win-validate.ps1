@@ -32,7 +32,7 @@
 # ── 3. 最小闭环: capturer 采集 → FrameBus → streamer 推流 → LAN Docker server ──
 #     对照 streamer_e2e（Linux 双进程, C2）与 e2e_audio_conf 的 Windows 等价物
 # [ ] 启动 capturer:  bin\host-capturer.exe --camera cam0 --config C:\mediaservo-host\etc\host.toml
-#     （后台; 期望: 周期发布 I420 帧到 FrameBus topic camera/cam0, 日志无错误）
+#     （后台; 期望: 周期发布 I420 帧到 FrameBus topic video/raw/cam0, 日志无错误）
 # [ ] 启动 streamer:  bin\host-streamer.exe --stream cam0-stream --config ... \
 #         --token C:\mediaservo-host\etc\link\cam0-stream.token \
 #         --signal ws://<SERVER_LAN_IP>:9800/ws --psk <PSK> --room <vehicle-id>

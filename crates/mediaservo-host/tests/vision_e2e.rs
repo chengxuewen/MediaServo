@@ -4,7 +4,7 @@
 //! Topology (production path, D-H6/D-H8):
 //! ```text
 //! host-agent (gateway process)           ──WS──▶ external mediasoup server (SFU_E2E_WS_URL)
-//! host-capturer (process)            ──FrameBus camera/<cam>──▶ host-streamer (process)
+//! host-capturer (process)            ──FrameBus video/raw/<cam>──▶ host-streamer (process)
 //! vision publisher (in-test, Perception role, D-H7 external-node simulation)
 //!                                ──FrameBus vision/<cam>──▶ host-streamer
 //! host-streamer transport A (video, SFU produce) ──▶ server (the original C2 chain unchanged)
@@ -362,7 +362,7 @@ async fn vision_dc_transport_b_forwards_external_publisher() {
     )
     .expect("write host.toml");
 
-    // tokens: capturer=Capture (camera/*), streamer=Recorder (camera/*+vision/*, F3),
+    // tokens: capturer=Capture (video/raw/*), streamer=Recorder (video/raw/*+vision/*, F3),
     // vision publisher=Perception (vision/*, D-H7 external node)
     let (cap_tok, cap_vk) = token(Role::Capture, &format!("capture-{pid}"));
     let cap_path = dir.path().join("cam.token");

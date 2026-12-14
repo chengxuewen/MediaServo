@@ -5,7 +5,7 @@
 //! Flow: read host.yaml video source config (mode/width/height/fps/input/reconnect_ms) → dispatch by mode:
 //! generator → mediaservo-media `VideoFrameGenerator` produces frames (C17 monotonic clock guaranteed by
 //! the generator); camera → `V4l2Backend` capture (blocking DQBUF is the pacing — no added sleep_until;
-//! open/read failures retry with reconnect_ms backoff). Both paths publish topic `camera/<id>` uniformly
+//! open/read failures retry with reconnect_ms backoff). Both paths publish topic `video/raw/<id>` uniformly
 //! (payload = FrameMeta 36B + packed I420, matching the deck closed_loop wire format). desktop / subscriber
 //! unimplemented — explicit error exit (no silent downgrade, C36).
 
@@ -122,7 +122,7 @@ fn select_backend(
 /// The generator ignores Err returned by the sink; publish failures are logged here (C15, no silent frame drop).
 struct FrameBusSink {
     bus: Arc<FrameBus>,
-    /// Base (v0) topic: `camera/<id>`.
+    /// Base (v0) topic: `video/raw/<id>`.
     topic: FrameTopic,
     /// Publish v0 alongside the v1 dialect topic (`wire.legacy_v0`).
     legacy_v0: bool,
@@ -130,7 +130,7 @@ struct FrameBusSink {
     fps: u32,
 }
 
-/// Publish one packed I420 frame: v0 (`camera/<id>`) and v1 (`camera/v1/<id>`, MSF1 extension).
+/// Publish one packed I420 frame: v0 (`video/raw/<id>`) and v1 (`video/raw/v1/<id>`, MSF1 extension).
 /// Window multi-publish (PLAN §1.9.5, ruling 6): both dialect topics carry the same seq/timestamps;
 /// the v1 copy costs one extra SHM copy per frame.
 #[allow(clippy::too_many_arguments)] // capture pump parameter group (8 args after D274); bundling = separate refactor
@@ -378,7 +378,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let topic = FrameTopic::new(format!("camera/{}", cam.id));
+    let topic = FrameTopic::new(format!("video/raw/{}", cam.id));
     // window multi-publish (PLAN §1.9.5): v0 + v1 by default, `wire.legacy_v0: false` = v1 only
     let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
         Ok(w) => w.legacy_v0,

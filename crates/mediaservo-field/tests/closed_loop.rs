@@ -42,7 +42,7 @@ fn link_token_types_reexported() {
     // Capability token API reachable via link (composition SDK auth surface)
     let node = mediaservo_field::NodeId::new("field-test");
     let acl = NodeAcl::for_role(node.clone(), Role::Pusher);
-    assert!(acl.can_subscribe(&mediaservo_field::FrameTopic::new("camera/*")));
+    assert!(acl.can_subscribe(&mediaservo_field::FrameTopic::new("video/*")));
     let _sk = mediaservo_field::Ed25519SigningKey::from_pem(
         b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b+Le6kKOI/+pE+4+YhXUlr6X6h7q8p/MjvHmXT\n-----END PRIVATE KEY-----\n",
     );

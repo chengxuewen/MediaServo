@@ -224,7 +224,7 @@ public:
 
     /// Credential-free read-only observer (link-open-subscribe): subscribe to `topics` with no
     /// token, no caps.json and no socket. Every topic must fall inside the Monitor preset
-    /// (camera/* or telemetry/*); anything else fails with MEDIASERVO_LINK_ERR_ACL_DENIED.
+    /// (video/*, telemetry/* or diag/log/*); anything else fails with MEDIASERVO_LINK_ERR_ACL_DENIED.
     /// An empty list is MEDIASERVO_LINK_ERR_INVALID_ARG. Read-only and cooperative: depends on
     /// same-host iceoryx2 SHM access and performs no peer UID check.
     static Result<Bus> attach_open(const std::vector<std::string> &topics);

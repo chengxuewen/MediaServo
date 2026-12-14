@@ -13,7 +13,7 @@ impl NodeId {
     }
 }
 
-/// Frame topic (e.g. `"camera/front/raw"`).
+/// Frame topic (e.g. `"video/raw/front"`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FrameTopic(String);
 
@@ -25,7 +25,7 @@ impl FrameTopic {
         &self.0
     }
 
-    /// Wildcard match: pattern `"camera/*"` matches `"camera/front/raw"`; exact match also holds.
+    /// Wildcard match: pattern `"video/raw/*"` matches `"video/raw/front"`; exact match also holds.
     pub fn matches(&self, pattern: &str) -> bool {
         if let Some(pfx) = pattern.strip_suffix("/*") {
             self.0.starts_with(&format!("{pfx}/"))

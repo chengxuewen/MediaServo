@@ -57,7 +57,7 @@ fn issue_capture_token_roundtrip() {
             "--node",
             "cap-1",
             "--topic",
-            "camera/cam0",
+            "video/raw/cam0",
             "--out",
             tok.to_str().expect("utf8"),
         ],
@@ -68,7 +68,7 @@ fn issue_capture_token_roundtrip() {
     let claims = decode_claims(&tok);
     assert_eq!(claims.role, Role::Capture);
     assert_eq!(claims.node_id, "cap-1");
-    assert_eq!(claims.acl.publish_allow, vec!["camera/cam0"]);
+    assert_eq!(claims.acl.publish_allow, vec!["video/raw/cam0"]);
     assert!(claims.acl.subscribe_allow.is_empty(), "capture has no subscribe rights");
     assert!(claims.exp > 0, "exp should be filled");
 }
@@ -79,14 +79,14 @@ fn issue_defaults_topics_per_role_matrix() {
     init(dir.path());
     let tok = dir.path().join("cap.token");
 
-    // no --topic -> ACL matrix default (Capture publishes camera/*)
+    // no --topic -> ACL matrix default (Capture publishes video/raw/*)
     let out = issue(
         dir.path(),
         &["--role", "capture", "--node", "n", "--out", tok.to_str().expect("utf8")],
     );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let claims = decode_claims(&tok);
-    assert_eq!(claims.acl.publish_allow, vec!["camera/*"]);
+    assert_eq!(claims.acl.publish_allow, vec!["video/raw/*", "diag/log/*"]);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn issue_subscribe_role_puts_topics_in_subscribe_allow() {
     init(dir.path());
     let tok = dir.path().join("streamer.token");
 
-    // streamer role: pusher (subscribes camera/*, publishes telemetry/*)
+    // streamer role: pusher (subscribes video/*, publishes telemetry/*)
     let out = issue(
         dir.path(),
         &[
@@ -104,7 +104,7 @@ fn issue_subscribe_role_puts_topics_in_subscribe_allow() {
             "--node",
             "stream-1",
             "--topic",
-            "camera/cam0",
+            "video/raw/cam0",
             "--out",
             tok.to_str().expect("utf8"),
         ],
@@ -114,10 +114,10 @@ fn issue_subscribe_role_puts_topics_in_subscribe_allow() {
     assert_eq!(claims.role, Role::Pusher);
     assert_eq!(
         claims.acl.publish_allow,
-        vec!["telemetry/*"],
-        "pusher publish right for telemetry/*"
+        vec!["telemetry/*", "diag/log/*"],
+        "pusher publish right: telemetry/* plus its own log channel"
     );
-    assert_eq!(claims.acl.subscribe_allow, vec!["camera/cam0"]);
+    assert_eq!(claims.acl.subscribe_allow, vec!["video/raw/cam0"]);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn issue_recorder_defaults_to_matrix_subscribe() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let claims = decode_claims(&tok);
     assert_eq!(claims.role, Role::Recorder);
-    assert_eq!(claims.acl.subscribe_allow, vec!["camera/*", "video/*", "vision/*"]);
+    assert_eq!(claims.acl.subscribe_allow, vec!["video/*", "vision/*"]);
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn issue_token_file_is_0600() {
                 "--node",
                 "cap-1",
                 "--topic",
-                "camera/cam0",
+                "video/raw/cam0",
                 "--out",
                 tok.to_str().expect("utf8"),
             ],
@@ -243,10 +243,10 @@ fn issue_all_standard_set_with_correct_claims() {
     let cam = decode_claims(&dir.path().join("etc/link/cam0.token"));
     assert_eq!(cam.role, Role::Capture);
     assert_eq!(cam.node_id, "host-capturer-cam0");
-    assert_eq!(cam.acl.publish_allow, vec!["camera/cam0", "camera/v1/cam0"]);
+    assert_eq!(cam.acl.publish_allow, vec!["video/raw/cam0", "video/raw/v1/cam0"]);
     assert!(cam.acl.subscribe_allow.is_empty());
     assert!(
-        cam.acl.can_publish(&FrameTopic::new("camera/v1/cam0")),
+        cam.acl.can_publish(&FrameTopic::new("video/raw/v1/cam0")),
         "ruling 27: the default Capture token must allow the v1 dialect publish"
     );
 
@@ -254,26 +254,29 @@ fn issue_all_standard_set_with_correct_claims() {
     let stream = decode_claims(&dir.path().join("etc/link/cam0-stream.token"));
     assert_eq!(stream.role, Role::Pusher);
     assert_eq!(stream.node_id, "host-streamer-cam0");
-    assert_eq!(stream.acl.subscribe_allow, vec!["camera/cam0", "camera/v1/cam0", "vision/cam0"]);
-    assert_eq!(stream.acl.publish_allow, vec!["telemetry/*"]);
+    assert_eq!(
+        stream.acl.subscribe_allow,
+        vec!["video/raw/cam0", "video/raw/v1/cam0", "vision/cam0"]
+    );
+    assert_eq!(stream.acl.publish_allow, vec!["telemetry/*", "diag/log/*"]);
     assert!(
-        stream.acl.can_subscribe(&FrameTopic::new("camera/v1/cam0")),
+        stream.acl.can_subscribe(&FrameTopic::new("video/raw/v1/cam0")),
         "ruling 27: the default Pusher token must allow the v1 dialect subscribe"
     );
 
-    // etc/link/recorder.token: Recorder matrix default (subscribes camera/video/vision + publishes stats)
+    // etc/link/recorder.token: Recorder matrix default (subscribes video/vision + publishes stats)
     let rec = decode_claims(&dir.path().join("etc/link/recorder.token"));
     assert_eq!(rec.role, Role::Recorder);
     assert_eq!(rec.node_id, "host-recorder");
-    assert_eq!(rec.acl.subscribe_allow, vec!["camera/*", "video/*", "vision/*"]);
-    assert_eq!(rec.acl.publish_allow, vec!["telemetry/*"]);
+    assert_eq!(rec.acl.subscribe_allow, vec!["video/*", "vision/*"]);
+    assert_eq!(rec.acl.publish_allow, vec!["telemetry/*", "diag/log/*"]);
 
-    // etc/link/agent.token: Monitor matrix default (subscribes camera/* + telemetry/*, no publish)
+    // etc/link/agent.token: Monitor matrix default (subscribes video/* + telemetry/*, no publish)
     let agent = decode_claims(&dir.path().join("etc/link/agent.token"));
     assert_eq!(agent.role, Role::Monitor);
     assert_eq!(agent.node_id, "host-agent");
-    assert_eq!(agent.acl.subscribe_allow, vec!["camera/*", "telemetry/*"]);
-    assert!(agent.acl.publish_allow.is_empty());
+    assert_eq!(agent.acl.subscribe_allow, vec!["video/*", "telemetry/*", "diag/log/*"]);
+    assert_eq!(agent.acl.publish_allow, vec!["diag/log/*"], "monitor emits its own log channel");
 
     // the ROS token is not auto-issued (explicit --for-ros)
     assert!(!dir.path().join("etc/link/ros-vision.token").exists());
@@ -293,7 +296,7 @@ fn issue_all_skips_existing_tokens() {
             "--node",
             "custom-node",
             "--topic",
-            "camera/cam0",
+            "video/raw/cam0",
             "--out",
             tok.to_str().expect("utf8"),
         ],
@@ -326,7 +329,7 @@ fn issue_for_ros_preset_issues_perception_token() {
     assert_eq!(claims.role, Role::Perception);
     assert_eq!(claims.node_id, "ros-vision");
     assert_eq!(claims.acl.publish_allow, vec!["perception/*", "vision/*"]);
-    assert_eq!(claims.acl.subscribe_allow, vec!["camera/*"]);
+    assert_eq!(claims.acl.subscribe_allow, vec!["video/raw/*"]);
 }
 
 #[test]
@@ -343,7 +346,7 @@ fn issue_for_ros_conflicts_with_explicit_args() {
 fn issue_rejects_topic_outside_role_matrix() {
     let dir = tempfile::tempdir().expect("tempdir");
     init(dir.path());
-    // capture is camera/* only - vision/cam0 is over-privilege
+    // capture is video/raw/* only - vision/cam0 is over-privilege
     let out = issue(
         dir.path(),
         &["--role", "capture", "--node", "n", "--topic", "vision/cam0", "--out", "x.token"],
@@ -354,7 +357,7 @@ fn issue_rejects_topic_outside_role_matrix() {
         stderr.contains("vision/cam0"),
         "stderr should name the over-privilege topic, got: {stderr}"
     );
-    // pusher subscribes camera/video/vision only - telemetry/x is over-privilege
+    // pusher subscribes video/vision only - telemetry/x is over-privilege
     let out = issue(
         dir.path(),
         &["--role", "pusher", "--node", "n", "--topic", "telemetry/x", "--out", "y.token"],
@@ -388,7 +391,7 @@ fn issue_ttl_override_respected() {
             "--node",
             "n",
             "--topic",
-            "camera/cam0",
+            "video/raw/cam0",
             "--out",
             tok.to_str().expect("utf8"),
             "--ttl",
@@ -429,7 +432,7 @@ fn issue_writes_audit_entry() {
             "--node",
             "audit-1",
             "--topic",
-            "camera/cam0",
+            "video/raw/cam0",
             "--out",
             tok.to_str().expect("utf8"),
         ],
@@ -441,7 +444,7 @@ fn issue_writes_audit_entry() {
     let v: serde_json::Value = serde_json::from_str(line).expect("the audit line should parse");
     assert_eq!(v["role"], "pusher");
     assert_eq!(v["node"], "audit-1");
-    assert_eq!(v["topics"], serde_json::json!(["camera/cam0"]));
+    assert_eq!(v["topics"], serde_json::json!(["video/raw/cam0"]));
     assert_eq!(v["out"], serde_json::json!(tok.to_string_lossy()));
     assert!(v["ts"].as_u64().unwrap() > 0, "ts should be filled");
     assert_eq!(v["ttl"], serde_json::json!(10 * 365 * 24 * 3600), "the default ttl = 10 years");
@@ -473,10 +476,15 @@ fn renew_rewrites_legacy_stats_grants_and_is_idempotent() {
     assert!(out.status.success(), "renew failed: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("s0-stream.token"), "renew output: {stdout}");
-    assert!(stdout.contains("stats/* -> telemetry/*"), "renew output: {stdout}");
+    assert!(stdout.contains("patterns rewritten"), "renew output: {stdout}");
 
     let claims = decode_claims(&path);
-    assert_eq!(claims.acl.publish_allow, vec!["telemetry/*"], "grant not migrated");
+    assert!(
+        claims.acl.publish_allow.contains(&"telemetry/*".to_string()),
+        "grant not migrated: {:?}",
+        claims.acl.publish_allow
+    );
+    assert!(!claims.acl.publish_allow.iter().any(|p| p == "stats/*"), "legacy grant survived");
     assert_eq!(claims.node_id, "host-streamer-s0", "node id must survive");
     assert_eq!(claims.role, Role::Pusher, "role must survive");
 

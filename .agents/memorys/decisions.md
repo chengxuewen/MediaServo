@@ -1212,3 +1212,19 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
   - **站点自足（R2-B）**：build.rs rpath `$ORIGIN/../lib`（广播全包无害注明）+ deploy 腿 ldd **闭包**拷贝（禁手写清单——5 个的手写猜测实测漏 40+ 传递依赖）。
 - **关键实测**: recorder NEEDED=6（非 5——PLAN 原记漏 libavformat，闭包问题的同源）；`--help` rc=2 非 0（无该子命令，判据改「非 127」）；G1 的 compile_fail doctest 在本机恒绿（rustdoc 把链接失败记作编译失败）→ 换 `gate-no-deck.sh`（cargo tree + git grep 双判据）。
 - **Consequences**: 7 bin 链接线零 av；部署树跨机自足（`env -i` 裸跑过 loader 层）；回潮四闸拦截（连坐/依赖回潮/注册表漂移/静默缺件）。G4 闸（example registry cargo↔磁盘比对）同刀挂 quick。
+
+## D312: FrameBus topic 命名空间统一为 `video/<阶段>/<id>`；错误面就地加厚 + C 码修正 (2026-12-10~14, 用户逐项裁决 14 项)
+- **Context**: `camera/` 树实际装的是**所有原始帧源**（已签发 token 里就有 `camera/generator`；桌面/合成在即），名不副实。用户同时报 `attach`/`subscribe` 被拒只回 `acl denied: <topic>`——不带允许列表/角色/话题存活，把"未授权"与"打错字/旧名"混成一档，迁移期会大量误诊。计划 `docs/plans/framebus-topic-namespace/`，五轮评审（零冲突）。
+- **Decision（命名）**:
+  - **1=C 阶段制**：`video/raw/<源id>`（原始）、`video/proc/<流id>`（加工）。中间段是**流水线阶段**（封闭二元），不是源类型——相机/生成器/桌面同住 `video/raw/`，靠 id 区分，类型留 `host.yaml` 的 `mode:`。用户原提案 `video/cam|gen|desk`（开放枚举）被否：每加一种源就要重签全部 token。
+  - **2=A `vision/` 独立**：载荷是检测 JSON 不是帧（`objects[{class,confidence,bbox}]`，格式闸强制 FORMAT_JSON，走无视频 m-line 的纯 DC）；`video/` 树保纯像素。
+  - **3=A dialect 尾段前插入**：`video/raw/cam0` → `video/raw/v1/cam0`；两段名行为逐字节不变，`video/raw/*` 单通配符罩双方言。
+- **Decision（迁移机制）**:
+  - **4=A** `host token renew` 扩为 side-aware 改写表（publish 侧 `video/*`→`video/proc/*`，subscribe 侧保持 `video/*`；先长后短；**非像素模式透传**——`Logger` token 必须逐字节不变）+ renew 前备份 `etc/link` + 外部消费者部署门。零互通，单提交原子翻转。
+  - **12=A** 新增 `MEDIASERVO_LINK_ERR_TOPIC_CONFLICT(-9)`（additive）；**11=A** publish/subscribe 的 `AclDenied`→`-8`（行为变更，走 CHANGELOG breaking）。
+- **Decision（错误面）**:
+  - **9=A** 不新增 `explain()` 类 API（错误是值不是端点）：`AclDenied` 加 `role`/`allowed`/`live`。
+  - **10=A/13=A** `live` 用 `open()`+`dynamic_config().number_of_publishers()` **三档**：发布者数 / 不存在 / 存在但配置不兼容（`PublishSubscribeOpenError` 五档不折叠）。弃用 `list_topics()`（其 `alive_nodes` 分不清发布/订阅）。探测复用总线 builder 配置、不建服务。
+  - **14=A** `attach_open` 拒绝时 node 未建 → 只给 `role`+`allowed`+建议名，**不探测**（拒绝路径不建资源）；它拒的是名字族不匹配，与存在性无关。
+- **关键实测**: ① 旧 `renew` 改了 `stats/*` 却报 "unchanged/0 renamed"（chg 未计入）——本次修；② C++ `is_source_topic()` 硬编码 `camera/` 前缀，导致 stats/top 找不到话题——本次修；③ `Role` 缺 `Display`，补上（与 token 拼写一致）。
+- **Consequences**: link 95/0、host 零回归（vs 干净树基线；36 个既存环境失败不计）、C 绑定 33/0、Python link 12/0、`e2e-framebus-tools` 通过。**未做**：外部 ROS 节点须同窗升级（发布门）；`perception/*` 与 `vision/*` 双根、`stream/<id>` 无人发布、幻影服务（`open_or_create`）留作后续轮。

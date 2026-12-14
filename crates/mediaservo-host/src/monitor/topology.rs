@@ -1,7 +1,7 @@
 //! Topology monitoring core (Task E1, D-H4: declarative expected + discovered actual).
 //!
 //! Expected state: host.yaml declarations (N capturers + N streamers + fixed
-//! recorder/controller/emergency/audio/agent processes + one `camera/<id>` publish topic per camera).
+//! recorder/controller/emergency/audio/agent processes + one `video/raw/<id>` publish topic per source).
 //! Actual state: oxmgr list process liveness + FrameBus cross-process publisher enumeration
 //! (Momus MEDIUM-2 option ①, `mediaservo_link::FrameBus::list_topics`, iceoryx2 service registry).
 //! Mismatch list + grace period suppresses the startup window (D-H14: startup window vs fault).
@@ -175,7 +175,7 @@ impl TopologyMonitor {
                 Vec::new()
             })
             .into_iter()
-            .map(|src| FrameTopic::new(format!("camera/{}", src.id)))
+            .map(|src| FrameTopic::new(format!("video/raw/{}", src.id)))
             .collect();
 
         let actual_processes = self.oxmgr.list().unwrap_or_else(|e| {

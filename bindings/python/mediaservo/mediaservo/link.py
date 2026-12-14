@@ -18,10 +18,11 @@ from ._ffi import MediaServoError, cstr
 __all__ = [
     "LinkError", "SignalConfig", "SignalSession", "Bus", "Stream", "FrameMeta", "version",
     "ERR_OK", "ERR_INVALID_ARG", "ERR_CONNECT", "ERR_SEND", "ERR_BUS", "ERR_STATE", "ERR_INTERNAL",
-    "ERR_CLOSED", "ROLE_HOST", "ROLE_PUSHER", "ROLE_CLIENT", "ROLE_PULLER",
+    "ERR_CLOSED", "ERR_ACL_DENIED", "ERR_TOPIC_CONFLICT", "ROLE_HOST", "ROLE_PUSHER",
+    "ROLE_CLIENT", "ROLE_PULLER",
 ]
 
-# Error codes (link.h)
+# Error codes (link.h) — keep in sync with the C header.
 ERR_OK = 0
 ERR_INVALID_ARG = -1
 ERR_CONNECT = -2
@@ -29,13 +30,15 @@ ERR_SEND = -3
 ERR_BUS = -4
 ERR_STATE = -5
 ERR_INTERNAL = -6
+ERR_CLOSED = -7
+ERR_ACL_DENIED = -8
+ERR_TOPIC_CONFLICT = -9
 
 # Accepted role spellings (sdk-dx S3: named constants instead of bare strings).
 ROLE_HOST = "Host"
 ROLE_PUSHER = "Pusher"
 ROLE_CLIENT = "Client"
 ROLE_PULLER = "Puller"
-ERR_CLOSED = -7
 
 
 class LinkError(MediaServoError):

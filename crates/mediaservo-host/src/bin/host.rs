@@ -3,7 +3,7 @@
 //! Subcommands (parsed by hand from `std::env::args`; Phase A avoids clap):
 //! - `host init [<dir>]`        — generate `etc/host.yaml` template + `etc/link/signing.pem`
 //!   (Ed25519 PKCS#8 keypair, 0600) + `etc/link/ros_bridge.yaml` (B3: single source of truth
-//!   for ROS node config — topic list + token paths, derived from the host.yaml camera/stream lists)
+//!   for ROS node config — topic list + token paths, derived from the host.yaml source/stream lists)
 //!   + auto-issue the standard vehicle token set (G1: `host token issue --all`, idempotent)
 //! - `host start [<dir>]` — read etc/host.yaml → validate → translate → write run/oxfile.toml
 //!   → `oxmgr apply run/oxfile.toml` to bring up all host processes
@@ -899,7 +899,7 @@ fn print_shm_drift(live_apps: usize) {
 ///
 /// Every issuance writes an audit record (etc/link/issuance.jsonl JSONL, D-H10 audit discipline).
 const TOKEN_USAGE: &str = "Usage:\n  host token issue --role <capture|processor|pusher|puller|recorder|control|perception|monitor> --node <id> [--topic <T>]... --out <path> [--ttl <secs>] [<dir>]\n  host token issue --all [--ttl <secs>] [<dir>]      # issue the standard vehicle token set from host.yaml (idempotent, skips existing)\n  host token issue --for-ros [--ttl <secs>] [<dir>]  # Perception preset (node=ros-vision, out=etc/link/ros-vision.token, consistent with ros_bridge.yaml)
-  host token renew [<dir>]                            # re-sign every existing etc/link/*.token against the current ACL matrix (stats/* -> telemetry/*), same signing key, prints what changed\nROS token example: host token issue --role perception --node ros-vision --out etc/link/ros-vision.token <dir>";
+  host token renew [<dir>]                            # re-sign every existing etc/link/*.token against the current ACL matrix (rewrites old topic names: camera/ -> video/raw/, video/ -> video/proc/ publisher-side), same signing key, prints what changed\nROS token example: host token issue --role perception --node ros-vision --out etc/link/ros-vision.token <dir>";
 /// D-H10 fixed-token policy: tokens stay valid long-term and are not rotated with deployments.
 const DEFAULT_TOKEN_TTL_SECS: u64 = 10 * 365 * 24 * 3600;
 /// --for-ros preset: the ROS vision node identity (same file as the ros_bridge.yaml token_path).
@@ -1211,10 +1211,10 @@ fn role_name(r: &Role) -> &'static str {
 
 /// G1: `host token issue --all` — issue the standard vehicle token set from host.yaml (idempotent,
 /// skip existing — D-H10 fixed tokens):
-///   etc/link/<cam>.token     Capture  publish camera/<cam> + camera/v1/<cam> (window multi-publish, ruling 27)
-///   etc/link/<stream>.token  Pusher   subscribe camera/<cam> + camera/v1/<cam> + vision/<cam> + publish telemetry/*
-///   etc/link/recorder.token  Recorder matrix default (subscribe camera/video/vision + publish telemetry)
-///   etc/link/agent.token     Monitor matrix default (subscribe camera/* + telemetry/* — E2 data-flow monitoring)
+///   etc/link/<src>.token     Capture  publish video/raw/<src> + video/raw/v1/<src> (window multi-publish, ruling 27)
+///   etc/link/<stream>.token  Pusher   subscribe video/raw/<src> + video/raw/v1/<src> + vision/<src> + publish telemetry/*
+///   etc/link/recorder.token  Recorder matrix default (subscribe video/vision + publish telemetry + diag/log)
+///   etc/link/agent.token     Monitor matrix default (subscribe video/* + telemetry/* + diag/log/*)
 /// The ROS token (--for-ros) is not auto-issued — ROS presence is optional.
 fn issue_all(dir: &Path, ttl: u64) -> i32 {
     let cfg_path = dir.join("etc").join("host.yaml");
@@ -1256,7 +1256,7 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 Role::Capture,
                 format!("host-capturer-{}", src.id),
                 // ruling 27: window multi-publish needs both dialects; explicit --topic stays verbatim.
-                vec![format!("camera/{}", src.id), format!("camera/v1/{}", src.id)],
+                vec![format!("video/raw/{}", src.id), format!("video/raw/v1/{}", src.id)],
                 &out,
                 ttl,
             ) {
@@ -1279,8 +1279,12 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 dir,
                 Role::Pusher,
                 format!("host-streamer-{}", s.id),
-                // ruling 27: subscribe both camera dialects; vision keeps its single topic.
-                vec![format!("camera/{src}"), format!("camera/v1/{src}"), format!("vision/{src}")],
+                // ruling 27: subscribe both raw-frame dialects; vision keeps its single topic.
+                vec![
+                    format!("video/raw/{src}"),
+                    format!("video/raw/v1/{src}"),
+                    format!("vision/{src}"),
+                ],
                 &out,
                 ttl,
             ) {
@@ -1355,6 +1359,39 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
 /// directed rewrite is the telemetry rename (`stats/*` -> `telemetry/*`, ruling 33/35).
 /// Same signing key, fresh default TTL, per-token diff line, no dry-run (the operation is
 /// idempotent and the matrix is code — see PLAN §1.13).
+/// Directed topic rewrite used by `token renew` (PLAN framebus-topic-namespace §1.5).
+/// Side-aware and longest-prefix-first; anything not named here passes through untouched.
+fn rewrite_topic_pattern(pattern: &str, publish: bool) -> Option<String> {
+    let p = pattern;
+    // Exact dialect forms first (both the wildcard and the per-id shape).
+    if p == "camera/v1/*" {
+        return Some("video/raw/v1/*".into());
+    }
+    if let Some(rest) = p.strip_prefix("camera/v1/") {
+        return Some(format!("video/raw/v1/{rest}"));
+    }
+    // Old `video/*` split by side: publishers produce processed frames; subscribers
+    // want the whole pixel tree.
+    if p == "video/*" {
+        return Some(if publish { "video/proc/*".into() } else { "video/*".into() });
+    }
+    if let Some(rest) = p.strip_prefix("video/") {
+        // Already-migrated patterns must not be rewritten twice.
+        if p.starts_with("video/raw/") || p.starts_with("video/proc/") {
+            return None;
+        }
+        return Some(if publish { format!("video/proc/{rest}") } else { format!("video/{rest}") });
+    }
+    // Raw frames: `camera/<id>` and the `camera/*` wildcard.
+    if p == "camera/*" {
+        return Some("video/raw/*".into());
+    }
+    if let Some(rest) = p.strip_prefix("camera/") {
+        return Some(format!("video/raw/{rest}"));
+    }
+    None
+}
+
 fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
     let mut dir: Option<PathBuf> = None;
     for arg in args {
@@ -1439,18 +1476,39 @@ fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
             }
         };
         let mut acl = claims.acl.clone();
-        let map = |patterns: &mut Vec<String>| -> bool {
+        // Directed rewrites (PLAN framebus-topic-namespace §1.5). Two rules by design:
+        //  * side-aware — the same old pattern means different things on the two sides
+        //    (`video/*` published by a Processor is a *processed* stream, but subscribed by a
+        //    Recorder it must keep covering both stages);
+        //  * longest-prefix-first — `camera/v1/<id>` must be matched before `camera/*`, or the
+        //    generic rule would swallow it.
+        // Everything else (`diag/log/*`, `telemetry/*`, `control/*`, `status/*`, `perception/*`,
+        // `vision/*`) passes through untouched: `Logger` tokens must re-sign byte-identically.
+        let map = |patterns: &mut Vec<String>, publish: bool| -> bool {
             let mut changed = false;
             for p in patterns.iter_mut() {
-                if p == "stats/*" {
-                    *p = "telemetry/*".to_string();
+                if let Some(next) = rewrite_topic_pattern(p, publish)
+                    && next != *p
+                {
+                    *p = next;
                     changed = true;
                 }
             }
             changed
         };
-        let pub_changed = map(&mut acl.publish_allow);
-        let sub_changed = map(&mut acl.subscribe_allow);
+        // Legacy telemetry rename (ruling 33/35) still applies on both sides, and counts as a
+        // change like any other rewrite (otherwise `renew` reports "unchanged" for a token it did alter).
+        let mut legacy_changed = false;
+        for patterns in [&mut acl.publish_allow, &mut acl.subscribe_allow] {
+            for p in patterns.iter_mut() {
+                if p == "stats/*" {
+                    *p = "telemetry/*".to_string();
+                    legacy_changed = true;
+                }
+            }
+        }
+        let pub_changed = map(&mut acl.publish_allow, true) || legacy_changed;
+        let sub_changed = map(&mut acl.subscribe_allow, false);
         let wire =
             if claims.wire_versions.is_empty() { vec![0u8] } else { claims.wire_versions.clone() };
         let token = match CapabilityToken::sign_with_wire_versions(
@@ -1482,7 +1540,7 @@ fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
                 what.push("subscribe");
             }
             println!(
-                "renewed {name}: {}/{} — stats/* -> telemetry/* ({})",
+                "renewed {name}: {}/{} — patterns rewritten to the current tree ({})",
                 role_name(&acl.role),
                 acl.node_id.as_str(),
                 what.join("+")
@@ -4076,5 +4134,54 @@ mod s1_startup_gate_tests {
             assert_eq!(argv[0], "--user");
             assert_eq!(argv[1], verb);
         }
+    }
+}
+
+#[cfg(test)]
+mod topic_rewrite {
+    //! Pins the `token renew` directed rewrite (PLAN framebus-topic-namespace §1.5).
+    //! Calls the production function directly — a copy would let the two drift apart.
+    use super::rewrite_topic_pattern as rewrite;
+
+    #[test]
+    fn raw_frames_move_to_the_raw_stage() {
+        assert_eq!(rewrite("camera/*", true).unwrap(), "video/raw/*");
+        assert_eq!(rewrite("camera/cam0", true).unwrap(), "video/raw/cam0");
+        assert_eq!(rewrite("camera/cam0", false).unwrap(), "video/raw/cam0");
+    }
+
+    #[test]
+    fn dialect_is_matched_before_the_generic_rule() {
+        // Longest prefix first: if `camera/*` won, this would become `video/raw/v1/*` incorrectly
+        // shaped (v1 in the middle of the source id).
+        assert_eq!(rewrite("camera/v1/cam0", true).unwrap(), "video/raw/v1/cam0");
+        assert_eq!(rewrite("camera/v1/*", true).unwrap(), "video/raw/v1/*");
+    }
+
+    #[test]
+    fn publisher_and_subscriber_disagree_on_video() {
+        // A processor publishing `video/*` produced processed frames...
+        assert_eq!(rewrite("video/*", true).unwrap(), "video/proc/*");
+        // ...but a recorder subscribing it must still cover both stages.
+        assert_eq!(rewrite("video/*", false).unwrap(), "video/*");
+        assert_eq!(rewrite("video/stitched", true).unwrap(), "video/proc/stitched");
+        assert_eq!(rewrite("video/stitched", false).unwrap(), "video/stitched");
+    }
+
+    #[test]
+    fn non_pixel_patterns_pass_through_untouched() {
+        for p in
+            ["diag/log/*", "telemetry/*", "control/cmd", "status/*", "perception/*", "vision/*"]
+        {
+            assert_eq!(rewrite(p, true), None, "{p} must not be rewritten (publish)");
+            assert_eq!(rewrite(p, false), None, "{p} must not be rewritten (subscribe)");
+        }
+    }
+
+    #[test]
+    fn already_migrated_patterns_are_idempotent() {
+        assert_eq!(rewrite("video/raw/*", true), None);
+        assert_eq!(rewrite("video/proc/*", true), None);
+        assert_eq!(rewrite("video/raw/cam0", false), None);
     }
 }

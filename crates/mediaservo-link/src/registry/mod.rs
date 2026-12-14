@@ -16,7 +16,7 @@ use crate::token::Claims;
 pub struct NodeInfo {
     pub id: NodeId,
     pub role: Role,
-    /// Publishable topic patterns (from the ACL, e.g. `"camera/*"`).
+    /// Publishable topic patterns (from the ACL, e.g. `"video/raw/*"`).
     pub publishes: Vec<String>,
     /// Subscribed topic patterns.
     pub subscribes: Vec<String>,

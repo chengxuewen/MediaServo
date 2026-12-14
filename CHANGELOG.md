@@ -3,6 +3,62 @@
 This file records behavior changes aimed at consumers (deployment, ops, cockpit/vehicle-side
 teams); for development process details, consult git log directly. Newest version first.
 
+## v0.1.6 (unreleased) — FrameBus topic namespace
+### Changed (breaking: no cross-version interoperability)
+- [link] **FrameBus topics moved into one pixel tree with an explicit pipeline stage.** Old names
+  and new names do not see each other: every publisher and subscriber must be upgraded in the same
+  window (including external ROS nodes configured from `ros_bridge.yaml`).
+
+  | Before | After |
+  |---|---|
+  | `camera/<id>` | `video/raw/<id>` |
+  | `camera/v1/<id>` | `video/raw/v1/<id>` |
+  | `video/<id>` (processed) | `video/proc/<id>` |
+
+  **Upgrade procedure (one maintenance window; order matters):**
+  1. Stop every publisher and subscriber, including external ROS nodes.
+  2. Install the new host and SDK; run `host init` so `ros_bridge.yaml` is re-exported with the
+     renamed section keys (`camera:` -> `raw:`, `camera_v1:` -> `raw_v1:`), then update the ROS
+     node configuration from it.
+  3. Re-sign every token: `host token renew` (backs up `etc/link` first and rewrites old topic
+     names; prints what it changed).
+  4. Start publishers, then subscribers. A subscriber that attaches to a topic nobody publishes
+     now logs a warning naming the topic; that warning is the signal of a left-behind old name.
+
+  The middle segment is the **stage** (`raw` = produced frames, `proc` = derived frames), never the
+  source kind. A camera, a generator and a desktop capture all publish under `video/raw/` and are
+  told apart by their id; the kind stays in `host.yaml` (`mode:`). `vision/`, `perception/`,
+  `telemetry/`, `control/`, `status/` and `diag/log/` are unchanged.
+- [link] **`ros_bridge.yaml` section keys renamed**: `camera:` → `raw:`, `camera_v1:` → `raw_v1:`.
+  ROS nodes reading the generated file must be re-generated (`host init`) and updated.
+- [sdk-field] **C ABI: a permission denial now returns `MEDIASERVO_LINK_ERR_ACL_DENIED` (-8) from
+  `bus_publish`/`bus_subscribe`** — previously those two folded every failure into `ERR_BUS` (-4),
+  so a caller could not tell "not allowed" from "the bus is broken". Already-deployed binaries need
+  **no rebuild** (this is a runtime value), but any code branching on `-4` must be reviewed.
+  `attach_open` already returned `-8`, and is unchanged.
+
+### Added
+- [sdk-field] **`MEDIASERVO_LINK_ERR_TOPIC_CONFLICT` (-9)** for the single-publisher rule (a topic
+  that already has an active publisher). Additive: no existing code changes meaning.
+  Python gained the matching `link.ERR_ACL_DENIED` (-8, which had never been exported) and
+  `link.ERR_TOPIC_CONFLICT` (-9).
+- [link] **Denial errors now carry a diagnosis** instead of just the topic name. `AclDenied` reports
+  the caller's role, the patterns it *is* allowed, and — on token-bearing paths — a three-way answer
+  about the topic: nobody publishes it, it does not exist, or it exists but was created with
+  incompatible settings (which usually means an older build). The message is what C and Python
+  read through `mediaservo_link_last_error`. A subscribe that succeeds while nothing is publishing
+  now logs a warning rather than silently yielding zero frames.
+- [link] **Migration hint in denial messages**: an old `camera/…` or `video/…` name is answered with
+  the new name ("did you mean `video/raw/cam0`?"). It disappears with this migration window.
+
+### Fixed
+- [host] `host token renew` reported "unchanged / 0 renamed" for tokens whose `stats/*` grant it had
+  in fact rewritten; the legacy telemetry rename is now counted like any other rewrite.
+- [host] `host token renew` now rewrites old topic names as well: `camera/` → `video/raw/`,
+  `camera/v1/` → `video/raw/v1/`, and publisher-side `video/` → `video/proc/` (a subscriber keeps
+  `video/*`, which still covers both stages). Non-pixel patterns such as `diag/log/*` pass through
+  untouched, so a log-only token re-signs byte-identically.
+
 ## v0.1.5 (2026-12-03)
 
 ### Added

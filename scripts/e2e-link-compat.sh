@@ -4,8 +4,8 @@
 # Covered here (wire-level, no display, no platform deps):
 #   #1  v0 producer  -> v0 consumer surface      wire=0, frames > 0
 #   #2  v0 producer  -> new consumer (fallback)  wire=0, frames > 0   (same binary; capability approximation)
-#   #3  dual producer -> v0 consumer             camera/<id> still v0, frames > 0
-#   #4  dual producer -> v1 consumer             camera/v1/<id> wire=1, frames > 0, no parse errors
+#   #3  dual producer -> v0 consumer             video/raw/<id> still v0, frames > 0
+#   #4  dual producer -> v1 consumer             video/raw/v1/<id> wire=1, frames > 0, no parse errors
 #   #5  dual producer -> v0 + v1 consumers       both sides fine
 #   #7  v2 producer  -> v1 consumer              delivered (frames > 0), version reported, payload not parsed
 #   #8  v1 + unknown TLV -> v1 consumer          frames > 0, no parse errors
@@ -128,10 +128,10 @@ assert_field_eq() { # <field> <expected>
 
 run_frozen_case() { # <binary> <lib-dir> — old-ABI consumer against a v0 producer
     rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
-    "$PUB" v0 camera/compat/frozen 20 >"$TMP/pub.log" 2>&1 &
+    "$PUB" v0 video/raw/compat-frozen 20 >"$TMP/pub.log" 2>&1 &
     PUB_PID=$!
     sleep 0.6
-    env "$RUNTIME_PATH_VAR=$2" "$1" "$TMP/token.jwt" "$TMP/vk.pem" camera/compat/frozen 2 \
+    env "$RUNTIME_PATH_VAR=$2" "$1" "$TMP/token.jwt" "$TMP/vk.pem" video/raw/compat-frozen 2 \
         >"$TMP/consume.log" 2>"$TMP/frozen.err" || true
     kill "$PUB_PID" 2>/dev/null || true
     wait "$PUB_PID" 2>/dev/null || true
@@ -140,45 +140,45 @@ run_frozen_case() { # <binary> <lib-dir> — old-ABI consumer against a v0 produ
 }
 
 NOTE "#1 v0 producer -> v0 consumer"
-run_case v0 camera/compat/v0 camera/compat/v0
+run_case v0 video/raw/compat-v0 video/raw/compat-v0
 CHECK "#1 wire_max=0" assert_field_eq wire_max 0
 CHECK "#1 frames > 0" assert_field_gt frames 0
 
 NOTE "#2 v0 producer -> new consumer (fallback to v0)"
-run_case v0 camera/compat/fallback camera/compat/fallback
+run_case v0 video/raw/compat-fallback video/raw/compat-fallback
 CHECK "#2 wire_max=0" assert_field_eq wire_max 0
 CHECK "#2 frames > 0" assert_field_gt frames 0
 
 NOTE "#3/#5 dual producer -> v0 consumer"
-run_case dual camera/compat/dual camera/compat/dual
+run_case dual video/raw/compat-dual video/raw/compat-dual
 CHECK "#3 v0 side wire_max=0" assert_field_eq wire_max 0
 CHECK "#3 v0 side frames > 0" assert_field_gt frames 0
 cp "$TMP/consume.log" "$TMP/dual_v0.log"
 
 NOTE "#4/#5 dual producer -> v1 consumer"
-run_case dual camera/compat/dual camera/v1/compat/dual
+run_case dual video/raw/compat-dual video/raw/v1/compat-dual
 CHECK "#4 v1 side wire_max=1" assert_field_eq wire_max 1
 CHECK "#4 v1 side frames > 0" assert_field_gt frames 0
 CHECK "#4 v1 side no parse errors" assert_field_eq bad_v1 0
 
 NOTE "#8 v1 + unknown TLV -> v1 consumer"
-run_case v1-tlv camera/compat/tlv camera/compat/tlv
+run_case v1-tlv video/raw/compat-tlv video/raw/compat-tlv
 CHECK "#8 wire_max=1" assert_field_eq wire_max 1
 CHECK "#8 frames > 0" assert_field_gt frames 0
 CHECK "#8 unknown TLV skipped (bad_v1=0)" assert_field_eq bad_v1 0
 
 NOTE "#13 v1.1 (minor=1) + unknown TLV -> v1 consumer"
-run_case v1-minor1 camera/compat/minor camera/compat/minor
+run_case v1-minor1 video/raw/compat-minor video/raw/compat-minor
 CHECK "#13 frames > 0" assert_field_gt frames 0
 CHECK "#13 unknown minor still parses (bad_v1=0)" assert_field_eq bad_v1 0
 
 NOTE "#9 truncated v1 -> v1 consumer"
-run_case v1-truncated camera/compat/trunc camera/compat/trunc
+run_case v1-truncated video/raw/compat-trunc video/raw/compat-trunc
 CHECK "#9 truncated frame delivered" assert_field_gt frames 0
 CHECK "#9 truncated frame rejected (bad_v1 > 0)" assert_field_gt bad_v1 0
 
 NOTE "#7 v2 producer -> v1 consumer"
-run_case v2 camera/compat/v2 camera/compat/v2
+run_case v2 video/raw/compat-v2 video/raw/compat-v2
 CHECK "#7 v2 delivered (frames > 0, not 0 fps)" assert_field_gt frames 0
 CHECK "#7 v2 version reported" assert_field_eq wire_max 2
 

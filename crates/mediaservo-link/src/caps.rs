@@ -2,7 +2,7 @@
 //!
 //! Shape:
 //! ```json
-//! { "wire_versions": [0, 1], "open_subscribe": ["camera/*", "video/*"] }
+//! { "wire_versions": [0, 1], "open_subscribe": ["video/raw/*", "video/*"] }
 //! ```
 //! Missing fields are empty (secure default: no open topics). The file is a policy input, not a hard ACL;
 //! a process that bypasses the SDK can still open iceoryx2 services directly.

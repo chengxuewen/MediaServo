@@ -49,7 +49,7 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(2)
     });
-    let topic = args.first().cloned().unwrap_or_else(|| "camera/crash/raw".to_string());
+    let topic = args.first().cloned().unwrap_or_else(|| "video/raw/crash".to_string());
     let wire: u8 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
     let frame_bytes: usize = if wire == 1 {
         1920 * 1080 * 3 / 2

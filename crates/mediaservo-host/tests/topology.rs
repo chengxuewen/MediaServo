@@ -67,11 +67,11 @@ fn diff_reports_missing_process_and_missing_publisher() {
         OxProcess { name: "host-capturer-cam2".into(), status: "stopped".into() },
     ];
     let expected_topics = vec![
-        FrameTopic::new("camera/cam0"),
-        FrameTopic::new("camera/cam1"),
-        FrameTopic::new("camera/cam2"),
+        FrameTopic::new("video/raw/cam0"),
+        FrameTopic::new("video/raw/cam1"),
+        FrameTopic::new("video/raw/cam2"),
     ];
-    let actual_topics = vec![FrameTopic::new("camera/cam0")]; // only cam0 has an active publisher
+    let actual_topics = vec![FrameTopic::new("video/raw/cam0")]; // only cam0 has an active publisher
 
     let m = diff(&expected, &expected_topics, &actual, &actual_topics);
     assert!(
@@ -79,15 +79,16 @@ fn diff_reports_missing_process_and_missing_publisher() {
         "a stopped process should be reported missing: {m:?}"
     );
     assert!(
-        m.contains(&Mismatch::PublisherMissing { topic: "camera/cam1".into() })
-            && m.contains(&Mismatch::PublisherMissing { topic: "camera/cam2".into() }),
+        m.contains(&Mismatch::PublisherMissing { topic: "video/raw/cam1".into() })
+            && m.contains(&Mismatch::PublisherMissing { topic: "video/raw/cam2".into() }),
         "topics without an active publisher should be reported missing: {m:?}"
     );
     // no false alarms on present items
     assert!(!m.contains(&Mismatch::ProcessMissing { name: "host-capturer-cam0".into() }));
     assert!(
-        !m.iter()
-            .any(|x| matches!(x, Mismatch::PublisherMissing { topic } if topic == "camera/cam0"))
+        !m.iter().any(
+            |x| matches!(x, Mismatch::PublisherMissing { topic } if topic == "video/raw/cam0")
+        )
     );
 }
 
@@ -96,7 +97,7 @@ fn diff_empty_when_all_present() {
     let expected = mediaservo_host::translate::expected_process_names(sample_cfg()).unwrap();
     let actual: Vec<OxProcess> =
         expected.iter().map(|n| OxProcess { name: n.clone(), status: "running".into() }).collect();
-    let expected_topics = vec![FrameTopic::new("camera/cam0")];
+    let expected_topics = vec![FrameTopic::new("video/raw/cam0")];
     let actual_topics = expected_topics.clone();
     assert!(diff(&expected, &expected_topics, &actual, &actual_topics).is_empty());
 }

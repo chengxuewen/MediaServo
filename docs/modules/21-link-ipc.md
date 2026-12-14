@@ -41,27 +41,31 @@ Each worker / ROS node = an independent process holding a **NodeId + Role + capa
 
 | Role | Typical process | publish allowed | subscribe allowed |
 |------|-----------------|-----------------|-------------------|
-| `capture` | Image-production node | `camera/*` | — (no subscription) |
-| `perception` | ROS perception node | `perception/*` | `camera/*` |
-| `processor` | ROS stitch node | `video/*` | `camera/*` |
-| `pusher` | Push node | — (WebRTC only, not on the bus) | `camera/*`, `video/*` |
-| `recorder` | Recording node | — | `camera/*`, `video/*` |
-| `control` | Control node | `control/cmd` | `control/telemetry`, `status/*` |
+| `capture` | Image-production node | `video/raw/*`, `diag/log/*` | — (no subscription) |
+| `perception` | ROS perception node | `perception/*`, `vision/*` | `video/raw/*` |
+| `processor` | ROS stitch node | `video/proc/*` | `video/raw/*` |
+| `pusher` | Push node | `telemetry/*`, `diag/log/*` | `video/*`, `vision/*` |
+| `recorder` | Recording node | `telemetry/*`, `diag/log/*` | `video/*`, `vision/*` |
+| `control` | Control node | `control/cmd`, `control/ack`, `diag/log/*` | `control/telemetry`, `status/*` |
 | `puller` | Cockpit pull | — (via field, remote) | — (outside the local bus) |
+| `monitor` | Host agent / diagnostics | `diag/log/*` | `video/*`, `telemetry/*`, `diag/log/*` |
+| `logger` | Non-data-plane process (audio, emergency) | `diag/log/*` | — |
 
-> Reading: a stitch node = `sub camera/* + pub video/*`; push nodes only subscribe, never publish (their "publish" is WebRTC); the control node has exclusive write on `control/cmd`. Least privilege + isolation (a compromised perception node still cannot publish `control/cmd`).
+> Reading: a stitch node = `sub video/raw/* + pub video/proc/*`; push nodes never publish frames (their "publish" is WebRTC); the control node has exclusive write on `control/cmd`. Least privilege + isolation (a compromised perception node still cannot publish `control/cmd`).
 
 ## 3. Topic Namespace
 
 ```
-camera/{front,rear,cabin}/raw        Capture nodes' raw frames
-camera/*/encoded                     Encoded frames
-video/stitched                       Stitch-derived stream (processor output)
+video/raw/{front,rear,cabin}         Capture nodes' raw frames (source ids: cam0, generator, screen0…)
+video/raw/v1/<id>                    Same frames in the v1 dialect (version segment before the last one,
+                                     so `video/raw/*` covers both)
+video/proc/stitched                  Stitch-derived stream (processor output)
 perception/{objects,lane}            Perception results (perception output)
 control/{cmd,telemetry,emergency}    Control/telemetry
 status/*                             Node status
 ```
-- Hierarchical naming + wildcards (`camera/*`)
+- Hierarchical naming + wildcards (`video/raw/*`, `video/*`)
+- **The middle segment is a pipeline stage, not a source kind**: `raw` = produced frames, `proc` = derived frames. A camera, a generator and a desktop capture all publish under `video/raw/` and are told apart by their id; the source *kind* stays in `host.yaml` (`mode:`), never in the topic.
 - **Derived topics** (processor output) use hierarchical naming + a producer-semantic prefix to reduce conflicts
 
 ## 4. FrameBus Publish/Subscribe
@@ -102,7 +106,7 @@ pub struct FrameStream { /* latest-slot */ }
 ## 5. Registry (decentralized SHM, attach-as-register)
 
 - **Registration**: automatic in `FrameBus::attach` — the node writes `{id, role, caps, publishes, subscribes}` into the SHM registration area
-- **Discovery**: query the SHM registration area (who publishes `camera/*`, which processors are online)
+- **Discovery**: query the SHM registration area (who publishes `video/raw/*`, which processors are online)
 - **Liveness**: heartbeat/lease written into the registration area; disconnects are removed automatically → subscribers get `TopicLost`
 - **No daemon**: iceoryx2-style decentralized discovery (free if using iceoryx2); a homegrown version keeps the SHM registration area simple (flat topic table + node table)
 
@@ -125,14 +129,14 @@ pub struct TopicInfo { pub topic: FrameTopic, pub publisher: NodeId }
 pub struct NodeAcl {
     pub node_id: NodeId,
     pub role: Role,
-    pub publish_allow:  Vec<TopicPattern>,   // e.g. ["camera/*"]
-    pub subscribe_allow: Vec<TopicPattern>,  // e.g. ["video/*", "camera/*"]
+    pub publish_allow:  Vec<TopicPattern>,   // e.g. ["video/raw/*"]
+    pub subscribe_allow: Vec<TopicPattern>,  // e.g. ["video/*", "vision/*"]
 }
 impl NodeAcl {
     pub fn can_publish(&self, topic: &FrameTopic) -> bool;
     pub fn can_subscribe(&self, topic: &FrameTopic) -> bool;
 }
-pub struct TopicPattern(String);   // Wildcard-aware, e.g. camera/*
+pub struct TopicPattern(String);   // Wildcard-aware, e.g. video/raw/*
 ```
 
 **Enforcement points**:
@@ -161,14 +165,14 @@ pub struct Claims { pub node_id: NodeId, pub role: Role, pub acl: NodeAcl, pub e
 
 "A ROS stitch node publishes stitched video" = the node is both consumer and producer, creating a **derived topic**:
 ```
-camera/front/raw ─┐
-camera/rear/raw  ─┼─► [ros-stitcher node] ─► video/stitched ─► pusher / recorder
-camera/cabin/raw ─┘     (subscribes 3 streams → stitch)   (derived topic)
+video/raw/front ─┐
+video/raw/rear  ─┼─► [ros-stitcher node] ─► video/proc/stitched ─► pusher / recorder
+video/raw/cabin ─┘     (subscribes 3 streams → stitch)   (derived topic)
 ```
 - A node may hold `subscribe` + `publish` simultaneously (not mutually exclusive)
-- A derived topic is a **newly registered entity**: the Registry records that `video/stitched` is published by the stitcher and depends on `camera/*`
+- A derived topic is a **newly registered entity**: the Registry records that `video/proc/stitched` is published by the stitcher and depends on `video/raw/*`
 - This forms a **topic DAG / processing graph** (same as the ROS node graph)
-- **Governance (D239)**: free creation + ACL backstop — a token allowing `pub video/*` passes `video/stitched` with no approval; the registry only records, never approves; single publisher per topic
+- **Governance (D239)**: free creation + ACL backstop — a token allowing `pub video/proc/*` passes `video/proc/stitched` with no approval; the registry only records, never approves; single publisher per topic
 
 ## 9. ROS Integration (direct)
 
@@ -204,8 +208,8 @@ ms_err_t ms_last_error(char* buf, size_t len);
 
 ## 11. Full-Chain Scenario Walkthrough (stitched video)
 
-1. **Capture node** attaches (role=capture, token `pub camera/*`) → `CameraSource.frames()` → `publish("camera/front/raw")` (SHM zero-copy)
-2. **ROS stitch node** attaches (role=processor, token `sub camera/*` + `pub video/*`) → `subscribe` to 3 streams → stitch → `publish("video/stitched")` (free creation, ACL permits, registry self-describes, single publisher)
+1. **Capture node** attaches (role=capture, token `pub video/raw/*`) → `CameraSource.frames()` → `publish("video/raw/front")` (SHM zero-copy)
+2. **ROS stitch node** attaches (role=processor, token `sub video/raw/*` + `pub video/proc/*`) → `subscribe` to 3 streams → stitch → `publish("video/proc/stitched")` (free creation, ACL permits, registry self-describes, single publisher)
 3. **Push node** attaches (role=pusher, token `sub video/*`) → `subscribe("video/stitched")` → `field::PushSession` pushes WebRTC
 
 Permissions throughout: attach verifies the signature → publish/subscribe check the ACL → violations rejected + audited.

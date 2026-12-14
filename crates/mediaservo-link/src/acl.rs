@@ -1,5 +1,6 @@
 //! Static ACL (D237: role presets + node overrides; denial audit log).
 
+use crate::error::{LinkError, TopicLive};
 use crate::id::{FrameTopic, NodeId};
 
 /// Node role.
@@ -25,8 +26,26 @@ pub enum Role {
     /// Log-only node (2026-12-11): publishes its own diag/log/<role> and
     /// nothing else — no data-plane publish, no subscribe. For processes that
     /// are not bus participants but must still get their logs into the blackbox
-    /// (audio, emergency). Least privilege: they cannot read camera/telemetry.
+    /// (audio, emergency). Least privilege: they cannot read video/telemetry.
     Logger,
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Wire-stable names: the same spelling `host token issue` mints tokens with.
+        let name = match self {
+            Self::Capture => "capture",
+            Self::Processor => "processor",
+            Self::Pusher => "pusher",
+            Self::Puller => "puller",
+            Self::Recorder => "recorder",
+            Self::Control => "control",
+            Self::Perception => "perception",
+            Self::Monitor => "monitor",
+            Self::Logger => "logger",
+        };
+        f.write_str(name)
+    }
 }
 
 /// Node ACL (static, D237).
@@ -34,7 +53,7 @@ pub enum Role {
 pub struct NodeAcl {
     pub node_id: NodeId,
     pub role: Role,
-    /// Wildcard patterns of publishable topics (e.g. `"camera/*"`).
+    /// Wildcard patterns of publishable topics (e.g. `"video/raw/*"`).
     pub publish_allow: Vec<String>,
     /// Wildcard patterns of subscribable topics.
     pub subscribe_allow: Vec<String>,
@@ -48,8 +67,8 @@ impl NodeAcl {
             // process must be able to emit its OWN diag/log/<role>, so it is
             // granted per role regardless of the data-plane preset. It is still
             // a wildcard (see the KNOWN LIMITATION note on Role::Pusher).
-            Role::Capture => (vec!["camera/*".into(), "diag/log/*".into()], vec![]),
-            Role::Processor => (vec!["video/*".into()], vec!["camera/*".into()]),
+            Role::Capture => (vec!["video/raw/*".into(), "diag/log/*".into()], vec![]),
+            Role::Processor => (vec!["video/proc/*".into()], vec!["video/raw/*".into()]),
             Role::Pusher => (
                 // diag-blackbox L2 (adjudication 9=B): log channel namespace
                 // (rosbag2 /rosout form — never rides telemetry/*).
@@ -62,7 +81,7 @@ impl NodeAcl {
                 // plumbed into the ACL, and the Role enum does not map to the
                 // channel names (node_id is often empty). See PLAN §2.11 V-F4.
                 vec!["telemetry/*".into(), "diag/log/*".into()],
-                vec!["camera/*".into(), "video/*".into(), "vision/*".into()],
+                vec!["video/*".into(), "vision/*".into()],
             ),
             Role::Puller => (vec![], vec![]),
             // E2 push-status reporting: Recorder subscribes frames + publishes telemetry/*
@@ -72,7 +91,7 @@ impl NodeAcl {
             // Role::Pusher).
             Role::Recorder => (
                 vec!["telemetry/*".into(), "diag/log/*".into()],
-                vec!["camera/*".into(), "video/*".into(), "vision/*".into()],
+                vec!["video/*".into(), "vision/*".into()],
             ),
             Role::Control => (
                 // S1 bus mirror: controller publishes cmd+ack topics; consumers (ROS nodes/replay) subscribe cmd.
@@ -82,7 +101,7 @@ impl NodeAcl {
             ),
             // F3: ROS vision node publishes vision/<camera-id> (D-H7/D-H8, single-source bridge config)
             Role::Perception => {
-                (vec!["perception/*".into(), "vision/*".into()], vec!["camera/*".into()])
+                (vec!["perception/*".into(), "vision/*".into()], vec!["video/raw/*".into()])
             }
             // diag-blackbox L2 (adjudication 9=B, 2026-12-10): the log channel
             // gets its own namespace (rosbag2 /rosout form) — never rides the
@@ -96,7 +115,7 @@ impl NodeAcl {
                 // see Role::Capture). Data-plane publish stays empty.
                 (
                     vec!["diag/log/*".into()],
-                    vec!["camera/*".into(), "telemetry/*".into(), "diag/log/*".into()],
+                    vec!["video/*".into(), "telemetry/*".into(), "diag/log/*".into()],
                 )
             }
             // Log-only: publish its own log channel, read nothing (least
@@ -104,6 +123,21 @@ impl NodeAcl {
             Role::Logger => (vec!["diag/log/*".into()], vec![]),
         };
         Self { node_id, role, publish_allow, subscribe_allow }
+    }
+
+    /// Build the denial error for `topic`, carrying role + this node's allowed patterns.
+    ///
+    /// `live` is left `None` when the caller cannot probe without creating resources
+    /// (the `attach_open` path, adjudication 14=A); token-bearing paths fill it via
+    /// [`FrameBus::probe_topic_live`].
+    pub fn denial(&self, topic: &str, publish: bool, live: Option<TopicLive>) -> LinkError {
+        let allowed = if publish { &self.publish_allow } else { &self.subscribe_allow };
+        LinkError::AclDenied {
+            topic: topic.to_string(),
+            role: self.role.to_string(),
+            allowed: allowed.clone(),
+            live,
+        }
     }
 
     /// Whether publishing this topic is allowed; denials write an audit log (D237 + C15).

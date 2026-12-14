@@ -7,12 +7,12 @@ fn register_then_discover_topics_and_nodes() {
     let info = NodeInfo {
         id: NodeId::new("capture-reg-0"),
         role: Role::Capture,
-        publishes: vec!["camera/reg0/raw".into()],
+        publishes: vec!["video/raw/reg0".into()],
         subscribes: vec![],
     };
     Registry::register(&info).unwrap();
-    let topics = Registry::discover_topics("camera/reg0/").unwrap();
-    assert!(topics.iter().any(|t| t.topic.as_str() == "camera/reg0/raw"));
+    let topics = Registry::discover_topics("video/raw/reg0").unwrap();
+    assert!(topics.iter().any(|t| t.topic.as_str() == "video/raw/reg0"));
     let nodes = Registry::discover_nodes(Role::Capture).unwrap();
     assert!(nodes.iter().any(|n| n.id.as_str() == "capture-reg-0"));
 }
@@ -20,7 +20,7 @@ fn register_then_discover_topics_and_nodes() {
 #[test]
 fn mark_publisher_then_topic_publisher() {
     let id = NodeId::new("capture-pub-1");
-    let topic = FrameTopic::new("camera/pub1/raw");
+    let topic = FrameTopic::new("video/raw/pub1");
     Registry::mark_publisher(&topic, &id).unwrap();
     let pub_node = Registry::topic_publisher(&topic).unwrap();
     assert_eq!(pub_node.as_ref().map(|n| n.as_str()), Some("capture-pub-1"));
@@ -28,14 +28,14 @@ fn mark_publisher_then_topic_publisher() {
 
 #[test]
 fn topic_publisher_none_when_no_publisher() {
-    let topic = FrameTopic::new("camera/none-topic/raw");
+    let topic = FrameTopic::new("video/raw/none-topic");
     assert!(Registry::topic_publisher(&topic).unwrap().is_none());
 }
 
 #[test]
 fn unregister_removes_node_and_publishers() {
     let id = NodeId::new("capture-unreg-2");
-    let topic = FrameTopic::new("camera/unreg2/raw");
+    let topic = FrameTopic::new("video/raw/unreg2");
     Registry::register(&NodeInfo {
         id: id.clone(),
         role: Role::Capture,

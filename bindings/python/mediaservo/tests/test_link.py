@@ -36,7 +36,7 @@ class LinkErrorPathTest(unittest.TestCase):
         self.assertEqual(cm.exception.code, link.ERR_STATE)
         b = link.Bus()
         with self.assertRaises(link.LinkError) as cm:
-            b.publish("camera/0", b"", link.FrameMeta())
+            b.publish("video/raw/0", b"", link.FrameMeta())
         self.assertEqual(cm.exception.code, link.ERR_STATE)
         st = link.Stream()
         with self.assertRaises(link.LinkError) as cm:

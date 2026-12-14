@@ -4,7 +4,7 @@
 //!
 //! Flow: read host.yaml `streams` (source/codec default to id/h264,
 //! [`mediaservo_host::translate::stream_config`]) → source config (fps) → FrameBus
-//! subscribe `camera/<camera-id>` (FrameMeta + tight I420, C1 capturer wire format) →
+//! subscribe `video/raw/<source-id>` (FrameMeta + tight I420, C1 capturer wire format) →
 //! field `PushSession` (connect → publish_video: SFU transport + answer negotiation +
 //! Connect + Produce, reusing the field push chain) → `TrackSender::write_raw_i420_with_ts`
 //! writes frames (timestamps from FrameMeta.ts_mono_ns, C17 passthrough). P2P mode: signaling connects
@@ -574,7 +574,7 @@ async fn main() -> ExitCode {
         .unwrap_or_else(|| "vehicle".to_string());
     let room = vehicle_room;
 
-    // token → FrameBus attach → subscribe camera/<camera-id>
+    // token → FrameBus attach → subscribe video/raw/<source-id>
     let token_bytes = match std::fs::read(&args.token) {
         Ok(b) => b,
         Err(e) => {
@@ -596,7 +596,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let topic = FrameTopic::new(format!("camera/{}", cam.id));
+    let topic = FrameTopic::new(format!("video/raw/{}", cam.id));
     // D-H14 order-agnostic + SystemInFlux residue tolerance: subscription failure (capturer started
     // later / SHM-residue transient) retries every 3s up to 10 times (30s) — a single failure exiting would get oxmgr restarts driven to errored (PIT)
     let frames = loop {

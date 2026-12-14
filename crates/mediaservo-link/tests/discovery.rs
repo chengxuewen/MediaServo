@@ -24,7 +24,7 @@ fn token(role: Role, node_id: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
 async fn list_topics_finds_published_topic_with_alive_node() {
     let (tok_pub, vk_pub) = token(Role::Capture, "capture-disc0");
     let bus = FrameBus::attach("", &tok_pub, &vk_pub).unwrap();
-    let topic = FrameTopic::new(format!("camera/disc0/{}/raw", std::process::id())); // unique name
+    let topic = FrameTopic::new(format!("video/raw/disc0-{}", std::process::id())); // unique name
     bus.publish(&topic, &[1u8, 2, 3], &FrameMeta::default()).unwrap();
 
     let topics = FrameBus::list_topics().unwrap();
@@ -44,7 +44,7 @@ async fn list_topics_sees_subscriber_only_service() {
     // subscribers (e.g. recorder) also create the topic service - discovery semantics: a live service is visible
     let (tok_sub, vk_sub) = token(Role::Processor, "proc-disc0");
     let bus = FrameBus::attach("", &tok_sub, &vk_sub).unwrap();
-    let topic = FrameTopic::new(format!("camera/disc0/{}/subonly", std::process::id()));
+    let topic = FrameTopic::new(format!("video/raw/disc0sub-{}", std::process::id()));
     let stream = bus.subscribe(&topic).unwrap();
 
     let topics = FrameBus::list_topics().unwrap();

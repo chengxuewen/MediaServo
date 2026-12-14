@@ -16,7 +16,7 @@ async fn multiproc_zero_copy_1080p() {
     let tok = CapabilityToken::sign(&acl, 3600, &sk).unwrap();
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
     // unique topic (avoids cross-run iceoryx2 global-service pollution)
-    let topic = FrameTopic::new(format!("camera/mp/{}/raw", std::process::id()));
+    let topic = FrameTopic::new(format!("video/raw/mp-{}", std::process::id()));
     let stream = bus.subscribe(&topic).unwrap();
     // spawn the child publishing 3_110_400 bytes
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_framebus_pub"))

@@ -56,14 +56,17 @@ pub struct FrameExtV1<'a> {
     pub payload: &'a [u8],
 }
 
-/// Topic-as-dialect name (PLAN §1.9.5): `camera/<id>` + major 1 -> `camera/v1/<id>`.
+/// Topic-as-dialect name (PLAN §1.9.5): `video/raw/cam0` + major 1 -> `video/raw/v1/cam0`.
+/// The version segment goes **before the last segment** so that a stage wildcard
+/// (`video/raw/*`) still covers both dialects; for a two-segment name this is byte-identical
+/// to the old head-insertion (`camera/cam0` -> `camera/v1/cam0`).
 /// Major 0 keeps the frozen base name; a topic without a `/` has no dialect form.
 pub fn dialect_topic(base: &str, major: u8) -> Option<String> {
     if major == 0 {
         return Some(base.to_string());
     }
-    let (head, rest) = base.split_once('/')?;
-    Some(format!("{head}/v{major}/{rest}"))
+    let (head, last) = base.rsplit_once('/')?;
+    Some(format!("{head}/v{major}/{last}"))
 }
 
 /// v1 extension header + 3 plane descriptors for a packed I420 payload
@@ -216,6 +219,7 @@ impl<'a> FrameExtV1<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::FrameTopic;
 
     fn push_u32(v: &mut Vec<u8>, x: u32) {
         v.extend_from_slice(&x.to_le_bytes());
@@ -393,8 +397,13 @@ mod tests {
 
     #[test]
     fn dialect_topic_names() {
+        // Two-segment names keep the exact old behaviour (byte-identical).
         assert_eq!(dialect_topic("camera/cam0", 0).as_deref(), Some("camera/cam0"));
         assert_eq!(dialect_topic("camera/cam0", 1).as_deref(), Some("camera/v1/cam0"));
+        // Post-migration three-segment name: the version goes before the last segment,
+        // so the stage wildcard `video/raw/*` still matches the v1 topic.
+        assert_eq!(dialect_topic("video/raw/cam0", 1).as_deref(), Some("video/raw/v1/cam0"));
+        assert!(FrameTopic::new("video/raw/v1/cam0").matches("video/raw/*"));
         assert_eq!(dialect_topic("nodialect", 1), None);
     }
 }

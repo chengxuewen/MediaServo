@@ -84,9 +84,9 @@ PY
 }
 
 NOTE "v1-only (legacy_v0=false)"
-run_mode false v1only --topic camera/v1/generator
+run_mode false v1only --topic video/raw/v1/generator
 NOTE "dual (legacy_v0=true)"
-run_mode true dual --topic camera/generator --topic camera/v1/generator
+run_mode true dual --topic video/raw/generator --topic video/raw/v1/generator
 
 cpu_v1=$(sed -n 's/.*cpu_pct=\([0-9.]*\).*/\1/p' "$TMP/cpu-v1only.txt")
 cpu_dual=$(sed -n 's/.*cpu_pct=\([0-9.]*\).*/\1/p' "$TMP/cpu-dual.txt")

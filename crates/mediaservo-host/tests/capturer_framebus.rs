@@ -2,11 +2,11 @@
 //!
 //! - `bad_args_exit_2_with_usage`: missing/bad args -> exit 2 + usage hint on stderr
 //! - `capturer_publishes_i420_frames_to_framebus`: real binary + generated token file ->
-//!   subscribe `camera/cam0` -> assert 3 frames (correct meta, payload = 1280x720 I420) ->
+//!   subscribe `video/raw/cam0` -> assert 3 frames (correct meta, payload = 1280x720 I420) ->
 //!   SIGTERM -> exit code 0
 //!
 //! Prerequisite (C25 revised): `rm -rf /tmp/iceoryx2 /dev/shm/iox2_*` (the iceoryx2 0.9.3 runtime
-//! root is /tmp/iceoryx2; leftover services make a second open of the fixed topic camera/cam0 stick in SystemInFlux,
+//! root is /tmp/iceoryx2; leftover services make a second open of the fixed topic video/raw/cam0 stick in SystemInFlux,
 //! so a full cleanup is mandatory before re-running).
 
 use std::io::Read;
@@ -100,19 +100,19 @@ async fn capturer_publishes_i420_frames_to_framebus() {
     )
     .expect("write host.yaml");
 
-    // Generate the capturer token file (Role::Capture -> may publish camera/*)
+    // Generate the capturer token file (Role::Capture -> may publish video/raw/*)
     let (tok, vk) = token(Role::Capture, "capture-cam0");
     let tok_path = dir.path().join("cam0.token");
     std::fs::write(&tok_path, TokenFile::encode(&tok, &vk)).expect("write token file");
 
-    // Subscriber side (Recorder role -> may subscribe camera/*): attach + subscribe first, then start the capturer
+    // Subscriber side (Recorder role -> may subscribe video/*): attach + subscribe first, then start the capturer
     let (sub_tok, sub_vk) = token(Role::Recorder, "test-recorder");
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
-    let topic = FrameTopic::new("camera/cam0");
-    let stream = bus.subscribe(&topic).expect("subscribe camera/cam0");
+    let topic = FrameTopic::new("video/raw/cam0");
+    let stream = bus.subscribe(&topic).expect("subscribe video/raw/cam0");
     // Window multi-publish (PLAN §1.9.5): the same capturer also publishes the v1 dialect topic.
-    let v1_topic = FrameTopic::new("camera/v1/cam0");
-    let v1_stream = bus.subscribe(&v1_topic).expect("subscribe camera/v1/cam0");
+    let v1_topic = FrameTopic::new("video/raw/v1/cam0");
+    let v1_stream = bus.subscribe(&v1_topic).expect("subscribe video/raw/v1/cam0");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
@@ -141,9 +141,9 @@ async fn capturer_publishes_i420_frames_to_framebus() {
         assert_eq!(m.width, 640, "width should be consumed from config (width: 640)");
         assert_eq!(m.height, 480, "height should be consumed from config (height: 480)");
         assert_eq!(m.format, 1, "format should be I420(1)");
-        // Ruling 4/6 (topic-as-dialect): camera/<id> carries the frozen v0 prefix; v1 frames ride
-        // camera/v1/<id> once window multi-publish lands. This test consumes the v0 topic.
-        assert_eq!(m.version, 0, "camera/<id> is the v0 dialect topic");
+        // Ruling 4/6 (topic-as-dialect): video/raw/<id> carries the frozen v0 prefix; v1 frames ride
+        // video/raw/v1/<id> once window multi-publish lands. This test consumes the v0 topic.
+        assert_eq!(m.version, 0, "video/raw/<id> is the v0 dialect topic");
         assert_eq!(
             frame.payload().len(),
             640 * 480 * 3 / 2,
@@ -165,7 +165,7 @@ async fn capturer_publishes_i420_frames_to_framebus() {
             .expect("v1 recv timeout - capturer published no v1 frames")
             .expect("v1 frame");
         let m = frame.meta();
-        assert_eq!(m.version, 1, "camera/v1/<id> must carry wire major 1");
+        assert_eq!(m.version, 1, "video/raw/v1/<id> must carry wire major 1");
         assert_eq!((m.width, m.height, m.format), (640, 480, 1));
         let mut full = m.encode().to_vec();
         full.extend_from_slice(frame.payload());
@@ -207,8 +207,8 @@ async fn v1_only_window_skips_v0_topic() {
 
     let (sub_tok, sub_vk) = token(Role::Recorder, "test-recorder-v1only");
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
-    let v0_stream = bus.subscribe(&FrameTopic::new("camera/camv1")).expect("subscribe v0");
-    let v1_stream = bus.subscribe(&FrameTopic::new("camera/v1/camv1")).expect("subscribe v1");
+    let v0_stream = bus.subscribe(&FrameTopic::new("video/raw/camv1")).expect("subscribe v0");
+    let v1_stream = bus.subscribe(&FrameTopic::new("video/raw/v1/camv1")).expect("subscribe v1");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
@@ -233,7 +233,7 @@ async fn v1_only_window_skips_v0_topic() {
 
     assert!(
         tokio::time::timeout(Duration::from_millis(800), v0_stream.recv()).await.is_err(),
-        "legacy_v0=false must leave camera/<id> silent"
+        "legacy_v0=false must leave video/raw/<id> silent"
     );
 
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };

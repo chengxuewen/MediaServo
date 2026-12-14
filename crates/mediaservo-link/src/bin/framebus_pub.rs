@@ -21,7 +21,7 @@ fn main() {
         })
         .into_iter()
         .next()
-        .unwrap_or_else(|| "camera/mp/raw".to_string());
+        .unwrap_or_else(|| "video/raw/mp".to_string());
     let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
     let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
     let acl = NodeAcl::for_role(NodeId::new("capture-mp"), Role::Capture);

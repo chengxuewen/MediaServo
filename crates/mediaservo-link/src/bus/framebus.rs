@@ -8,14 +8,14 @@ use iceoryx2::prelude::*;
 
 /// Per-topic subscriber cap (static config frozen at service creation; iceoryx2 0.9.3 defaults to only 8):
 /// after D282 defaults, "N streams sharing one source" is a legal steady state (09-21 incident: 8 streamers
-/// sharing camera/generator hit the 8-slot cap + zombie nodes occupied slots -> deterministic ExceedsMaxSupportedSubscribers,
+/// sharing one source across many streams hit the 8-slot cap + zombie nodes occupied slots -> deterministic ExceedsMaxSupportedSubscribers,
 /// and old services' static config survives restarts = restarting does not help).
 /// ponytail: fixed constant; 32 suffices - no known edge-box scenario shares one source across >32 streams. Upgrade path: host.yaml config key.
 const MAX_SUBSCRIBERS_PER_TOPIC: usize = 32;
 
 use crate::acl::{NodeAcl, Role};
 use crate::caps::Caps;
-use crate::error::LinkError;
+use crate::error::{LinkError, TopicLive};
 use crate::frame::{FrameMeta, FrameRef, FrameStream, StreamInner};
 use crate::id::{FrameTopic, NodeId};
 use crate::registry::{NodeInfo, Registry};
@@ -99,6 +99,49 @@ impl FrameBus {
         Ok(out)
     }
 
+    /// Probe a topic for the denial message: does it exist, and is anyone publishing?
+    ///
+    /// Uses `open()` (never `open_or_create`), so probing **creates nothing** — a typo
+    /// cannot leave a phantom service behind. The builder settings mirror
+    /// [`Self::topic_service`] exactly; a mismatch would make our own services look
+    /// "incompatible". `Incompatible*` is reported as its own case rather than folded
+    /// into "absent" (adjudication 13=A). The probe reuses this bus's own node, so it
+    /// allocates no extra resources beyond the port factory it drops immediately.
+    pub fn probe_topic_live(&self, topic: &FrameTopic) -> TopicLive {
+        let Ok(name) = topic.as_str().try_into() else {
+            return TopicLive::Absent;
+        };
+        let opened = self
+            .node
+            .service_builder(&name)
+            .publish_subscribe::<[u8]>()
+            .subscriber_max_buffer_size(1)
+            .enable_safe_overflow(true)
+            .max_publishers(1)
+            .max_subscribers(MAX_SUBSCRIBERS_PER_TOPIC)
+            .open();
+        match opened {
+            Ok(service) => {
+                // `dynamic_config()` comes from the Service trait; count publishers, then
+                // drop the factory immediately so no port handle outlives the probe.
+                let publishers = service.dynamic_config().number_of_publishers();
+                TopicLive::Publishers(publishers)
+            }
+            Err(e) => {
+                let text = format!("{e:?}");
+                if text.contains("DoesNotExist") {
+                    TopicLive::Absent
+                } else if text.contains("Incompatible") {
+                    TopicLive::Incompatible(text)
+                } else {
+                    // Unknown failure (e.g. SystemInFlux during service churn): the caller
+                    // gets no claim rather than a wrong one.
+                    TopicLive::Absent
+                }
+            }
+        }
+    }
+
     /// Register-on-attach (D235): verify token (fail-closed) -> load ACL -> iceoryx2 node -> `Registry::register`.
     pub fn attach(
         endpoint: &str,
@@ -168,15 +211,15 @@ impl FrameBus {
     }
 
     /// Credential-free read-only attach (link-open-subscribe): no token, no caps, no socket.
-    /// Every topic must fall inside the `Role::Monitor` preset (`camera/*` / `telemetry/*`) —
+    /// Every topic must fall inside the `Role::Monitor` preset (`video/*` / `telemetry/*` / `diag/log/*`) —
     /// SHM has no permission layer, so this SDK-level gate is the only authorization boundary
     /// and an out-of-preset topic fails loudly (`AclDenied`) instead of silently widening the
     /// read surface. `wire_major` reports the capability ceiling (`WIRE_MAJOR_MAX`); the
     /// per-frame negotiated version is `meta.version`.
     ///
     /// Boundaries (README/docs): read-only; depends on same-host iceoryx2 SHM access; there is
-    /// **no peer UID check** (unlike `attach_auth`); a wildcard is prefix semantics (`camera/*`
-    /// reads the whole `camera/` subtree).
+    /// **no peer UID check** (unlike `attach_auth`); a wildcard is prefix semantics (`video/raw/*`
+    /// reads the whole `video/raw/` subtree).
     pub fn attach_open<I, S>(topics: I) -> Result<Self, LinkError>
     where
         I: IntoIterator<Item = S>,
@@ -202,8 +245,8 @@ impl FrameBus {
         let node_id = NodeId::new(unique_local_node_id());
         let monitor = NodeAcl::for_role(node_id.clone(), Role::Monitor);
         // Ruling 11 (+ review A1): hard-limit to the Monitor preset. A bare family name is
-        // rejected on purpose: `FrameTopic::matches("camera/*")` requires the `camera/` prefix, so
-        // admitting bare `camera` here would attach fine and then deny every subscribe (silent
+        // rejected on purpose: `FrameTopic::matches("video/*")` requires the `video/` prefix, so
+        // admitting bare `video` here would attach fine and then deny every subscribe (silent
         // zero frames).
         for pattern in &subscribe_allow {
             let allowed =
@@ -212,7 +255,9 @@ impl FrameBus {
                     None => pattern == preset,
                 });
             if !allowed {
-                return Err(LinkError::AclDenied { topic: pattern.clone() });
+                // Name-family mismatch, not an existence question: no node exists yet, so
+                // no probe (adjudication 14=A — denial paths must not create resources).
+                return Err(monitor.denial(pattern, false, None));
             }
         }
         let acl =
@@ -279,7 +324,8 @@ impl FrameBus {
         meta: &FrameMeta,
     ) -> Result<(), LinkError> {
         if !self.acl.can_publish(topic) {
-            return Err(LinkError::AclDenied { topic: topic.as_str().into() });
+            let live = self.probe_topic_live(topic);
+            return Err(self.acl.denial(topic.as_str(), true, Some(live)));
         }
         // D239 single publisher: another node already publishes this topic -> conflict (process-local fast check)
         if let Some(existing) =
@@ -328,7 +374,8 @@ impl FrameBus {
     /// Subscribe a topic: ACL check -> subscriber (buffer_size=1) -> background thread delivers into the latest-slot.
     pub fn subscribe(&self, topic: &FrameTopic) -> Result<FrameStream, LinkError> {
         if !self.acl.can_subscribe(topic) {
-            return Err(LinkError::AclDenied { topic: topic.as_str().into() });
+            let live = self.probe_topic_live(topic);
+            return Err(self.acl.denial(topic.as_str(), false, Some(live)));
         }
         let service = self.topic_service(topic)?;
         let subscriber = service
@@ -336,6 +383,14 @@ impl FrameBus {
             .buffer_size(1)
             .create()
             .map_err(|e| LinkError::Bus(format!("subscriber create: {e:?}")))?;
+        // Ordering-independence is load-bearing (the capturer may start later than its
+        // consumers, D-H14), so "nobody is publishing yet" is a warning, never an error.
+        if let TopicLive::Publishers(0) = self.probe_topic_live(topic) {
+            tracing::warn!(
+                topic = %topic.as_str(),
+                "subscribed but no publisher is active yet (waiting for the producer)"
+            );
+        }
         let stream = FrameStream::new();
         let weak = stream.weak_inner();
         let topic_for_thread = topic.clone();

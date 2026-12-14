@@ -6,7 +6,7 @@
 # both wire majors:
 #   [stats] topic=... wire=<0|1> fmt=I420 WxH fps=<n> latency_avg_ms=<n> frames=... gaps=... bad=... planes=<n>
 #
-# Prereqs: out/bindings staged (./mediaservo.sh build bindings) and a C/C++ toolchain.
+# Prereqs: out/bindings assembled (./mediaservo.sh build bindings && ./mediaservo.sh deploy bindings) and a C/C++ toolchain.
 # Usage: scripts/e2e-sdk-examples.sh [--sdk DIR] [--token FILE]
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -94,12 +94,12 @@ run_case() { # <binary> <topic> <wire> <label>
 }
 
 NOTE "v0 frames (C and C++)"
-run_case "$TMP/framebus_stats_c" "camera/sdk/raw" 0 "c-v0"
-run_case "$TMP/framebus_stats_cxx" "camera/sdk/raw" 0 "cxx-v0"
+run_case "$TMP/framebus_stats_c" "video/raw/sdk" 0 "c-v0"
+run_case "$TMP/framebus_stats_cxx" "video/raw/sdk" 0 "cxx-v0"
 
 NOTE "v1 frames + v1 topic dialect (C and C++)"
-run_case "$TMP/framebus_stats_c" "camera/v1/sdk" 1 "c-v1"
-run_case "$TMP/framebus_stats_cxx" "camera/v1/sdk" 1 "cxx-v1"
+run_case "$TMP/framebus_stats_c" "video/raw/v1/sdk" 1 "c-v1"
+run_case "$TMP/framebus_stats_cxx" "video/raw/v1/sdk" 1 "cxx-v1"
 
 NOTE "C++ API surface: publish(ptr,len) + recv_into truncation + frame-cap guard"
 rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
@@ -171,11 +171,11 @@ c++ -std=c++11 -O2 -Wall -Wextra -Werror -I "$SDK/include" "$TMP/link_api_probe.
 
 if [ "$FAIL" = 0 ]; then
     rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
-    "$PUB" "camera/sdk/e2e" 3110400 30 0 >"$TMP/pub-probe.log" 2>&1 &
+    "$PUB" "video/raw/sdk-e2e" 3110400 30 0 >"$TMP/pub-probe.log" 2>&1 &
     PUB_PID=$!
     sleep 1
     probe_out=$(env "$RUNTIME_PATH_VAR=$LIBDIR" timeout 30 "$TMP/link_api_probe" "$TOKEN" \
-        "camera/sdk/e2e" "vision/e2e/io" 2>"$TMP/probe.err" || true)
+        "video/raw/sdk-e2e" "vision/e2e/io" 2>"$TMP/probe.err" || true)
     kill "$PUB_PID" 2>/dev/null || true
     wait "$PUB_PID" 2>/dev/null || true
     PUB_PID=

@@ -256,7 +256,7 @@ pub enum SignalingMessage {
     /// periodic reporting self-heals in the next window).
     StatusReport {
         room_id: String,
-        /// Data plane: data flow statistics per camera topic (E2 snapshot).
+        /// Data plane: data flow statistics per frame topic (E2 snapshot).
         topics: Vec<TopicFlowJson>,
         /// Data plane: push status per streamer (E2 snapshot).
         streams: Vec<StreamFlowJson>,
@@ -1371,7 +1371,7 @@ mod tests {
         let msg = SignalingMessage::StatusReport {
             room_id: "vehicle-1".into(),
             topics: vec![TopicFlowJson {
-                topic: "camera/cam0".into(),
+                topic: "video/raw/cam0".into(),
                 fps: 29.7,
                 bps: 800_000,
                 last_ts_mono_ns: 1_234_567_890,
@@ -1427,7 +1427,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(room_id, "vehicle-1");
-                assert_eq!(topics[0].topic, "camera/cam0");
+                assert_eq!(topics[0].topic, "video/raw/cam0");
                 assert_eq!(topics[0].frames, 148);
                 assert_eq!(streams[0].frames_encoded, 21_000);
                 assert!(!processes[1].running);

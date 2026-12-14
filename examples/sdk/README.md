@@ -15,7 +15,7 @@ topic per interval **from inside the frame callback**:
 
 ```text
 [bus] wire=1
-[stats] topic=camera/cam0 wire=1 fmt=I420 1920x1080 fps=30.0 latency_avg_ms=2.46 frames=60 gaps=0 bad=0 planes=3
+[stats] topic=video/raw/cam0 wire=1 fmt=I420 1920x1080 fps=30.0 latency_avg_ms=2.46 frames=60 gaps=0 bad=0 planes=3
 ```
 
 - `wire` is the frame's wire major (`0` = frozen 36B prefix, `1` = prefix + MSF1 extension).
@@ -74,7 +74,7 @@ tools fall back to the credential-free entry if at least one `--topic` was given
 line:
 
 ```text
-no token/caps found -> open read-only attach (topics: camera/cam0)
+no token/caps found -> open read-only attach (topics: video/raw/cam0)
   read-only; depends on same-host iceoryx2 SHM access; no peer UID check
 ```
 
@@ -85,8 +85,8 @@ Boundaries you must know before relying on it:
 - **Same-host SHM only**: the effective boundary is OS/uid/namespace plus `/dev/shm` reachability;
   the underlying SHM IPC provides no permission model of its own, so the SDK ACL is the only layer.
 - **No peer UID check**: unlike `attach_auth`, this entry does not verify who the peer is.
-- **Wildcards are prefix semantics**: `camera/*` reads the whole `camera/` subtree. The entry is
-  hard-limited to the Monitor preset (`camera/*`, `telemetry/*`); anything else fails with
+- **Wildcards are prefix semantics**: `video/raw/*` reads the whole `video/raw/` subtree. The entry is
+  hard-limited to the Monitor preset (`video/*`, `telemetry/*`, `diag/log/*`); anything else fails with
   `MEDIASERVO_LINK_ERR_ACL_DENIED` and a wildcard therefore means "the whole family".
 - `mediaservo_link_list_topics` needs no credential at all, so "enumerate + read without any
   credential" is one combined capability — treat the whole host as trusted, not just the tool.
@@ -137,8 +137,8 @@ majors, so a v0 consumer that ignores `meta.version` still reads the prefix corr
 Reference producer for local testing (Rust, from the source tree):
 
 ```bash
-cargo run -p mediaservo-link --bin framebus_pub_loop -- camera/sdk/raw 3110400 30 0   # v0
-cargo run -p mediaservo-link --bin framebus_pub_loop -- camera/v1/sdk   3110400 30 1  # v1
+cargo run -p mediaservo-link --bin framebus_pub_loop -- video/raw/sdk 3110400 30 0   # v0
+cargo run -p mediaservo-link --bin framebus_pub_loop -- video/raw/v1/sdk 3110400 30 1  # v1
 ```
 
 ## Notes

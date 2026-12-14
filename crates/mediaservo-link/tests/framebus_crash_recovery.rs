@@ -81,12 +81,12 @@ async fn crash_recovery_run(frame_bytes: usize, fps: u64) {
     cleanup_iceoryx();
     let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
     let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
-    // Recorder role may subscribe camera/*
+    // Recorder role may subscribe video/*
     let acl = NodeAcl::for_role(NodeId::new("crash-sub"), Role::Recorder);
     let tok = CapabilityToken::sign(&acl, 3600, &sk).unwrap();
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
     // unique topic (cross-run isolation)
-    let topic = FrameTopic::new(format!("camera/crash/{}/raw", std::process::id()));
+    let topic = FrameTopic::new(format!("video/raw/crash-{}", std::process::id()));
 
     // (1) subscriber attaches first (production ordering: streamer/recorder before/with capturer)
     let stream = bus.subscribe(&topic).unwrap();
@@ -151,7 +151,7 @@ async fn same_subscriber_recovers_after_long_gap_via_rebuild() {
     let acl = NodeAcl::for_role(NodeId::new("crash-sub"), Role::Recorder);
     let tok = CapabilityToken::sign(&acl, 3600, &sk).unwrap();
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
-    let topic = FrameTopic::new(format!("camera/crash/gap/{}/raw", std::process::id()));
+    let topic = FrameTopic::new(format!("video/raw/crashgap-{}", std::process::id()));
 
     // subscriber attaches first
     let stream = bus.subscribe(&topic).unwrap();

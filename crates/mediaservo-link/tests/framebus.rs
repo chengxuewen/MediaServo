@@ -17,12 +17,12 @@ fn token(role: Role, node_id: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
 
 #[tokio::test]
 async fn pubsub_roundtrip() {
-    // publisher: Capture (pub camera/*); subscriber: Processor (sub camera/*) - asymmetric roles (D237)
+    // publisher: Capture (pub video/raw/*); subscriber: Processor (sub video/raw/*) - asymmetric roles (D237)
     let (tok_pub, vk_pub) = token(Role::Capture, "capture-fb0");
     let bus_pub = FrameBus::attach("", &tok_pub, &vk_pub).unwrap();
     let (tok_sub, vk_sub) = token(Role::Processor, "proc-fb0");
     let bus_sub = FrameBus::attach("", &tok_sub, &vk_sub).unwrap();
-    let topic = FrameTopic::new(format!("camera/fb0/{}/raw", std::process::id())); // unique name, avoids cross-run residue
+    let topic = FrameTopic::new(format!("video/raw/fb0-{}", std::process::id())); // unique name, avoids cross-run residue
     let stream = bus_sub.subscribe(&topic).unwrap();
     let meta = FrameMeta {
         seq: 1,
@@ -62,17 +62,17 @@ async fn acl_deny_publish() {
 async fn acl_deny_subscribe() {
     let (tok, vk) = token(Role::Capture, "capture-fb2");
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
-    let topic = FrameTopic::new("camera/fb2/raw");
+    let topic = FrameTopic::new("video/raw/fb2");
     let err = bus.subscribe(&topic).unwrap_err();
     assert!(matches!(err, LinkError::AclDenied { .. }), "capture must not subscribe, got: {err:?}");
 }
 
 #[tokio::test]
 async fn single_publisher_conflict() {
-    // node A publishes camera/fb3/raw
+    // node A publishes video/raw/fb3
     let (tok_a, vk_a) = token(Role::Capture, "capture-a");
     let bus_a = FrameBus::attach("", &tok_a, &vk_a).unwrap();
-    let topic = FrameTopic::new("camera/fb3/raw");
+    let topic = FrameTopic::new("video/raw/fb3");
     bus_a.publish(&topic, &[1], &FrameMeta::default()).unwrap();
     // node B publishes the same topic -> TopicConflict (D239)
     let (tok_b, vk_b) = token(Role::Capture, "capture-b");
@@ -88,7 +88,7 @@ async fn single_publisher_conflict() {
 async fn same_node_republish_allowed() {
     let (tok, vk) = token(Role::Capture, "capture-same");
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
-    let topic = FrameTopic::new("camera/fb4/raw");
+    let topic = FrameTopic::new("video/raw/fb4");
     bus.publish(&topic, &[1], &FrameMeta::default()).unwrap();
     bus.publish(&topic, &[2], &FrameMeta::default()).unwrap(); // republishing from the same node must be allowed
 }
@@ -100,7 +100,7 @@ async fn many_subscribers_share_single_source_topic() {
     // after raising to 32: 10 subscribers coexist + publish connectivity pinned.
     let (tok_pub, vk_pub) = token(Role::Capture, "capture-fbcap");
     let bus_pub = FrameBus::attach("", &tok_pub, &vk_pub).unwrap();
-    let topic = FrameTopic::new(format!("camera/fbcap/{}", std::process::id()));
+    let topic = FrameTopic::new(format!("video/raw/fbcap-{}", std::process::id()));
     let mut subs = Vec::new();
     for i in 0..10 {
         let (tok, vk) = token(Role::Processor, &format!("proc-fbcap-{i}"));

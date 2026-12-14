@@ -7,34 +7,34 @@ fn acl(role: Role) -> NodeAcl {
 }
 
 #[test]
-fn capture_pub_camera_not_control_no_sub() {
+fn capture_pub_raw_not_control_no_sub() {
     let a = acl(Role::Capture);
-    assert!(a.can_publish(&FrameTopic::new("camera/front/raw")));
+    assert!(a.can_publish(&FrameTopic::new("video/raw/front")));
     assert!(!a.can_publish(&FrameTopic::new("control/cmd")));
-    assert!(!a.can_subscribe(&FrameTopic::new("camera/front/raw")), "capture must not subscribe");
+    assert!(!a.can_subscribe(&FrameTopic::new("video/raw/front")), "capture must not subscribe");
 }
 
 #[test]
-fn processor_sub_camera_pub_video() {
+fn processor_sub_raw_pub_proc() {
     let a = acl(Role::Processor);
-    assert!(a.can_subscribe(&FrameTopic::new("camera/front/raw")));
-    assert!(a.can_publish(&FrameTopic::new("video/stitched")), "derived topic (D239)");
+    assert!(a.can_subscribe(&FrameTopic::new("video/raw/front")));
+    assert!(a.can_publish(&FrameTopic::new("video/proc/stitched")), "derived topic (D239)");
     assert!(!a.can_publish(&FrameTopic::new("control/cmd")));
 }
 
 #[test]
 fn pusher_sub_not_pub() {
     let a = acl(Role::Pusher);
-    assert!(a.can_subscribe(&FrameTopic::new("camera/front/raw")));
-    assert!(a.can_subscribe(&FrameTopic::new("video/stitched")));
+    assert!(a.can_subscribe(&FrameTopic::new("video/raw/front")));
+    assert!(a.can_subscribe(&FrameTopic::new("video/proc/stitched")));
     // F3: pusher node subscribes vision results (vision/<camera-id>, D-H8 chain)
     assert!(a.can_subscribe(&FrameTopic::new("vision/cam0")));
     // telemetry/* publish permission (push-status reporting, E2 design)
     assert!(a.can_publish(&FrameTopic::new("telemetry/stream/s0")));
     assert!(a.can_publish(&FrameTopic::new("telemetry/x")));
-    // no camera/video/vision publish rights
-    assert!(!a.can_publish(&FrameTopic::new("camera/front/raw")));
-    assert!(!a.can_publish(&FrameTopic::new("video/x")));
+    // no frame publish rights (neither stage)
+    assert!(!a.can_publish(&FrameTopic::new("video/raw/front")));
+    assert!(!a.can_publish(&FrameTopic::new("video/proc/x")));
     // one-way contract (host.rs build_acl passes explicit --topic for subscriber roles)
     assert!(!a.can_subscribe(&FrameTopic::new("control/cmd")));
 }
@@ -42,11 +42,11 @@ fn pusher_sub_not_pub() {
 #[test]
 fn recorder_sub_not_pub() {
     let a = acl(Role::Recorder);
-    assert!(a.can_subscribe(&FrameTopic::new("camera/front/raw")));
-    assert!(a.can_subscribe(&FrameTopic::new("video/stitched")));
+    assert!(a.can_subscribe(&FrameTopic::new("video/raw/front")));
+    assert!(a.can_subscribe(&FrameTopic::new("video/proc/stitched")));
     // F3: streamer token defaults to Recorder (C2 legacy) -> subscribes vision results (D-H8)
     assert!(a.can_subscribe(&FrameTopic::new("vision/cam0")));
-    assert!(!a.can_publish(&FrameTopic::new("camera/front/raw")));
+    assert!(!a.can_publish(&FrameTopic::new("video/raw/front")));
     // E2 push-status reporting (streamer token defaults to Recorder, C2 legacy)
     assert!(a.can_publish(&FrameTopic::new("telemetry/stream/s0")));
 }
@@ -55,36 +55,36 @@ fn recorder_sub_not_pub() {
 fn control_pub_cmd_sub_telemetry_status() {
     let a = acl(Role::Control);
     assert!(a.can_publish(&FrameTopic::new("control/cmd")));
-    assert!(!a.can_publish(&FrameTopic::new("camera/front/raw")));
+    assert!(!a.can_publish(&FrameTopic::new("video/raw/front")));
     assert!(a.can_subscribe(&FrameTopic::new("control/telemetry")));
     assert!(a.can_subscribe(&FrameTopic::new("status/x")));
-    assert!(!a.can_subscribe(&FrameTopic::new("camera/front/raw")));
+    assert!(!a.can_subscribe(&FrameTopic::new("video/raw/front")));
 }
 
 #[test]
-fn perception_pub_perception_sub_camera() {
+fn perception_pub_perception_sub_raw() {
     let a = acl(Role::Perception);
     assert!(a.can_publish(&FrameTopic::new("perception/objects")));
     // F3: ROS vision node publishes vision/<camera-id> (D-H7/D-H8, single-source bridge config)
     assert!(a.can_publish(&FrameTopic::new("vision/cam0")));
-    assert!(a.can_subscribe(&FrameTopic::new("camera/front/raw")));
-    assert!(!a.can_publish(&FrameTopic::new("video/x")));
+    assert!(a.can_subscribe(&FrameTopic::new("video/raw/front")));
+    assert!(!a.can_publish(&FrameTopic::new("video/proc/x")));
 }
 
 #[test]
 fn puller_no_perm() {
     let a = acl(Role::Puller);
-    assert!(!a.can_publish(&FrameTopic::new("camera/x")));
-    assert!(!a.can_subscribe(&FrameTopic::new("camera/x")));
+    assert!(!a.can_publish(&FrameTopic::new("video/raw/x")));
+    assert!(!a.can_subscribe(&FrameTopic::new("video/raw/x")));
 }
 
 #[test]
-fn monitor_sub_frames_and_stats_no_pub() {
+fn monitor_sub_frames_and_stats_data_plane_no_pub() {
     let a = acl(Role::Monitor);
-    assert!(a.can_subscribe(&FrameTopic::new("camera/front/raw")));
+    assert!(a.can_subscribe(&FrameTopic::new("video/raw/front")));
     assert!(a.can_subscribe(&FrameTopic::new("telemetry/stream/s0")));
     assert!(!a.can_subscribe(&FrameTopic::new("control/cmd")));
-    assert!(!a.can_publish(&FrameTopic::new("camera/front/raw")));
+    assert!(!a.can_publish(&FrameTopic::new("video/raw/front")));
     assert!(!a.can_publish(&FrameTopic::new("telemetry/stream/s0")));
 }
 
@@ -107,12 +107,12 @@ fn diag_log_namespace_permissions() {
     }
     // Monitor (the diag process attach) subscribes the log namespace and, since
     // 2026-12-11, may also publish its own log channel — but its DATA-PLANE
-    // publish stays empty (read-only observer for camera/telemetry).
+    // publish stays empty (read-only observer for video/telemetry).
     let m = NodeAcl::for_role(NodeId::new("diag"), Role::Monitor);
     assert!(m.can_subscribe(&FrameTopic::new("diag/log/agent")));
     assert!(m.can_subscribe(&FrameTopic::new("diag/log/capturer-cam0")));
     assert!(m.can_publish(&FrameTopic::new("diag/log/agent")));
-    assert!(!m.can_publish(&FrameTopic::new("camera/front/raw")));
+    assert!(!m.can_publish(&FrameTopic::new("video/raw/front")));
     assert!(!m.can_publish(&FrameTopic::new("telemetry/stream/s0")));
     // Roles without a tee still do not get the log namespace.
     let p = NodeAcl::for_role(NodeId::new("pc"), Role::Processor);

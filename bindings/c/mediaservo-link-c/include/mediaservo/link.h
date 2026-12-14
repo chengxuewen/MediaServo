@@ -49,7 +49,10 @@ extern "C" {
 #define MEDIASERVO_LINK_ERR_STATE (-5)
 #define MEDIASERVO_LINK_ERR_INTERNAL (-6)
 #define MEDIASERVO_LINK_ERR_CLOSED (-7)
-#define MEDIASERVO_LINK_ERR_ACL_DENIED (-8) /* topic outside the entry's allowed set (attach_open: Monitor preset) */
+/* Error codes are stable; -9 was added (2026-12) for single-publisher conflicts, which used to
+ * be reported as BUS and were indistinguishable from a real bus failure. */
+#define MEDIASERVO_LINK_ERR_ACL_DENIED (-8) /* topic outside the allowed set of publish/subscribe/attach_open */
+#define MEDIASERVO_LINK_ERR_TOPIC_CONFLICT (-9) /* topic already has an active publisher (single-publisher rule) */
 
 /* Capability ceiling for credential-free attaches (wire major the SDK can speak at most). */
 #define MEDIASERVO_LINK_WIRE_MAJOR_MAX 1
@@ -126,8 +129,9 @@ mediaservo_err_t mediaservo_link_bus_attach_auth(const char *endpoint, const cha
                                                  mediaservo_link_bus_t **out);
 
 /* Credential-free read-only observer (link-open-subscribe): subscribe to `topics` with no token,
- * no caps.json and no socket. Every topic must fall inside the Monitor preset (the camera family
- * or the telemetry family) — anything else returns MEDIASERVO_LINK_ERR_ACL_DENIED. `n == 0` is a
+ * no caps.json and no socket. Every topic must fall inside the Monitor preset (the video family,
+ * the telemetry family, or the diag/log family) — anything else returns
+ * MEDIASERVO_LINK_ERR_ACL_DENIED. `n == 0` is a
  * programming error (MEDIASERVO_LINK_ERR_INVALID_ARG), never "subscribe to everything". Read-only
  * and cooperative: it depends on same-host iceoryx2 SHM access and performs no peer UID check. */
 mediaservo_err_t mediaservo_link_bus_attach_open(const char *const *topics, size_t n,

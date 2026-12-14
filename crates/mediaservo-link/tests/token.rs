@@ -24,8 +24,8 @@ fn sign_verify_roundtrip_ed25519() {
     assert_eq!(claims.role, Role::Processor);
     assert_eq!(claims.node_id, "ros-stitcher");
     // ACL embedded in the token stays usable after verify (derived-topic permission, D239)
-    assert!(claims.acl.can_publish(&FrameTopic::new("video/stitched")));
-    assert!(claims.acl.can_subscribe(&FrameTopic::new("camera/front/raw")));
+    assert!(claims.acl.can_publish(&FrameTopic::new("video/proc/stitched")));
+    assert!(claims.acl.can_subscribe(&FrameTopic::new("video/raw/front")));
 }
 
 #[test]

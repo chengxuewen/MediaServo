@@ -22,11 +22,16 @@ fn empty_topic_list_is_rejected() {
 
 #[test]
 fn non_monitor_topic_is_denied() {
-    // Ruling 11: the read surface is hard-limited to the Monitor preset (camera/*, telemetry/*).
-    for topic in ["vision/cam0", "control/telemetry", "video/front/raw", "status/host"] {
+    // Ruling 11: the read surface is hard-limited to the Monitor preset (video/*, telemetry/*, diag/log/*).
+    for topic in ["vision/cam0", "control/telemetry", "status/host"] {
         match FrameBus::attach_open([topic]) {
             Ok(_) => panic!("{topic}: out-of-preset topic must be denied"),
-            Err(LinkError::AclDenied { topic: denied }) => assert_eq!(denied, topic),
+            Err(LinkError::AclDenied { topic: denied, ref allowed, live, .. }) => {
+                assert_eq!(denied, topic);
+                // Adjudication 14=A: this path has no node yet, so it must not claim liveness.
+                assert!(live.is_none(), "{topic}: attach_open must not probe liveness");
+                assert!(!allowed.is_empty(), "{topic}: denial must list the allowed patterns");
+            }
             Err(other) => panic!("{topic}: expected AclDenied, got {other:?}"),
         }
     }
@@ -36,7 +41,7 @@ fn non_monitor_topic_is_denied() {
 fn malformed_topic_is_rejected() {
     // O8: `FrameTopic::new` does not validate; a blank/padded element would silently match
     // nothing (zero frames) instead of failing.
-    for topic in ["", "   ", "/camera/cam0", "camera/cam0/", "camera//cam0"] {
+    for topic in ["", "   ", "/video/raw/cam0", "video/raw/cam0/", "video//raw/cam0"] {
         match FrameBus::attach_open([topic]) {
             Ok(_) => panic!("{topic}: malformed topic must be rejected"),
             Err(LinkError::Attach(msg)) => assert!(msg.contains("invalid topic"), "{topic}: {msg}"),
@@ -53,21 +58,30 @@ fn monitor_preset_boundaries_are_behavioural() {
     // non-Monitor family returns AclDenied.
     let allowed = |t: &str| FrameBus::attach_open([t]).is_ok();
     let denied = |t: &str| matches!(FrameBus::attach_open([t]), Err(LinkError::AclDenied { .. }));
-    // admit shapes: family itself, subtree, wildcard
-    for ok in ["camera/cam0", "camera/cam0/raw", "camera/*", "telemetry/x", "telemetry/*"] {
+    // admit shapes: family itself, subtree, wildcard. `video/*` now covers both stages,
+    // and the stage wildcard covers the v1 dialect too (adjudication 3=A).
+    for ok in [
+        "video/cam0",
+        "video/raw/cam0",
+        "video/raw/v1/cam0",
+        "video/*",
+        "video/raw/*",
+        "telemetry/x",
+        "telemetry/*",
+        "diag/log/agent",
+    ] {
         assert!(allowed(ok), "should admit {ok}");
     }
     // deny: other families and prefix look-alikes that are not family boundaries
     for bad in [
-        "camera",
+        "video",
         "telemetry",
         "vision/x",
-        "video/x",
         "control/cmd",
         "status/x",
-        "cameras/x",
+        "videos/x",
         "telex",
-        "camerax/y",
+        "videox/y",
         "telemetryx",
     ] {
         assert!(denied(bad), "must deny {bad}");
@@ -78,8 +92,8 @@ fn monitor_preset_boundaries_are_behavioural() {
 fn node_ids_are_unique_per_process() {
     // Real two-bus check (review A3): compares production node ids, so a fixed id would fail
     // here. Both buses subscribe to an admitted topic; each is closed so the registry is clean.
-    let a = FrameBus::attach_open(["camera/probe"]).expect("first bus");
-    let b = FrameBus::attach_open(["camera/probe"]).expect("second bus");
+    let a = FrameBus::attach_open(["video/raw/probe"]).expect("first bus");
+    let b = FrameBus::attach_open(["video/raw/probe"]).expect("second bus");
     assert_ne!(a.node_id(), b.node_id(), "two credential-free buses must not share a node id");
     let id = a.node_id().as_str().to_string();
     assert!(id.starts_with(&format!("local-{}-", std::process::id())), "unexpected id shape: {id}");

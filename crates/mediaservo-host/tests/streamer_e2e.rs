@@ -57,7 +57,7 @@ fn ws_url() -> String {
 
 /// Serialize the two real-server-room e2es inside the same binary (D2 single stream / D3 dual streams): concurrent runs would
 /// collide on the "vehicle" room (the server's single host slot, join_full_host_slot_errors) and on the
-/// camera/cam0 topic (FrameBus single publisher, TopicConflict).
+/// video/raw/cam0 topic (FrameBus single publisher, TopicConflict).
 static ROOM_E2E_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -226,7 +226,7 @@ async fn streamer_pushes_through_gateway_to_server() {
     )
     .expect("write host.yaml");
 
-    // tokens: capturer=Capture (may publish camera/*), streamer=Recorder (may subscribe camera/*)
+    // tokens: capturer=Capture (may publish video/raw/*), streamer=Recorder (may subscribe video/*)
     let (cap_tok, cap_vk) = token(Role::Capture, &format!("capture-{pid}"));
     let cap_path = dir.path().join("cam0.token");
     std::fs::write(&cap_path, TokenFile::encode(&cap_tok, &cap_vk)).expect("write cap token");
@@ -343,7 +343,7 @@ async fn two_streamers_share_one_vehicle_session() {
     )
     .expect("write host.yaml");
 
-    // tokens: capturer=Capture (camera/*), streamer=Recorder (camera/*) - independent node ids per process
+    // tokens: capturer=Capture (video/raw/*), streamer=Recorder (video/raw/*) - independent node ids per process
     let mut tok_paths = Vec::new();
     for (role, node) in [
         (Role::Capture, format!("capture-{pid}-cam0")),

@@ -66,7 +66,7 @@ fn payload_to_frame(meta: &FrameMeta, payload: &[u8]) -> VideoFrame {
 #[tokio::test]
 async fn camera_framebus_recorder_roundtrip() {
     let suffix = std::process::id();
-    let topic = FrameTopic::new(format!("camera/deck-e2e/{suffix}/raw"));
+    let topic = FrameTopic::new(format!("video/raw/deck-e2e-{suffix}"));
     let dir = std::env::temp_dir().join("deck-closed-loop");
     std::fs::create_dir_all(&dir).expect("mkdir");
     let path = dir.join("loop.mp4");
@@ -122,7 +122,7 @@ async fn camera_framebus_recorder_roundtrip() {
     // ── Record side (Recorder role: subscribe topic + write to disk) ────────
     // Note: in this setup the Frames consumed by the Recorder come from a FrameBus subscription.
     // Uses a custom Frames impl (link FrameStream recv is sync — needs an async adapter).
-    let (tok_rec, vk_rec) = token(Role::Pusher, "deck-recorder"); // Pusher subscribes to video/* camera/*
+    let (tok_rec, vk_rec) = token(Role::Pusher, "deck-recorder"); // Pusher subscribes the whole pixel tree (video/*) plus vision/*
     let rec_bus = FrameBus::attach("", &tok_rec, &vk_rec).expect("recorder attach");
     let link_stream = rec_bus.subscribe(&topic).expect("subscribe");
 

@@ -20,14 +20,14 @@ fn token(role: Role, node_id: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
 #[tokio::test]
 async fn e2e_capture_stitch_push() {
     let suffix = std::process::id();
-    let cam_topic = FrameTopic::new(format!("camera/e2e/{suffix}/front/raw"));
-    let stitched_topic = FrameTopic::new(format!("video/e2e/{suffix}/stitched"));
+    let cam_topic = FrameTopic::new(format!("video/raw/e2e-{suffix}"));
+    let stitched_topic = FrameTopic::new(format!("video/proc/e2e-{suffix}"));
 
-    // capture node: Capture publishes camera frames
+    // capture node: Capture publishes raw frames (video/raw/*)
     let (tok_cap, vk_cap) = token(Role::Capture, "e2e-capture");
     let capture_bus = FrameBus::attach("", &tok_cap, &vk_cap).unwrap();
 
-    // stitch node: Processor subscribes camera frames -> stitches -> publishes the stitched stream
+    // stitch node: Processor subscribes raw frames -> stitches -> publishes the processed stream (video/proc/*)
     let (tok_proc, vk_proc) = token(Role::Processor, "e2e-processor");
     let proc_bus = FrameBus::attach("", &tok_proc, &vk_proc).unwrap();
     let cam_stream = proc_bus.subscribe(&cam_topic).unwrap();
@@ -37,7 +37,7 @@ async fn e2e_capture_stitch_push() {
     let push_bus = FrameBus::attach("", &tok_push, &vk_push).unwrap();
     let stitched_sub = push_bus.subscribe(&stitched_topic).unwrap();
 
-    // capture publishes camera frames
+    // capture publishes raw frames
     let cam_meta = FrameMeta {
         seq: 1,
         width: 1920,
@@ -90,7 +90,7 @@ async fn e2e_acl_negative() {
 #[tokio::test]
 async fn e2e_single_publisher_conflict() {
     let suffix = std::process::id();
-    let topic = FrameTopic::new(format!("video/e2e/{suffix}/conflict"));
+    let topic = FrameTopic::new(format!("video/proc/e2e-conflict-{suffix}"));
     let (tok_a, vk_a) = token(Role::Processor, "e2e-proc-a");
     let bus_a = FrameBus::attach("", &tok_a, &vk_a).unwrap();
     bus_a.publish(&topic, &[1], &FrameMeta::default()).unwrap();

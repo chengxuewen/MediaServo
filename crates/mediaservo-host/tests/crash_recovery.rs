@@ -229,11 +229,11 @@ async fn capturer_kill9_restart_resumes_frames_to_subscribers() {
         0
     );
 
-    // (2) in-process subscriber (the Recorder role may subscribe camera/*) - attached before the capturer
+    // (2) in-process subscriber (the Recorder role may subscribe video/*) - attached before the capturer
     //    (same sequencing as the recorder process; verifies crash-restart recovery under the subscribe-first/publish-later order)
     let (sub_tok, sub_vk) = token(Role::Recorder, "crash-test-sub");
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
-    let stream = bus.subscribe(&FrameTopic::new("camera/cam0")).expect("subscribe");
+    let stream = bus.subscribe(&FrameTopic::new("video/raw/cam0")).expect("subscribe");
 
     // (3) host start (translate -> run/oxfile.toml -> oxmgr apply) -> all processes running
     assert_eq!(host_cli(&["start", dir_path.to_str().expect("dir utf8")]), 0);
@@ -324,7 +324,7 @@ async fn capturer_kill9_restart_resumes_frames_to_subscribers() {
     );
     if !reset_seen {
         // probe: create a second subscriber - discriminate "connection not recovered" vs "the publisher is not publishing at all"
-        let probe = bus.subscribe(&FrameTopic::new("camera/cam0")).expect("probe subscribe");
+        let probe = bus.subscribe(&FrameTopic::new("video/raw/cam0")).expect("probe subscribe");
         match tokio::time::timeout(Duration::from_secs(5), probe.recv()).await {
             Ok(Some(f)) => eprintln!(
                 "[crash_recovery] PROBE: the new subscriber received a frame seq={}",

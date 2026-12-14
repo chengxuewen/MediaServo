@@ -4,7 +4,7 @@
 //! ([`ServiceDynamicDetails`]) expose only the live node list (`nodes`, no message counters,
 //! source iceoryx2-0.9.3 `src/service/mod.rs:378`) -> zero-consumption monitoring is not viable.
 //! Subscription-based observation is used instead: the monitor attaches one
-//! latest-slot subscriber (buffer=1 overwrite semantics, `FrameBus::subscribe`) per `camera/<id>` (declared in host.yaml) -- iceoryx2
+//! latest-slot subscriber (buffer=1 overwrite semantics, `FrameBus::subscribe`) per `video/raw/<id>` (declared in host.yaml) -- iceoryx2
 //! copies per subscriber, so it never steals frames from streamer/recorder; slow consumption drops frames automatically (acceptable for statistics).
 //!
 //! Frame rate / byte rate: frame count within the window + `FrameMeta.ts_mono_ns` deltas (publisher clock, C17 monotonic).
@@ -32,7 +32,7 @@ pub const STATS_FRESHNESS: Duration = Duration::from_secs(6);
 /// Per-topic data-flow statistics (E2 snapshot entry, reported to the Server in E3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TopicFlow {
-    /// Camera topic name (`camera/<id>`).
+    /// Source frame topic name (`video/raw/<id>`).
     pub topic: String,
     /// Frame rate within the window (derived from ts_mono deltas; <2 frames or a zero window -> 0).
     pub fps: f64,
@@ -158,7 +158,7 @@ impl FlowMonitor {
         let mut stream_states = HashMap::new();
         let mut tasks = Vec::new();
         for src in sources {
-            let topic = FrameTopic::new(format!("camera/{}", src.id));
+            let topic = FrameTopic::new(format!("video/raw/{}", src.id));
             // Stall threshold = max(stall_floor, 2 x the expected frame interval) (when the fps is known)
             let threshold = stall_threshold(stall_floor, src.fps);
             match bus.subscribe(&topic) {

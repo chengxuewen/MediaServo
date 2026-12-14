@@ -4,7 +4,7 @@
 //! Usage: framebus_compat_pub <mode> <topic> [fps]
 //!   v0           36B prefix (version=0) + packed I420
 //!   v1           prefix(version=1) + MSF1 ext (3 planes) + packed I420
-//!   dual         v0 to `camera/<id>`, v1 to `camera/v1/<id>` (window multi-publish shape)
+//!   dual         v0 to `video/raw/<id>`, v1 to `video/raw/v1/<id>` (window multi-publish shape)
 //!   v1-tlv       v1 + unknown TLV tag 0x00FF (consumer must skip it)
 //!   v1-minor1    v1 with wire_minor=1 + unknown TLV
 //!   v1-truncated header says payload_len=full, actual payload is short (consumer must reject)
@@ -70,7 +70,7 @@ fn main() {
         std::process::exit(2)
     });
     let mode = args.first().cloned().unwrap_or_else(|| "v0".into());
-    let topic = args.get(1).cloned().unwrap_or_else(|| "camera/compat/raw".into());
+    let topic = args.get(1).cloned().unwrap_or_else(|| "video/raw/compat".into());
     let fps: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(20);
     let interval = std::time::Duration::from_millis(1000 / fps.max(1));
 

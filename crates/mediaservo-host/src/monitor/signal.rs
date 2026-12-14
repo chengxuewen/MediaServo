@@ -395,7 +395,7 @@ mod tests {
     fn flow_snap() -> FlowSnapshot {
         FlowSnapshot {
             topics: vec![TopicFlow {
-                topic: "camera/cam0".into(),
+                topic: "video/raw/cam0".into(),
                 fps: 29.0,
                 bps: 1000,
                 last_ts_mono_ns: 5,
@@ -471,7 +471,7 @@ mod tests {
                 config_flags,
             } => {
                 assert_eq!(room_id, "vehicle-1");
-                assert_eq!(topics[0].topic, "camera/cam0");
+                assert_eq!(topics[0].topic, "video/raw/cam0");
                 assert_eq!(streams[0].frames_encoded, 42);
                 assert!(
                     processes.iter().any(|p| p.name == "host-agent" && p.running && p.expected)

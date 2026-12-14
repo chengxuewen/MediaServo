@@ -264,7 +264,7 @@ as a small API-shape reference:
 Bus publisher = Bus::attach("", token_pem_capture, vk_pem).value();
 Bus subscriber = Bus::attach("", token_pem_processor, vk_pem).value();
 
-Stream st = subscriber.subscribe("camera/ct/front/raw").value(); // subscribe before publish
+Stream st = subscriber.subscribe("video/raw/front").value(); // subscribe before publish
 
 mediaservo_frame_meta_t meta{};
 meta.seq = 7; meta.width = 640; meta.height = 480; meta.format = 1; // I420
@@ -272,7 +272,7 @@ meta.version = 0;              // WIRE_VERSION; non-zero is rejected by publish 
 meta.is_keyframe = 1; meta.reserved = 0;
 meta.ts_mono_ns = 1000; meta.ts_epoch_ns = 2000;
 std::vector<uint8_t> payload(64, 0xAA);
-publisher.publish("camera/ct/front/raw", payload, meta).value();
+publisher.publish("video/raw/front", payload, meta).value();
 
 Frame f = st.recv().value();   // blocking; meta/payload are copies
 assert(f.meta.seq == 7 && f.data == payload);
@@ -280,8 +280,8 @@ st.close();                    // wakes another thread's blocked recv → CLOSED
 ```
 
 > The verified C-face positive chain lives in `bindings/c/mediaservo-link-c/src/lib.rs`'s
-> `bus_attach_publish_subscribe_recv_roundtrip`: a Capture node may only publish `camera/*`,
-> a Processor may only subscribe to `camera/*` (the ACL matrix), with both tokens signed by the test keypair.
+> `bus_attach_publish_subscribe_recv_roundtrip`: a Capture node may only publish `video/raw/*`,
+> a Processor may only subscribe to `video/raw/*` (the ACL matrix), with both tokens signed by the test keypair.
 
 ## 6. Error & Boundary Semantics
 
@@ -392,10 +392,10 @@ independent version sources); the soname MAJOR (`.so.0`) = the ABI generation, a
    after subscribing; the service config `buffer_size=1 + enable_safe_overflow(true)` = **latest-frame
    overwrite semantics** (a slow consumer keeps only the newest frame), and `max_publishers(1)` is enforced
    by iceoryx2 (D239) — a second publisher on the same topic gets `BUS` from `publish`.
-4. **Topic naming**: slash-hierarchical strings (e.g. `camera/<id>/raw`; the host-internal topic is
-   `camera/<id>`); must convert to a legal iceoryx2 ServiceId, an illegal name → `BUS` ("invalid topic
+4. **Topic naming**: slash-hierarchical strings. Raw frames are `video/raw/<source-id>` (v1 dialect:
+   `video/raw/v1/<source-id>`), processed frames `video/proc/<id>`; must convert to a legal iceoryx2 ServiceId, an illegal name → `BUS` ("invalid topic
    name"). ACL wildcards support only the trailing-`/*` prefix match (`FrameTopic::matches`:
-   `camera/*` matches `camera/front/raw`).
+   `video/raw/*` matches `video/raw/front`, and also the v1 dialect `video/raw/v1/front`).
 5. **token_pem is actually a JWT string**: the `bus_attach` parameter is named `token_pem` but the
    implementation goes through `CapabilityToken::from_raw` (JWT text); only `vk_pem` is a real Ed25519 PEM.
    For the issuance form see the C unit test (`CapabilityToken::sign(&acl, 3600, &sk)`); a deployed host

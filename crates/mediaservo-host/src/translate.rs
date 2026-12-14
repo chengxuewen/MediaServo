@@ -91,7 +91,7 @@ fn default_wire_versions() -> Vec<u8> {
 /// [wire] section (PLAN §1.9.5): window multi-publish switch for publishers.
 #[derive(Debug, Default, Deserialize)]
 struct WireSection {
-    /// v1 era default: publish camera/<id> (v0) alongside camera/v1/<id>. `false` = v1 only
+    /// v1 era default: publish `video/raw/<id>` (v0) alongside `video/raw/v1/<id>`. `false` = v1 only
     /// (early v0 retirement / rollback).
     #[serde(default = "default_legacy_v0")]
     legacy_v0: bool,
@@ -262,7 +262,7 @@ struct Source {
 #[derive(Debug, Deserialize)]
 struct Stream {
     id: String,
-    /// Referenced source id (default = the stream id itself, topic camera/<id> direct). Old key name `camera` compatible.
+    /// Referenced source id (default = the stream id itself, topic `video/raw/<id>` direct). Old key name `camera` compatible.
     #[serde(default, alias = "camera")]
     source: Option<String>,
     /// Codec (default h264 — decided at the host layer, D282; field PublishOptions own default is still vp8,
@@ -840,7 +840,7 @@ fn to_oxfile_with_paths(
         let name = app_name(base);
         let mut cmd = path_safe::quote_oxmgr_arg(&exe_cmd(&name)?);
         // C3: the fixed recorder app gets --config/--token appended like capturer/streamer
-        // (subscribes camera/* for recording; token file recorder.token).
+        // (subscribes video/* for recording; token file recorder.token).
         if name == app_name("recorder") && !config_path.as_os_str().is_empty() {
             let token = format!("{token_dir_abs}/recorder.token");
             tokens.push(token.clone());
@@ -1152,7 +1152,7 @@ pub fn camera_config(cfg: &str, id: &str) -> Result<Option<SourceConfig>, String
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamConfig {
     pub id: String,
-    /// Referenced source id (determines the FrameBus topic camera/<id>).
+    /// Referenced source id (determines the FrameBus topic `video/raw/<id>`).
     pub source: String,
     /// Codec (aligned with field sfu::codec_spec: vp8/h264/vp9/av1; default h264, D282).
     pub codec: String,

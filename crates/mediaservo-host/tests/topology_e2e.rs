@@ -105,7 +105,7 @@ async fn publisher_discovery_visible_in_snapshot() {
     let acl = NodeAcl::for_role(NodeId::new("capture-e1e2"), Role::Capture);
     let tok = CapabilityToken::sign(&acl, 3600, &sk).unwrap();
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
-    let topic = FrameTopic::new(format!("camera/e1e2/{}/raw", std::process::id()));
+    let topic = FrameTopic::new(format!("video/raw/e1e2/{}/raw", std::process::id()));
     bus.publish(&topic, &[1u8, 2, 3], &FrameMeta::default()).unwrap();
 
     let monitor = TopologyMonitor::new_with_grace(String::new(), Duration::ZERO);

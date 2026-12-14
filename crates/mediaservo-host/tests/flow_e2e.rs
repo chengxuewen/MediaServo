@@ -53,7 +53,7 @@ async fn flow_stats_from_simulated_publisher() {
     let host_toml =
         format!("sources:\n  - id: \"{cam_id}\"\n    mode: \"generator\"\n    fps: 30\n");
 
-    // monitor attach (Monitor role -> subscribes camera/* + telemetry/*)
+    // monitor attach (Monitor role -> subscribes video/* + telemetry/*)
     let (mon_tok, mon_vk) = token(Role::Monitor, &format!("monitor-{pid}"));
     let monitor =
         FlowMonitor::attach_with_stall(host_toml, &mon_tok, &mon_vk, Duration::from_millis(300))
@@ -62,7 +62,7 @@ async fn flow_stats_from_simulated_publisher() {
     // simulated publisher (Capture role): 30fps x 45 frames, ts_mono stepping 33.33ms (C17 monotonic)
     let (pub_tok, pub_vk) = token(Role::Capture, &format!("capture-{pid}"));
     let bus = FrameBus::attach("", &pub_tok, &pub_vk).expect("publisher attach");
-    let topic = FrameTopic::new(format!("camera/{cam_id}"));
+    let topic = FrameTopic::new(format!("video/raw/{cam_id}"));
     let payload = vec![7u8; 100];
     let mut ts = 1_000_000_000u64;
     for _ in 0..45 {
@@ -194,9 +194,9 @@ async fn real_capturer_flow_then_stall() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let snap = monitor.collect();
     let tf =
-        snap.topics.iter().find(|t| t.topic == format!("camera/{cam_id}")).unwrap_or_else(|| {
-            panic!("the real capturer's topic flow should be visible: {snap:#?}")
-        });
+        snap.topics.iter().find(|t| t.topic == format!("video/raw/{cam_id}")).unwrap_or_else(
+            || panic!("the real capturer's topic flow should be visible: {snap:#?}"),
+        );
     assert!(
         tf.frames > 20,
         "many frames expected in the real capturer's window, got {}",
@@ -217,7 +217,7 @@ async fn real_capturer_flow_then_stall() {
     let tf2 = snap2
         .topics
         .iter()
-        .find(|t| t.topic == format!("camera/{cam_id}"))
+        .find(|t| t.topic == format!("video/raw/{cam_id}"))
         .expect("topic flow still present");
     assert!(tf2.stalled, "should be stalled after the capturer is killed: {snap2:#?}");
     assert_eq!(tf2.frames, 0, "no frames expected within the window after the kill");

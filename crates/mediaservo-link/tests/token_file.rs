@@ -43,7 +43,7 @@ fn encode_decode_roundtrip() {
     let claims = decoded.verify(&key).unwrap();
     assert_eq!(claims.role, Role::Processor);
     assert_eq!(claims.node_id, "ros-stitcher");
-    assert!(claims.acl.can_publish(&FrameTopic::new("video/stitched")));
+    assert!(claims.acl.can_publish(&FrameTopic::new("video/proc/stitched")));
 }
 
 #[test]

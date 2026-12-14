@@ -1,10 +1,10 @@
-//! host-recorder: recording process (Task C3) — FrameBus subscribes camera/<id> → deck Recorder writes files.
+//! host-recorder: recording process (Task C3) — FrameBus subscribes video/* frames → deck Recorder writes files.
 //!
 //! Usage: `host-recorder --config <host.yaml path> --token <token file path>`
 //!
 //! Flow: read host.yaml (`[record]` enabled gate + out_dir; defaults disabled +
 //! /tmp/mediaservo-recordings) → one recording task per video source: link `FrameBus` subscribes
-//! `camera/<id>` (FrameMeta + packed I420, C1 capturer wire format) → deck `Recorder`
+//! `video/raw/<id>` (FrameMeta + packed I420, C1 capturer wire format) → deck `Recorder`
 //! (H264 + MP4 mux, reusing the deck closed_loop verified pipeline) → `{out_dir}/{id}.mp4`.
 //! SIGTERM → stop all Recorders (flush + trailer, worker finishes mux).
 //!
@@ -266,13 +266,13 @@ async fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    // per video source: subscribe camera/<id> + deck Recorder file task (records until SIGTERM)
+    // per video source: subscribe video/raw/<id> + deck Recorder file task (records until SIGTERM)
     let mut stops: Vec<mediaservo_deck::record::StopSignal> = Vec::new();
     let mut tasks: Vec<tokio::task::JoinHandle<Result<(), mediaservo_deck::DeckError>>> =
         Vec::new();
     let mut ids: Vec<String> = Vec::new();
     for cam in &cams {
-        let topic = FrameTopic::new(format!("camera/{}", cam.id));
+        let topic = FrameTopic::new(format!("video/raw/{}", cam.id));
         let frames = match bus.subscribe(&topic) {
             Ok(f) => f,
             Err(e) => {

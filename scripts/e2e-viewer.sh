@@ -66,9 +66,9 @@ esac
 
 start_publishers() {
     rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
-    "$ROOT/target/debug/framebus_pub_loop" camera/sdk/raw 3110400 30 0 >"$TMP/pub0.log" 2>&1 &
+    "$ROOT/target/debug/framebus_pub_loop" video/raw/sdk 3110400 30 0 >"$TMP/pub0.log" 2>&1 &
     PUB_PID=$!
-    "$ROOT/target/debug/framebus_pub_loop" camera/v1/sdk 3110400 30 1 >"$TMP/pub1.log" 2>&1 &
+    "$ROOT/target/debug/framebus_pub_loop" video/raw/v1/sdk 3110400 30 1 >"$TMP/pub1.log" 2>&1 &
     local v1_pid=$!
     sleep 1
     echo "$v1_pid" > "$TMP/v1.pid"
@@ -86,7 +86,7 @@ stop_publishers() {
 
 start_v0_only() {
     rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
-    "$ROOT/target/debug/framebus_pub_loop" camera/sdk/raw 3110400 30 0 >"$TMP/pub0.log" 2>&1 &
+    "$ROOT/target/debug/framebus_pub_loop" video/raw/sdk 3110400 30 0 >"$TMP/pub0.log" 2>&1 &
     PUB_PID=$!
     sleep 1
 }
@@ -95,7 +95,7 @@ NOTE "dummy driver (headless)"
 start_publishers
 out=$(env SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS="$DURATION" "$RUNTIME_PATH_VAR=$ROOT/target/debug" \
     timeout $((DURATION + 30)) "$VIEWER" --token "$TOKEN" \
-    --topic camera/sdk/raw --topic camera/v1/sdk --duration "$DURATION" 2>"$TMP/dummy.err" || true)
+    --topic video/raw/sdk --topic video/raw/v1/sdk --duration "$DURATION" 2>"$TMP/dummy.err" || true)
 stop_publishers
 echo "$out" | tail -4
 echo "$out" | grep -q '^\[frame\] t=.*topics=2' || FAIL_MSG "dummy: no '[frame] ... topics=2' line"
@@ -105,7 +105,7 @@ frames=$(echo "$out" | sed -n 's/.* frames=\([0-9][0-9]*\).*/\1/p' | tail -1)
 NOTE "deterministic screenshot (dummy renderer, pixel baseline)"
 start_v0_only
 env SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS=3 "$RUNTIME_PATH_VAR=$ROOT/target/debug" \
-    "$VIEWER" --token "$TOKEN" --topic camera/sdk/raw \
+    "$VIEWER" --token "$TOKEN" --topic video/raw/sdk \
     --screenshot-out "$TMP/shot.ppm" --duration 3 >"$TMP/shot.out" 2>"$TMP/shot.err" || true
 stop_publishers
 if [ ! -s "$TMP/shot.ppm" ]; then
@@ -135,7 +135,7 @@ if command -v Xvfb >/dev/null 2>&1 && command -v import >/dev/null 2>&1 && comma
     sleep 1
     start_publishers
     ( env DISPLAY="$DISP" MSRTC_RUN_SECS=8 "$RUNTIME_PATH_VAR=$ROOT/target/debug" \
-        "$VIEWER" --token "$TOKEN" --topic camera/sdk/raw --topic camera/v1/sdk \
+        "$VIEWER" --token "$TOKEN" --topic video/raw/sdk --topic video/raw/v1/sdk \
         --duration 8 >"$TMP/xvfb.out" 2>"$TMP/xvfb.err" ) &
     VIEW_PID=$!
     sleep 3

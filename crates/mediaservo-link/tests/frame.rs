@@ -4,11 +4,15 @@ use mediaservo_link::{FrameMeta, FrameTopic};
 
 #[test]
 fn topic_wildcard_match() {
-    let t = FrameTopic::new("camera/front/raw");
-    assert!(t.matches("camera/*"), "camera/* must match camera/front/raw");
-    assert!(t.matches("camera/front/raw"), "exact match must hold");
-    assert!(!t.matches("video/*"), "video/* must not match a camera topic");
-    assert!(!t.matches("camera/front"), "a shorter exact string must not match a deeper topic");
+    let t = FrameTopic::new("video/raw/front");
+    assert!(t.matches("video/raw/*"), "video/raw/* must match video/raw/front");
+    assert!(t.matches("video/*"), "video/* must cover both stages");
+    assert!(t.matches("video/raw/front"), "exact match must hold");
+    assert!(!t.matches("telemetry/*"), "a sibling family must not match");
+    assert!(!t.matches("vision/*"), "the analysis family must stay separate from the pixel tree");
+    assert!(!t.matches("video/raw"), "a shorter exact string must not match a deeper topic");
+    // Stage isolation: the processed-frame family is not the raw family.
+    assert!(!FrameTopic::new("video/proc/s0").matches("video/raw/*"));
 }
 
 #[test]

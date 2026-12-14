@@ -5,9 +5,9 @@ Live topic list on the left, one textured tile per checked topic on the right. B
 
 ```text
 +----------------------+----------------------------------------------+
-| refresh   alive: 3   |  camera/cam0  wire=0 I420 1920x1080          |
-| [x] camera/cam0      |  fps=30.0  2.1ms p99=4.8 gaps=0 bytes=3110400|
-| [x] camera/v1/cam0   |  +----------------------------------------+  |
+| refresh   alive: 3   |  video/raw/cam0  wire=0 I420 1920x1080       |
+| [x] video/raw/cam0   |  fps=30.0  2.1ms p99=4.8 gaps=0 bytes=3110400|
+| [x] video/raw/v1/cam0|  +----------------------------------------+  |
 | [ ] video/stitch     |  |                texture                 |  |
 +----------------------+----------------------------------------------+
 ```
@@ -31,7 +31,7 @@ Live topic list on the left, one textured tile per checked topic on the right. B
 ./mediaservo-framebus-viewer --list-topics
 
 # preselect topics (repeatable), refresh period
-./mediaservo-framebus-viewer --topic camera/cam0 --topic camera/v1/cam0 --refresh-ms 1000
+./mediaservo-framebus-viewer --topic video/raw/cam0 --topic video/raw/v1/cam0 --refresh-ms 1000
 
 # build capability marker (release packaging requires profile=desktop)
 ./mediaservo-framebus-viewer --version
@@ -55,7 +55,7 @@ SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS=3 ./mediaservo-framebus-viewer --token ... 
 #    [frame] exit topics=1 frames=90
 
 # deterministic screenshot (fixed 1280x720, live counters hidden) -> PPM + hash baseline
-SDL_VIDEODRIVER=dummy ./mediaservo-framebus-viewer --token ... --topic camera/cam0 \
+SDL_VIDEODRIVER=dummy ./mediaservo-framebus-viewer --token ... --topic video/raw/cam0 \
   --screenshot-out /tmp/framebus.ppm --duration 3
 ```
 

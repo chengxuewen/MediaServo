@@ -69,6 +69,10 @@ pub const MEDIASERVO_LINK_ERR_STATE: c_int = -5;
 pub const MEDIASERVO_LINK_ERR_INTERNAL: c_int = -6;
 pub const MEDIASERVO_LINK_ERR_CLOSED: c_int = -7;
 pub const MEDIASERVO_LINK_ERR_ACL_DENIED: c_int = -8;
+/// The topic already has an active publisher (D239 single-publisher rule).
+/// Additive (2026-12 migration): previously folded into `ERR_BUS`, which made a rename
+/// collision look like a bus failure. Existing consumers keep working; only new branches see it.
+pub const MEDIASERVO_LINK_ERR_TOPIC_CONFLICT: c_int = -9;
 
 thread_local! {
     /// Last error message of the calling thread (read via mediaservo_link_last_error).
@@ -81,6 +85,22 @@ fn set_last_error(msg: impl Into<String>) {
     // try_with: a thread mid-teardown may already have dropped its slot; dropping the
     // message there is the only sane option (an error setter must never panic).
     let _ = LAST_ERROR.try_with(|slot| *slot.borrow_mut() = Some(msg.into()));
+}
+
+/// Map a `LinkError` to the C ABI code, identically on every entry point.
+///
+/// Centralised on purpose: the four bus entries used to disagree (attach_open returned
+/// ACL_DENIED while publish/subscribe folded the same denial into BUS), so a C caller could
+/// not tell "you are not allowed" from "the bus is broken". One mapper keeps them honest.
+fn link_error_code(e: &mediaservo_link::LinkError) -> c_int {
+    use mediaservo_link::LinkError as E;
+    match e {
+        E::AclDenied { .. } => MEDIASERVO_LINK_ERR_ACL_DENIED,
+        E::TopicConflict { .. } => MEDIASERVO_LINK_ERR_TOPIC_CONFLICT,
+        E::Attach(_) => MEDIASERVO_LINK_ERR_INVALID_ARG,
+        E::Closed => MEDIASERVO_LINK_ERR_CLOSED,
+        _ => MEDIASERVO_LINK_ERR_BUS,
+    }
 }
 
 // -- Internal helpers --
@@ -696,7 +716,7 @@ pub extern "C" fn mediaservo_link_bus_attach_local(
 
 /// Credential-free read-only attach (link-open-subscribe B2): `topics` is a C array of `n`
 /// NUL-terminated UTF-8 strings. No token/caps/socket. Topics outside the Monitor preset
-/// (`camera/*` / `telemetry/*`) are refused with `MEDIASERVO_LINK_ERR_ACL_DENIED`.
+/// (`video/*` / `telemetry/*` / `diag/log/*`) are refused with `MEDIASERVO_LINK_ERR_ACL_DENIED`.
 ///
 /// `n == 0` is rejected here *before* calling the Rust core: the shared attach error mapping
 /// below would otherwise collapse it into `ERR_BUS` (the core reports `LinkError::Attach` for
@@ -742,15 +762,7 @@ pub extern "C" fn mediaservo_link_bus_attach_open(
             }
             Err(e) => {
                 set_last_error(format!("mediaservo_link_bus_attach_open: {e}"));
-                // Three-tier mapping (review A2), aligned with the sibling attach entries:
-                //   ACL denial     -> ACL_DENIED (caller asked for a topic outside its preset)
-                //   Attach         -> INVALID_ARG (empty/malformed topic, argument-level)
-                //   anything else  -> BUS (node creation / SHM failures are runtime, not args)
-                match e {
-                    mediaservo_link::LinkError::AclDenied { .. } => MEDIASERVO_LINK_ERR_ACL_DENIED,
-                    mediaservo_link::LinkError::Attach(_) => MEDIASERVO_LINK_ERR_INVALID_ARG,
-                    _ => MEDIASERVO_LINK_ERR_BUS,
-                }
+                link_error_code(&e)
             }
         }
     }))
@@ -972,7 +984,7 @@ pub extern "C" fn mediaservo_link_bus_publish(
             Ok(()) => MEDIASERVO_OK,
             Err(e) => {
                 set_last_error(format!("mediaservo_link_bus_publish: {e}"));
-                MEDIASERVO_LINK_ERR_BUS
+                link_error_code(&e)
             }
         }
     }))
@@ -1040,7 +1052,7 @@ pub extern "C" fn mediaservo_link_bus_subscribe(
             }
             Err(e) => {
                 set_last_error(format!("mediaservo_link_bus_subscribe: {e}"));
-                MEDIASERVO_LINK_ERR_BUS
+                link_error_code(&e)
             }
         }
     }))
@@ -1667,7 +1679,7 @@ mod tests {
     fn bus_attach_local_caps_and_publish_denied() {
         let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let path = std::env::temp_dir().join(format!("ms-link-caps-{}.json", std::process::id()));
-        std::fs::write(&path, r#"{"wire_versions":[0,1],"open_subscribe":["camera/*"]}"#)
+        std::fs::write(&path, r#"{"wire_versions":[0,1],"open_subscribe":["video/raw/*"]}"#)
             .expect("write caps");
         let cpath = CString::new(path.to_str().unwrap()).unwrap();
         let mut bus: *mut mediaservo_link_bus_t = ptr::null_mut();
@@ -1686,8 +1698,8 @@ mod tests {
             ts_mono_ns: 0,
             ts_epoch_ns: 0,
         };
-        // Local observer must never publish (empty publish_allow).
-        let rc = mediaservo_link_bus_publish(bus, c"camera/x".as_ptr(), ptr::null(), 0, &meta);
+        // Local observer must never publish (empty publish_allow); any topic is denied.
+        let rc = mediaservo_link_bus_publish(bus, c"video/raw/x".as_ptr(), ptr::null(), 0, &meta);
         assert_ne!(rc, MEDIASERVO_OK, "local observer must not publish");
         assert_eq!(mediaservo_link_bus_close(bus), MEDIASERVO_OK);
         std::fs::remove_file(&path).ok();
@@ -1698,7 +1710,7 @@ mod tests {
         let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let rc = mediaservo_link_bus_publish(
             ptr::null_mut(),
-            c"camera/0".as_ptr(),
+            c"video/raw/0".as_ptr(),
             ptr::null(),
             0,
             ptr::null(),
@@ -1721,7 +1733,7 @@ mod tests {
             ts_mono_ns: 0,
             ts_epoch_ns: 0,
         };
-        let rc = mediaservo_link_bus_publish(b, c"camera/0".as_ptr(), ptr::null(), 0, &meta);
+        let rc = mediaservo_link_bus_publish(b, c"video/raw/0".as_ptr(), ptr::null(), 0, &meta);
         assert_eq!(rc, MEDIASERVO_LINK_ERR_STATE);
         assert_eq!(mediaservo_link_bus_close(b), MEDIASERVO_OK);
     }
@@ -1741,7 +1753,7 @@ mod tests {
             ts_mono_ns: 0,
             ts_epoch_ns: 0,
         };
-        let rc = mediaservo_link_bus_publish(b, c"camera/0".as_ptr(), ptr::null(), 0, &meta);
+        let rc = mediaservo_link_bus_publish(b, c"video/raw/0".as_ptr(), ptr::null(), 0, &meta);
         assert_eq!(rc, MEDIASERVO_LINK_ERR_STATE);
         assert_eq!(mediaservo_link_bus_close(b), MEDIASERVO_OK);
     }
@@ -1750,7 +1762,7 @@ mod tests {
     fn bus_subscribe_null_fails() {
         let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let rc =
-            mediaservo_link_bus_subscribe(ptr::null_mut(), c"camera/0".as_ptr(), ptr::null_mut());
+            mediaservo_link_bus_subscribe(ptr::null_mut(), c"video/raw/0".as_ptr(), ptr::null_mut());
         assert_eq!(rc, MEDIASERVO_LINK_ERR_INVALID_ARG);
     }
 
@@ -1843,7 +1855,7 @@ mod tests {
     }
 
     /// bus positive path: attach (signature verify) → subscribe → publish → recv asserting meta/payload.
-    /// Two nodes (ACL matrix: Capture publishes camera/* only, Processor subscribes camera/* only);
+    /// Two nodes (ACL matrix: Capture publishes video/raw/* only, Processor subscribes video/raw/* only);
     /// Subscribe before publishing (iceoryx2 does not replay history frames to new subscribers).
     /// Reuse the mediaservo-link e2e test key pair (D235 test fixture).
     #[test]
@@ -1859,7 +1871,7 @@ mod tests {
         let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
         let endpoint = CString::new("").unwrap();
         let suffix = std::process::id();
-        let topic = CString::new(format!("camera/ct/{suffix}/front/raw")).unwrap();
+        let topic = CString::new(format!("video/raw/ct-{suffix}")).unwrap();
         let vk_s = CString::new(vk.pem()).unwrap();
         let token_for = |node: &str, role: Role| {
             let acl = NodeAcl::for_role(NodeId::new(node), role);
@@ -1979,7 +1991,7 @@ mod tests {
         let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
         let endpoint = CString::new("").unwrap();
         let suffix = std::process::id();
-        let topic = CString::new(format!("camera/cb/{suffix}/front/raw")).unwrap();
+        let topic = CString::new(format!("video/raw/cb-{suffix}")).unwrap();
         let vk_s = CString::new(vk.pem()).unwrap();
         let token_for = |node: &str, role: Role| {
             let acl = NodeAcl::for_role(NodeId::new(node), role);
@@ -2082,7 +2094,7 @@ mod tests {
         let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
         let endpoint = CString::new("").unwrap();
         let suffix = std::process::id();
-        let topic = CString::new(format!("camera/selfstop/{suffix}/front/raw")).unwrap();
+        let topic = CString::new(format!("video/raw/selfstop-{suffix}")).unwrap();
         let vk_s = CString::new(vk.pem()).unwrap();
         let token_for = |node: &str, role: Role| {
             let acl = NodeAcl::for_role(NodeId::new(node), role);
@@ -2154,5 +2166,44 @@ mod tests {
         assert_eq!(mediaservo_link_bus_close(proc_bus), MEDIASERVO_OK);
         assert_eq!(mediaservo_link_stream_close(stream), MEDIASERVO_OK);
         assert_eq!(mediaservo_link_bus_close(bus), MEDIASERVO_OK);
+    }
+}
+
+#[cfg(test)]
+mod error_code_mapping {
+    //! Pins the C ABI code mapping (plan framebus-topic-namespace, verdicts 11/12).
+    //! A denial and a publisher collision used to arrive as BUS(-4), indistinguishable from a
+    //! real bus failure; a C caller had no way to branch. These assertions are the contract.
+
+    use super::*;
+    use mediaservo_link::LinkError;
+
+    #[test]
+    fn denial_and_conflict_have_their_own_codes() {
+        assert_eq!(
+            link_error_code(&LinkError::AclDenied {
+                topic: "video/raw/cam0".into(),
+                role: "capture".into(),
+                allowed: vec!["video/raw/*".into()],
+                live: None,
+            }),
+            MEDIASERVO_LINK_ERR_ACL_DENIED,
+            "a permission denial must be distinguishable from a bus failure"
+        );
+        assert_eq!(
+            link_error_code(&LinkError::TopicConflict { topic: "video/raw/cam0".into() }),
+            MEDIASERVO_LINK_ERR_TOPIC_CONFLICT,
+            "a publisher collision must be distinguishable from a bus failure"
+        );
+    }
+
+    #[test]
+    fn invalid_argument_and_closed_keep_their_codes() {
+        assert_eq!(
+            link_error_code(&LinkError::Attach("bad topic".into())),
+            MEDIASERVO_LINK_ERR_INVALID_ARG
+        );
+        assert_eq!(link_error_code(&LinkError::Closed), MEDIASERVO_LINK_ERR_CLOSED);
+        assert_eq!(link_error_code(&LinkError::Bus("shm".into())), MEDIASERVO_LINK_ERR_BUS);
     }
 }

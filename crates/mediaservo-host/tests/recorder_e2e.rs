@@ -124,7 +124,7 @@ fn ffprobe(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// E2E: capturer (real process publishing camera/cam0) -> recorder (real process subscribing + writing)
+/// E2E: capturer (real process publishing video/raw/cam0) -> recorder (real process subscribing + writing)
 /// -> ffprobe verifies the MP4 (duration>0 + h264) -> SIGTERM: both exit gracefully with 0.
 #[tokio::test]
 async fn recorder_writes_mp4_from_capturer_frames() {
@@ -145,7 +145,7 @@ async fn recorder_writes_mp4_from_capturer_frames() {
     )
     .expect("write host.yaml");
 
-    // tokens: capturer=Capture (publishes camera/*), recorder=Recorder (subscribes camera/*)
+    // tokens: capturer=Capture (publishes video/raw/*), recorder=Recorder (subscribes video/*)
     let (cap_tok, cap_vk) = token(Role::Capture, &format!("capture-{pid}"));
     let cap_path = dir.path().join("cam0.token");
     std::fs::write(&cap_path, TokenFile::encode(&cap_tok, &cap_vk)).expect("write cap token");
