@@ -21,6 +21,7 @@ command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 || {
 
 SDK=${SDK_DIR:-$ROOT/out/bindings}
 [ -d "$SDK/include/mediaservo" ] || { echo "FAIL: $SDK missing — run build bindings first" >&2; exit 2; }
+bash "$ROOT/scripts/check-bindings-fresh.sh" --sdk "$SDK" || exit 2
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/authmu.XXXXXX")
 cleanup() { docker image rm -f mediaservo-auth-test >/dev/null 2>&1 || true; rm -rf "$TMP"; }
 trap cleanup EXIT

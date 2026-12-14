@@ -25,7 +25,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -d "$SDK/include/mediaservo" ] || { echo "FAIL: $SDK/include/mediaservo missing — run ./mediaservo.sh build bindings" >&2; exit 2; }
+[ -d "$SDK/include/mediaservo" ] || { echo "FAIL: $SDK/include/mediaservo missing — run ./mediaservo.sh build bindings && ./mediaservo.sh deploy bindings" >&2; exit 2; }
+bash "$ROOT/scripts/check-bindings-fresh.sh" --sdk "$SDK" || exit 2
 LIBDIR="$SDK/lib"
 [ -d "$LIBDIR" ] || { echo "FAIL: $LIBDIR missing" >&2; exit 2; }
 

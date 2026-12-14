@@ -52,7 +52,8 @@ while [ $# -gt 0 ]; do
         *) echo "usage: $0 [--sdk DIR] [--token FILE]" >&2; exit 2 ;;
     esac
 done
-[ -d "$SDK/include/mediaservo" ] || { echo "FAIL: $SDK/include/mediaservo missing (build bindings first)" >&2; exit 2; }
+[ -d "$SDK/include/mediaservo" ] || { echo "FAIL: $SDK/include/mediaservo missing (run ./mediaservo.sh build bindings && ./mediaservo.sh deploy bindings)" >&2; exit 2; }
+bash "$ROOT/scripts/check-bindings-fresh.sh" --sdk "$SDK" || exit 2
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/link-compat.XXXXXX")
 PUB_PID=

@@ -21,6 +21,7 @@ SECS=${MULTIPUBLISH_SECS:-8}
 CPU_LIMIT=${MULTIPUBLISH_CPU_PCT:-25}
 SDK=${SDK_DIR:-$ROOT/out/bindings}
 [ -d "$SDK/include/mediaservo" ] || { echo "FAIL: $SDK missing — run build bindings first" >&2; exit 2; }
+bash "$ROOT/scripts/check-bindings-fresh.sh" --sdk "$SDK" || exit 2
 [ -x "$ROOT/target/debug/host-capturer" ] || { echo "FAIL: host-capturer not built" >&2; exit 2; }
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/mpbench.XXXXXX")
