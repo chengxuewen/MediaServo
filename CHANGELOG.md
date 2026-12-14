@@ -3,7 +3,7 @@
 This file records behavior changes aimed at consumers (deployment, ops, cockpit/vehicle-side
 teams); for development process details, consult git log directly. Newest version first.
 
-## v0.1.6 (unreleased) — FrameBus topic namespace
+## v0.1.6 (2026-12-14) — FrameBus topic namespace
 ### Fixed
 - **Host artifacts no longer demand a libstdc++ newer than Ubuntu 20.04 ships.** The 0.1.5 host
   package failed to start on 20.04 with ``GLIBCXX_3.4.29' not found (required by msrtc-host)`.
