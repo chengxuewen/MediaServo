@@ -951,3 +951,9 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 若代码用 `cfg!(feature = "X")` 探测某 feature，即使该 feature 不再转发任何依赖，也要保留空定义 `X = []`，不要整行删除——删除后 `cfg!(feature="X")` 触发 rustc `unexpected_cfgs` 警告（该 feature 不存在）。空定义下 cfg! 恒 false 但合法。
 - **检查**: `cargo build -p <crate> 2>&1 | grep unexpected_cfgs` 应为 0；保留 `X = []` 时探测编译无警告。
 - **来源**: deploy-ffmpeg-chain deck 禁用轮 D1——host `backend-ffmpeg` 改空定义 `[]`（不再转发 deck）保住 host-recorder.rs 启动探测合法；恢复 deck 时改回 `["mediaservo-deck/backend-ffmpeg"]`。
+
+## C77: 发布包流程——`package` 不构建、`deploy --release` 才落地、改 SDK 文档必须重 deploy (2026-12-14)
+- **约束**: 三件事是一个整体，缺一步包就是旧的。① `package <target>` **只打包 `out/<tree>/` 里的现有产物**（日志 0 次 cargo），要让新代码/新版本号进包必须先 `deploy <tree> --release --prefix out/<tree>`；② `deploy host` 默认 Debug，与历史发布包同级必须带 `--release`（Release 包无 `debug_info` 段）；`deploy host --release` 还需要 `target/release/libmediaservo_link.so`（FrameBus 工具运行时库，由 `bindings/c/mediaservo-link-c` 产出，goods leg 不编它，需单独 `cargo build -p mediaservo-link-c --release`）；③ SDK 包里的 `docs/` 是用户看到文档的**唯一渠道**——源码 `docs/reference/sdk-cxx/*.md` 改了之后不 `deploy sdk`，用户拿到的还是旧文档（0.1.5 SDK 包的 `link.md` 就是改名前的版本）。
+- **检查**: 打包后解包验证 `bin/msrtc-host version` 报的版本 = `Cargo.toml` 版本；`readelf -S <bin> | grep -c debug_info` = 0（Release）；`grep -c video/raw <pkg>/docs/sdk-cxx/link.md` > 0（文档已同步）；`echo $?` 在 `package` 后为 0。
+- **来源**: host-abi-glibcxx-ceiling 重打包轮（2026-12-14）：bump 到 0.1.6 后直接 `package host`，包名 0.1.6 但 `version` 报 0.1.5——因为 `out/host/bin` 是 12-09 的产物；SDK 的 link.md 源码已随 12-14 改名提交更新，0.1.5 包里仍是旧版。
+- **禁止**: 改版本号后直接 `package`；用 Debug deploy 产物出发布包；改 SDK 文档后不出新 SDK 包就宣布"文档已更新"。

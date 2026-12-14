@@ -306,6 +306,11 @@
 | PIT-304 | 改渲染就改了回读的前提——`ExecStart=` 加引号后 `strip_prefix("OXMGR_HOME=")` 当场失配 (2026-12-11) |
 | PIT-305 | `oxmgr daemon` 常驻，`stop` 不杀它——日志句柄不放，临时树永远删不掉（假象是 `Directory not empty`） (2026-12-11) |
 | PIT-306 | `systemctl start` 同步等 `ExecStartPost`——固定 sleep 判"启动失败"是假阴性；要 `--no-block` + 轮询 `Result` (2026-12-11) |
+| PIT-307 | 打包路径主动 unset `CC/CXX` + PATH 钉 conda bin → C++ 桥接被 gcc 14 编，产物要 GLIBCXX_3.4.29；包内自带 libstdc++ 让它在构建机上"能跑" (2026-12-14) |
+| PIT-308 | `install(CODE "...")` 块内：正则元字符、`\n`/`\t` 字面、括号紧邻转义引号、**连注释里的双引号**都会截断/炸掉生成脚本 (2026-12-14) |
+| PIT-309 | `ldconfig` 在 `/usr/sbin`，sanitize 后的 PATH 不含它——裸调失败让"跳过系统库"过滤静默失效 (2026-12-14) |
+| PIT-310 | `ldd` 闭包 + `LD_LIBRARY_PATH` 指向 pixi lib → 系统库也被解析进 env 并一起打包；过滤条件 = `ldconfig -p` 能解析 (2026-12-14) |
+| PIT-311 | 门禁判据若依赖"将来可能做"的方案（静态嵌入），方案降级后判据永远红——常红门禁 = 训练所有人无视门禁 (2026-12-14) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2813,3 +2818,41 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 用 `systemctl start --no-block` 起 job，然后轮询 `systemctl show -p Result --value` 直到非空（配 60×2s 上限），最后再读 `is-active` 区分 success/failed。
 - **验证**: `scripts/e2e-path-safety.sh` 的 "quoted/backslashed path: unit loads for real (Result=success)" 连续两次通过。
 - **禁止**: 对带 `ExecStartPost`/`Type=notify` 的 unit 用固定 `sleep` 判定启动结果；用 `Result=`/`is-active` 这类终态字段。
+
+## PIT-307: 打包路径主动 `--unset=CC/CXX` 且 PATH 钉 conda bin——C++ 桥接被 gcc 14 编译，20.04 加载失败；包内自带 libstdc++ 让故障在构建机上不可见 (2026-12-14)
+- **症状**: `msrtc-host-0.1.5` 在 Ubuntu 20.04 报 `/lib/aarch64-linux-gnu/libstdc++.so.6: version 'GLIBCXX_3.4.29' not found (required by msrtc-host)`；构建机上同一包 `init`/`version` 全部正常。
+- **根因**: 三层叠加。① `cmake/MediaServoDeployTargets.cmake` 的 `_goods_env` 跑 cargo 前 `--unset=CC --unset=CXX`，同时 `PATH=${_cargo_dir}:/usr/bin:/bin` 把 conda bin 放首位 → `cc` crate 从 PATH 找到 conda `g++` 14.4；② 产物 `.comment` 同时含 `conda-forge gcc 14.4.0` 与 `Ubuntu 10.5.0`（链接用系统 gcc、对象用 conda 编，**不同源**）；③ `cmake/MediaServoAppTree.cmake` 的 recorder 闭包把 `libstdc++.so.6.0.36`（3.4.36）打进 `lib/`，`RUNPATH=$ORIGIN/../lib` 抢在系统库之前加载——这就是"构建机能跑"的原因，也是验证盲区。`pixi.toml:131` 的 `CXX=/usr/bin/g++` 本身**没坏**（pixi 路径实测生效），坏的是打包这条绕过 pixi 的路径。
+- **解法**: `_goods_env` 显式注入 `CC=/usr/bin/gcc CXX=/usr/bin/g++`（Linux 守卫；macOS 无 `/usr/bin/g++`），删掉 12-09 为绕 597 未定义引用加的 conda `LIBRARY_PATH`（同源后实测 597 不重现）。修复后 10 个 bin 全部 `GLIBCXX ≤ 3.4.26`。**决定性验证**：bin 单独拷出（丢 `../lib`）在系统 libstdc++（3.4.28）下 `version` 正常；0.1.5 同条件原样复现报错。
+- **验证**: `readelf -p .comment target/release/mediaservo-host | grep -c conda` 应为 0；`objdump -T <bin> | grep -oE 'GLIBCXX_[0-9.]+' | sort -Vu | tail -1` ≤ 3.4.28；`bash scripts/gate-abi-ceiling.sh <pkg>` exit 0。
+- **禁止**: 用 `ldd | grep libstdc++` 或"构建机上能跑"作为 ABI 合格判据；在打包/部署路径上 unset 编译器变量却不显式回填。判据只能是**产物的符号版本需求**，且要在**不借助包内自带库**的条件下测。
+- **同源原则的硬边界**: 在 C++ 对象由 gcc 14 编译的前提下，静态嵌入 gcc 10 的 `libstdc++.a` **不可能成功**——`_ZSt28__throw_bad_array_new_lengthv` 是 GCC 11 引入的，gcc 10 的 `.a` 和 `.so`(3.4.28) 里都不存在。原计划"静态嵌入是唯一出路"的前提（C++ 对象永远由 conda 编）被实测推翻，钉回工具链后静态嵌入降为可选加固。
+
+## PIT-308: `install(CODE "...")` 块的四个转义陷阱——正则元字符 / 字面 `\n\t` / 括号紧邻转义引号 / 注释里的双引号 (2026-12-14)
+- **症状**: 改 `MediaServoAppTree.cmake` 的 recorder 闭包（在 `install(CODE "...")` 内）加"跳过系统已有的库"，连续四版 configure 失败或生成的 `cmake_install.cmake` 被截断：① `RegularExpression::compile(): Error`；② `"${_ldc}" MATCHES "${_name} "` 对 `libstdc++.so.6` 炸（`+` 是元字符）；③ `Parse error. Function missing ending ")"`（括号紧跟 `\"`）；④ 生成脚本从注释行 `"no such file"` 处**直接断掉**，后面的 `list(APPEND)`/`endif()`/`endforeach()` 全部消失，install 报 `Flow control statements are not properly nested`。
+- **根因**: 整个块是**一层 cmake 字符串**，configure 时先解一层转义，install 时再解一层。任何 `"` 都会提前闭合它——包括注释里的；`\n`/`\t` 在 configure 阶段就被解释成真实字符；正则元字符在 `MATCHES` 里没有转义通道；`)` 紧跟 `\"` 让解析器误判字符串边界。
+- **解法**: 块内**只用**以下形态：`string(ASCII 9 _tab)` 取控制字符；`string(CONCAT _needle \"\${_tab}\${_name} \")` 运行时拼接；`string(FIND ...)` 做**子串搜索**代替 `MATCHES`；注释不写双引号（写 `a bare call fails` 而不是 `"no such file"`）。改完**必须**检查生成物：`sed -n '/<锚点>/,/^endif()/p' build/<dir>/cmake_install.cmake`，确认 `if/endif`、`foreach/endforeach` 成对出现。
+- **验证**: `cmake --preset default -B <tmp> -DMEDIASERVO_PKG=host ...` exit 0 且 `grep -c 'CMake Error' <log>` = 0；生成脚本里 `grep -cE '^\s*(endif|endforeach)\(\)'` 与 `if(`/`foreach(` 数量配对。
+- **禁止**: 在 `install(CODE "...")` 里用 `MATCHES` 匹配含 `+`/`.`/`(` 的文件名；在块内注释里写双引号；只看 configure 通过就算完——**生成物才是磁盘真相**（同 §20）。
+
+## PIT-309: `ldconfig` 在 `/usr/sbin`——sanitize 后的 PATH 不含它，裸调失败让过滤静默失效 (2026-12-14)
+- **症状**: 加了"跳过 `ldconfig -p` 能解析的库"后，`package host` 的 staging 里过滤生效（lib/ 5 个文件），但 `deploy host --release` 落地的 `out/host/lib/` 又是 25 个文件，conda `libstdc++.so.6.0.36` 回来了。
+- **根因**: `execute_process(COMMAND ldconfig -p ...)` 不经 shell，按 cmake 进程的 PATH 找；`ldconfig` 在 `/usr/sbin`，而打包/部署路径的 PATH 是 `${_cargo_dir}:/usr/bin:/bin`——找不到 → `RESULT_VARIABLE` 非零 → 代码里 `if(_ldc_rc EQUAL 0 AND ...)` 整体为假 → `continue()` 不执行 → 过滤被**跳过**，且没有任何报错。
+- **解法**: `find_program(_ldc NAMES ldconfig PATHS /usr/sbin /sbin /usr/bin)`，找不到 `FATAL_ERROR`（宁可不打包，不要盲打包）。这也是 B1 评审项（门禁缺 `objdump` 时放行一切）的同一形态：**检查工具缺席 = 检查通过**，必须反过来。
+- **验证**: `env PATH=/usr/bin:/bin cmake -P <probe>.cmake` 里 `execute_process(COMMAND ldconfig -p)` 的 `rc=no such file or directory`，而 `find_program` 能定位到 `/usr/sbin/ldconfig`。
+- **禁止**: 在 `execute_process` 里裸调 `/sbin`、`/usr/sbin` 下的工具（`ldconfig`、`ip`、`iptables`）；把 `RESULT_VARIABLE` 非零当作"没找到匹配"继续往下走。
+
+## PIT-310: `ldd` 闭包 + `LD_LIBRARY_PATH` 指向 pixi lib——系统库也被解析进 env 并一起打包 (2026-12-14)
+- **症状**: host 包 `lib/` 有 25 个文件：`libstdc++.so.6.0.36`、`libglib-2.0.so.0`、`libz.so.1`、`libEGL.so.1`……其中 10 个系统本来就有；包体积多出约 5 MB；`RUNPATH=$ORIGIN/../lib` 让包内副本**覆盖**系统副本。
+- **根因**: `MediaServoAppTree.cmake` 的 recorder av 闭包对 `host-recorder` 跑 `ldd`，`LD_LIBRARY_PATH` 被设成 pixi env 的 lib（为了让 ldd 能解析 av 库），然后拷贝**所有** `ldd` 解析到 `.pixi/` 下的库。但这个 `LD_LIBRARY_PATH` 同样把 `libstdc++`、`libglib` 等**系统库**诱导到 conda 版本——它们也"解析进了 pixi env"，于是一起被拷。注释写的本意是"站点自带的不拷"（"the site carries whatever the build machine's system also provides"），实现漏了这一步。recorder 自 deck 禁用轮后已不链 av，这段逻辑拷的**全部**是被诱导的系统库。
+- **解法**: 闭包循环里跳过 `ldconfig -p` 能解析到的库（配合 PIT-309 的 `find_program`）。实测 `lib/` 降到 5 个（`libffi`/`libiconv` 各带版本链 + `libmediaservo_link.so`）。
+- **验证**: `ls out/host/lib | grep -c stdc` 应为 0；`ls out/host/lib | wc -l` ≤ 6；`bash scripts/gate-abi-ceiling.sh out/host` exit 0（门禁首次真跑就是被 `lib/libstdc++.so.6.0.36 needs GLIBCXX_3.4.36` 拦下的——**门禁判红是对的，被拦的东西是真问题**）。
+- **禁止**: 把 `ldd` 输出中"解析到某目录"等同于"需要打包"；用包内自带的基础库（libstdc++/glibc/zlib）解决兼容问题——它只会在构建机上掩盖问题（PIT-307 的第③层）。
+
+## PIT-311: 门禁判据绑定了"将来可能做"的方案——方案降级后判据永远红 (2026-12-14)
+- **症状**: `gate-abi-ceiling.sh` 原设计四条判据，其中"`NEEDED` 不含 libstdc++"和"`_Z UND == 0`"是为"静态嵌入 C++ 运行时"设计的。裁决把静态嵌入降为可选后，修复好的产物对这两条**永远判红**（`NEEDED_stdc++=1`、`_Z UND=17/97`）。
+- **根因**: 判据是从方案推导的，不是从**故障**推导的。故障是"产物要求的 GLIBCXX 超过 20.04 上限"，对应的判据只有版本上限；`NEEDED`/`UND` 是"静态嵌入是否成功"的判据，不是"能否在 20.04 加载"的判据。方案换了，判据没跟着换。
+- **解法**: 判据只保留在**当前修复路径**下有效的：`GLIBCXX ≤ 3.4.28`、`CXXABI ≤ 1.3.12`、`GLIBC ≤ 2.30`（三者均为 20.04 实测；`GLIBC` 写 2.31 是错的——glibc 2.31 包提供的最高符号版本是 `GLIBC_2.30`，`≤ 2.31` 永不触发）。`CXXABI` 是原计划漏掉的一条，比 `GLIBCXX` 更早暴露（4 个 bin 带 `CXXABI_1.3.15`）。
+- **验证**: 对修复后产物 `bash scripts/gate-abi-ceiling.sh <pkg>` exit 0；对旧 0.1.5 包 exit 1 且 ≥ 14 条 FAIL；`--self-test` 双向通过（合格样本接受、3.4.29 样本拒绝）。
+- **禁止**: 常红门禁（比空转更糟——训练所有人无视门禁）；把方案级判据（"做了 X"）和故障级判据（"不再出现 Y"）混在一起；凭记忆写上限数值（`GLIBC ≤ 2.31` 就是从包版本号猜的）。
+- **自检的价值（本轮两次实证）**: ① 自检第一版用 C 编译样本，纯 C 不带 `GLIBCXX` 标签，自检自己报 `probe has no GLIBCXX_3.4.2x tag` 而非静默通过；② 改 `max_ver` 时误让它读 stdin，在 `$(...)` 嵌套里读到外层脚本，坏样本被**静默接受**——自检当场报 `needs-3.4.29 sample was ACCEPTED`。两次若无自检，门禁都是空的。
+
