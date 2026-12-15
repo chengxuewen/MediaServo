@@ -15,7 +15,7 @@ mod diag_common;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use diag_common::{read_all_messages, wait_until};
 use mediaservo_diag::bus_sink::FrameBusSink;
@@ -69,16 +69,45 @@ fn publisher() -> FrameBusSink {
     FrameBusSink::new(Arc::new(bus), "agent")
 }
 
-fn publish_marker(sink: &mut FrameBusSink, marker: &str) {
+/// Publish the marker repeatedly for a fixed window (used to prove the INFO
+/// level gate drops delivered frames even while slices roll over).
+fn publish_marker_for(sink: &mut FrameBusSink, marker: &str, window: Duration) {
     let line = format!("{{\"level\":\"DEBUG\",\"marker\":\"{marker}\"}}");
-    for _ in 0..5 {
+    let deadline = Instant::now() + window;
+    while Instant::now() < deadline {
         sink.accept(line.as_bytes());
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn wait_marker(out_dir: &Path, marker: &str, timeout: Duration) -> bool {
-    wait_until(timeout, || all_slice_text(out_dir).contains(marker))
+/// Publish repeatedly until the marker shows up in a closed slice. A fixed
+/// short burst can land entirely before the next slice's subscriber attaches
+/// or right across a slice boundary; retrying spans both without weakening
+/// the assertion (the marker still has to be written into a real slice).
+fn publish_until_marker(
+    sink: &mut FrameBusSink,
+    out_dir: &Path,
+    marker: &str,
+    timeout: Duration,
+) -> bool {
+    let line = format!("{{\"level\":\"DEBUG\",\"marker\":\"{marker}\"}}");
+    let deadline = Instant::now() + timeout;
+    loop {
+        sink.accept(line.as_bytes());
+        if all_slice_text(out_dir).contains(marker) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_reload_logged(log_path: &Path, timeout: Duration) -> bool {
+    wait_until(timeout, || {
+        std::fs::read_to_string(log_path).unwrap_or_default().contains("runtime config reloaded")
+    })
 }
 
 #[test]
@@ -122,8 +151,7 @@ fn runtime_hot_reload_effective_invalid_kept_and_pid_unchanged() {
     let mut sink = publisher();
 
     // 1) INFO level: DEBUG marker must stay out of the mcap slices.
-    publish_marker(&mut sink, "dbg-before-reload");
-    std::thread::sleep(Duration::from_millis(2500));
+    publish_marker_for(&mut sink, "dbg-before-reload", Duration::from_millis(2500));
     assert!(
         !all_slice_text(&out_dir).contains("dbg-before-reload"),
         "DEBUG line entered at info level"
@@ -134,12 +162,15 @@ fn runtime_hot_reload_effective_invalid_kept_and_pid_unchanged() {
         &runtime,
         "log_level: debug\nlog_debug_ttl: 300\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
     );
-    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        wait_reload_logged(&log_path, Duration::from_secs(5)),
+        "valid reload was not logged; log: {}",
+        std::fs::read_to_string(&log_path).unwrap_or_default()
+    );
     assert!(guard.0.try_wait().unwrap().is_none(), "process exited on valid reload");
     assert_eq!(guard.0.id(), pid);
-    publish_marker(&mut sink, "dbg-after-reload");
     assert!(
-        wait_marker(&out_dir, "dbg-after-reload", Duration::from_secs(8)),
+        publish_until_marker(&mut sink, &out_dir, "dbg-after-reload", Duration::from_secs(8)),
         "DEBUG line did not enter after hot reload to debug; log: {}",
         std::fs::read_to_string(&log_path).unwrap_or_default()
     );
@@ -150,17 +181,19 @@ fn runtime_hot_reload_effective_invalid_kept_and_pid_unchanged() {
         "log_level: nope\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
     );
     std::thread::sleep(Duration::from_millis(1500));
+    // Leave the invalid file in place for at least one 1s poll tick so the
+    // next accepted reload's rejected counter must observe it.
+    std::thread::sleep(Duration::from_millis(1500));
     assert!(guard.0.try_wait().unwrap().is_none(), "process exited on invalid reload");
     assert_eq!(guard.0.id(), pid, "pid must not change on runtime reload");
-    publish_marker(&mut sink, "dbg-after-invalid");
     assert!(
-        wait_marker(&out_dir, "dbg-after-invalid", Duration::from_secs(8)),
+        publish_until_marker(&mut sink, &out_dir, "dbg-after-invalid", Duration::from_secs(8)),
         "invalid reload must keep the previous debug level"
     );
 
     // 4) Next valid reload prints a non-zero rejected counter (observable
-    // rejected reload count; exact value depends on how many 1s polls saw the
-    // invalid file, since the watcher keeps rejecting until the next change).
+    // rejected reload count; ruling 2=A counts each rejected content change
+    // once, so the invalid file above contributes exactly one rejection).
     write_atomic(
         &runtime,
         "log_level: info\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
