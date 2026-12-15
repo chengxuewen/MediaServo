@@ -115,9 +115,9 @@ No volumes = data lost and secrets regenerated on every recreate.
 > current `.env` on every first boot, so env changes (e.g. ANNOUNCED_IP) always
 > take effect. Persistent text logs are capped at runtime by the in-container
 > janitor (server-diag; external rename on BOTH `*.out.log` and `*.err.log`
-> for server/web/weaknet/server-diag). Do not truncate them from a host cron;
-> the janitor enforces the runtime cap and reports degradation if oxmgr stops
-> reopening. Docker's json-file logging is capped separately (10m × 3).
+> for server/web/weaknet/server-diag). No host cron is needed; the janitor
+> enforces the runtime cap and reports degradation if oxmgr stops reopening.
+> Docker's json-file logging is capped separately (10m × 3).
 
 ### 4.1 The SFU Port Pitfall (Important)
 
@@ -171,13 +171,13 @@ Browser: log in at `http://<IP>:8080/admin`; the intercom page is
 docker compose --env-file .env ps
 docker inspect <container> --format '{{.State.Health.Status}}'
 
-# Logs (oxmgr file face run/logs/*.out.log, NOT docker logs; volume-backed so
+# Logs (oxmgr file face run/logs/*.{out,err}.log, NOT docker logs; volume-backed so
 # they survive recreates — post-mortem evidence stays after upgrades/rollbacks)
 docker compose --env-file .env exec server sh -c 'tail -100 /opt/msrtc/run/logs/*.out.log'
 
 # Log rotation: handled in-container by server-diag janitor (out+err external
 # rename, runtime config janitor_max_bytes/max_generations/period). No host cron
-# truncate advice.
+# manual log clearing is handled by the janitor.
 
 # Backup (pack the four volumes; uses the image's own tar, no internet needed)
 for v in data recordings logs diag; do

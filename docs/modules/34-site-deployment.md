@@ -243,7 +243,7 @@ docker run --rm --entrypoint sh -v msrtc_diag:/data:ro \
   -c 'tar czf /backup/msrtc_diag.tar.gz -C /data .'
 # Logs persist across recreates and are capped at runtime by the in-container
 # janitor (server-diag) for BOTH .out.log and .err.log with external renames;
-# manual `truncate run/logs/*.out.log` cron is no longer recommended.
+# no manual host cron is needed (removed old out-only advice).
 
 # Logs (oxmgr file face, run/logs/*.out.log and *.err.log; NOT docker logs)
 docker compose --env-file .env exec server sh -c 'tail -50 /opt/msrtc/run/logs/*.out.log /opt/msrtc/run/logs/*.err.log'
@@ -326,7 +326,7 @@ curl --noproxy '*' -f http://<IP>:8080/health
 | 6 | /admin vs /voice title check | MediaServo Admin / MediaServo Voice (distinct ✓) |
 | 7 | admin first login POST /api/auth/login | JWT token ✓ |
 | 8 | ssh key injection + `ssh -p 12222 mediaservo@127.0.0.1` | SSH_OK uid=1000 ✓ |
-| 9 | `data backup` (prod image tar) | latest drill recorded two volumes; current release backs up four volumes (data/recordings/logs/diag) incl. server.yaml/accounts/Caddyfile, **no alpine pull** ✓ |
+| 9 | `data backup` (prod image tar) | current release backs up four volumes (data/recordings/logs/diag) incl. server.yaml/accounts/Caddyfile, **no alpine pull** ✓ |
 | 10 | down → up (same volumes) | admin login survives, PSK not regenerated ✓ |
 | 11 | `docker compose stop` (STOPSIGNAL SIGINT) | exit 0 in ~1s ✓ |
 | 12 | Rollback: re-load tar + re-pin TAG + up | healthy, login survives ✓ |
