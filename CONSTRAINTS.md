@@ -18,7 +18,7 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
   gates are not retrofitted.
 
 <!-- BEGIN:ci-gates -->
-## Gate list (generated from `scripts/all-gates.sh`; 61 sites)
+## Gate list (generated from `scripts/all-gates.sh`; 62 sites)
 
 1. `build mediaservo-gates`
 2. `agent single source`
@@ -63,22 +63,23 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
 41. `ffmpeg isolation (full backstop)`
 42. `test-cxx`
 43. `abi drift+client`
-44. `delivery smoke`
-45. `deploy host e2e`
-46. `package e2e`
-47. `sdk examples (B1)`
-48. `sdk tree (S1a)`
-49. `sdk legs (S3)`
-50. `link compat matrix`
-51. `auth multiuser`
-52. `multipublish bench`
-53. `gui example`
-54. `viewer dummy`
-55. `viewer ui layout`
-56. `framebus tools (G4)`
-57. `gstreamer`
-58. `mediasoup`
-59. `cxx header format`
-60. `tracked-file leaks`
-61. `leaks self-test`
+44. `abi ceiling self-test`
+45. `delivery smoke`
+46. `deploy host e2e`
+47. `package e2e`
+48. `sdk examples (B1)`
+49. `sdk tree (S1a)`
+50. `sdk legs (S3)`
+51. `link compat matrix`
+52. `auth multiuser`
+53. `multipublish bench`
+54. `gui example`
+55. `viewer dummy`
+56. `viewer ui layout`
+57. `framebus tools (G4)`
+58. `gstreamer`
+59. `mediasoup`
+60. `cxx header format`
+61. `tracked-file leaks`
+62. `leaks self-test`
 <!-- END:ci-gates -->
