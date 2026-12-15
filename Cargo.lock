@@ -4612,6 +4612,7 @@ dependencies = [
  "gstreamer-video",
  "hmac",
  "libc",
+ "mcap",
  "mediaservo-codec",
  "mediaservo-common",
  "mediaservo-deck",

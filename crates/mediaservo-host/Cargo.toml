@@ -143,3 +143,6 @@ webrtc-p2p = ["dep:webrtc"]
 [dev-dependencies]
 tempfile = "3"
 tokio-tungstenite = { version = "0.24", features = ["connect"] }
+# diag I-layer tests read closed slices with the official reader (same version
+# as mediaservo-diag; already in Cargo.lock — no new transitive deps).
+mcap = { version = "0.26", default-features = false, features = ["lz4"] }

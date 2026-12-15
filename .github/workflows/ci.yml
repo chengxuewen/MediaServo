@@ -168,6 +168,13 @@ jobs:
           # venv path in this step (ruling 24=A).
           "$RUNNER_TEMP/diag-venv/bin/python" -c "import mcap.reader"
           "$RUNNER_TEMP/oxmgr/oxmgr" --version
+      - name: diag I-layer tests (real oxmgr/files/bus; O46)
+        env:
+          DIAG_I_STRICT: "1"
+        run: |
+          cargo test -p mediaservo-host \
+            --test diag_tee --test diag_janitor --test diag_hot_reload --test diag_crash_restart \
+            -- --test-threads=1
       - name: diag e2e (strict)
         env:
           DIAG_E2E_STRICT: "1"
