@@ -26,6 +26,9 @@ const APP = arg('--app', 'http://localhost:5176/');
 const OUT = arg('--out', '/home/maxsense/Documents/ms_rtc/docs/plans/monitor-nvr-visual-parity/evidence/conformance');
 const PROTO = path.join(SUB, 'docs/ui/prototypes/portal-unified.html');
 const VP = { width: 1600, height: 900 };
+// Phase S S8: bundles page support (admin shell). URL = /bundles; the page
+// requires the admin shell token; --token or an existing .auth/admin.json.
+const IS_BUNDLES = page === 'bundles';
 fs.mkdirSync(OUT, { recursive: true });
 
 const browser = await chromium.launch();
@@ -38,7 +41,11 @@ try {
   await pp.waitForTimeout(400);
   const protoBuf = await pp.screenshot();
   // Geometry ledger: bounding boxes of key chrome regions (layout-level, video-agnostic).
-  const REG = [
+  const REG = page === 'bundles' ? [
+    ['sidebar', '.sidebar', '.sidebar'],
+    ['header', '.header', '.header'],
+    ['content', '#page-bundles .page-body', '.content'],
+  ] : [
     ['stagebar', '.stage-bar', '.wall-toolbar'],
     ['leftrail', '.stream-rail', '.stream-rail'],
     ['wall', '.tiles', '.wall-grid'],
@@ -65,11 +72,20 @@ try {
       for (const o of s.origins ?? []) for (const kv of o.localStorage ?? []) if (kv.name === 'mediaservo_admin_token') token = kv.value;
     } catch { /* no token */ }
   }
-  const ctx = await browser.newContext({ viewport: VP, storageState: INSHELL ? undefined : path.join(SUB, 'www/apps/monitor/.auth/admin.json') });
-  if (INSHELL) await ctx.addInitScript((t) => { try { localStorage.setItem('mediaservo_admin_token', t); } catch { /* silent */ } }, token);
+  if (IS_BUNDLES) {
+    const authFile = arg('--auth', path.join(SUB, 'www/apps/admin/.auth/admin.json'));
+    if (!token) {
+      try {
+        const s = JSON.parse(fs.readFileSync(authFile, 'utf8'));
+        for (const o of s.origins ?? []) for (const kv of o.localStorage ?? []) if (kv.name === 'mediaservo_admin_token') token = kv.value;
+      } catch { /* no token */ }
+    }
+  }
+  const ctx = await browser.newContext({ viewport: VP, storageState: INSHELL || IS_BUNDLES ? undefined : path.join(SUB, 'www/apps/monitor/.auth/admin.json') });
+  if (INSHELL || IS_BUNDLES) await ctx.addInitScript((t) => { try { localStorage.setItem('mediaservo_admin_token', t); } catch { /* silent */ } }, token);
   const ip = await ctx.newPage();
-  await ip.goto(INSHELL ? `${APP}/monitor${mode === 'demo' ? '?demo=1' : ''}` : APP + (mode === 'demo' ? '?demo=1' : ''));
-  await ip.waitForSelector('.monitor-home');
+  await ip.goto(IS_BUNDLES ? `${APP.replace(/\/$/, '')}/bundles` : INSHELL ? `${APP}/monitor${mode === 'demo' ? '?demo=1' : ''}` : APP + (mode === 'demo' ? '?demo=1' : ''));
+  await ip.waitForSelector(IS_BUNDLES ? '#bundles-heading' : '.monitor-home');
   await ip.waitForTimeout(400);
   const implBuf = await ip.screenshot();
   const implRects = await grab(ip, 1);

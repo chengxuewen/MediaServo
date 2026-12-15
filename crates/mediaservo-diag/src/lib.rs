@@ -6,17 +6,21 @@
 //! common is depended on by 5 crates + node/c bindings).
 
 pub mod artifacts;
+pub mod budget;
 pub mod bus_sink;
+pub mod capture;
 pub mod capture_key;
 pub mod channels;
 pub mod config;
 pub mod export;
+pub mod export_worker;
 pub mod fs_warden;
 pub mod gpu;
 pub mod janitor;
 pub mod metadata;
 pub mod paths;
 pub mod recorder;
+pub mod room_ring;
 pub mod sampler;
 pub mod slice;
 pub mod tee;

@@ -131,12 +131,14 @@ pub(crate) struct ErrorResponse {
 // ── Router ──────────────────────────────────────────────────────────────────
 
 pub fn admin_router(state: AdminState) -> Router {
-    let mut router = Router::new()
+    let router = Router::new()
         .route("/api/admin/rooms", get(list_rooms))
         .route("/api/admin/rooms/{id}", get(get_room).delete(remove_room))
         .route("/api/admin/peers/{id}", delete(kick_peer))
         .route("/api/admin/stats", get(stats))
         .route("/api/admin/status", get(list_status))
+        .route("/api/admin/diagnostics", get(crate::diagnostics::list_diagnostics))
+        .route("/api/admin/diagnostics/status", get(crate::diagnostics::diagnostics_status))
         .route("/api/admin/config", get(server_config))
         .route("/api/admin/config/push", axum::routing::post(push_config))
         .route("/api/admin/devices", get(list_devices).post(register_device))
@@ -287,6 +289,13 @@ async fn login(
     // Unknown-user and wrong-password are byte-identical (anti-enumeration, same as G2 devices).
     let identity = state.accounts.authenticate(&req.username, &req.password).map_err(|_| {
         tracing::warn!("login failed for user {}", req.username);
+        crate::cred::emit_password(
+            &req.username,
+            &req.password,
+            Some(secret),
+            "failure",
+            Some("account_login_failed"),
+        );
         crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
             peer_id: req.username.clone(),
             reason: "account login failed".into(),
@@ -298,6 +307,7 @@ async fn login(
             }),
         )
     })?;
+    crate::cred::emit_password(&req.username, &req.password, Some(secret), "success", None);
     let ttl: u64 = 12 * 3600; // ponytail: 12h session; switch to config when shorter/renewal is needed
     let token = accounts::issue_account_token(secret, &identity, ttl).map_err(|e| {
         tracing::error!("login token issuance failed: {e}");
@@ -306,6 +316,7 @@ async fn login(
             Json(ErrorResponse { error: "token issuance failed".into() }),
         )
     })?;
+    crate::cred::emit_jwt(&token, "admin_jwt", Some(secret), "success", None);
     crate::audit::log_event(crate::audit::AuditEvent::AuthSuccess {
         peer_id: identity.username.clone(),
         device_id: None,
@@ -341,6 +352,13 @@ async fn exchange(
     })?;
     let entry = state.api_registry.verify(&req.key_id, &req.secret).map_err(|e| {
         tracing::warn!("exchange failed for key_id={}", req.key_id);
+        crate::cred::emit_exchange(
+            &req.key_id,
+            &req.secret,
+            Some(signing),
+            "failure",
+            Some("api_key_exchange_failed"),
+        );
         crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
             peer_id: format!("apikey:{}", req.key_id),
             reason: "api key exchange failed".into(),
@@ -356,6 +374,8 @@ async fn exchange(
                 Json(ErrorResponse { error: "token issuance failed".into() }),
             )
         })?;
+    crate::cred::emit_exchange(&req.key_id, &req.secret, Some(signing), "success", None);
+    crate::cred::emit_jwt(&token, "admin_jwt", Some(signing), "success", None);
     crate::audit::log_event(crate::audit::AuditEvent::AuthSuccess {
         peer_id: format!("apikey:{}", req.key_id),
         device_id: None,
@@ -1168,15 +1188,32 @@ pub(crate) fn check_auth(
             Json(ErrorResponse { error: "admin jwt secret not configured".into() }),
         )
     })?;
-    let token = extract_token(req).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse { error: "missing authorization token".into() }),
-        )
-    })?;
-    JwtAuth::new(secret).verify(&token).map_err(|_| {
-        (StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: "invalid token".into() }))
-    })
+    let token = match extract_token(req) {
+        Some(t) => t,
+        None => {
+            crate::cred::emit_jwt_missing("admin_jwt", Some(secret), "missing_token");
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorResponse { error: "missing authorization token".into() }),
+            ));
+        }
+    };
+    match JwtAuth::new(secret).verify(&token) {
+        Ok(claims) => {
+            crate::cred::emit_jwt(&token, "admin_jwt", Some(secret), "success", None);
+            Ok(claims)
+        }
+        Err(_) => {
+            crate::cred::emit_jwt(
+                &token,
+                "admin_jwt",
+                Some(secret),
+                "failure",
+                Some("invalid_token"),
+            );
+            Err((StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: "invalid token".into() })))
+        }
+    }
 }
 
 // ── Floor REST (P4-1, archived §3.6) ────────────────────────────────────────
@@ -2062,6 +2099,7 @@ pub fn print_setup_token(secret: &str) {
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+#[allow(unused_mut)]
 pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
@@ -2194,7 +2232,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn evidence_retain_list_download_delete_roundtrip() {
-        let state = make_state().await;
+        let mut state = make_state().await;
         let token = admin_token(&state);
         let app = admin_router(state);
         let hdr = |m: Method, uri: &str| {
@@ -2249,7 +2287,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn audit_list_returns_recent_events() {
-        let state = make_state().await;
+        let mut state = make_state().await;
         let token = admin_token(&state);
         let app = admin_router(state);
         crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
@@ -2753,12 +2791,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn managed_rooms_crud_lifecycle_and_live_resolve() {
         // SB-2: serialize against room_config tests — set_managed_rooms is a
         // process-global REPLACE and parallel stores race the live-resolve asserts.
         let _rooms_guard =
             crate::room_config::ROOM_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let state = make_state().await;
+        let mut state = make_state().await;
         let token = admin_token(&state);
         let app = admin_router(state);
 

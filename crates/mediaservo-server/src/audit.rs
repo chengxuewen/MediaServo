@@ -11,6 +11,92 @@
 //! - `StreamCreate` / `StreamDestroy` — stream lifecycle
 //! - `ConsumerJoin` / `ConsumerLeave` — stream consumer lifecycle
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Arc, OnceLock,
+    mpsc::{SyncSender, sync_channel},
+};
+
+/// Bounded audit bus bypass counters (ruling 3/A).
+#[derive(Debug, Default)]
+pub struct AuditBusStats {
+    pub queued: AtomicU64,
+    pub dropped: AtomicU64,
+    pub published: AtomicU64,
+    pub publish_failures: AtomicU64,
+}
+
+struct AuditBus {
+    tx: SyncSender<String>,
+    stats: Arc<AuditBusStats>,
+}
+
+static AUDIT_BUS: OnceLock<AuditBus> = OnceLock::new();
+
+/// Install the non-blocking audit bus publisher (telemetry/server/audit).
+/// Safe to call once; returns false if already installed.
+pub fn install_bus(bus: Arc<mediaservo_link::FrameBus>, topic: &str, capacity: usize) -> bool {
+    let cap = capacity.max(1);
+    let (tx, rx) = sync_channel::<String>(cap);
+    let stats = Arc::new(AuditBusStats::default());
+    let stats_thread = Arc::clone(&stats);
+    let topic = mediaservo_link::FrameTopic::new(topic.to_string());
+    let started = std::time::Instant::now();
+    let spawned = std::thread::Builder::new().name("audit-bus-publisher".into()).spawn(move || {
+        let mut seq = 0u64;
+        while let Ok(first) = rx.recv() {
+            let mut batch = vec![first];
+            while batch.len() < 64 {
+                match rx.try_recv() {
+                    Ok(v) => batch.push(v),
+                    Err(_) => break,
+                }
+            }
+            for payload in batch {
+                let meta = mediaservo_link::FrameMeta {
+                    seq,
+                    format: mediaservo_link::FrameMeta::FORMAT_JSON,
+                    ts_mono_ns: started.elapsed().as_nanos() as u64,
+                    ..Default::default()
+                };
+                seq = seq.wrapping_add(1);
+                if bus.publish(&topic, payload.as_bytes(), &meta).is_ok() {
+                    stats_thread.published.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    stats_thread.publish_failures.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    });
+    if spawned.is_err() {
+        return false;
+    }
+    AUDIT_BUS.set(AuditBus { tx, stats }).is_ok()
+}
+
+pub fn bus_stats() -> Option<&'static AuditBusStats> {
+    AUDIT_BUS.get().map(|b| b.stats.as_ref())
+}
+
+fn try_enqueue(tx: &SyncSender<String>, stats: &AuditBusStats, payload: String) -> bool {
+    match tx.try_send(payload) {
+        Ok(()) => {
+            stats.queued.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        Err(_) => {
+            stats.dropped.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
+}
+
+fn enqueue_audit(payload: String) {
+    if let Some(b) = AUDIT_BUS.get() {
+        let _ = try_enqueue(&b.tx, &b.stats, payload);
+    }
+}
+
 /// Audit event variants covering all security-relevant server operations.
 /// SB-5: Serialize (tagged `kind`, snake_case) feeds the /api/admin/audit face.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -86,6 +172,12 @@ pub enum AuditEvent {
     EvidenceWithdraw { evidence_id: String, actor: String },
     /// T9: the retention sweeper purged an expired clip (K14=B).
     EvidencePurge { evidence_id: String, room_id: String },
+    /// Phase S: capture-window control open/close/reject audit.
+    DiagCaptureWindow { action: String, detail: String },
+    /// Phase S: diagnostics/bundle download success audit.
+    DiagnosticsDownload { actor: String, jti: String, item: String, artifact_kind: String },
+    /// Phase S: diagnostics download denial audit (role denial / invalid ticket with identity).
+    DiagnosticsDenied { actor: String, jti: String, item: String, reason: String },
 }
 
 /// Emit an audit event as a structured `tracing` info-level log.
@@ -93,6 +185,9 @@ pub enum AuditEvent {
 /// The `audit.event` field is used as the JSON key for downstream filtering
 /// (e.g., log aggregation, SIEM ingestion).
 pub fn log_event(event: AuditEvent) {
+    if let Ok(json) = serde_json::to_string(&event) {
+        enqueue_audit(json);
+    }
     // Bounded ring buffer (ops/tests read recent events; tracing logs remain the main channel)
     {
         let mut ring = recent_sink().lock().unwrap_or_else(|e| e.into_inner());
@@ -106,6 +201,15 @@ pub fn log_event(event: AuditEvent) {
         }
     }
     match event {
+        AuditEvent::DiagnosticsDownload { actor, jti, item, artifact_kind } => {
+            tracing::info!(audit.event = "diagnostics_download", actor = %actor, jti = %jti, item = %item, artifact_kind = %artifact_kind, "diagnostics download");
+        }
+        AuditEvent::DiagnosticsDenied { actor, jti, item, reason } => {
+            tracing::warn!(audit.event = "diagnostics_denied", actor = %actor, jti = %jti, item = %item, reason = %reason, "diagnostics download denied");
+        }
+        AuditEvent::DiagCaptureWindow { action, detail } => {
+            tracing::warn!(audit.event = "diag_capture_window", action = %action, detail = %detail, "diag capture window event");
+        }
         AuditEvent::EstopAudit { room_id, seq, cmd, sig_present } => {
             tracing::warn!(
                 audit.event = "estop_audit",
@@ -482,5 +586,21 @@ mod tests {
             )),
             "emergency-stop audit event must contain who/role/vehicle/command"
         );
+    }
+}
+
+#[cfg(test)]
+mod bus_bypass_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_queue_drops_and_counts_without_blocking() {
+        let (tx, _rx) = sync_channel::<String>(1);
+        let stats = AuditBusStats::default();
+        assert!(try_enqueue(&tx, &stats, "a".into()));
+        // queue full: second push returns immediately + counts drop
+        assert!(!try_enqueue(&tx, &stats, "b".into()));
+        assert_eq!(stats.queued.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.dropped.load(Ordering::Relaxed), 1);
     }
 }

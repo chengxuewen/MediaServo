@@ -235,12 +235,18 @@ a no-op:
 docker run --rm --entrypoint sh -v msrtc_data:/data:ro \
   -v "$PWD/backup:/backup" msrtc-server:<tag> \
   -c 'tar czf /backup/msrtc_data.tar.gz -C /data .'
-# recordings and logs volumes: same pattern (msrtc_recordings / msrtc_logs;
-# named <project>_<role>, project = the compose name, msrtc by default). Logs persist across recreates but grow — archive or
-# truncate run/logs/*.out.log periodically.
+# recordings, logs and diag volumes: same pattern (msrtc_recordings / msrtc_logs / msrtc_diag;
+# named <project>_<role>, project = the compose name, msrtc by default). Four volumes
+# total: data (etc), recordings, logs, diag (var).
+docker run --rm --entrypoint sh -v msrtc_diag:/data:ro \
+  -v "$PWD/backup:/backup" msrtc-server:<tag> \
+  -c 'tar czf /backup/msrtc_diag.tar.gz -C /data .'
+# Logs persist across recreates and are capped at runtime by the in-container
+# janitor (server-diag) for BOTH .out.log and .err.log with external renames;
+# manual `truncate run/logs/*.out.log` cron is no longer recommended.
 
-# Logs (oxmgr file face, run/logs/*.out.log; NOT docker logs)
-docker compose --env-file .env exec server sh -c 'tail -50 /opt/msrtc/run/logs/*.out.log'
+# Logs (oxmgr file face, run/logs/*.out.log and *.err.log; NOT docker logs)
+docker compose --env-file .env exec server sh -c 'tail -50 /opt/msrtc/run/logs/*.out.log /opt/msrtc/run/logs/*.err.log'
 
 # Graceful stop (image STOPSIGNAL is SIGINT; oxmgr on SIGINT stops apps
 # gracefully, while SIGTERM would hang with apps attached)
@@ -251,6 +257,37 @@ Resources: only `mem_limit` is set (CPU unlimited for RTP bursts); the default
 comes from a standard-tier (10 rooms / 20 peers at 720p) load measurement
 (peak × 1.3 rounded up to 512MB) — see the MEM_LIMIT ladder in `.env.example`
 before raising it.
+
+## 6.1 Server Diagnostics (Bundles)
+
+- **Config layering**: structure tier is `diag:` in
+  `/opt/<brand>/etc/server.yaml` (defaults: enabled=true, out_dir=`var/diag`,
+  slice 60s / 256 MiB, quota 4 GiB, floor 2 GiB, retention 72h=259200s,
+  lock budget 1 GiB). Runtime tier is `/opt/<brand>/etc/diag.runtime.yaml`
+  (hot-reloaded; server-diag and server-init generate a commented valid sample
+  when missing). Changing `diag:` requires `restart` (brief stream
+  interruption); existing `server.yaml` is never rewritten and a missing
+  `diag:` section stays disabled (new install templates default enabled).
+- **Volume/backup**: add the `diag` named volume mounted at
+  `/opt/<brand>/var` (stores `var/diag` slices/bundles and `var/diag-capture`).
+  Back up four volumes (data, recordings, logs, diag) and restore per volume;
+  the diag volume can be recreated empty without touching auth/config, but
+  loses retained slices/bundles.
+- **Bundles page**: Admin → Bundles (`/bundles`) lists sealed slices and
+  complete bundles (state in the page header). List/status are visible to
+  admin + dispatcher; download is admin-only (short-lived signed ticket,
+  audited, `no-store`/`no-referrer`; ordinary link, not Blob).
+- **Capture window**: operator writes `<out_dir>/capture-window` as the
+  `mediaservo` user (e.g. `docker compose exec --user mediaservo server ...`
+  with 0600 atomic tmp+rename); JSON `{v:1,duration_secs,note}`; max 300s.
+  Same-uid 0600 is an anti-exfiltration boundary, not protection from a
+  compromised same-uid process. Captured credential files are encrypted and
+  auto-deleted after 24h; rotation = delete `etc/diag-capture.key`, rerun
+  `<prefix>/bin/<brand>-server init <prefix>` and restart (old capture files
+  become undecryptable; old tickets invalid).
+- **Control-file trust boundary**: local FrameBus/control files are same-uid
+  trust, not identity authentication; only `mediaservo`-owned regular files
+  with 0600 are accepted.
 
 ## 7. Rollback Drill (image + configuration level)
 
@@ -289,7 +326,7 @@ curl --noproxy '*' -f http://<IP>:8080/health
 | 6 | /admin vs /voice title check | MediaServo Admin / MediaServo Voice (distinct ✓) |
 | 7 | admin first login POST /api/auth/login | JWT token ✓ |
 | 8 | ssh key injection + `ssh -p 12222 mediaservo@127.0.0.1` | SSH_OK uid=1000 ✓ |
-| 9 | `data backup` (prod image tar) | two volume tar.gz files incl. server.yaml/accounts/Caddyfile, **no alpine pull** ✓ |
+| 9 | `data backup` (prod image tar) | latest drill recorded two volumes; current release backs up four volumes (data/recordings/logs/diag) incl. server.yaml/accounts/Caddyfile, **no alpine pull** ✓ |
 | 10 | down → up (same volumes) | admin login survives, PSK not regenerated ✓ |
 | 11 | `docker compose stop` (STOPSIGNAL SIGINT) | exit 0 in ~1s ✓ |
 | 12 | Rollback: re-load tar + re-pin TAG + up | healthy, login survives ✓ |

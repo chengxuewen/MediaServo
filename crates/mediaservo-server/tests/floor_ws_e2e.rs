@@ -1,3 +1,4 @@
+#![allow(unused_assignments, unused_mut)]
 //! §3.5/O22 WS-level negative verification (floor authz slice): a live WS client
 //! in a NON-designated room must receive exactly one 4032 ("designated talk
 //! room") per floor command and ZERO floor_* frames in a drain window; in a

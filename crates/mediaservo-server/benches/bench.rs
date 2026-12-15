@@ -95,7 +95,7 @@ fn main() {
         use tower::util::ServiceExt;
 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let _result = rt.block_on(async {
+        rt.block_on(async {
             let req = Request::builder().uri("/health").body(Body::empty()).unwrap();
             let resp = app.oneshot(req).await;
             drop(resp);

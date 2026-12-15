@@ -17,8 +17,14 @@ export default defineConfig({
     // dispatcher suite (H3 role-aware read-only view)
     {
       name: 'dispatcher',
-      testMatch: /roles-dispatcher\.spec\.ts/,
+      testMatch: /roles-dispatcher\.spec\.ts|diagnostics\.spec\.ts/,
       use: { baseURL: 'http://localhost:5173', storageState: '.auth/dispatcher.json' },
+    },
+    // viewer suite (Phase S S8: diagnostics list 401 + no Bundles nav entry)
+    {
+      name: 'viewer',
+      testMatch: /diagnostics\.spec\.ts/,
+      use: { baseURL: 'http://localhost:5173', storageState: '.auth/viewer.json' },
     },
     // operator suite (I1 review: no monitoring nav + admin REST rejected)
     {

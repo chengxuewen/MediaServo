@@ -184,12 +184,24 @@ pub struct TriggerConfig {
     pub anomaly_sustain_secs: u64,
 }
 
-fn default_trigger_pre_window_secs() -> u64 { 120 }
-fn default_trigger_post_window_secs() -> u64 { 120 }
-fn default_trigger_cpu_threshold_percent() -> f32 { 90.0 }
-fn default_trigger_threshold_secs() -> u64 { 10 }
-fn default_trigger_anomaly_ratio() -> f32 { 2.0 }
-fn default_trigger_anomaly_sustain_secs() -> u64 { 10 }
+fn default_trigger_pre_window_secs() -> u64 {
+    120
+}
+fn default_trigger_post_window_secs() -> u64 {
+    120
+}
+fn default_trigger_cpu_threshold_percent() -> f32 {
+    90.0
+}
+fn default_trigger_threshold_secs() -> u64 {
+    10
+}
+fn default_trigger_anomaly_ratio() -> f32 {
+    2.0
+}
+fn default_trigger_anomaly_sustain_secs() -> u64 {
+    10
+}
 
 impl Default for TriggerConfig {
     fn default() -> Self {
@@ -267,17 +279,39 @@ pub struct ServerDiagConfig {
     pub trigger: TriggerConfig,
 }
 
-fn default_diag_enabled() -> bool { true }
-fn default_server_diag_out_dir() -> String { "var/diag".into() }
-fn default_diag_slice_secs() -> u64 { 60 }
-fn default_diag_slice_bytes() -> u64 { 256 * 1024 * 1024 }
-fn default_diag_quota_bytes() -> u64 { 4 * 1024 * 1024 * 1024 }
-fn default_diag_floor_bytes() -> u64 { 2 * 1024 * 1024 * 1024 }
-fn default_server_diag_retention_secs() -> u64 { 72 * 3600 }
-fn default_diag_lock_budget_bytes() -> u64 { 1024 * 1024 * 1024 }
-fn default_server_diag_max_rooms() -> usize { 256 }
-fn default_diag_ring_window_secs() -> u64 { 60 }
-fn default_diag_trigger() -> TriggerConfig { TriggerConfig::default() }
+fn default_diag_enabled() -> bool {
+    true
+}
+fn default_server_diag_out_dir() -> String {
+    "var/diag".into()
+}
+fn default_diag_slice_secs() -> u64 {
+    60
+}
+fn default_diag_slice_bytes() -> u64 {
+    256 * 1024 * 1024
+}
+fn default_diag_quota_bytes() -> u64 {
+    4 * 1024 * 1024 * 1024
+}
+fn default_diag_floor_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
+}
+fn default_server_diag_retention_secs() -> u64 {
+    72 * 3600
+}
+fn default_diag_lock_budget_bytes() -> u64 {
+    1024 * 1024 * 1024
+}
+fn default_server_diag_max_rooms() -> usize {
+    256
+}
+fn default_diag_ring_window_secs() -> u64 {
+    60
+}
+fn default_diag_trigger() -> TriggerConfig {
+    TriggerConfig::default()
+}
 
 impl Default for ServerDiagConfig {
     fn default() -> Self {
@@ -1020,12 +1054,11 @@ sfu:
         let v = serde_yaml::to_value(ServerConfig::default()).unwrap();
         let map = v.as_mapping().unwrap();
         for key in ["diag", "allow_dev_credentials", "allow_dev_enroll", "turn"] {
-            assert!(map.contains_key(&serde_yaml::Value::String(key.to_string())), "missing {key}");
+            assert!(map.contains_key(serde_yaml::Value::String(key.to_string())), "missing {key}");
         }
         let absent: ServerConfig = serde_yaml::from_str("listen: {}\n").unwrap();
         assert!(absent.diag.is_none(), "missing diag section = disabled");
         let explicit: ServerConfig = serde_yaml::from_str("listen: {}\ndiag: {}\n").unwrap();
         assert!(explicit.diag.unwrap().enabled);
     }
-
 }

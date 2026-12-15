@@ -1,3 +1,4 @@
+#![allow(clippy::await_holding_lock)]
 use futures_util::{SinkExt, StreamExt};
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
 use mediaservo_server::signaling::{SignalingServer, signaling_router};
@@ -812,10 +813,10 @@ where
         else {
             break;
         };
-        if let WsMsg::Text(t) = msg {
-            if t.contains(needle) {
-                return t;
-            }
+        if let WsMsg::Text(t) = msg
+            && t.contains(needle)
+        {
+            return t;
         }
     }
     format!("<{needle} never arrived>")
@@ -900,7 +901,17 @@ async fn account_join(
     };
     ws.send(WsMsg::Text(serde_json::to_string(&join).unwrap())).await.unwrap();
     let resp = ws.next().await.unwrap().unwrap();
-    (ws, resp.to_text().unwrap().to_string())
+    let text = resp.to_text().unwrap().to_string();
+    // Account joins also receive a unicast room_peers snapshot right after
+    // room_joined; consume it when present so test callers start at the next
+    // protocol event.
+    if let Ok(Some(Ok(msg))) =
+        tokio::time::timeout(std::time::Duration::from_millis(80), ws.next()).await
+        && msg.to_text().unwrap_or("").contains("room_peers")
+    {
+        // drained
+    }
+    (ws, text)
 }
 
 fn has_denial(audit: &[mediaservo_server::audit::AuditEvent], action: &str) -> bool {

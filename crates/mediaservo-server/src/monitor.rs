@@ -180,7 +180,7 @@ mod tests {
         let health: serde_json::Value = serde_json::from_slice(&body).unwrap();
 
         // Must have components array
-        assert!(health.get("components").unwrap().as_array().unwrap().len() > 0);
+        assert!(!health.get("components").unwrap().as_array().unwrap().is_empty());
         assert_eq!(health["overall"]["status"], "healthy");
     }
 

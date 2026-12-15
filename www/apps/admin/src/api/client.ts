@@ -336,3 +336,36 @@ export function connectEvents(): WebSocket {
   // ponytail: pass token via query param for WS (no custom headers in browser WebSocket)
   return new WebSocket(token ? `${url}?token=${encodeURIComponent(token)}` : url);
 }
+
+// ── Server diagnostics / Bundles (Phase S S8) ──
+export interface DiagItem {
+  id: string;
+  name: string;
+  kind: string;
+  size_bytes: number;
+  time_start_ms: number;
+  time_end_ms: number;
+  status: string;
+  download_url: string;
+  can_download: boolean;
+}
+
+export interface DiagStatus {
+  writing: {
+    active: boolean;
+    id?: string;
+    name?: string;
+    size_bytes?: number;
+    started_at_ms?: number;
+  };
+  last_sealed_at_ms: number | null;
+  healthy: boolean;
+}
+
+export async function listDiagnostics(): Promise<{ items: DiagItem[] }> {
+  return request('/diagnostics');
+}
+
+export async function getDiagnosticsStatus(): Promise<DiagStatus> {
+  return request('/diagnostics/status');
+}

@@ -284,7 +284,6 @@ mod tests {
     }
 }
 
-
 /// Unique conversion from the server-specific config to the shared kernel
 /// config (Phase S ruling 5=A / 22). Default values are asserted in tests.
 impl From<&mediaservo_common::config::ServerDiagConfig> for DiagConfig {
@@ -339,7 +338,11 @@ sample_interval_secs: {}\n\
 janitor_max_bytes: {}\n\
 janitor_max_generations: {}\n\
 janitor_period_secs: {}\n",
-        d.log_level, d.log_debug_ttl, d.sample_interval_secs,
-        d.janitor_max_bytes, d.janitor_max_generations, d.janitor_period_secs
+        d.log_level,
+        d.log_debug_ttl,
+        d.sample_interval_secs,
+        d.janitor_max_bytes,
+        d.janitor_max_generations,
+        d.janitor_period_secs
     )
 }

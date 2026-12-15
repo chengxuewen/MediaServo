@@ -51,9 +51,8 @@ impl CaptureKey {
             .find_map(|l| l.trim().strip_prefix("key_id="))
             .ok_or("capture key: missing key_id")?
             .to_string();
-        let key_hex = lines
-            .find_map(|l| l.trim().strip_prefix("key="))
-            .ok_or("capture key: missing key")?;
+        let key_hex =
+            lines.find_map(|l| l.trim().strip_prefix("key=")).ok_or("capture key: missing key")?;
         if key_hex.len() != 64 {
             return Err("capture key: key must be 32 bytes hex".into());
         }
@@ -90,7 +89,8 @@ impl CaptureKey {
         }
         let key = Self::generate()?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);

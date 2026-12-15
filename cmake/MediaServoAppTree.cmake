@@ -148,10 +148,12 @@ function(_mediaservo_app_tree_server)
     if(MEDIASERVO_BRAND)
         set(_sname "${MEDIASERVO_BRAND}-server${_exe}")
         set(_wname "${MEDIASERVO_BRAND}-weaknet${_exe}")
+        set(_dname "${MEDIASERVO_BRAND}-server-diag${_exe}")
         set(_link_names "${MEDIASERVO_BRAND}-server")
     else()
         set(_sname "mediaservo-server${_exe}")
         set(_wname "mediaservo-weaknet${_exe}")
+        set(_dname "mediaservo-server-diag${_exe}")
         set(_link_names "server;mediaservo-server")
     endif()
     # cargo profile for build-mode sourcing (the host tree's same idiom).
@@ -235,6 +237,33 @@ function(_mediaservo_app_tree_server)
         message(WARNING
             "weaknet binary absent from all locations (out/server/bin and target/) — "
             "bin/${_wname} is NOT staged this time (does not block deploy; run build server)")
+    endif()
+
+    # server-diag binary (Phase S): branded name, target profile first in build mode.
+    set(_dcands "")
+    if(MEDIASERVO_APP_STAGING STREQUAL "build")
+        list(APPEND _dcands "${_cargo_base}/${_profile}/server-diag${_exe}")
+    endif()
+    list(APPEND _dcands "${MEDIASERVO_SERVER_OUT_DIR}/bin/mediaservo-server-diag${_exe}")
+    if(MEDIASERVO_BRAND)
+        list(APPEND _dcands "${MEDIASERVO_SERVER_OUT_DIR}/bin/${_dname}")
+    endif()
+    set(_dsrc "")
+    foreach(_c IN LISTS _dcands)
+        if(NOT _dsrc AND EXISTS "${_c}")
+            set(_dsrc "${_c}")
+        endif()
+    endforeach()
+    if(_dsrc)
+        if(MEDIASERVO_APP_STAGING STREQUAL "build")
+            _mediaservo_app_swap_leg("${_dsrc}" "${_dname}")
+        else()
+            install(PROGRAMS "${_dsrc}" DESTINATION bin RENAME "${_dname}")
+        endif()
+    else()
+        message(WARNING
+            "server-diag binary absent from all locations (out/server/bin and target/) — "
+            "bin/${_dname} is NOT staged this time")
     endif()
 
     # -- B3 build-face legs (absorbed from the CLI _ms_build_server tail, same commit) --

@@ -101,6 +101,30 @@ pub fn paths_nested(a: &Path, b: &Path) -> bool {
     path_is_within(a, b) || path_is_within(b, a)
 }
 
+/// Compliance evidence directory (same source as evidence.rs: env
+/// MEDIASERVO_EVIDENCE_DIR else <temp>/mediaservo-evidence).
+pub fn evidence_dir_path() -> PathBuf {
+    std::env::var("MEDIASERVO_EVIDENCE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("mediaservo-evidence"))
+}
+
+/// Mutual non-nesting guard between diag out_dir and compliance evidence dir
+/// (canonical/real-path aware; equality counts as conflict).
+pub fn check_diag_evidence_isolation(
+    diag_out_dir: &Path,
+    evidence_dir: &Path,
+) -> Result<(), String> {
+    if paths_nested(diag_out_dir, evidence_dir) {
+        return Err(format!(
+            "diag out_dir {} and evidence dir {} must not overlap (canonical paths)",
+            resolve_for_compare(diag_out_dir).display(),
+            resolve_for_compare(evidence_dir).display()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,7 +160,10 @@ mod tests {
         std::fs::create_dir_all(&flat).unwrap();
         let flat_cfg = flat.join("host.yaml");
         std::fs::write(&flat_cfg, "diag:\n  out_dir: x\n").unwrap();
-        assert_eq!(diag_out_dir_from_config_with_default(&flat_cfg, "run/diag"), Some(flat.join("x")));
+        assert_eq!(
+            diag_out_dir_from_config_with_default(&flat_cfg, "run/diag"),
+            Some(flat.join("x"))
+        );
         assert_eq!(diag_out_dir_from_config(&inst.join("missing.yaml")), None);
     }
 
@@ -148,8 +175,21 @@ mod tests {
         std::fs::create_dir_all(real.join("evidence")).unwrap();
         let alias = tmp.path().join("alias");
         symlink(&real, &alias).unwrap();
-        assert!(paths_nested(&alias.join("diag"), &real.join("evidence")) == false);
+        assert!(!paths_nested(&alias.join("diag"), &real.join("evidence")));
         assert!(paths_nested(&alias.join("diag"), &real.join("diag")));
         assert!(path_is_within(&alias.join("diag/child"), &real.join("diag")));
+    }
+    #[test]
+    fn evidence_isolation_rejects_nested_and_symlink_alias() {
+        let tmp = tempfile::tempdir().unwrap();
+        let diag = tmp.path().join("diag");
+        let ev = tmp.path().join("evidence");
+        std::fs::create_dir_all(&diag).unwrap();
+        std::fs::create_dir_all(&ev).unwrap();
+        assert!(check_diag_evidence_isolation(&diag, &ev).is_ok());
+        assert!(check_diag_evidence_isolation(&diag.join("sub"), &diag).is_err());
+        let alias = tmp.path().join("alias");
+        symlink(&diag, &alias).unwrap();
+        assert!(check_diag_evidence_isolation(&alias.join("child"), &diag).is_err());
     }
 }

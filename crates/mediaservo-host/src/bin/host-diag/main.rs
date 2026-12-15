@@ -22,7 +22,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
-use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, export_bundle, sweep_bundles};
+use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, ExportOptions, SnapshotProfile};
+use mediaservo_diag::export_worker::{ExportEvent, ExportWorker};
 use mediaservo_diag::janitor::JanitorParams;
 use mediaservo_diag::metadata::{
     CONFIG_ATTACHMENT_MEDIA_TYPE, CONFIG_ATTACHMENT_NAME, host_metadata, redact_yaml_secrets,
@@ -283,6 +284,7 @@ fn main() {
         runtime_path.display()
     );
 
+    let export_worker = ExportWorker::new(4);
     rt.block_on(async move {
         // Slice sequence continues from today's existing files: never
         // overwrite a landed slice (a restart after a crash must append, not
@@ -424,18 +426,32 @@ fn main() {
                 params,
             });
 
-            // B3-2: finished session -> export the bundle (copy-only,
-            // closed slices; recording never blocks), then lifecycle
-            // sweep (72h, A6=B).
+            // B3-2 + Phase S ruling 28: enqueue export/sweep on the bounded
+            // worker; the recording loop never waits on bundle I/O.
             if session_ended {
-                match export_bundle(&out_dir) {
-                    Ok(bundle) => println!("host-diag: bundle exported: {}", bundle.display()),
-                    Err(e) => eprintln!("host-diag: bundle export: {e}"),
+                let opts = ExportOptions {
+                    config_raw: Some(config_raw.clone()),
+                    profile: SnapshotProfile::Host,
+                    ..Default::default()
+                };
+                if !export_worker.try_export(&out_dir, opts) {
+                    eprintln!("host-diag: bundle export queue full — job dropped");
                 }
             }
-            let swept = sweep_bundles(&out_dir, BUNDLE_RETENTION_SECS);
-            if swept > 0 {
-                println!("host-diag: swept {swept} old bundle(s)");
+            let _ = export_worker.try_sweep(&out_dir, BUNDLE_RETENTION_SECS);
+            while let Some(ev) = export_worker.try_recv_event() {
+                match ev {
+                    ExportEvent::Exported { path, .. } => {
+                        println!("host-diag: bundle exported: {}", path.display())
+                    }
+                    ExportEvent::Failed { error, .. } => {
+                        eprintln!("host-diag: bundle export: {error}")
+                    }
+                    ExportEvent::Swept { removed, .. } if removed > 0 => {
+                        println!("host-diag: swept {removed} old bundle(s)")
+                    }
+                    ExportEvent::Swept { .. } => {}
+                }
             }
             slice_seq += 1;
         }

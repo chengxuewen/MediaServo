@@ -28,3 +28,17 @@ pub mod watchdog;
 // Re-export key dependencies for integration tests
 pub use axum;
 pub use tokio;
+
+pub mod diag_sampling;
+
+pub mod app_logs;
+
+pub mod diag_safety;
+
+pub mod cred;
+
+pub mod capture_window;
+
+pub mod diag_ticket;
+
+pub mod diagnostics;

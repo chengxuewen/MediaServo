@@ -207,11 +207,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     tracing::info!("Config loaded from {config_path}");
 
     // Attach tee bus and periodic stats snapshot (explicit path from config).
-    mediaservo_diag::tee_install::attach_log_bus(
-        tee.as_ref(),
-        token_path.as_deref(),
-        "server",
-    );
+    mediaservo_diag::tee_install::attach_log_bus(tee.as_ref(), token_path.as_deref(), "server");
     let diag_out_dir = mediaservo_diag::paths::diag_out_dir_from_config_with_default(
         std::path::Path::new(&config_path),
         "var/diag",
@@ -222,6 +218,10 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
             diag_out_dir.as_deref(),
         );
     }
+    // S7: diag out_dir and compliance evidence dir must never overlap
+    // (canonical/real paths; applies to both TLS and plain modes).
+    mediaservo_server::diag_safety::validate_startup_isolation(diag_out_dir.as_deref())
+        .map_err(|e| format!("diag/evidence isolation: {e} — refusing to start"))?;
 
     // Relative path resolution: devices/accounts paths are relative to the config file's directory (not CWD)
     let config_dir =
@@ -400,6 +400,10 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                 let merged_psk =
                     config.psk.clone().or_else(|| std::env::var("MEDIASERVO_PSK").ok());
                 srv.psk_state = std::sync::Arc::new(std::sync::RwLock::new(merged_psk));
+                srv.jwt_key_fingerprint = config
+                    .jwt_secret
+                    .as_ref()
+                    .map(|s| mediaservo_diag::metadata::derived_fingerprint(s));
                 srv
             }
             Err(e) => {
@@ -409,7 +413,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         }
     };
     #[cfg(not(feature = "sfu-mediasoup"))]
-    let mut signaling_server = {
+    let signaling_server = {
         let mut srv = signaling::SignalingServer::new(config.ws_max_message_size, jwt_auth);
         srv.device_registry = std::sync::Arc::clone(&device_registry);
         // SB-2 (J3=C): rooms.yaml per-room floor overlay (then re-bake seeded rooms)
@@ -422,12 +426,62 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         // psk-admin-management: config first + env fallback (dead-config fix -- server.yaml psk formally wired into auth)
         let merged_psk = config.psk.clone().or_else(|| std::env::var("MEDIASERVO_PSK").ok());
         srv.psk_state = std::sync::Arc::new(std::sync::RwLock::new(merged_psk));
+        srv.jwt_key_fingerprint =
+            config.jwt_secret.as_ref().map(|s| mediaservo_diag::metadata::derived_fingerprint(s));
         srv
     };
 
     // §3.2 floor timers: the per-server supervisor drives max_hold timeouts and
     // idle-TTL eviction (media-grace arming lands with the O23 reconcile rewrite).
     floor::timer::spawn(signaling_server.clone());
+
+    // ── Phase S diag bus publisher (server process only emits cheap counters/events) ──
+    if let Some(diag_cfg) = config.diag.clone().filter(|d| d.enabled) {
+        if let Some(out) = &diag_out_dir {
+            mediaservo_server::capture_window::init(std::path::Path::new(&config_path), out);
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    tick.tick().await;
+                    mediaservo_server::capture_window::poll_control();
+                }
+            });
+        }
+        if let Some(token) = token_path.as_deref() {
+            match mediaservo_link::TokenFile::decode(&std::fs::read(token).unwrap_or_default()) {
+                Ok((vk, tok)) => match mediaservo_link::FrameBus::attach("", &tok, &vk) {
+                    Ok(bus) => {
+                        let bus = std::sync::Arc::new(bus);
+                        if !mediaservo_server::audit::install_bus(
+                            std::sync::Arc::clone(&bus),
+                            "telemetry/server/audit",
+                            4096,
+                        ) {
+                            tracing::warn!("audit bus already installed");
+                        }
+                        let _ = mediaservo_server::cred::install_bus(std::sync::Arc::clone(&bus));
+                        let stats =
+                            std::sync::Arc::new(mediaservo_server::diag_sampling::PublisherStats {
+                                rooms_published: Default::default(),
+                                sfu_published: Default::default(),
+                                publish_failures: Default::default(),
+                            });
+                        let _publisher = mediaservo_server::diag_sampling::spawn_publisher(
+                            bus,
+                            signaling_server.clone(),
+                            diag_cfg,
+                            stats,
+                        );
+                        tracing::info!("server diag bus publisher started");
+                    }
+                    Err(e) => tracing::warn!("server diag bus attach failed: {e}"),
+                },
+                Err(e) => tracing::warn!("server diag token invalid: {e}"),
+            }
+        } else {
+            tracing::warn!("server diag enabled but --token not provided; bus publishing disabled");
+        }
+    }
 
     // Build axum router
     let signaling_router = signaling::signaling_router(signaling_server.clone());
@@ -465,11 +519,15 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     let admin_router = admin::admin_router(admin_state.clone());
     // G3: login endpoint on its own router (not intercepted by the admin auth middleware -- it is the credential issuer).
     let login_router = admin::login_router(admin_state.clone());
+    // S8: ticket-authenticated download router lives OUTSIDE Bearer auth_middleware.
+    let diagnostics_download_router =
+        mediaservo_server::diagnostics::diagnostics_download_router(admin_state.clone());
 
     let app = axum::Router::new()
         .merge(signaling_router)
         .merge(monitor_router)
         .merge(login_router)
+        .merge(diagnostics_download_router)
         // p3 W2-A: consumer-facing room discovery (separate router, isolated from the admin privileged plane).
         .merge(mediaservo_server::rooms::rooms_router(admin_state.clone()))
         .merge(admin_router);
@@ -485,6 +543,37 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
 
     // Bind address
     let bind_addr = format!("{}:{}", config.listen.host, config.listen.port);
+
+    // T9 evidence retention (K14=B): guarded hourly sweep in BOTH TLS and
+    // plain modes (S7 caller-side guard; evidence.rs unchanged).
+    {
+        let guard_diag = diag_out_dir.clone();
+        let evidence_dir = mediaservo_diag::paths::evidence_dir_path();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+            loop {
+                tick.tick().await;
+                match mediaservo_server::diag_safety::guarded_evidence_sweep(
+                    guard_diag.as_deref(),
+                    &evidence_dir,
+                    || mediaservo_server::evidence::store().sweep(),
+                ) {
+                    Ok(items) => {
+                        for item in items {
+                            tracing::info!(evidence_id = %item.id, room = %item.room_id, "evidence expired and purged");
+                            mediaservo_server::audit::log_event(
+                                mediaservo_server::audit::AuditEvent::EvidencePurge {
+                                    evidence_id: item.id,
+                                    room_id: item.room_id,
+                                },
+                            );
+                        }
+                    }
+                    Err(e) => tracing::error!("evidence sweep skipped: {e}"),
+                }
+            }
+        });
+    }
 
     // Run server with graceful shutdown + connection draining
     if let Some(ref tls_cfg) = config.tls {
@@ -537,29 +626,6 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         }
     } else {
         // ── Plain TCP mode ──
-        // T9 evidence retention (K14=B): hourly real-time purge of >7d clips;
-        // every purge lands in the audit ring. The store is a process global
-        // (audit-ring precedent); MEDIASERVO_EVIDENCE_DIR overrides the dir.
-        {
-            let dir = mediaservo_server::evidence::store().dir().to_path_buf();
-            tracing::info!("evidence store: {}", dir.display());
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
-                loop {
-                    tick.tick().await;
-                    for item in mediaservo_server::evidence::store().sweep() {
-                        tracing::info!(evidence_id = %item.id, room = %item.room_id, "evidence expired and purged");
-                        mediaservo_server::audit::log_event(
-                            mediaservo_server::audit::AuditEvent::EvidencePurge {
-                                evidence_id: item.id,
-                                room_id: item.room_id,
-                            },
-                        );
-                    }
-                }
-            });
-        }
-
         let listener = tokio::net::TcpListener::bind(&bind_addr)
             .await
             .map_err(|e| format!("Failed to bind {}: {}", bind_addr, e))?;

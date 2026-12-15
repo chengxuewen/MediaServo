@@ -17,25 +17,10 @@ use uuid::Uuid;
 
 use mediaservo_common::brand;
 
-/// Branded product name (same source as the USAGE/oxfile app name). Default bin_prefix="mediaservo-" ->
-/// "mediaservo-server"; brand msrtc -> "msrtc-server" (symmetric with the host derivation rule).
-pub fn server_product() -> String {
-    format!("{}server", brand::media_brand().bin_prefix)
-}
-
-/// web (caddy) process app name -- derived from the same bin_prefix.
-/// Branded server-diag binary/app name (Phase S): `<bin_prefix>server-diag`.
-pub fn server_diag_product() -> String {
-    format!("{}server-diag", brand::media_brand().bin_prefix)
-}
-
-pub fn server_web_app() -> String {
-    format!("{}web", brand::media_brand().bin_prefix)
-}
-
-/// weaknet-serve app name -- **deliberately brand-independent literal** (weaknet-server-integration [mn10]:
-/// inspect `ours[2]` / the deploy keeper bin allowlist / the logs target all stably depend on this literal; do not let it follow the brand).
-pub const WEAKNET_APP: &str = "weaknet-serve";
+pub use mediaservo_server::app_logs::{
+    WEAKNET_APP, discover_server_diag_bin, discover_weaknet_bin, server_diag_product,
+    server_product, server_web_app,
+};
 
 /// Port default constants are single-sourced from mediaservo-common::config (T6b 2, same pattern as DEFAULT_SFU_PORT) --
 /// the re-export keeps the templates:: path; mod.rs/inspect.rs imports unchanged.
@@ -367,11 +352,7 @@ pub fn render_oxfile(
         let diag_app = server_diag_product();
         let mut dcmd = path_safe::quote_oxmgr_arg(&sdiag_path) + " run";
         path_safe::push_flag(&mut dcmd, "--config", &cfg);
-        path_safe::push_flag(
-            &mut dcmd,
-            "--runtime",
-            &format!("{dir}/etc/diag.runtime.yaml"),
-        );
+        path_safe::push_flag(&mut dcmd, "--runtime", &format!("{dir}/etc/diag.runtime.yaml"));
         out.push_str(&format!(
             "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\n",
             t(&diag_app),
@@ -399,16 +380,6 @@ pub fn diag_expected_entry(dir: &Path) -> Option<String> {
     } else {
         None
     }
-}
-
-fn discover_server_diag_bin(dir_bin: &Path) -> Option<std::path::PathBuf> {
-    let exe = std::env::consts::EXE_SUFFIX;
-    let branded = format!("{}{exe}", server_diag_product());
-    let cargo = format!("server-diag{exe}");
-    [branded.as_str(), cargo.as_str()]
-        .into_iter()
-        .map(|n| dir_bin.join(n))
-        .find(|p| p.is_file() && super::is_executable(p))
 }
 
 /// SFU env passthrough key set -- `sfu_env_passthrough()` reads env and renders exactly per this list (drill/multi-instance port isolation).
@@ -605,21 +576,6 @@ fn env_table(lines: &[String], start: usize, end: usize) -> Option<(usize, usize
 /// The key part of a `KEY = ...` line (merge line location; no `=` -> None).
 fn line_key(line: &str) -> Option<String> {
     line.split_once('=').map(|(k, _)| k.trim().to_string())
-}
-
-/// weaknet bin presence scan (conditional-render input): the brand-derived name first (= isomorphic to Python `_weaknet_bin_name`:
-/// `{brand}-weaknet`, brand read from the same MEDIASERVO_BRAND env/compile-time value -- the deploy assembly product name),
-/// upstream name mediaservo-weaknet as fallback (keeper dual names [BA-2 1]; empty brand = both names the same string).
-/// No globbing of arbitrary `*-weaknet` -- old-brand leftovers are cleaned by the deploy allowlist; pointing at them = a dead path.
-/// The `-x` check (is_executable same source as lifecycle::which) prevents a non-executable stale file from faking presence.
-fn discover_weaknet_bin(dir_bin: &Path) -> Option<std::path::PathBuf> {
-    let exe = std::env::consts::EXE_SUFFIX;
-    let branded = format!("{}weaknet{exe}", brand::media_brand().bin_prefix);
-    let upstream = format!("mediaservo-weaknet{exe}");
-    [branded.as_str(), upstream.as_str()]
-        .into_iter()
-        .map(|n| dir_bin.join(n))
-        .find(|p| p.is_file() && super::is_executable(p))
 }
 
 /// weaknet guard inputs for the init pre-skip migration hook (the port of Python
@@ -931,7 +887,9 @@ mod tests {
         assert!(a.contains("namespace = \"mediaservo-server\""));
         assert!(a.contains("run --config \\\"/opt/ms/etc/server.yaml\\\""));
         assert!(a.contains("--token \\\"/opt/ms/etc/link/server.token\\\""));
-        assert!(a.contains("caddy\\\" run --config \\\"/opt/ms/etc/Caddyfile\\\" --adapter \\\"caddyfile\\\""));
+        assert!(a.contains(
+            "caddy\\\" run --config \\\"/opt/ms/etc/Caddyfile\\\" --adapter \\\"caddyfile\\\""
+        ));
         assert!(a.contains("MEDIASERVO_SFU_PORT = \"20012\""));
         assert!(a.contains("/opt/ms/run/logs/mediaservo-server.out.log"));
         // Different dirs -> different content
@@ -1247,9 +1205,11 @@ mod tests {
         let baked =
             format!("{WEAKNET_STATEDIR_KEY} = \"{}/run/weaknet\"", tmp.path().to_string_lossy());
         assert!(new.contains(&baked), "fixture: the weaknet entry's baked-value line is present");
-        let old = new
-            .replace(&baked, &format!("WEAKNET_STATEDIR = \"/old/tree/run/weaknet\""))
-            .replacen("[apps.logs]", "[apps.env]\nALLOW_X = \"1\"\n[apps.logs]", 1);
+        let old = new.replace(&baked, "WEAKNET_STATEDIR = \"/old/tree/run/weaknet\"").replacen(
+            "[apps.logs]",
+            "[apps.env]\nALLOW_X = \"1\"\n[apps.logs]",
+            1,
+        );
         assert!(old.contains("/old/tree") && old.contains("ALLOW_X"), "fixture injection failed");
         let merged = merge_manual_env(&old, &new);
         assert!(
@@ -1539,7 +1499,8 @@ mod tests {
         // absent config -> diag disabled
         assert!(!render().contains(&format!("name = \"{}\"", server_diag_product())));
         // enabled but binary missing -> no entry (batch 1 gate)
-        std::fs::write(dir.join("etc/server.yaml"), "listen: {}\ndiag:\n  enabled: true\n").unwrap();
+        std::fs::write(dir.join("etc/server.yaml"), "listen: {}\ndiag:\n  enabled: true\n")
+            .unwrap();
         assert!(!render().contains(&format!("name = \"{}\"", server_diag_product())));
         // binary present -> entry rendered with runtime/config wiring
         touch_exec_bin(dir, &server_diag_product());
@@ -1550,17 +1511,30 @@ mod tests {
         // migration expected-state detects missing diag entry and missing --token
         let tok = yes.replace("--token", "--no-token");
         assert!(oxfile_expected_state_mismatch(
-            &tok, &server_product(), "mediaservo-weaknet", false,
-            Some(&server_diag_product()), true
+            &tok,
+            &server_product(),
+            "mediaservo-weaknet",
+            false,
+            Some(&server_diag_product()),
+            true
         ));
-        let dropped = yes.replace(&format!("name = \"{}\"", server_diag_product()), "name = \"other\"");
+        let dropped =
+            yes.replace(&format!("name = \"{}\"", server_diag_product()), "name = \"other\"");
         assert!(oxfile_expected_state_mismatch(
-            &dropped, &server_product(), "mediaservo-weaknet", false,
-            Some(&server_diag_product()), true
+            &dropped,
+            &server_product(),
+            "mediaservo-weaknet",
+            false,
+            Some(&server_diag_product()),
+            true
         ));
         assert!(!oxfile_expected_state_mismatch(
-            &yes, &server_product(), "mediaservo-weaknet", false,
-            Some(&server_diag_product()), true
+            &yes,
+            &server_product(),
+            "mediaservo-weaknet",
+            false,
+            Some(&server_diag_product()),
+            true
         ));
     }
 }

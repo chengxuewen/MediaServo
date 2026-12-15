@@ -33,22 +33,98 @@ pub fn derived_fingerprint(value: &str) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-const SENSITIVE_KEYS: &[&str] = &[
+const SENSITIVE_KEYWORDS: &[&str] = &[
     "psk",
     "password",
     "passwd",
     "secret",
-    "token",
     "api_key",
     "apikey",
     "authorization",
     "private_key",
     "hmac_key",
+    "jwt",
 ];
 
 fn is_sensitive(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
-    SENSITIVE_KEYS.contains(&k.as_str())
+    k == "token"
+        || k.ends_with("_token")
+        || k.ends_with("_hash")
+        || SENSITIVE_KEYWORDS.iter().any(|kw| k.contains(kw))
+}
+
+/// Which config projection/redaction profile to use for a bundle snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotProfile {
+    Host,
+    Server,
+}
+
+/// Safe config snapshot for bundles (ruling 4=A): host uses hardened
+/// redaction; server uses an explicit whitelist projection — never copies
+/// server.yaml/accounts/devices/api_keys and never emits credential values.
+pub fn safe_config_snapshot(raw: &str, profile: SnapshotProfile) -> Result<String, String> {
+    match profile {
+        SnapshotProfile::Host => redact_yaml_secrets(raw),
+        SnapshotProfile::Server => server_safe_snapshot(raw),
+    }
+}
+
+fn server_safe_snapshot(raw: &str) -> Result<String, String> {
+    use mediaservo_common::config::ServerConfig;
+    let cfg: ServerConfig = serde_yaml::from_str(raw).map_err(|e| format!("server config: {e}"))?;
+    let mut map = serde_yaml::Mapping::new();
+    let mut put = |k: &str, v: serde_yaml::Value| {
+        map.insert(serde_yaml::Value::String(k.to_string()), v);
+    };
+    put("version", serde_yaml::Value::from(cfg.version));
+    let mut listen = serde_yaml::Mapping::new();
+    listen.insert(serde_yaml::Value::from("host"), serde_yaml::Value::from(cfg.listen.host));
+    listen.insert(serde_yaml::Value::from("port"), serde_yaml::Value::from(cfg.listen.port));
+    put("listen", serde_yaml::Value::Mapping(listen));
+    put("room_capacity", serde_yaml::Value::from(cfg.room_capacity));
+    put("rate_limit", serde_yaml::Value::from(cfg.rate_limit));
+    put("ws_max_message_size", serde_yaml::Value::from(cfg.ws_max_message_size));
+    put("consumer_limit_per_stream", serde_yaml::Value::from(cfg.consumer_limit_per_stream));
+    put("allow_dev_credentials", serde_yaml::Value::from(cfg.allow_dev_credentials));
+    put("allow_dev_enroll", serde_yaml::Value::from(cfg.allow_dev_enroll));
+    put("api_token_ttl_secs", serde_yaml::Value::from(cfg.api_token_ttl_secs));
+    put("sfu", serde_yaml::to_value(&cfg.sfu).map_err(|e| e.to_string())?);
+    put("web", serde_yaml::to_value(&cfg.web).map_err(|e| e.to_string())?);
+    // TURN: emit uris/ttl only; never the shared secret.
+    let mut turn = serde_yaml::Mapping::new();
+    turn.insert(serde_yaml::Value::from("uris"), serde_yaml::Value::from(cfg.turn.uris));
+    turn.insert(serde_yaml::Value::from("ttl_secs"), serde_yaml::Value::from(cfg.turn.ttl_secs));
+    put("turn", serde_yaml::Value::Mapping(turn));
+    if let Some(diag) = &cfg.diag {
+        put("diag", serde_yaml::to_value(diag).map_err(|e| e.to_string())?);
+    }
+    // Explicitly omitted: psk/jwt_secret/admin_jwt_secret/turn.secret,
+    // devices/accounts/api_keys file paths and registries.
+    serde_yaml::to_string(&serde_yaml::Value::Mapping(map)).map_err(|e| e.to_string())
+}
+
+/// Server slice metadata map (io_semantics/version/topology/runtime/config_sha256).
+pub fn server_metadata(
+    version: &str,
+    config_raw: &str,
+    runtime: Option<&crate::config::DiagRuntimeConfig>,
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    map.insert("io_semantics".to_string(), io_semantics().to_string());
+    map.insert("version".to_string(), version.to_string());
+    map.insert("topology".to_string(), "{\"profile\":\"server\"}".to_string());
+    if let Some(rt) = runtime
+        && let Ok(json) = serde_json::to_string(rt)
+    {
+        map.insert("runtime".to_string(), json);
+    }
+    if let Ok(snapshot) = server_safe_snapshot(config_raw) {
+        let hash = Sha256::digest(snapshot.as_bytes());
+        map.insert("config_sha256".to_string(), hash.iter().map(|b| format!("{b:02x}")).collect());
+    }
+    map
 }
 
 fn redact_value(v: &mut serde_yaml::Value) {
@@ -177,6 +253,29 @@ mod tests {
         assert!(snap.contains("ws://x/ws"));
         assert!(snap.contains("cam0"));
         assert!(snap.contains("generator"));
+    }
+
+    #[test]
+    fn hardened_redaction_covers_jwt_admin_turn_hash_keys() {
+        let raw = "jwt_secret: LEAKJWT1\nadmin_jwt_secret: LEAKADMIN2\nturn:\n  secret: LEAKTURN3\naccounts:\n  u:\n    password_hash: LEAKPASS4\n    secret_hash: LEAKHASH5\n  custom_token: LEAKTOKEN6\nkeep: visible\n";
+        let snap = redact_yaml_secrets(raw).unwrap();
+        for leak in ["LEAKJWT1", "LEAKADMIN2", "LEAKTURN3", "LEAKPASS4", "LEAKHASH5", "LEAKTOKEN6"]
+        {
+            assert!(!snap.contains(leak), "leaked {leak}: {snap}");
+        }
+        assert!(snap.contains("visible"));
+    }
+
+    #[test]
+    fn server_snapshot_is_allowlist_projection_without_secrets() {
+        let raw = "listen: {host: 127.0.0.1, port: 9801}\npsk: ppp\njwt_secret: jjj\nadmin_jwt_secret: aaa\nturn: {secret: ttt, uris: \"turn:x\", ttl_secs: 60}\naccounts_file: accounts.yaml\ndevices_file: devices.yaml\napi_keys_file: api_keys.yaml\nallow_dev_credentials: true\ndiag: {enabled: true, out_dir: var/diag}\n";
+        let snap = safe_config_snapshot(raw, SnapshotProfile::Server).unwrap();
+        for leak in ["ppp", "jjj", "aaa", "ttt", "accounts.yaml", "devices.yaml", "api_keys.yaml"] {
+            assert!(!snap.contains(leak), "leaked {leak}: {snap}");
+        }
+        assert!(snap.contains("127.0.0.1"));
+        assert!(snap.contains("turn:x"));
+        assert!(snap.contains("var/diag"));
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { useAuth } from '../hooks/useAuth';
 import { clearToken } from '../api/client';
 import { FloorNotifChips, useFloorNotifs } from '../notifications';
 import './Layout.css';
-import { Radio, LayoutDashboard, MonitorCog, Users, Settings as SettingsIcon, Sliders, FileAudio } from 'lucide-react';
+import { Radio, LayoutDashboard, MonitorCog, Users, Settings as SettingsIcon, Sliders, FileAudio, FileArchive } from 'lucide-react';
 
 export default function Layout() {
   const { role, username, canMonitor, token, isAdmin } = useAuth();
@@ -18,7 +18,7 @@ export default function Layout() {
     const map: Record<string, string> = {
       '': 'Overview', monitor: 'Monitor Center', intercom: 'Intercom', admin: 'Admin',
       settings: 'Settings', devices: 'Devices', rooms: 'Rooms', accounts: 'Accounts',
-      'api-keys': 'API keys', evidence: 'Evidence', vehicles: 'Vehicles',
+      'api-keys': 'API keys', evidence: 'Evidence', bundles: 'Bundles', vehicles: 'Vehicles',
     };
     return map[p] ?? (p ? p.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Overview');
   })();
@@ -165,6 +165,11 @@ export default function Layout() {
             <NavLink to="/admin" title="Admin" className={({ isActive }) => isActive ? 'nav-item active' : 'nav-item'}>
               <SettingsIcon size={15} /><span className="nav-label">Admin</span>
             </NavLink>
+            {canMonitor && (
+              <NavLink to="/bundles" title="Bundles" className={({ isActive }) => isActive ? 'nav-item active' : 'nav-item'}>
+                <FileArchive size={15} /><span className="nav-label">Bundles</span>
+              </NavLink>
+            )}
             {showWnet && (
               <a href="/weaknet/" target="_blank" rel="noopener noreferrer"
                  className={wnet ? 'nav-item dim' : 'nav-item'}

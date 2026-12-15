@@ -9,7 +9,7 @@
 
 | Document | Content |
 |----------|---------|
-| `diag-channels.md` | **Channel/field registry** — diag-blackbox plan §1.5 field schemas (`/diag/system`, `/diag/gpu` landed in B1; others registered per batch). Single source for channel fields; the plan doc does not duplicate |
+| `diag-channels.md` | **Channel/field registry** — host + server diagnostic field schemas (`/diag/system`, `/diag/gpu`, `/diag/process`, `/diag/media`, `/diag/rtp`, `/diag/event`, `/diag/log/*`, plus server `/diag/rooms`, `/diag/sfu`, `/diag/audit`, `/diag/cred`, `/diag/room/<id>`). Single source for channel fields; plan does not duplicate |
 
 ### 🌐 WebRTC module — `webrtc/`
 | Document | Content |

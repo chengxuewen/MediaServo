@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[allow(unused_imports)]
 use std::time::Duration;
 
 use mediaservo_host::translate::SourceMode;
@@ -47,6 +48,7 @@ struct Args {
     config: PathBuf,
     token: PathBuf,
     /// Reconnect interval ms after capture failure (backoff on open failure / stream error; default 5000).
+    #[allow(dead_code)]
     reconnect_ms: u64,
 }
 

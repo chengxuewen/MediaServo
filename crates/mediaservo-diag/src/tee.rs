@@ -72,29 +72,25 @@ pub fn divert_loop_bounded(
     let (wb_tx, wb_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(cap);
     let (sink_tx, sink_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(cap);
     let wb_stats = stats.clone();
-    let wb_consumer = std::thread::Builder::new()
-        .name("tee-writeback".into())
-        .spawn(move || {
-            let mut writeback = writeback;
-            while let Ok(line) = wb_rx.recv() {
-                if writeback.write_all(&line).is_err() {
-                    wb_stats.dropped_bytes.fetch_add(line.len() as u64, Ordering::Relaxed);
-                }
+    let wb_consumer = std::thread::Builder::new().name("tee-writeback".into()).spawn(move || {
+        let mut writeback = writeback;
+        while let Ok(line) = wb_rx.recv() {
+            if writeback.write_all(&line).is_err() {
+                wb_stats.dropped_bytes.fetch_add(line.len() as u64, Ordering::Relaxed);
             }
-        });
+        }
+    });
     let sink_stats = stats.clone();
-    let sink_consumer = std::thread::Builder::new()
-        .name("tee-sink".into())
-        .spawn(move || {
-            while let Ok(line) = sink_rx.recv() {
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    sink.accept(&line);
-                }));
-                if r.is_err() {
-                    sink_stats.sink_dropped_lines.fetch_add(1, Ordering::Relaxed);
-                }
+    let sink_consumer = std::thread::Builder::new().name("tee-sink".into()).spawn(move || {
+        while let Ok(line) = sink_rx.recv() {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sink.accept(&line);
+            }));
+            if r.is_err() {
+                sink_stats.sink_dropped_lines.fetch_add(1, Ordering::Relaxed);
             }
-        });
+        }
+    });
 
     // L5: zero-panic invariant — the whole producer loop is under catch_unwind.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

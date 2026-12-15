@@ -175,6 +175,10 @@ jobs:
           cargo test -p mediaservo-host \
             --test diag_tee --test diag_janitor --test diag_hot_reload --test diag_crash_restart --test diag_sampling \
             -- --test-threads=1
+      - name: server-diag I-layer test (Phase S)
+        run: |
+          rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
+          cargo test -p mediaservo-server --no-default-features --test server_diag_e2e -- --test-threads=1
       - name: diag e2e (strict)
         env:
           DIAG_E2E_STRICT: "1"

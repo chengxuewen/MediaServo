@@ -240,6 +240,20 @@ fn cmd_init(args: &mut impl Iterator<Item = String>) -> i32 {
         println!("generated {}", cfg_path.display());
     }
 
+    // Phase S pending host follow-up: valid commented diag.runtime.yaml sample
+    // (first-writer-wins; hot-reloaded by host-diag).
+    let rt_path = etc.join("diag.runtime.yaml");
+    if rt_path.exists() {
+        eprintln!("init: {} already exists, skipping", rt_path.display());
+    } else {
+        let sample = mediaservo_diag::config::runtime_yaml_template();
+        if let Err(e) = std::fs::write(&rt_path, sample) {
+            eprintln!("init: failed to write {}: {e}", rt_path.display());
+            return 1;
+        }
+        println!("generated {}", rt_path.display());
+    }
+
     let pem_path = link.join("signing.pem");
     let pub_path = link.join("signing.pub");
     if pem_path.exists() {

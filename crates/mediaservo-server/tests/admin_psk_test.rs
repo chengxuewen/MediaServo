@@ -2,7 +2,7 @@
 //!
 //! Covers: auth gates (401/403), psk_hint masking in config, one-time view
 //! + audit, rotation (hot-effective: old psk rejected 4003 / new accepted),
-//! config file write-back, audit ring events.
+//!   config file write-back, audit ring events.
 
 use axum::body::Body;
 use http::{Method, Request, StatusCode};

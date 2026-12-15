@@ -87,6 +87,16 @@ impl CockpitRole {
     pub fn can_audio(&self, vehicle: &str, allowed: &[String]) -> bool {
         self.can_pull(vehicle, allowed)
     }
+
+    /// Diagnostics list/status (A16): admin + dispatcher.
+    pub fn can_list_diag(&self) -> bool {
+        matches!(self, Self::Admin | Self::Dispatcher)
+    }
+
+    /// Diagnostics download (A15/A16): admin only.
+    pub fn can_download_diag(&self) -> bool {
+        matches!(self, Self::Admin)
+    }
 }
 
 /// Cockpit account identity (claims parsed from the token issued at login).
@@ -467,5 +477,24 @@ mod tests {
         assert_eq!(SessionIdentity::Legacy.who(), "legacy-psk");
         assert_eq!(SessionIdentity::Device("ms-x".into()).who(), "device:ms-x");
         assert_eq!(account(CockpitRole::Operator, vec![]).who(), "u[operator]");
+    }
+}
+
+#[cfg(test)]
+mod diag_capability_tests {
+    use super::CockpitRole;
+    #[test]
+    fn diagnostics_capability_matrix() {
+        for r in [
+            CockpitRole::Viewer,
+            CockpitRole::Operator,
+            CockpitRole::Admin,
+            CockpitRole::Dispatcher,
+        ] {
+            let list = matches!(r, CockpitRole::Admin | CockpitRole::Dispatcher);
+            let dl = matches!(r, CockpitRole::Admin);
+            assert_eq!(r.can_list_diag(), list, "{r:?}");
+            assert_eq!(r.can_download_diag(), dl, "{r:?}");
+        }
     }
 }

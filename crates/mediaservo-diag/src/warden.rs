@@ -53,6 +53,7 @@ pub struct WardenReport {
     pub text_current_cleared: u32,
     pub mcap_deleted: u32,
     pub mcap_deleted_bytes: u64,
+    pub bundles_deleted: u32,
     pub locked_bytes_seen: u64,
     /// Step ④ was reached (caller must degrade + alarm).
     pub floor_exhausted: bool,
@@ -72,6 +73,19 @@ pub trait WardenFs {
     /// Rotate-then-delete the live text file (clears that stream's text
     /// history; the janitor's rotate shape).
     fn clear_text_current(&self, path: &Path) -> std::io::Result<()>;
+    /// Sealed bundle dirs oldest-first: (path, size). Default empty for
+    /// injected test backends without bundles.
+    fn bundle_dirs(&self) -> Vec<(PathBuf, u64)> {
+        Vec::new()
+    }
+    fn delete_bundle(&self, path: &Path) -> std::io::Result<()> {
+        fs::remove_dir_all(path)
+    }
+    /// Unified all-artifact quota usage (hardlink inode-deduped); None falls
+    /// back to slice-byte accounting for injected test backends.
+    fn quota_used_bytes(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Sidecar lock path for a slice: `<slice>.lock`.
@@ -172,12 +186,14 @@ pub fn run_floor_ladder(fs: &dyn WardenFs, params: &WardenParams) -> WardenRepor
 pub fn run_retention_pass(fs: &dyn WardenFs, params: &WardenParams) -> WardenReport {
     let mut report = WardenReport::default();
     let slices = fs.mcap_slices();
-    let mut total: u64 = 0;
+    let mut slice_total: u64 = 0;
+    for (_, size, _locked) in &slices {
+        slice_total += *size;
+    }
+    let mut total = fs.quota_used_bytes().unwrap_or(slice_total);
     for (_, size, locked) in &slices {
         if *locked {
             report.locked_bytes_seen += *size;
-        } else {
-            total += size;
         }
     }
 
@@ -197,8 +213,21 @@ pub fn run_retention_pass(fs: &dyn WardenFs, params: &WardenParams) -> WardenRep
             if fs.delete(path).is_ok() {
                 report.mcap_deleted += 1;
                 report.mcap_deleted_bytes += *size;
-                total -= size;
+                total = fs.quota_used_bytes().unwrap_or_else(|| total.saturating_sub(*size));
                 deleted.insert(path.clone());
+            }
+        }
+        // Still over quota after unlocked slices: oldest sealed bundles are
+        // derived artifacts and go next (source locked slices stay).
+        if total > params.quota_bytes {
+            for (path, size) in fs.bundle_dirs() {
+                if total <= params.quota_bytes {
+                    break;
+                }
+                if fs.delete_bundle(&path).is_ok() {
+                    report.bundles_deleted += 1;
+                    total = fs.quota_used_bytes().unwrap_or_else(|| total.saturating_sub(size));
+                }
             }
         }
     }

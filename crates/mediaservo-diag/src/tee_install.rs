@@ -31,9 +31,8 @@ impl TeeHandle {
             mediaservo_link::TokenFile::decode(&bytes).map_err(|e| e.to_string())?;
         let bus = mediaservo_link::FrameBus::attach("", &token, &verifying_key)
             .map_err(|e| e.to_string())?;
-        let slot = PublishSlot {
-            sink: crate::bus_sink::FrameBusSink::new(Arc::new(bus), &self.role),
-        };
+        let slot =
+            PublishSlot { sink: crate::bus_sink::FrameBusSink::new(Arc::new(bus), &self.role) };
         let _ = self.publish.set(slot);
         Ok(())
     }

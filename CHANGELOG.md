@@ -3,6 +3,41 @@
 This file records behavior changes aimed at consumers (deployment, ops, cockpit/vehicle-side
 teams); for development process details, consult git log directly. Newest version first.
 
+## Unreleased — Phase C/H delivered + Phase S server diagnostics
+
+### Added
+- **Phase C/H (host diag) delivered**: host black-box slices, FrameBus log tee,
+  janitor/warden, trigger/export bundles, sampling and M-verification gates
+  (existing v0.1.6 tree; see plan §4 history).
+- **Phase S (server diagnostics)**: `server-diag` resident process in the
+  `mediaservo-server` crate; shared `mediaservo-diag` kernel (tee, paths,
+  artifacts/catalog, capture key, encrypted capture, export worker, room ring);
+  server `Role::Server` ACL publish-only namespace + `OpenPreset::ServerDiag`
+  restricted subscriber; `ServerConfig.diag: Option<ServerDiagConfig>` (absent
+  disabled, new templates enabled, retention 72h); server init generates
+  `etc/link/signing.pem`, `server.token`, `diag-capture.key`, commented
+  `diag.runtime.yaml`; server process publishes 1 Hz rooms, 0.1 Hz SFU
+  traversal, audit bypass and derived credential telemetry; server-diag writes
+  aligned mcap slices (system/gpu/process/events/logs/telemetry), per-room 60s
+  memory ring and trigger escalation, bounded export worker and bundle
+  lifecycle; capture-window control file + direct encrypted 24h capture;
+  `Bundles` page (`/bundles`) + `/api/admin/diagnostics` API with signed-ticket
+  admin-only downloads (dispatcher 403, viewer 401, audit) and streaming tar
+  bundle download; text-log janitor (out+err single-source app paths), unified
+  quota accounting (hardlink dedup), evidence-dir isolation (TLS+plain),
+  container `diag` volume, oxmgr 0.7.0, fresh-staging strip list.
+- **Docs/ops**: 34/35 manuals updated for diag config/volume/backup/rollback,
+  capture-window trust boundary, janitor rotation; link role table; channel
+  registry server section; `.env.example` pointer comments.
+
+### Changed
+- Missing/unreadable/invalid server config is fatal (no compiled dev PSK
+  fallback); server startup refuses missing config.
+- `TriggerConfig` moved to `mediaservo-common` (re-exported by diag) with
+  explicit validation.
+- Server Docker image: oxmgr 0.7.0, `diag` volume at `/opt/<brand>/var`,
+  `MEM_LIMIT` passthrough, json-file log limits, `shm_size` 256m.
+
 ## v0.1.6 (2026-12-14) — FrameBus topic namespace
 ### Fixed
 - **Host artifacts no longer demand a libstdc++ newer than Ubuntu 20.04 ships.** The 0.1.5 host

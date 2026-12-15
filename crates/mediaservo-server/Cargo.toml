@@ -9,6 +9,10 @@ license = "Apache-2.0"
 name = "mediaservo-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "server-diag"
+path = "src/bin/server_diag.rs"
+
 [dependencies]
 # Shared core crate
 mediaservo-common = { path = "../mediaservo-common" }
@@ -44,6 +48,8 @@ ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core", "alloc"] }
 # device-enroll wire 编解码 + nonce CSPRNG（与 host 同名同版本，传递闭包零新增）
 base64 = "0.22"
 rand_core = { version = "0.6", features = ["getrandom"] }
+
+sysinfo = "0.33"
 
 # Observability
 tracing = "0.1"
@@ -91,6 +97,7 @@ harness = false
 path = "benches/bench.rs"
 
 [dev-dependencies]
+mcap = { version = "0.26", default-features = false, features = ["lz4"] }
 tempfile = "3"
 tower = "0.5"
 http = "1"

@@ -34,3 +34,7 @@ accounts:
     password_hash: "sha256:21cfc6b0fe8e257247937406f1ee83ae8acd3dc447c38b8431abecaf6d7ea437"
     role: operator
     vehicles: ["ms-dev-vehicle"]
+  viewer:
+    password_hash: "sha256:0c9b377450a632ac773baf9237c5e855c8512aa5ce1dc096ac91db8cd5f5ba83"
+    role: viewer
+    vehicles: ["ms-dev-vehicle"]

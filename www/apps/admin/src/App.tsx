@@ -13,6 +13,7 @@ import IntercomSession from './pages/IntercomSession';
 import Rooms from './pages/Rooms';
 import AdminHub from './pages/AdminHub';
 import Evidence from './pages/Evidence';
+import Bundles from './pages/Bundles';
 // A (shell-stays): monitor realtime face as an in-shell SPA route (shared source).
 import MonitorPage from '@monitor/pages/Home';
 import { FloorNotifProvider } from './notifications';
@@ -59,6 +60,7 @@ export default function App() {
         <Route path="/rooms" element={<Rooms />} />
         <Route path="/admin" element={<AdminHub />} />
         <Route path="/evidence" element={<Evidence />} />
+        <Route path="/bundles" element={<RequireDispatch><Bundles /></RequireDispatch>} />
         <Route path="/vehicles" element={<Vehicles />} />
         <Route path="/settings" element={<Settings />} />
       </Route>

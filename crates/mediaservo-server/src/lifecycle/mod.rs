@@ -22,9 +22,10 @@ use reap::{DirectReason, LiveProc, ProcKind, ReapStep, StepOutcome};
 use templates::{
     DEFAULT_WEB_PORT, SFU_ENV_KEYS, WEAKNET_APP, WEAKNET_SERVE_PORT, caddyfile_migration_needed,
     gen_secret, instance_daemon_port, looks_like_oxfile, manual_env_keys, merge_manual_env,
-    oxfile_expected_state_mismatch, oxfile_has_weaknet, oxfile_migration_needed, parse_listen_port, parse_weaknet_port,
-    parse_web_port, render_admin_account, render_caddyfile, render_oxfile, render_server_yaml,
-    resolve_port, server_product, server_web_app, weaknet_guard_shape, weaknet_listen,
+    oxfile_expected_state_mismatch, oxfile_has_weaknet, oxfile_migration_needed, parse_listen_port,
+    parse_weaknet_port, parse_web_port, render_admin_account, render_caddyfile, render_oxfile,
+    render_server_yaml, resolve_port, server_product, server_web_app, weaknet_guard_shape,
+    weaknet_listen,
 };
 
 #[cfg(test)]
@@ -343,7 +344,9 @@ fn write_private_init(path: &Path, data: &[u8]) -> Result<(), String> {
 /// (0600, header key id) and the commented diag.runtime.yaml sample (all idempotent).
 fn init_link_and_diag_files(dir: &Path) -> Result<(), String> {
     use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
-    use mediaservo_link::{CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, NodeAcl, NodeId, Role, TokenFile};
+    use mediaservo_link::{
+        CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, NodeAcl, NodeId, Role, TokenFile,
+    };
 
     let link = dir.join("etc").join("link");
     std::fs::create_dir_all(&link)
@@ -360,14 +363,18 @@ fn init_link_and_diag_files(dir: &Path) -> Result<(), String> {
         println!("generated {} (Ed25519 private key, 0600)", pem_path.display());
         pem
     };
-    let dalek = ed25519_dalek::SigningKey::from_pkcs8_pem(&String::from_utf8_lossy(&pem))
-        .map_err(|e| format!("{} is not a valid PKCS#8 Ed25519 private key: {e}", pem_path.display()))?;
+    let dalek =
+        ed25519_dalek::SigningKey::from_pkcs8_pem(&String::from_utf8_lossy(&pem)).map_err(|e| {
+            format!("{} is not a valid PKCS#8 Ed25519 private key: {e}", pem_path.display())
+        })?;
     let pub_pem = dalek
         .verifying_key()
         .to_public_key_pem(pkcs8::LineEnding::LF)
         .map_err(|e| format!("export public key: {e}"))?;
     let pub_path = link.join("signing.pub");
-    if !pub_path.exists() || std::fs::read_to_string(&pub_path).ok().as_deref() != Some(pub_pem.as_str()) {
+    if !pub_path.exists()
+        || std::fs::read_to_string(&pub_path).ok().as_deref() != Some(pub_pem.as_str())
+    {
         std::fs::write(&pub_path, pub_pem.as_bytes())
             .map_err(|e| format!("write {}: {e}", pub_path.display()))?;
     }
@@ -384,17 +391,14 @@ fn init_link_and_diag_files(dir: &Path) -> Result<(), String> {
             return None;
         }
         Some(())
-    })().is_some();
+    })()
+    .is_some();
     if !token_ok {
         let acl = NodeAcl::for_role(NodeId::new("server"), Role::Server);
         let sk = Ed25519SigningKey::from_pem(&pem);
-        let token = CapabilityToken::sign_with_wire_versions(
-            &acl,
-            SERVER_TOKEN_TTL_SECS,
-            &sk,
-            vec![0, 1],
-        )
-        .map_err(|e| format!("sign server.token: {e}"))?;
+        let token =
+            CapabilityToken::sign_with_wire_versions(&acl, SERVER_TOKEN_TTL_SECS, &sk, vec![0, 1])
+                .map_err(|e| format!("sign server.token: {e}"))?;
         let vk = Ed25519VerifyingKey::from_pem(pub_pem.as_bytes());
         let bytes = TokenFile::encode(&token, &vk);
         write_private_init(&token_path, &bytes)?;
@@ -413,8 +417,8 @@ fn init_link_and_diag_files(dir: &Path) -> Result<(), String> {
         eprintln!("init: {} already exists, skipping", runtime_path.display());
     } else {
         let sample = mediaservo_diag::config::runtime_yaml_template();
-        let parsed: mediaservo_diag::config::DiagRuntimeConfig = serde_yaml::from_str(&sample)
-            .map_err(|e| format!("runtime sample invalid: {e}"))?;
+        let parsed: mediaservo_diag::config::DiagRuntimeConfig =
+            serde_yaml::from_str(&sample).map_err(|e| format!("runtime sample invalid: {e}"))?;
         parsed.validate().map_err(|e| format!("runtime sample invalid: {e}"))?;
         std::fs::write(&runtime_path, sample)
             .map_err(|e| format!("write {}: {e}", runtime_path.display()))?;
@@ -444,18 +448,21 @@ fn migrate_stale_files(dir: &Path) -> Result<(), String> {
     let expected_server = server_product();
     let expected_diag = templates::diag_expected_entry(dir);
     let oxfile = dir.join("run").join("oxfile.toml");
-    let stale = std::fs::read_to_string(&oxfile).ok().map(|text| {
-        let diag_name = templates::server_diag_product();
-        let diag_in_file = text.contains(&format!("name = \"{diag_name}\""));
-        oxfile_expected_state_mismatch(
-            &text,
-            &expected_server,
-            &expected_wnet,
-            wnet_present,
-            expected_diag.as_deref(),
-            diag_in_file,
-        ) || oxfile_migration_needed(&text, &expected_server, &expected_wnet, wnet_present)
-    }).unwrap_or(false);
+    let stale = std::fs::read_to_string(&oxfile)
+        .ok()
+        .map(|text| {
+            let diag_name = templates::server_diag_product();
+            let diag_in_file = text.contains(&format!("name = \"{diag_name}\""));
+            oxfile_expected_state_mismatch(
+                &text,
+                &expected_server,
+                &expected_wnet,
+                wnet_present,
+                expected_diag.as_deref(),
+                diag_in_file,
+            ) || oxfile_migration_needed(&text, &expected_server, &expected_wnet, wnet_present)
+        })
+        .unwrap_or(false);
     if stale {
         let bak = dir.join("run").join("oxfile.toml.bak");
         std::fs::rename(&oxfile, &bak).map_err(|e| {

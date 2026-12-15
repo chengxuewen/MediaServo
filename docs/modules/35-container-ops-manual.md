@@ -106,14 +106,18 @@ docker compose --env-file .env ps
 |---|---|
 | `/opt/msrtc/etc` | secrets (PSK/JWT), account/device tables, ssh host keys, Caddyfile (generated on first boot) |
 | `/opt/msrtc/recordings` | recordings |
-| `/opt/msrtc/run/logs` | service logs (oxmgr app `*.out.log`) — persist across recreates (upgrades/rollbacks) |
+| `/opt/msrtc/run/logs` | service logs (oxmgr app `*.out.log` and `*.err.log`) — persist across recreates (upgrades/rollbacks) |
+| `/opt/msrtc/var` | diagnostics (`var/diag` slices/bundles; `var/diag-capture` 24h encrypted capture) — persist across recreates |
 
 No volumes = data lost and secrets regenerated on every recreate.
 
 > `run/oxfile.toml` is intentionally NOT persisted: init re-renders it from the
 > current `.env` on every first boot, so env changes (e.g. ANNOUNCED_IP) always
-> take effect. Persistent logs grow over time — truncate or archive
-> `run/logs/*.out.log` periodically.
+> take effect. Persistent text logs are capped at runtime by the in-container
+> janitor (server-diag; external rename on BOTH `*.out.log` and `*.err.log`
+> for server/web/weaknet/server-diag). Do not truncate them from a host cron;
+> the janitor enforces the runtime cap and reports degradation if oxmgr stops
+> reopening. Docker's json-file logging is capped separately (10m × 3).
 
 ### 4.1 The SFU Port Pitfall (Important)
 
@@ -171,17 +175,33 @@ docker inspect <container> --format '{{.State.Health.Status}}'
 # they survive recreates — post-mortem evidence stays after upgrades/rollbacks)
 docker compose --env-file .env exec server sh -c 'tail -100 /opt/msrtc/run/logs/*.out.log'
 
-# Log rotation (the container ships no cron — schedule from the HOST, e.g. daily):
-#   0 3 * * * docker compose --env-file .env exec server sh -c \
-#     'for f in /opt/msrtc/run/logs/*.out.log; do truncate -s 0 "$f"; done'
+# Log rotation: handled in-container by server-diag janitor (out+err external
+# rename, runtime config janitor_max_bytes/max_generations/period). No host cron
+# truncate advice.
 
-# Backup (pack the two volumes; uses the image's own tar, no internet needed)
-docker run --rm --entrypoint sh \
-  -v <project>_data:/data:ro \
-  -v "$PWD/backup:/backup" msrtc-server:<tag> \
-  -c 'tar czf /backup/msrtc_data.tar.gz -C /data .'
-# same for the recordings volume
-# (<project> = the compose project name; default msrtc -> msrtc_data)
+# Backup (pack the four volumes; uses the image's own tar, no internet needed)
+for v in data recordings logs diag; do
+  docker run --rm --entrypoint sh \
+    -v <project>_${v}:/data:ro \
+    -v "$PWD/backup:/backup" msrtc-server:<tag> \
+    -c "tar czf /backup/msrtc_${v}.tar.gz -C /data ."
+done
+# (<project> = the compose project name; default msrtc -> msrtc_data ... msrtc_diag)
+# Disk sizing: diag quota default 4 GiB + 2 GiB floor + 1 GiB lock budget;
+# var/diag-capture has hard caps (64 MiB/file, 256 MiB/dir) and 24h TTL.
+# Server diagnostics config: etc/server.yaml `diag:` (structure, restart;
+# absent = disabled on old volumes, new installs default enabled) and
+# etc/diag.runtime.yaml (hot-reloaded). diag volume = /opt/msrtc/var.
+# Capture-window control file (run as mediaservo, 0600):
+#   docker compose --env-file .env exec --user mediaservo server sh -c \
+#     'umask 077; printf "%s" "{\"v\":1,\"duration_secs\":60,\"note\":\"drill\"}" > /opt/msrtc/var/diag/capture-window.tmp && mv /opt/msrtc/var/diag/capture-window.tmp /opt/msrtc/var/diag/capture-window'
+# Same-uid trust boundary: local bus + control files are not identity auth.
+# Key rotation: delete /opt/msrtc/etc/diag-capture.key, rerun
+# `<brand>-server init /opt/<brand>`, restart; old capture files become undecryptable.
+# Bundles page (/bundles): admin+dispatcher list/status, admin-only download
+# (signed ticket, audited, ordinary link; dispatcher download returns 403).
+# Rollback: docker recreate with previous TAG or restore an older oxfile.toml.bak
+# (cp run/oxfile.toml.bak run/oxfile.toml then restart); volumes untouched.
 
 # Graceful stop (image STOPSIGNAL SIGINT; ~1s, exit 0)
 docker compose --env-file .env stop

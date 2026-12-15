@@ -1100,6 +1100,7 @@ mod imp {
         /// Create a producer for a peer on its send transport.
         /// C1: bind the transport named by transport_id; None = legacy single-slot fallback (most recently created).
         #[allow(clippy::too_many_arguments)] // C1 legacy surface: 8 params are the wire contract
+        #[allow(clippy::too_many_arguments)]
         pub async fn create_producer(
             &self,
             room_id: &str,
@@ -2683,6 +2684,7 @@ mod imp {
         }
 
         /// Stub — returns error in non-SFU builds.
+        #[allow(clippy::too_many_arguments)]
         pub async fn create_producer(
             &self,
             _room_id: &str,

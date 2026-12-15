@@ -108,6 +108,21 @@ root 门控报 `unsupported(root-gated)`，**不得静默、不得 panic**（B0b
 - Metadata `name = "diag.host"`：`io_semantics`（Linux=`block_layer_excl_page_cache`，Windows=`all_io`，其他=`unsupported`）、`version`（host-diag crate 版本）、`topology`（source/stream id JSON）、`runtime`（当前 `diag.runtime.yaml` 配置 JSON）、`config_sha256`（脱敏快照的 SHA-256）。
 - Attachment `name = "host.yaml.snapshot"`、`media_type = application/yaml`：`host.yaml` 的**脱敏快照**——所有非敏感字段原样保留，敏感键（`psk`/`password`/`secret`/`token`/`api_key` 等）替换为 `redacted:sha256:<前 8 字节 hex>`（A3 只记派生值；凭据原文不进 mcap）。
 
+## §7 Server profile channels (Phase S)
+
+| channel | content | fields |
+|---|---|---|
+| `/diag/system` `/diag/gpu` `/diag/process` | server-diag self-sampled resources | same §1/§2/§3 fields |
+| `/diag/rooms` | server-process 1 Hz cheap room/peer counters | `ts_ms,total_rooms,total_peers,rooms[{id,room_type,device_id,stream_id,host,remote,peers,consumer_count,consumers[]}]` |
+| `/diag/sfu` | 0.1 Hz full `list_stream_stats` traversal | `ts_ms,streams[]` (rows as returned by `SfuManager::list_stream_stats`; empty when sfu-mediasoup disabled) |
+| `/diag/audit` | audit events via bounded bypass queue (seq gap visible via FrameMeta seq) | `kind` tagged `AuditEvent` fields |
+| `/diag/cred` | derived credential metadata ONLY (no raw secrets) | `kind,fingerprint,length,algorithm,kid,jti,sub,exp,aud,iss,role,key_role,key_fingerprint,key_index,principal,result,failure_reason` |
+| `/diag/event` | trigger records (source/result/locked counts/package) | `TriggerRecord` JSON |
+| `/diag/log/<role>` | tee log channels (`server`, `web`, `weaknet-serve` subscribed) | `role,stream,line` |
+| `/diag/room/<room_id>` | per-room 60s memory-ring replay on escalation | room snapshot payloads, oldest-first |
+
+Server mcap Metadata: `diag.host` map (`io_semantics`, `version`, `topology={"profile":"server"}`, `runtime`, `config_sha256`); Attachment `server.yaml.snapshot` is an explicit allowlist projection (listen/limits/sfu/web/turn non-secret/diag; no psk/jwt/admin_jwt/turn.secret/registry file paths/keys). Bundle contents: locked slices (hardlinked, copy fallback), `config.snapshot.yaml`, `manifest.json`, `system.txt`, `checksums.sha256` (all members), `.complete` marker, atomic rename seal.
+
 ## 变更纪律
 
 - 通道名变更 → 改 `channels.rs` + 本文件 + 计划 §1.5（三处同步，通道名是 host/server 共用契约）；

@@ -32,6 +32,7 @@ serde_yaml = "0.9"
 # Bundle checksum ledger (ruling S-5=A, 2026-12-11): sha2 was already
 # in Cargo.lock via common/host/server — this adds the edge, not a crate.
 sha2 = "0.10"
+ring = "0.17"
 rand_core = { version = "0.6", features = ["getrandom"] }
 hmac = "0.12"
 

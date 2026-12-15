@@ -53,6 +53,7 @@ Each worker / ROS node = an independent process holding a **NodeId + Role + capa
 | `server` | Server process (Phase S diagnostics) | `telemetry/server/*`, `diag/log/server` | — |
 
 > Reading: a stitch node = `sub video/raw/* + pub video/proc/*`; push nodes never publish frames (their "publish" is WebRTC); the control node has exclusive write on `control/cmd`. Least privilege + isolation (a compromised perception node still cannot publish `control/cmd`).
+> Server diag uses `attach_open_scoped(OpenPreset::ServerDiag, ...)` (credential-free read-only: only `telemetry/server/*` + `diag/log/*`, no `video/*`); local FrameBus ingress is not an identity authentication boundary (same-host SHM). Other roles' `diag/log/*` cross-role spoofing remains a documented limitation; server namespace `telemetry/server/*` / `diag/log/server` is denied by a role-based negative rule even for old wildcard tokens.
 
 ## 3. Topic Namespace
 

@@ -15,6 +15,7 @@ export default async function globalSetup() {
     { username: 'admin', password: 'admin123', role: 'admin', file: 'admin.json' },
     { username: 'dispatcher', password: 'dispatch123', role: 'dispatcher', file: 'dispatcher.json' },
     { username: 'operator', password: 'operator123', role: 'operator', file: 'operator.json' },
+    { username: 'viewer', password: 'viewer123', role: 'viewer', file: 'viewer.json' },
   ]) {
     const context = await browser.newContext();
     const page = await context.newPage();

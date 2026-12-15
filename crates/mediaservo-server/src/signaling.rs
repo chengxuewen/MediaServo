@@ -84,6 +84,8 @@ pub struct SignalingServer {
     pub pending_messages: Arc<dashmap::DashMap<String, Vec<String>>>,
     /// JWT authenticator (optional; PSK used as fallback).
     pub jwt_auth: Option<JwtAuth>,
+    /// Derived fingerprint of jwt_secret for diagnostic credential telemetry.
+    pub jwt_key_fingerprint: Option<String>,
     /// PSK shared state (psk-admin-management): injected at main.rs startup (config first + env fallback);
     /// admin API rotation hot-updates through this lock. None = not configured -- keeps the existing "skip PSK verification" semantics.
     pub psk_state: std::sync::Arc<std::sync::RwLock<Option<String>>>,
@@ -103,9 +105,11 @@ pub struct SignalingServer {
     /// cleared when the room empties) -- the cockpit's RoomJoin/emergency stop do tenant isolation + allowlist auth by the owner vehicle.
     room_owners: Arc<dashmap::DashMap<String, String>>,
     /// G3 producer -> owning vehicle device_id (recorded at produce from the session device binding; consume authorization defense-in-depth).
+    #[allow(dead_code)]
     producer_owners: Arc<dashmap::DashMap<String, String>>,
     /// F1/T4: the count of DownstreamGone messages this device has received in this session (used at agent disconnect to distinguish
     /// "T4 already cleared per-stream" (normal) from "the registration chain broke" (05:43-style unsolved cases) -- only the latter WARNs).
+    #[allow(dead_code)]
     t4_gone_seen: Arc<dashmap::DashMap<String, u32>>,
     /// P2: floor-control master switch (env `MEDIASERVO_FLOOR_ENABLED`, default off).
     pub floor_enabled: bool,
@@ -255,6 +259,7 @@ impl SignalingServer {
             ws_resume_hold_secs: hb_env("MEDIASERVO_WS_RESUME_HOLD_SECS", 30),
             pending_messages: Arc::new(dashmap::DashMap::new()),
             jwt_auth,
+            jwt_key_fingerprint: None,
             psk_state: std::sync::Arc::new(std::sync::RwLock::new(None)),
             status_registry: Arc::new(StatusRegistry::default()),
             device_registry: Arc::new(DeviceRegistry::empty()),
@@ -300,6 +305,7 @@ impl SignalingServer {
             ws_resume_hold_secs: hb_env("MEDIASERVO_WS_RESUME_HOLD_SECS", 30),
             pending_messages: Arc::new(dashmap::DashMap::new()),
             jwt_auth,
+            jwt_key_fingerprint: None,
             psk_state: std::sync::Arc::new(std::sync::RwLock::new(None)),
             status_registry: Arc::new(StatusRegistry::default()),
             device_registry: Arc::new(DeviceRegistry::empty()),
@@ -768,6 +774,13 @@ async fn handle_socket(
     {
         match jwt_auth.verify(token) {
             Ok(claims) => {
+                crate::cred::emit_jwt_with_fp(
+                    token,
+                    "jwt_secret",
+                    server.jwt_key_fingerprint.as_deref(),
+                    "success",
+                    None,
+                );
                 // G3 role resolution (D-H11): a verified JWT must map to a capability
                 // principal. Missing role = legacy (B-sec fail-closed, §3h invariant ①);
                 // unknown role = garbage — both reject (see jwt_rejection() below).
@@ -805,6 +818,13 @@ async fn handle_socket(
                 });
             }
             Err(e) => {
+                crate::cred::emit_jwt_with_fp(
+                    token,
+                    "jwt_secret",
+                    server.jwt_key_fingerprint.as_deref(),
+                    "failure",
+                    Some("invalid_or_expired"),
+                );
                 // T0 fail-closed (accountless-client-auth): a token presented but verification failed = refuse.
                 // The old path fell through to PSK -- with PSK correct the identity = Legacy = the whole G3 matrix bypassed (an expired token actually gained privilege).
                 // 4013 = the terminal code of the auth family (the Rust error family / TS classification / D273 doc three-sided sync is the completion criterion).
@@ -851,6 +871,7 @@ async fn handle_socket(
                         || text == psk.as_deref().unwrap_or(""))
                 {
                     authenticated = true;
+                    crate::cred::emit_psk(&text, psk.as_deref(), "success", None);
                     tracing::info!("Peer {} authenticated via PSK", peer_id);
                     audit::log_event(AuditEvent::AuthSuccess {
                         peer_id: peer_id.clone(),
@@ -858,6 +879,7 @@ async fn handle_socket(
                     });
                 }
                 if !authenticated {
+                    crate::cred::emit_psk(&text, psk.as_deref(), "failure", Some("psk_mismatch"));
                     let error = SignalingMessage::Error {
                         code: 4003,
                         message: "PSK authentication failed".into(),
@@ -2769,7 +2791,7 @@ pub(crate) async fn apply_floor_event(
     // announce the base state (grants/mode) instead of relying on signals.
 
     let mut out_signals: Vec<FloorSignal> = Vec::new();
-    let mut no_media_peers: Vec<String> = Vec::new();
+    let no_media_peers: Vec<String> = Vec::new();
     let mut superseded = false;
     let mut rounds = 0usize;
     loop {
@@ -2782,13 +2804,13 @@ pub(crate) async fn apply_floor_event(
             break;
         };
         // (1)-(3): pure decision; the borrow lives only inside this block.
-        let (round_signals, grants) = {
+        let (round_signals, _grants) = {
             let mut g = room.lock().await;
             let signals = g.apply(ev);
             let grants = g.state().grants().to_vec();
             (signals, grants)
         };
-        let mut rolled_back = false;
+        let rolled_back = false;
         // (4): media plane, no state borrow held.
         #[cfg(feature = "sfu-mediasoup")]
         if server.floor_enabled {
@@ -3806,6 +3828,7 @@ pub(crate) async fn handle_sfu_message(
 /// three call sites (preventing branch drift). Duties: broadcast each entry (Ok(n)/Err visible, C15) + owners-table sync
 /// + the StreamDestroy list event (when device-owned).
 ///   S4': the remove_* triple manifest -> grouped by room (the unified broadcast chain's reuse shape).
+#[allow(dead_code)]
 fn group_closed_by_room(
     list: Vec<(String, String, mediaservo_common::protocol::MediaKind)>,
 ) -> Vec<(String, Vec<(String, mediaservo_common::protocol::MediaKind)>)> {
@@ -3819,6 +3842,7 @@ fn group_closed_by_room(
     acc.into_iter().collect()
 }
 
+#[allow(dead_code)]
 fn announce_producers_closed(
     server: &SignalingServer,
     room_id: &str,

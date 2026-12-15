@@ -240,7 +240,7 @@ impl AccountRegistry {
             return Ok(());
         }
         Err(format!(
-            "DEVELOPMENT CREDENTIALS DETECTED in accounts registry ({}):              default dev accounts (admin123/dispatch123/operator123) are placeholder              credentials for local dev only — refuse to start. Replace them with real              hashes, or set MEDIASERVO_ALLOW_DEV_CREDENTIALS=1 to explicitly allow              (dev environment only).",
+            "DEVELOPMENT CREDENTIALS DETECTED in accounts registry ({}):              default dev accounts (admin123/dispatch123/operator123/viewer123) are placeholder              credentials for local dev only — refuse to start. Replace them with real              hashes, or set MEDIASERVO_ALLOW_DEV_CREDENTIALS=1 to explicitly allow              (dev environment only).",
             found.join(", ")
         ))
     }
@@ -415,6 +415,7 @@ pub const DEV_CREDENTIAL_HASHES: &[(&str, &str)] = &[
     ("admin", "sha256:bf6b5bdb74c79ece9fc0ad0ac9fb0359f9555d4f35a83b2e6ec69ae99e09603d"),
     ("dispatcher", "sha256:51f00e625e5fb3aff1c5a55eff96d1f2f03273afd8b0bc2514961e33dd82f8b2"),
     ("operator", "sha256:21cfc6b0fe8e257247937406f1ee83ae8acd3dc447c38b8431abecaf6d7ea437"),
+    ("viewer", "sha256:0c9b377450a632ac773baf9237c5e855c8512aa5ce1dc096ac91db8cd5f5ba83"),
 ];
 
 /// sha256(username + ":" + password), hex encoded, `sha256:` prefix (username as salt).
