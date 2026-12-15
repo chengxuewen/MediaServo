@@ -22,6 +22,12 @@ teams); for development process details, consult git log directly. Newest versio
     refuses to produce a tarball otherwise. Server images are exempt: they ship inside their own
     container image with its own glibc.
 
+  Verified on two independent build hosts: **aarch64 (Jetson JetPack gcc 10.5)** and
+  **x86_64 (Ubuntu 20.04 system gcc 10.5)**. Both produce host binaries topping out at
+  `GLIBCXX_3.4.26` with no bundled `libstdc++`; both pass `init`/`apply` after the package's
+  own `libstdc++` is deleted (the 20.04 load condition). Building on x86_64 needs a system
+  `g++-10`: the distro default there is gcc 9, which cannot compile the `-std=c++20` C++ bridge.
+
 ### Changed (breaking: no cross-version interoperability)
 - [link] **FrameBus topics moved into one pixel tree with an explicit pipeline stage.** Old names
   and new names do not see each other: every publisher and subscriber must be upgraded in the same

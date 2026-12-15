@@ -72,6 +72,7 @@
 | C74 | 契约/手册禁写死计数、版本、签名——以手写头/workspace/代码为真源 (2026-12-08) |
 | C75 | ffmpeg 连坐排查纪律——先 readelf 分层再切依赖边；守卫必须真跑双向证伪 (2026-12-09) |
 | C76 | 删 Cargo feature 定义会让 cfg!(feature=...) 触发 unexpected_cfgs——保留空定义 `X = []` (2026-12-09) |
+| C77 | 发布包流程——`package` 不构建、`deploy/package` 都要 `--release`、改 SDK 文档必须重 deploy (2026-12-14) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -952,8 +953,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **检查**: `cargo build -p <crate> 2>&1 | grep unexpected_cfgs` 应为 0；保留 `X = []` 时探测编译无警告。
 - **来源**: deploy-ffmpeg-chain deck 禁用轮 D1——host `backend-ffmpeg` 改空定义 `[]`（不再转发 deck）保住 host-recorder.rs 启动探测合法；恢复 deck 时改回 `["mediaservo-deck/backend-ffmpeg"]`。
 
-## C77: 发布包流程——`package` 不构建、`deploy --release` 才落地、改 SDK 文档必须重 deploy (2026-12-14)
-- **约束**: 三件事是一个整体，缺一步包就是旧的。① `package <target>` **只打包 `out/<tree>/` 里的现有产物**（日志 0 次 cargo），要让新代码/新版本号进包必须先 `deploy <tree> --release --prefix out/<tree>`；② `deploy host` 默认 Debug，与历史发布包同级必须带 `--release`（Release 包无 `debug_info` 段）；`deploy host --release` 还需要 `target/release/libmediaservo_link.so`（FrameBus 工具运行时库，由 `bindings/c/mediaservo-link-c` 产出，goods leg 不编它，需单独 `cargo build -p mediaservo-link-c --release`）；③ SDK 包里的 `docs/` 是用户看到文档的**唯一渠道**——源码 `docs/reference/sdk-cxx/*.md` 改了之后不 `deploy sdk`，用户拿到的还是旧文档（0.1.5 SDK 包的 `link.md` 就是改名前的版本）。
+## C77: 发布包流程——`package` 不构建、`deploy/package` 都要 `--release`、改 SDK 文档必须重 deploy (2026-12-14)
+- **约束**: 三件事是一个整体，缺一步包就是旧的。① `package <target>` **只打包 `out/<tree>/` 里的现有产物**（日志 0 次 cargo），要让新代码/新版本号进包必须先 `deploy <tree> --release --prefix out/<tree>`；② `deploy host` 默认 Debug，与历史发布包同级必须带 `--release`（Release 包无 `debug_info` 段）；**`package` 自己也要带 `--release`**——不带时 `_ms_cpack_stage_app` 传 `CMAKE_BUILD_TYPE=Debug`，AppTree 去 `target/debug` 抓二进制（那里若残留 conda gcc14 产物就是 3.4.30，门禁会拒包，形态是「包名对、来源错」）；`deploy host --release` 还需要 `target/release/libmediaservo_link.so`（FrameBus 工具运行时库，由 `bindings/c/mediaservo-link-c` 产出，goods leg 不编它，需单独 `cargo build -p mediaservo-link-c --release`）；③ SDK 包里的 `docs/` 是用户看到文档的**唯一渠道**——源码 `docs/reference/sdk-cxx/*.md` 改了之后不 `deploy sdk`，用户拿到的还是旧文档（0.1.5 SDK 包的 `link.md` 就是改名前的版本）。
 - **检查**: 打包后解包验证 `bin/msrtc-host version` 报的版本 = `Cargo.toml` 版本；`readelf -S <bin> | grep -c debug_info` = 0（Release）；`grep -c video/raw <pkg>/docs/sdk-cxx/link.md` > 0（文档已同步）；`echo $?` 在 `package` 后为 0。
-- **来源**: host-abi-glibcxx-ceiling 重打包轮（2026-12-14）：bump 到 0.1.6 后直接 `package host`，包名 0.1.6 但 `version` 报 0.1.5——因为 `out/host/bin` 是 12-09 的产物；SDK 的 link.md 源码已随 12-14 改名提交更新，0.1.5 包里仍是旧版。
+- **来源**: host-abi-glibcxx-ceiling 重打包轮（2026-12-14）：bump 到 0.1.6 后直接 `package host`，包名 0.1.6 但 `version` 报 0.1.5——因为 `out/host/bin` 是 12-09 的产物；同轮 x86_64 重打时**漏了 `package --release`**，staging 抓到 `target/debug` 的 conda gcc14 产物（3.4.30），被 ABI 门禁拒包（门禁证明它是活的），带 `--release` 后通过；SDK 的 link.md 源码已随 12-14 改名提交更新，0.1.5 包里仍是旧版。
 - **禁止**: 改版本号后直接 `package`；用 Debug deploy 产物出发布包；改 SDK 文档后不出新 SDK 包就宣布"文档已更新"。

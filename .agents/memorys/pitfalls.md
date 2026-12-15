@@ -311,6 +311,7 @@
 | PIT-309 | `ldconfig` 在 `/usr/sbin`，sanitize 后的 PATH 不含它——裸调失败让"跳过系统库"过滤静默失效 (2026-12-14) |
 | PIT-310 | `ldd` 闭包 + `LD_LIBRARY_PATH` 指向 pixi lib → 系统库也被解析进 env 并一起打包；过滤条件 = `ldconfig -p` 能解析 (2026-12-14) |
 | PIT-311 | 门禁判据若依赖"将来可能做"的方案（静态嵌入），方案降级后判据永远红——常红门禁 = 训练所有人无视门禁 (2026-12-14) |
+| PIT-312 | 检查用的编译器≠构建用的编译器——CMake configure 测 conda c++(14.4)，goods leg 用 /usr/bin/g++(10.5)，检查永远绿灯而构建照崩 (2026-12-14) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2856,3 +2857,9 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **禁止**: 常红门禁（比空转更糟——训练所有人无视门禁）；把方案级判据（"做了 X"）和故障级判据（"不再出现 Y"）混在一起；凭记忆写上限数值（`GLIBC ≤ 2.31` 就是从包版本号猜的）。
 - **自检的价值（本轮两次实证）**: ① 自检第一版用 C 编译样本，纯 C 不带 `GLIBCXX` 标签，自检自己报 `probe has no GLIBCXX_3.4.2x tag` 而非静默通过；② 改 `max_ver` 时误让它读 stdin，在 `$(...)` 嵌套里读到外层脚本，坏样本被**静默接受**——自检当场报 `needs-3.4.29 sample was ACCEPTED`。两次若无自检，门禁都是空的。
 
+## PIT-312: 检查用的编译器 ≠ 构建用的编译器 -> 空转门禁 (2026-12-14)
+- **症状**: 决定给 host 的 C++20 需求加个 CMake `CheckCXXSourceCompiles` 断言（裁决 39=C）。实测发现：pixi 激活态下 `cmake -S . -B x` 把 `CMAKE_CXX_COMPILER` 定成 `.pixi/envs/default/bin/c++`（conda **14.4**，天然支持 C++20，check 必过）；而 host 真正的 goods leg 用 `cmake -E env --unset=CC --unset=CXX ... CC=/usr/bin/gcc CXX=/usr/bin/g++ cargo build`（系统 **10.5**）。两个编译器不同，check 测的是 A、编的是 B → 断言永远绿灯，构建该崩还崩。
+- **根因**: 本仓把编译器通过 `cmake -E env` 在 **CMake 之外**注入 goods leg；CMake configure 期看不到它，用的是自己探测到的 conda c++。任何"在 configure 内做能力检查"的方案都会测错对象。
+- **解法**: 检查必须放在**与构建同一 env / 同一编译器**处。本仓 → shell 层（`_ms_deploy_via_target` 调 cmake 前用 `/usr/bin/g++ -std=c++20` 探测），与 X11 gate 同款范式。复议裁决 39=C→B。
+- **验证**: `cmake -S . -B /tmp/p && grep CMAKE_CXX_COMPILER /tmp/p/CMakeCache.txt` 与 `MediaServoDeployTargets.cmake` 的 `_goods_toolchain` 对比——两者路径不同即证明检查点与构建点分离。`g++ -dumpversion` 两处应一致才算"同编译器"。
+- **禁止**: 在 CMake configure 内做能力检查，却让构建用外部注入的另一个编译器；把"命令里写了 `-std=c++20`"当成"这个 flag 真的传给了编 host 的编译器"。

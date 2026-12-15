@@ -431,6 +431,18 @@ _ms_deploy_via_target() {
         echo "Error: deploy target face needs the pixi cmake ($cmake_bin not found — run via the parent shell / mediaservo.sh which activate pixi, or export CMAKE_BIN)" >&2
         return 2
     fi
+    # T6 (adjudication 42=A): fail in seconds, not after the goods build. The
+    # probe MUST be /usr/bin/g++ — that is the exact compiler the goods leg
+    # injects (CC/CXX in MediaServoDeployTargets.cmake). Probing CMake's
+    # CMAKE_CXX_COMPILER here would test conda's gcc 14 instead and always pass
+    # (PIT-312: check compiler != build compiler means a permanently green check).
+    # host only: server needs no C++20 today (mediasoup ships its own toolchain).
+    if [ "$suffix" = host ]; then
+        if ! _ms_cxx20_probe; then
+            _ms_cxx20_hint
+            return 1
+        fi
+    fi
     # J4: the viewer rides along when supply exists; a missing one is a WARN, not a
     # blocker (the console/TUI tools have no GUI deps and still ship).
     if [ "$suffix" = bindings ] || [ "$suffix" = host ]; then
@@ -1893,6 +1905,53 @@ _ms_pixi_present() {
 # Explicit-viewer gate (2026-11-30, J3): `build example framebus_viewer` refuses to
 # produce a binary that cannot open a window. Every other entry (all-examples, deploy,
 # package) skips the viewer with a WARN instead (J4).
+# T6: the one C++20 capability probe (ruling 39=B / 42=A). MUST be the same
+# compiler the deploy goods leg injects (CC/CXX in MediaServoDeployTargets.cmake,
+# default /usr/bin/g++). Probing CMake's CMAKE_CXX_COMPILER instead would test
+# conda's gcc 14 and always pass while the real build dies (PIT-312).
+_ms_cxx20_probe() {  # 0 = compiles C++20, 1 = cannot (or missing)
+    printf '#include <string>\nint main(){std::string s;return (int)s.size();}\n' \
+        | "${MEDIASERVO_DEPLOY_CXX:-/usr/bin/g++}" -std=c++20 -fsyntax-only -x c++ - >/dev/null 2>&1
+}
+_ms_cxx20_hint() {
+    # Ruling 43=B: the remedy is per platform — 20.04 needs gcc 10 installed,
+    # newer releases already ship a C++20 compiler, Jetson already has one.
+    local ver="" arch remedy
+    local cxx="${MEDIASERVO_DEPLOY_CXX:-/usr/bin/g++}"
+    arch="$(uname -m)"
+    if [ -r /etc/os-release ]; then
+        # shellcheck disable=SC1091
+        ver="$(. /etc/os-release && echo "${VERSION_ID:-}")"
+    fi
+    case "$arch:$ver" in
+        aarch64:*|arm64:*)
+            remedy="This is an aarch64 host (Jetson). The JetPack system toolchain is
+  normally gcc 10.5 and already supports C++20 — check whether it was replaced:
+    ls -l /usr/bin/g++ && update-alternatives --query g++ | head" ;;
+        *:20.*)
+            remedy="Ubuntu 20.04 ships gcc 9 by default (no C++20). Install gcc 10 and switch:
+    sudo apt install -y g++-10 gcc-10
+    sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-10 100
+    sudo update-alternatives --auto g++
+  (--install registers it; --auto returns the group to automatic mode so apt
+   upgrades do not snap /usr/bin/g++ back to gcc 9.)" ;;
+        *)
+            remedy="This distro's default g++ should already support C++20 (22.04 ships gcc 11,
+  24.04 ships gcc 13), so /usr/bin/g++ may have been switched to an old gcc:
+    ls -l /usr/bin/g++ && update-alternatives --query g++
+    sudo update-alternatives --auto g++     # return to the packaged default" ;;
+    esac
+    cat >&2 <<EOF
+Error: the host C++ bridge needs a compiler that supports C++20, and
+       \`$cxx\` here cannot compile it ($("$cxx" -dumpversion 2>/dev/null || echo "not found")).
+       The deploy goods leg compiles the C++ bridge with /usr/bin/g++ on purpose
+       (so artifacts stay loadable on Ubuntu 20.04), so this must be fixed at the
+       system compiler — conda's gcc would compile but demand GLIBCXX_3.4.29+.
+  $remedy
+  Diagnose any time:  ./msrtc.sh doctor --fix-toolchain
+                      (or ./mediaservo.sh doctor --fix-toolchain inside 3rdparty/MediaServo)
+EOF
+}
 _ms_viewer_x11_hint() {
     cat >&2 <<'EOF'
 Error: the framebus viewer needs X11 (a binary built without it dies at runtime:
@@ -2261,6 +2320,16 @@ BHEOF
         exit 0
         ;;
     doctor)
+        if [ "${2:-}" = "--fix-toolchain" ]; then
+            # T6 / adjudication 40=B + 45=B: print the fix, never execute it.
+            # Same hint the deploy probe prints, so the two can never disagree.
+            if _ms_cxx20_probe; then
+                echo "ok: ${MEDIASERVO_DEPLOY_CXX:-/usr/bin/g++} compiles C++20 — host deploys are good"
+                exit 0
+            fi
+            _ms_cxx20_hint
+            exit 0   # doctor stays report-only (exit 0 contract; shell_entry.sh depends on it)
+        fi
         # toolchain version probe (was _cmd_env_diagnose: which + --version, first line)
         for t in pixi cargo docker node; do
             if [ "$t" = pixi ]; then p="${PIXI_BIN:-pixi}"; else p="$t"; fi
@@ -2270,6 +2339,12 @@ BHEOF
                 printf '%-8s %s\n' "$t" "MISSING (or timeout)"
             fi
         done
+        # C++ toolchain: the host bridge needs C++20 (T6). Report-only here.
+        if _ms_cxx20_probe; then
+            printf '%-8s %s (C++20 ok)\n' "g++" "$("${MEDIASERVO_DEPLOY_CXX:-/usr/bin/g++}" -dumpversion)"
+        else
+            printf '%-8s %s\n' "g++" "TOO OLD for C++20 (host deploy will fail; run: ./msrtc.sh doctor --fix-toolchain)"
+        fi
         exit 0
         ;;
     list)

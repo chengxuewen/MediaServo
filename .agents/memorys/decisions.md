@@ -121,6 +121,7 @@
 | D309 | SDK CLI --only 词汇统一为 leg；c/cxx 降一周期弃用别名 (2026-12-05, 用户裁决 B) |
 | D310 | package 产出机制统一裁决（七项：image 分家+带 arch 包、sdk 看齐 cmake、brand env 优先、bindings 独立真实树退窗口、不版本化） (2026-12-05 裁决；2026-12-07 修订 A) |
 | D311 | ffmpeg 边收窄到 host-recorder 单 bin；field 断 deck（D230 supersede） (2026-12-09, 用户逐项裁决 19 项) |
+| D312 | FrameBus topic 命名空间统一为 `video/<阶段>/<id>`；错误面就地加厚 + C 码修正 (2026-12-10~14, 用户逐项裁决 14 项) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture

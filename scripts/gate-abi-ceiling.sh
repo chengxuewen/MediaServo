@@ -9,7 +9,9 @@
 # its own libstdc++.so.6 and RUNPATH found it. Symbol-version ceilings are the
 # only check that catches this before a user does.
 #
-# Ceilings are MEASURED on the target (Ubuntu 20.04.6 aarch64), not guessed:
+# Ceilings are MEASURED on Ubuntu 20.04.6 (aarch64), not guessed. x86_64 was
+# checked on one 20.04 host and the three numbers came out identical — that is a
+# single-point cross-check, not a second measurement campaign:
 #   glibc 2.31 package version provides symbol versions up to GLIBC_2.30
 #   (there is no GLIBC_2.31 symbol — asserting <= 2.31 would never fire, which
 #   is exactly the kind of permanently-green check this repo keeps re-learning
@@ -184,7 +186,7 @@ ELVES=()
 for f in "${FILES[@]:-}"; do [ -n "$f" ] && is_elf "$f" && ELVES+=("$f"); done
 
 echo "abi-ceiling: scanning ${#ELVES[@]} ELF(s) under ${ROOTS[*]}"
-echo "abi-ceiling: ceilings GLIBCXX_<=$MAX_GLIBCXX CXXABI_<=$MAX_CXXABI GLIBC_<=$MAX_GLIBC (Ubuntu 20.04 aarch64)"
+echo "abi-ceiling: ceilings GLIBCXX_<=$MAX_GLIBCXX CXXABI_<=$MAX_CXXABI GLIBC_<=$MAX_GLIBC (Ubuntu 20.04; aarch64 measured, x86_64 single-point checked)"
 
 FAIL=0
 for f in "${ELVES[@]}"; do

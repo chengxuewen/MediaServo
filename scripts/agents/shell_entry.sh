@@ -147,15 +147,26 @@ case "$CMD" in
         # as the `agents status` call below. Section-level verdict: any MISSING
         # line marks the section "!" and prints the prescription row; otherwise
         # "✓". Doctor stays report-only (exit 0 contract untouched).
-        tc_out="$( bash "${MEDIASERVO_ROOT}/mediaservo.sh" doctor 2>&1 || true )"
+        # Ruling 46=A (2026-12-15): forward the caller's flags — `doctor
+        # --fix-toolchain` is the remedy the C++20 probe tells users to run, and
+        # swallowing it here printed the agents report instead of the fix.
+        # Same pass-through the sibling verbs already do (clean sdk / agents).
+        tc_out="$( bash "${MEDIASERVO_ROOT}/mediaservo.sh" doctor "$@" 2>&1 || true )"
         printf '%s\n' "$tc_out" | sed 's/^/[doctor] [toolchain] /'
-        # "!" = either a probe answered MISSING, or the submodule doctor itself
-        # failed to run (its output would lack the first probe's line entirely —
-        # a silent green here would be worse than no section at all).
-        if printf '%s\n' "$tc_out" | grep -q MISSING || ! printf '%s\n' "$tc_out" | grep -q '^pixi'; then
-            echo "[doctor] [toolchain] ! missing entries above (or the submodule doctor failed to run — check MEDIASERVO_ROOT points at the submodule) — msrtc.sh build legs auto-activate the pixi shell (run pixi install if the env is absent); docker/node are only needed for the container/web faces"
+        # --fix-toolchain prints only the remedy and exits (no probe rows), so
+        # the verdict below would misread the absent `pixi` line as "doctor
+        # failed to run". Skip the verdict in that mode — the remedy is the output.
+        case " $* " in
+            *" --fix-toolchain "*) exit 0 ;;
+        esac
+        # "!" = either a probe answered MISSING, the C++ probe answered TOO OLD,
+        # or the submodule doctor itself failed to run (its output would lack the
+        # first probe's line entirely — a silent green here would be worse than no
+        # section at all).
+        if printf '%s\n' "$tc_out" | grep -qE 'MISSING|TOO OLD' || ! printf '%s\n' "$tc_out" | grep -q '^pixi'; then
+            echo "[doctor] [toolchain] ! missing or unusable entries above (or the submodule doctor failed to run — check MEDIASERVO_ROOT points at the submodule) — msrtc.sh build legs auto-activate the pixi shell (run pixi install if the env is absent); docker/node are only needed for the container/web faces; a TOO OLD g++ means host deploys will fail — run: ./msrtc.sh doctor --fix-toolchain"
         else
-            echo "[doctor] [toolchain] ✓ all four probes answer"
+            echo "[doctor] [toolchain] ✓ all probes answer"
         fi
         ( bash "$SELF" agents status 2>&1 || true ) | sed 's/^/[doctor] /'
         if [ -d "${SHELL_ROOT}/.cache/webrtc" ]; then

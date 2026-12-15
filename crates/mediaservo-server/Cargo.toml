@@ -76,6 +76,9 @@ default = ["sfu-mediasoup"]  # frontend-process-split T3: 默认=不嵌入分离
 # pulls the C++ bridge through cxx, and the package build pins gcc 10 — verify the
 # result with scripts/gate-abi-ceiling.sh before shipping. See
 # docs/plans/host-abi-glibcxx-ceiling §2.32.
+# ALSO: before enabling, extend the C++20 build gate to server — today it probes
+# only the host deploy path (mediaservo.sh _ms_deploy_via_target, T6/ruling 42=A);
+# server needs no C++20 while this feature stays off.
 webrtc = ["dep:mediaservo-webrtc"]
 sfu-mediasoup = ["dep:mediasoup"]
 admin-dashboard = ["dep:rust-embed"]
