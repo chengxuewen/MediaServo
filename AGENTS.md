@@ -36,6 +36,7 @@ MediaServo/
 ├── docker/  # container build + compose
 ├── docs/  # design docs (architecture + modules + reference + research)
 ├── examples/  # example programs (cxx / rs / py)
+├── run/
 ├── scripts/  # engineering scripts (gates / agent toolchain / book)
 │   └── agents/  # agent toolchain (generator, MCP launcher, guards, lints)
 ├── tools/  # build/host tools (mediaservo-gates)
