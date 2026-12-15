@@ -67,6 +67,20 @@ impl RuntimeWatch {
         })
     }
 
+    /// Defaults while still watching the REAL path (R4-3, ruling 1=B): used
+    /// when startup load rejected an invalid file — keep recording with
+    /// defaults and let a fixed file hot-reload later.
+    pub fn defaults(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            effective: DiagRuntimeConfig::default(),
+            effective_hash: 0,
+            observed: (std::time::SystemTime::UNIX_EPOCH, 0),
+            rejected_reloads: 0,
+            accepted_reloads: 0,
+        }
+    }
+
     /// Read + parse + validate through a FRESH file handle (never cached).
     /// Ok(None) = file absent -> defaults.
     fn read_config(path: &Path) -> Result<Option<Loaded>, String> {
@@ -224,6 +238,24 @@ mod tests {
         let p = dir.join("diag.runtime.yaml");
         write_atomic(&p, "sample_interval_secs: 0\n");
         assert!(RuntimeWatch::load(&p).is_err(), "startup fail-fast");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// R4-3 / ruling 1=B: startup-invalid falls back to defaults while still
+    /// watching the real path, so a fixed file takes effect on the next poll.
+    #[test]
+    fn startup_invalid_defaults_recovers_when_file_is_fixed() {
+        let dir = tmpdir();
+        let p = dir.join("diag.runtime.yaml");
+        write_atomic(&p, "sample_interval_secs: 0\n"); // invalid at startup
+        let mut w = RuntimeWatch::defaults(&p);
+        assert_eq!(w.effective(), &DiagRuntimeConfig::default());
+
+        settle_mtime();
+        write_atomic(&p, "log_level: debug\nsample_interval_secs: 1\n");
+        assert!(w.poll_once(), "fixed config must hot-reload");
+        assert_eq!(w.effective().log_level, "debug");
+        assert_eq!(w.accepted_reloads, 1);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -143,7 +143,7 @@ pub fn record_with_events(
 
 /// Sleep up to `duration`, waking every 50 ms to honor the shared early-close
 /// signal. Returns `false` when the signal arrived (stop), `true` otherwise.
-fn sleep_interruptible(duration: Duration, early_close: Option<&AtomicBool>) -> bool {
+pub fn sleep_interruptible(duration: Duration, early_close: Option<&AtomicBool>) -> bool {
     let Some(flag) = early_close else {
         std::thread::sleep(duration);
         return true;

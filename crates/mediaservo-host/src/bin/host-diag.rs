@@ -29,7 +29,7 @@ use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
 use mediaservo_diag::metadata::{
     CONFIG_ATTACHMENT_MEDIA_TYPE, CONFIG_ATTACHMENT_NAME, host_metadata, redact_yaml_secrets,
 };
-use mediaservo_diag::recorder::RecordContext;
+use mediaservo_diag::recorder::{RecordContext, sleep_interruptible};
 use mediaservo_diag::sampler::{
     DEFAULT_EXTERNAL_TOP_N, MediaSample, ProcessSampleConfig, samples_from_streamer_json,
 };
@@ -204,18 +204,11 @@ fn build_slice_meta(config_raw: &str, runtime: &DiagRuntimeConfig) -> SliceMeta 
     SliceMeta { metadata, attachment }
 }
 
-/// Sleep up to `duration`, waking every 50 ms to honor a shared stop flag.
-/// Returns false when the stop flag fired (caller should end the loop).
-fn sleep_until_or_early(duration: Duration, stop: &AtomicBool) -> bool {
-    let deadline = Instant::now() + duration;
-    while !stop.load(Ordering::Relaxed) {
-        let now = Instant::now();
-        if now >= deadline {
-            return true;
-        }
-        std::thread::sleep((deadline - now).min(Duration::from_millis(50)));
-    }
-    false
+/// Path of the nth rotated generation `<path>.<n>` (janitor `.1`, warden scan).
+fn rotated_path(p: &Path, n: u32) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(format!(".{n}"));
+    PathBuf::from(s)
 }
 
 /// Production WardenFs over the diag dir.
@@ -270,11 +263,7 @@ impl WardenFs for FsWarden {
             // floor ladder's step ①.
             let mut g = 1u32;
             while g <= 64 {
-                let gen_file = {
-                    let mut s = p.as_os_str().to_owned();
-                    s.push(format!(".{g}"));
-                    PathBuf::from(s)
-                };
+                let gen_file = rotated_path(p, g);
                 match std::fs::metadata(&gen_file) {
                     Ok(m) => out.push((gen_file, m.len())),
                     Err(_) => break, // generations are contiguous — a gap ends the scan
@@ -366,9 +355,7 @@ fn main() {
         runtime_arg.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("diag.runtime.yaml"));
     let mut watch = RuntimeWatch::load(&runtime_path).unwrap_or_else(|e| {
         eprintln!("host-diag: {e} — using runtime defaults");
-        let mut w = RuntimeWatch::load(Path::new("/nonexistent-never")).unwrap();
-        let _ = &mut w;
-        w
+        RuntimeWatch::defaults(&runtime_path)
     });
 
     // Ruling 40=A: resolve out_dir from the config file's instance root, never
@@ -675,17 +662,13 @@ fn main() {
                     // period longer than the slice silently stopped recording.
                     // Ruling 27=A: the sleep is interruptible on early close.
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                    if !sleep_until_or_early(janitor_period.min(remaining), &early_janitor) {
+                    if !sleep_interruptible(janitor_period.min(remaining), Some(early_janitor.as_ref())) {
                         break;
                     }
                     // Check BEFORE this cycle's rotations so `.1` is still last
                     // cycle's file.
                     for (p, size_at_rotation) in &rotated_last {
-                        let gen1 = {
-                            let mut s = p.as_os_str().to_owned();
-                            s.push(".1");
-                            PathBuf::from(s)
-                        };
+                        let gen1 = rotated_path(p, 1);
                         if let Ok(m) = std::fs::metadata(&gen1)
                             && m.len() > *size_at_rotation
                         {
@@ -712,11 +695,7 @@ fn main() {
                             );
                         }
                         if rep.rotations > 0 {
-                            let gen1 = {
-                                let mut s = p.as_os_str().to_owned();
-                                s.push(".1");
-                                PathBuf::from(s)
-                            };
+                            let gen1 = rotated_path(p, 1);
                             if let Ok(m) = std::fs::metadata(&gen1) {
                                 rotated_last.push((p.clone(), m.len()));
                             }
@@ -856,11 +835,6 @@ fn main() {
     });
 }
 
-// keep the runtime-tier type referenced even when defaults are used
-// (the watch field's type parameter is the reference).
-#[allow(dead_code)]
-fn _type_anchor(_: &DiagRuntimeConfig) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -976,7 +950,7 @@ mod tests {
     fn interruptible_sleep_stops_on_signal() {
         let stop = AtomicBool::new(false);
         let started = Instant::now();
-        assert!(sleep_until_or_early(Duration::from_millis(50), &stop));
+        assert!(sleep_interruptible(Duration::from_millis(50), Some(&stop)));
         assert!(started.elapsed() >= Duration::from_millis(40));
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -986,7 +960,7 @@ mod tests {
             setter.store(true, Ordering::Relaxed);
         });
         let started = Instant::now();
-        assert!(!sleep_until_or_early(Duration::from_secs(10), &stop));
+        assert!(!sleep_interruptible(Duration::from_secs(10), Some(&stop)));
         t.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(3), "must wake promptly");
     }
