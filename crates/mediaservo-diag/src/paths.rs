@@ -1,0 +1,155 @@
+//! Shared instance-root / path resolution (Phase S M7=A / ruling 22).
+//!
+//! Host and server config files live under `<instance>/etc/<name>.yaml` (or
+//! flat non-etc layouts); relative paths resolve against the instance root,
+//! never the process cwd. `default_out_dir` is a caller parameter so host
+//! (`run/diag`) and server (`var/diag`) share one implementation.
+
+use std::path::{Path, PathBuf};
+
+/// Instance root for a config path. A parent directory named `etc` means
+/// `<inst>/etc/<cfg>` -> `<inst>`; any other layout resolves against the
+/// config file's own directory. Empty/unresolvable -> None.
+pub fn instance_root(config: &Path) -> Option<PathBuf> {
+    if config.as_os_str().is_empty() {
+        return None;
+    }
+    let abs = if config.is_absolute() {
+        config.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(config)
+    };
+    let parent = abs.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) == Some("etc") {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+/// Resolve a path value against the instance root (absolute unchanged).
+pub fn resolve_instance_path(config: &Path, value: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        return Some(path);
+    }
+    Some(instance_root(config)?.join(path))
+}
+
+/// Resolve `diag.out_dir` from a config path with a caller-supplied default
+/// (`run/diag` host, `var/diag` server). Missing section/key uses the default;
+/// unreadable/invalid config returns None (callers choose fail-safe behavior).
+pub fn diag_out_dir_from_config_with_default(
+    config: &Path,
+    default_out_dir: &str,
+) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(config).ok()?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&raw).ok()?;
+    let out = doc
+        .get("diag")
+        .and_then(|d| d.get("out_dir"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(default_out_dir);
+    resolve_instance_path(config, out)
+}
+
+/// Host-compatible default (`run/diag`) wrapper.
+pub fn diag_out_dir_from_config(config: &Path) -> Option<PathBuf> {
+    diag_out_dir_from_config_with_default(config, "run/diag")
+}
+
+/// Canonical comparison path: resolve symlinks on the deepest existing
+/// ancestor and append the remaining components. Used for mutual-exclusion
+/// checks (diag out_dir vs compliance evidence dir).
+pub fn resolve_for_compare(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map(|c| c.join(path)).unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut suffix = Vec::new();
+    let mut cur = abs.as_path();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            let mut out = canon;
+            for part in suffix.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match cur.parent() {
+            Some(p) => {
+                if let Some(name) = cur.file_name() {
+                    suffix.push(name.to_os_string());
+                }
+                cur = p;
+            }
+            None => return abs,
+        }
+    }
+}
+
+/// True when `a` equals or is nested under `b` (canonical/real path aware).
+pub fn path_is_within(a: &Path, b: &Path) -> bool {
+    let a = resolve_for_compare(a);
+    let b = resolve_for_compare(b);
+    a == b || a.starts_with(&b)
+}
+
+/// Mutual non-nesting check for two directories (equality counts as conflict).
+pub fn paths_nested(a: &Path, b: &Path) -> bool {
+    path_is_within(a, b) || path_is_within(b, a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn resolves_etc_and_flat_and_default_argument() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inst = tmp.path();
+        std::fs::create_dir_all(inst.join("etc")).unwrap();
+        let etc_cfg = inst.join("etc/server.yaml");
+        std::fs::write(&etc_cfg, "diag:\n  out_dir: custom/diag\n").unwrap();
+        assert_eq!(instance_root(&etc_cfg), Some(inst.to_path_buf()));
+        assert_eq!(
+            diag_out_dir_from_config_with_default(&etc_cfg, "var/diag"),
+            Some(inst.join("custom/diag"))
+        );
+        std::fs::write(&etc_cfg, "{}\n").unwrap();
+        assert_eq!(
+            diag_out_dir_from_config_with_default(&etc_cfg, "var/diag"),
+            Some(inst.join("var/diag"))
+        );
+        assert_eq!(
+            diag_out_dir_from_config_with_default(&etc_cfg, "run/diag"),
+            Some(inst.join("run/diag"))
+        );
+        std::fs::write(&etc_cfg, "diag:\n  out_dir: /abs/diag\n").unwrap();
+        assert_eq!(
+            diag_out_dir_from_config_with_default(&etc_cfg, "var/diag"),
+            Some(PathBuf::from("/abs/diag"))
+        );
+        let flat = inst.join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        let flat_cfg = flat.join("host.yaml");
+        std::fs::write(&flat_cfg, "diag:\n  out_dir: x\n").unwrap();
+        assert_eq!(diag_out_dir_from_config_with_default(&flat_cfg, "run/diag"), Some(flat.join("x")));
+        assert_eq!(diag_out_dir_from_config(&inst.join("missing.yaml")), None);
+    }
+
+    #[test]
+    fn nested_check_resolves_symlink_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(real.join("diag")).unwrap();
+        std::fs::create_dir_all(real.join("evidence")).unwrap();
+        let alias = tmp.path().join("alias");
+        symlink(&real, &alias).unwrap();
+        assert!(paths_nested(&alias.join("diag"), &real.join("evidence")) == false);
+        assert!(paths_nested(&alias.join("diag"), &real.join("diag")));
+        assert!(path_is_within(&alias.join("diag/child"), &real.join("diag")));
+    }
+}

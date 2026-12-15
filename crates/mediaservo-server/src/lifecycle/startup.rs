@@ -1071,7 +1071,7 @@ mod tests {
             })
             .map(|kv| {
                 let (k, v) = kv.split_once('=').unwrap();
-                (k.to_string(), v.to_string())
+                (k.to_string(), v.trim_matches('"').to_string())
             })
             .collect();
         let cli = oxmgr_env(&dir);

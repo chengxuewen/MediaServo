@@ -783,6 +783,8 @@ fn parse_link_role(s: &str) -> Result<mediaservo_link::Role, ()> {
         "control" => Ok(mediaservo_link::Role::Control),
         "perception" => Ok(mediaservo_link::Role::Perception),
         "monitor" => Ok(mediaservo_link::Role::Monitor),
+        "logger" => Ok(mediaservo_link::Role::Logger),
+        "server" => Ok(mediaservo_link::Role::Server),
         _ => Err(()),
     }
 }

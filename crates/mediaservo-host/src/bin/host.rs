@@ -1258,6 +1258,7 @@ fn role_name(r: &Role) -> &'static str {
         Role::Perception => "perception",
         Role::Monitor => "monitor",
         Role::Logger => "logger",
+        Role::Server => "server",
         // Role is #[non_exhaustive], so a wildcard is required here.
         _ => "unknown",
     }
@@ -1625,8 +1626,9 @@ fn parse_role(s: &str) -> Result<Role, String> {
         "perception" => Ok(Role::Perception),
         "monitor" => Ok(Role::Monitor),
         "logger" => Ok(Role::Logger),
+        "server" => Ok(Role::Server),
         _ => Err(format!(
-            "unknown role: {s} (choices: capture/processor/pusher/puller/recorder/control/perception/monitor/logger)"
+            "unknown role: {s} (choices: capture/processor/pusher/puller/recorder/control/perception/monitor/logger/server)"
         )),
     }
 }

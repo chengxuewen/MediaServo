@@ -1787,6 +1787,7 @@ async fn handle_socket(
                 // O18 media-plane: key-frame request on the caller's OWN consumer
                 // (any room; not a floor command — no kind gate, no dispatcher
                 // role; ownership is checked inside the SFU manager).
+                #[cfg(feature = "sfu-mediasoup")]
                 if let Ok(sig) = serde_json::from_str::<SignalingMessage>(&text_str)
                     && let SignalingMessage::RequestKeyFrame { consumer_id } = sig
                 {

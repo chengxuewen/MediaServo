@@ -24,6 +24,11 @@ pub fn server_product() -> String {
 }
 
 /// web (caddy) process app name -- derived from the same bin_prefix.
+/// Branded server-diag binary/app name (Phase S): `<bin_prefix>server-diag`.
+pub fn server_diag_product() -> String {
+    format!("{}server-diag", brand::media_brand().bin_prefix)
+}
+
 pub fn server_web_app() -> String {
     format!("{}web", brand::media_brand().bin_prefix)
 }
@@ -60,7 +65,9 @@ pub fn parse_weaknet_port(oxfile: &str) -> Option<u16> {
     oxfile.lines().find_map(|l| {
         let t = l.trim();
         let rest = t.split("--listen").nth(1)?;
-        let rest = rest.trim().strip_prefix("127.0.0.1:")?;
+        let rest = rest.trim();
+        let rest = rest.strip_prefix("\\\"").or_else(|| rest.strip_prefix('"')).unwrap_or(rest);
+        let rest = rest.strip_prefix("127.0.0.1:")?;
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         (!digits.is_empty()).then(|| digits.parse().ok()).flatten()
     })
@@ -146,6 +153,38 @@ accounts_file: "accounts.yaml"
 # sfu:
 #   port: 20000
 #   weaknet_port: 9811
+
+# Dev-only exemptions (config-first; env override wins; DEV TREES ONLY).
+# allow_dev_credentials: true
+# allow_dev_enroll: true
+
+# TURN short-term credentials (coturn use-auth-secret); empty secret = disabled.
+# turn:
+#   secret: ""
+#   uris: ""
+#   ttl_secs: 3600
+
+# Server diagnostic black-box (Phase S). Absent in an existing server.yaml =
+# disabled (file is never rewritten by deploy/init); new installs get this
+# enabled default. Effective on restart; runtime tuning lives in diag.runtime.yaml.
+diag:
+  enabled: true
+  out_dir: "var/diag"
+  slice_duration_secs: 60
+  slice_size_bytes: 268435456
+  quota_bytes: 4294967296
+  floor_bytes: 2147483648
+  retention_secs: 259200
+  lock_budget_bytes: 1073741824
+  max_rooms_tracked: 256
+  ring_window_secs: 60
+  trigger:
+    pre_window_secs: 120
+    post_window_secs: 120
+    cpu_threshold_percent: 90.0
+    threshold_secs: 10
+    anomaly_ratio_threshold: 2.0
+    anomaly_sustain_secs: 10
 "#;
 
 /// devices.yaml empty-registry template (prod-safe -- no placeholder devices; registration goes through the admin API, C33).
@@ -258,6 +297,7 @@ pub fn render_oxfile(
     );
     let mut server_cmd = path_safe::quote_oxmgr_arg(&server_bin) + " run";
     path_safe::push_flag(&mut server_cmd, "--config", &cfg);
+    path_safe::push_flag(&mut server_cmd, "--token", &format!("{dir}/etc/link/server.token"));
     out.push_str(&format!(
         "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\n",
         t(&server_app),
@@ -317,7 +357,58 @@ pub fn render_oxfile(
         ));
         push_logs(&mut out, WEAKNET_APP, &log_dir);
     }
+    // Server diag entry (Phase S): only when server.yaml `diag.enabled` AND the
+    // server-diag binary is discoverable (prevents restart_policy=always idle
+    // storm before batch 2 produces the binary).
+    if diag_enabled_for_dir(dir_abs)
+        && let Some(sdiag) = discover_server_diag_bin(&dir_abs.join("bin"))
+    {
+        let sdiag_path = path_safe::validate_render_path(&sdiag)?;
+        let diag_app = server_diag_product();
+        let mut dcmd = path_safe::quote_oxmgr_arg(&sdiag_path) + " run";
+        path_safe::push_flag(&mut dcmd, "--config", &cfg);
+        path_safe::push_flag(
+            &mut dcmd,
+            "--runtime",
+            &format!("{dir}/etc/diag.runtime.yaml"),
+        );
+        out.push_str(&format!(
+            "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\n",
+            t(&diag_app),
+            t(&dcmd)
+        ));
+        push_logs(&mut out, &diag_app, &log_dir);
+    }
     Ok(out)
+}
+
+/// Server diag enabled state read from `<dir>/etc/server.yaml`; missing/absent
+/// diag section = disabled (ruling 2=B).
+fn diag_enabled_for_dir(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("etc").join("server.yaml"))
+        .ok()
+        .and_then(|c| serde_yaml::from_str::<mediaservo_common::config::ServerConfig>(&c).ok())
+        .and_then(|c| c.diag)
+        .map(|d| d.enabled)
+        .unwrap_or(false)
+}
+
+pub fn diag_expected_entry(dir: &Path) -> Option<String> {
+    if diag_enabled_for_dir(dir) && discover_server_diag_bin(&dir.join("bin")).is_some() {
+        Some(server_diag_product())
+    } else {
+        None
+    }
+}
+
+fn discover_server_diag_bin(dir_bin: &Path) -> Option<std::path::PathBuf> {
+    let exe = std::env::consts::EXE_SUFFIX;
+    let branded = format!("{}{exe}", server_diag_product());
+    let cargo = format!("server-diag{exe}");
+    [branded.as_str(), cargo.as_str()]
+        .into_iter()
+        .map(|n| dir_bin.join(n))
+        .find(|p| p.is_file() && super::is_executable(p))
 }
 
 /// SFU env passthrough key set -- `sfu_env_passthrough()` reads env and renders exactly per this list (drill/multi-instance port isolation).
@@ -560,11 +651,36 @@ fn strip_exe(name: &str) -> String {
 /// The command basename of an oxfile entry: first token of `command = "<bin> <args...>"`,
 /// dir stripped, literal `.exe` removed (Python guard parity: `cmd.split()` ->
 /// `Path(parts[0]).name.removesuffix(".exe")`).
+fn decode_toml_command(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn oxfile_command_argv(value: &str) -> Vec<String> {
+    path_safe::split_oxmgr_command(&decode_toml_command(value))
+}
+
 fn oxfile_cmd_stem(value: &str) -> Option<String> {
-    // Ruling 6: the command value is quoted by the renderer now, so the first *argv item* is the
-    // executable — `split_whitespace().next()` used to yield `msrtc-server"` and silently disabled
-    // the drift detection (and made the weaknet entry look stale on every init).
-    let first = path_safe::split_oxmgr_command(value).into_iter().next()?;
+    let first = oxfile_command_argv(value).into_iter().next()?;
     let name = Path::new(&first).file_name()?.to_string_lossy().into_owned();
     Some(strip_exe(&name))
 }
@@ -590,10 +706,55 @@ pub fn oxfile_migration_needed(
     expected_wnet: &str,
     wnet_present: bool,
 ) -> bool {
+    oxfile_expected_state_mismatch_impl(
+        text,
+        expected_server,
+        expected_wnet,
+        wnet_present,
+        None,
+        false,
+        false,
+    )
+}
+
+/// Full expected-state migration predicate (Phase S ruling 6): also checks
+/// the server `--token` flag and whether the server-diag app entry matches the
+/// `diag.enabled && binary present` expectation.
+pub fn oxfile_expected_state_mismatch(
+    text: &str,
+    expected_server: &str,
+    expected_wnet: &str,
+    wnet_present: bool,
+    expected_diag: Option<&str>,
+    diag_present_in_file: bool,
+) -> bool {
+    oxfile_expected_state_mismatch_impl(
+        text,
+        expected_server,
+        expected_wnet,
+        wnet_present,
+        expected_diag,
+        diag_present_in_file,
+        true,
+    )
+}
+
+fn oxfile_expected_state_mismatch_impl(
+    text: &str,
+    expected_server: &str,
+    expected_wnet: &str,
+    wnet_present: bool,
+    expected_diag: Option<&str>,
+    diag_present_in_file: bool,
+    require_server_token: bool,
+) -> bool {
     let mut stale = false;
     let mut cur_app: Option<String> = None;
     let mut in_env = false;
     let mut saw_wnet_entry = false;
+    let mut saw_diag_entry = false;
+    let mut server_had_token = false;
+    let mut server_seen = false;
     for line in text.lines() {
         let t = line.trim();
         if t == "[[apps]]" {
@@ -601,33 +762,54 @@ pub fn oxfile_migration_needed(
             in_env = false;
             continue;
         }
-        // first `name = ...` line after an [[apps]] header owns the entry (Python verbatim:
-        // startswith("name") -- the [defaults] namespace line lands here too in the original,
-        // same quirk kept: it only ever names an app, and a brand namespace never equals
-        // "weaknet-serve", so the seen-set stays correct)
         if t.starts_with("name") && t.contains('=') && cur_app.is_none() {
             cur_app = t.split('=').nth(1).map(|s| s.trim().trim_matches('"').to_string());
             saw_wnet_entry |= cur_app.as_deref() == Some(WEAKNET_APP);
+            if let Some(exp) = expected_diag
+                && cur_app.as_deref() == Some(exp)
+            {
+                saw_diag_entry = true;
+            }
             continue;
         }
         if t.starts_with('[') {
             in_env = t == "[apps.env]";
             continue;
         }
-        // Python swallows `=` lines inside [apps.env] into the env capture -- a command line
-        // there is env text, never convicted (and never read by oxmgr either).
         if in_env || cur_app.is_none() || !t.starts_with("command") || !t.contains('=') {
             continue;
         }
         let value = t.split('=').nth(1).unwrap_or_default().trim().trim_matches('"');
+        let argv = oxfile_command_argv(value);
         let Some(stem) = oxfile_cmd_stem(value) else {
             continue;
         };
         if stem.ends_with("-server") && stem != expected_server {
             stale = true;
         }
+        if stem.ends_with("-server") && stem == expected_server {
+            server_seen = true;
+            if argv.iter().any(|a| a == "--token") {
+                server_had_token = true;
+            }
+        }
         if cur_app.as_deref() == Some(WEAKNET_APP) && stem != expected_wnet {
             stale = true;
+        }
+    }
+    if require_server_token && server_seen && !server_had_token {
+        stale = true;
+    }
+    match expected_diag {
+        Some(exp) => {
+            if !saw_diag_entry || !diag_present_in_file || !text.contains(exp) {
+                stale = true;
+            }
+        }
+        None => {
+            if saw_diag_entry || diag_present_in_file {
+                stale = true;
+            }
         }
     }
     stale || (wnet_present && !saw_wnet_entry)
@@ -747,8 +929,9 @@ mod tests {
         .expect("render_oxfile");
         assert_eq!(a, b, "same input must be byte-identical");
         assert!(a.contains("namespace = \"mediaservo-server\""));
-        assert!(a.contains("run --config /opt/ms/etc/server.yaml"));
-        assert!(a.contains("caddy run --config /opt/ms/etc/Caddyfile --adapter caddyfile"));
+        assert!(a.contains("run --config \\\"/opt/ms/etc/server.yaml\\\""));
+        assert!(a.contains("--token \\\"/opt/ms/etc/link/server.token\\\""));
+        assert!(a.contains("caddy\\\" run --config \\\"/opt/ms/etc/Caddyfile\\\" --adapter \\\"caddyfile\\\""));
         assert!(a.contains("MEDIASERVO_SFU_PORT = \"20012\""));
         assert!(a.contains("/opt/ms/run/logs/mediaservo-server.out.log"));
         // Different dirs -> different content
@@ -831,7 +1014,7 @@ mod tests {
         assert!(oxfile_has_weaknet(&yes), "presence check single point = render_oxfile [M-1]");
         assert!(
             yes.contains(&format!(
-                "command = \"{d}/bin/mediaservo-weaknet serve --listen {} --token-file {d}/run/weaknet.token\"",
+                "command = \"\\\"{d}/bin/mediaservo-weaknet\\\" serve --listen \\\"{}\\\" --token-file \\\"{d}/run/weaknet.token\\\"\"",
                 weaknet_listen(WEAKNET_SERVE_PORT)
             )),
             "fully absolute form [mn6] + token-file"
@@ -1290,31 +1473,8 @@ mod tests {
         assert!(yaml.contains("weaknet_port:"));
     }
 
-    /// All pub field names of ServerConfig -- checked one by one against mediaservo-common/src/config.rs `ServerConfig`
-    /// in the field (the 10-12 count = 16, see the array). **A newly added pub field must enter this array + the template
-    /// comments in the same commit**, else this audit gate goes red (PLAN S2.6 guards against comment rot). config.rs has no `#[serde(rename)]`
-    /// (verified by hand), so field names = YAML key names verbatim.
-    const SERVER_CONFIG_PUB_FIELDS: &[&str] = &[
-        "version",
-        "listen",
-        "room_capacity",
-        "psk",
-        "jwt_secret",
-        "admin_jwt_secret",
-        "rate_limit",
-        "ws_max_message_size",
-        "consumer_limit_per_stream",
-        "tls",
-        "devices_file",
-        "accounts_file",
-        "api_keys_file",
-        "api_token_ttl_secs",
-        "sfu",
-        "web",
-    ];
-
-    /// The escape valve for fields legally appearing in the template only as prose (not as `key:` lines) = (field, reason).
-    /// Currently sfu/web both carry key shapes via commented examples `# sfu:`/`# web:`, so they take the regular traversal and this table is empty.
+    /// Template coverage derived automatically from `ServerConfig::default()`
+    /// serialization (ruling 25): no hand-maintained field array.
     const TEMPLATE_PROSE_ONLY_FIELDS: &[(&str, &str)] = &[];
 
     /// Key-boundary predicate: after stripping the `#` comment prefix, a line starting with `field:` = that field has a key-shaped example.
@@ -1331,16 +1491,76 @@ mod tests {
 
     #[test]
     fn server_yaml_template_covers_all_pub_fields() {
+        use mediaservo_common::config::ServerConfig;
+        let value = serde_yaml::to_value(ServerConfig::default()).expect("serialize default");
+        let map = value.as_mapping().expect("mapping");
         let mut missing = Vec::new();
-        for field in SERVER_CONFIG_PUB_FIELDS {
-            let excepted = TEMPLATE_PROSE_ONLY_FIELDS.iter().any(|(f, _)| f == field);
+        for key in map.keys() {
+            let field = key.as_str().unwrap_or_default();
+            if field.is_empty() {
+                continue;
+            }
+            let excepted = TEMPLATE_PROSE_ONLY_FIELDS.iter().any(|(f, _)| *f == field);
             if !excepted && !template_has_key(field) {
-                missing.push(*field);
+                missing.push(field.to_string());
             }
         }
         assert!(
             missing.is_empty(),
-            "SERVER_YAML_TEMPLATE missing a field key-shape comment (a new ServerConfig pub field must add a comment + enter this table in the same commit): {missing:?}"
+            "SERVER_YAML_TEMPLATE missing a field key-shape comment (a new ServerConfig pub field must add a template key in the same commit): {missing:?}"
         );
+        assert!(template_has_key("diag"), "new install template must explicitly enable diag");
+        assert!(template_has_key("allow_dev_credentials"));
+        assert!(template_has_key("allow_dev_enroll"));
+        assert!(template_has_key("turn"));
+    }
+
+    #[test]
+    fn docker_seed_server_yaml_matches_template_diag_defaults() {
+        let seed = include_str!("../../../../config/server.docker.yaml");
+        let cfg: mediaservo_common::config::ServerConfig =
+            serde_yaml::from_str(seed).expect("config/server.docker.yaml must parse");
+        assert_eq!(cfg.diag, Some(mediaservo_common::config::ServerDiagConfig::default()));
+        let tpl = render_server_yaml("p", "j");
+        let tcfg: mediaservo_common::config::ServerConfig =
+            serde_yaml::from_str(&tpl).expect("template parses");
+        assert_eq!(tcfg.diag, Some(mediaservo_common::config::ServerDiagConfig::default()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oxfile_renders_diag_only_when_enabled_and_binary_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let srv = dir.join("bin").join(server_product());
+        let render = || render_oxfile(dir, &srv, "caddy", &[], WEAKNET_SERVE_PORT).unwrap();
+        // absent config -> diag disabled
+        assert!(!render().contains(&format!("name = \"{}\"", server_diag_product())));
+        // enabled but binary missing -> no entry (batch 1 gate)
+        std::fs::write(dir.join("etc/server.yaml"), "listen: {}\ndiag:\n  enabled: true\n").unwrap();
+        assert!(!render().contains(&format!("name = \"{}\"", server_diag_product())));
+        // binary present -> entry rendered with runtime/config wiring
+        touch_exec_bin(dir, &server_diag_product());
+        let yes = render();
+        assert!(yes.contains(&format!("name = \"{}\"", server_diag_product())));
+        assert!(yes.contains("--runtime"));
+        assert!(yes.contains("--token"));
+        // migration expected-state detects missing diag entry and missing --token
+        let tok = yes.replace("--token", "--no-token");
+        assert!(oxfile_expected_state_mismatch(
+            &tok, &server_product(), "mediaservo-weaknet", false,
+            Some(&server_diag_product()), true
+        ));
+        let dropped = yes.replace(&format!("name = \"{}\"", server_diag_product()), "name = \"other\"");
+        assert!(oxfile_expected_state_mismatch(
+            &dropped, &server_product(), "mediaservo-weaknet", false,
+            Some(&server_diag_product()), true
+        ));
+        assert!(!oxfile_expected_state_mismatch(
+            &yes, &server_product(), "mediaservo-weaknet", false,
+            Some(&server_diag_product()), true
+        ));
     }
 }

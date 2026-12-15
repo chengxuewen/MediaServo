@@ -22,6 +22,8 @@ mcap = { version = "0.26", default-features = false, features = ["lz4"] }
 # (diag side) of `diag/log/<role>`. link itself is unchanged (ACL presets
 # already landed with 7714b0a4).
 mediaservo-link = { path = "../mediaservo-link" }
+mediaservo-common = { path = "../mediaservo-common" }
+libc = "0.2"
 # FrameStream::recv is async — the diag drain loop drives it on a runtime.
 tokio = { version = "1", features = ["rt", "time"] }
 # Runtime-tier config parses yaml (B2-3; struct tier rides host.yaml's
@@ -30,4 +32,9 @@ serde_yaml = "0.9"
 # Bundle checksum ledger (ruling S-5=A, 2026-12-11): sha2 was already
 # in Cargo.lock via common/host/server — this adds the edge, not a crate.
 sha2 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+hmac = "0.12"
 
+
+[dev-dependencies]
+tempfile = "3"

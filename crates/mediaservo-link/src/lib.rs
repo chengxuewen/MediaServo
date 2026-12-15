@@ -22,7 +22,7 @@ pub mod signal;
 pub mod token;
 
 pub use acl::{NodeAcl, Role};
-pub use bus::framebus::FrameBus;
+pub use bus::framebus::{FrameBus, OpenPreset};
 pub use caps::Caps;
 pub use error::LinkError;
 pub use frame::{FrameMeta, FrameRef, FrameStream};

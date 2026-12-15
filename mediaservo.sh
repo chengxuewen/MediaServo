@@ -484,9 +484,9 @@ _ms_deploy_via_target() {
         _ms_probe_lib="$ROOT/.pixi/envs/default/lib"
         [ -d "$_ms_probe_lib" ] || _ms_probe_lib=""
         if [ -n "$_ms_probe_lib" ]; then
-            _ms_probe_env="LD_LIBRARY_PATH=${_ms_probe_lib}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            _ms_probe_env="LD_LIBRARY_PATH=${_ms_probe_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH:-}}"
         else
-            _ms_probe_env="LD_LIBRARY_PATH=${LD_LIBRARY_PATH}"
+            _ms_probe_env="LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}"
         fi
         if [ -x "$main_bin" ] && ! env -u MEDIASERVO_BRAND "$_ms_probe_env" "$main_bin" version 2>/dev/null \
             | grep -qE '^[A-Za-z0-9][A-Za-z0-9_-]* [0-9]+\.[0-9]+\.[0-9]+$'; then

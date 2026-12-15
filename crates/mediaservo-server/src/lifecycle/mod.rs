@@ -22,10 +22,41 @@ use reap::{DirectReason, LiveProc, ProcKind, ReapStep, StepOutcome};
 use templates::{
     DEFAULT_WEB_PORT, SFU_ENV_KEYS, WEAKNET_APP, WEAKNET_SERVE_PORT, caddyfile_migration_needed,
     gen_secret, instance_daemon_port, looks_like_oxfile, manual_env_keys, merge_manual_env,
-    oxfile_has_weaknet, oxfile_migration_needed, parse_listen_port, parse_weaknet_port,
+    oxfile_expected_state_mismatch, oxfile_has_weaknet, oxfile_migration_needed, parse_listen_port, parse_weaknet_port,
     parse_web_port, render_admin_account, render_caddyfile, render_oxfile, render_server_yaml,
     resolve_port, server_product, server_web_app, weaknet_guard_shape, weaknet_listen,
 };
+
+#[cfg(test)]
+static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+struct TestEnvGuard(Option<std::sync::MutexGuard<'static, ()>>);
+
+#[cfg(test)]
+impl Drop for TestEnvGuard {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            std::thread_local! {
+                static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            }
+            HELD.with(|h| h.set(false));
+        }
+    }
+}
+
+#[cfg(test)]
+fn test_env_guard() -> TestEnvGuard {
+    std::thread_local! {
+        static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if HELD.with(|h| h.get()) {
+        return TestEnvGuard(None);
+    }
+    let g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    HELD.with(|h| h.set(true));
+    TestEnvGuard(Some(g))
+}
 
 /// Admin-plane subcommand table (main.rs dispatch predicate). `run` is not listed -- it goes to daemon mode (explicit form).
 pub const LIFECYCLE_CMDS: &[&str] = &[
@@ -197,12 +228,22 @@ fn env_or_gen_secret() -> Result<(String, bool), String> {
 }
 
 fn init_instance(dir: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    let _env_guard = test_env_guard();
     let etc = dir.join("etc");
     let run = dir.join("run");
     std::fs::create_dir_all(&etc)
         .map_err(|e| format!("failed to create {}: {e}", etc.display()))?;
     std::fs::create_dir_all(run.join("logs"))
         .map_err(|e| format!("failed to create run dir: {e}"))?;
+    let var = dir.join("var");
+    std::fs::create_dir_all(&var)
+        .map_err(|e| format!("failed to create {}: {e}", var.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&var, std::fs::Permissions::from_mode(0o755));
+    }
 
     // 0. bF3 port: stale migration BEFORE the exists-skips of steps 4/5 (see migrate_stale_files).
     migrate_stale_files(dir)?;
@@ -225,6 +266,9 @@ fn init_instance(dir: &Path) -> Result<(), String> {
             }
         );
     }
+
+    // 1b. link credentials + diag machine key + diag runtime sample (Phase S)
+    init_link_and_diag_files(dir)?;
 
     // 2. Empty registry templates (admin-plane C33; written only per missing file)
     let registry_templates = [
@@ -280,6 +324,105 @@ fn init_instance(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const SERVER_TOKEN_TTL_SECS: u64 = 10 * 365 * 24 * 3600;
+
+/// Write private file 0600 (server init credentials).
+fn write_private_init(path: &Path, data: &[u8]) -> Result<(), String> {
+    let mut f = std::fs::File::create(path)
+        .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+    }
+    f.write_all(data).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// Generate/reuse link signing key + server.token (Server role), machine capture key
+/// (0600, header key id) and the commented diag.runtime.yaml sample (all idempotent).
+fn init_link_and_diag_files(dir: &Path) -> Result<(), String> {
+    use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
+    use mediaservo_link::{CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, NodeAcl, NodeId, Role, TokenFile};
+
+    let link = dir.join("etc").join("link");
+    std::fs::create_dir_all(&link)
+        .map_err(|e| format!("failed to create {}: {e}", link.display()))?;
+    let pem_path = link.join("signing.pem");
+    let pem: Vec<u8> = if pem_path.exists() {
+        std::fs::read(&pem_path).map_err(|e| format!("read {}: {e}", pem_path.display()))?
+    } else {
+        let mut csprng = rand_core::OsRng;
+        let signing = ed25519_dalek::SigningKey::generate(&mut csprng);
+        let doc = signing.to_pkcs8_pem(pkcs8::LineEnding::LF).map_err(|e| e.to_string())?;
+        let pem = doc.as_bytes().to_vec();
+        write_private_init(&pem_path, &pem)?;
+        println!("generated {} (Ed25519 private key, 0600)", pem_path.display());
+        pem
+    };
+    let dalek = ed25519_dalek::SigningKey::from_pkcs8_pem(&String::from_utf8_lossy(&pem))
+        .map_err(|e| format!("{} is not a valid PKCS#8 Ed25519 private key: {e}", pem_path.display()))?;
+    let pub_pem = dalek
+        .verifying_key()
+        .to_public_key_pem(pkcs8::LineEnding::LF)
+        .map_err(|e| format!("export public key: {e}"))?;
+    let pub_path = link.join("signing.pub");
+    if !pub_path.exists() || std::fs::read_to_string(&pub_path).ok().as_deref() != Some(pub_pem.as_str()) {
+        std::fs::write(&pub_path, pub_pem.as_bytes())
+            .map_err(|e| format!("write {}: {e}", pub_path.display()))?;
+    }
+
+    let token_path = link.join("server.token");
+    let token_ok = (|| -> Option<()> {
+        let bytes = std::fs::read(&token_path).ok()?;
+        let (vk, token) = TokenFile::decode(&bytes).ok()?;
+        if vk.pem() != pub_pem.as_bytes() {
+            return None;
+        }
+        let claims = token.verify(&vk).ok()?;
+        if claims.role != Role::Server || claims.node_id != "server" {
+            return None;
+        }
+        Some(())
+    })().is_some();
+    if !token_ok {
+        let acl = NodeAcl::for_role(NodeId::new("server"), Role::Server);
+        let sk = Ed25519SigningKey::from_pem(&pem);
+        let token = CapabilityToken::sign_with_wire_versions(
+            &acl,
+            SERVER_TOKEN_TTL_SECS,
+            &sk,
+            vec![0, 1],
+        )
+        .map_err(|e| format!("sign server.token: {e}"))?;
+        let vk = Ed25519VerifyingKey::from_pem(pub_pem.as_bytes());
+        let bytes = TokenFile::encode(&token, &vk);
+        write_private_init(&token_path, &bytes)?;
+        println!("generated {} (Role::Server token, 0600)", token_path.display());
+    }
+
+    let key_path = dir.join("etc").join("diag-capture.key");
+    if mediaservo_diag::capture_key::CaptureKey::create_if_missing(&key_path)
+        .map_err(|e| format!("{}: {e}", key_path.display()))?
+    {
+        println!("generated {} (0600, header key id)", key_path.display());
+    }
+
+    let runtime_path = dir.join("etc").join("diag.runtime.yaml");
+    if runtime_path.exists() {
+        eprintln!("init: {} already exists, skipping", runtime_path.display());
+    } else {
+        let sample = mediaservo_diag::config::runtime_yaml_template();
+        let parsed: mediaservo_diag::config::DiagRuntimeConfig = serde_yaml::from_str(&sample)
+            .map_err(|e| format!("runtime sample invalid: {e}"))?;
+        parsed.validate().map_err(|e| format!("runtime sample invalid: {e}"))?;
+        std::fs::write(&runtime_path, sample)
+            .map_err(|e| format!("write {}: {e}", runtime_path.display()))?;
+        println!("generated {}", runtime_path.display());
+    }
+    Ok(())
+}
+
 /// Deploy-time oxfile/Caddyfile staleness guard, ported from Python
 /// `_drop_stale_server_oxfile` into the managed binary (S6 batch-4 precondition).
 ///
@@ -299,10 +442,21 @@ fn init_instance(dir: &Path) -> Result<(), String> {
 fn migrate_stale_files(dir: &Path) -> Result<(), String> {
     let (wnet_present, expected_wnet) = weaknet_guard_shape(&dir.join("bin"));
     let expected_server = server_product();
+    let expected_diag = templates::diag_expected_entry(dir);
     let oxfile = dir.join("run").join("oxfile.toml");
-    if let Ok(text) = std::fs::read_to_string(&oxfile)
-        && oxfile_migration_needed(&text, &expected_server, &expected_wnet, wnet_present)
-    {
+    let stale = std::fs::read_to_string(&oxfile).ok().map(|text| {
+        let diag_name = templates::server_diag_product();
+        let diag_in_file = text.contains(&format!("name = \"{diag_name}\""));
+        oxfile_expected_state_mismatch(
+            &text,
+            &expected_server,
+            &expected_wnet,
+            wnet_present,
+            expected_diag.as_deref(),
+            diag_in_file,
+        ) || oxfile_migration_needed(&text, &expected_server, &expected_wnet, wnet_present)
+    }).unwrap_or(false);
+    if stale {
         let bak = dir.join("run").join("oxfile.toml.bak");
         std::fs::rename(&oxfile, &bak).map_err(|e| {
             format!("stale-oxfile rotation {} -> {}: {e}", oxfile.display(), bak.display())
@@ -578,7 +732,12 @@ fn start_impl(dir: &Path, no_web_flag: bool, verb: &str) -> i32 {
         );
         return 2;
     }
-    // oxfile: the init output wins (manual edits preserved -- the drill's SFU port injection path); re-render only if missing
+    // Expected-state convergence (Phase S ruling 6): rotate drifted oxfile/Caddyfile
+    // to .bak and re-render (manual env re-absorbed).
+    if let Err(e) = migrate_stale_files(dir) {
+        eprintln!("{verb}: {e}");
+        return 1;
+    }
     let oxfile = dir.join("run").join("oxfile.toml");
     if !oxfile.exists()
         && let Err(e) = write_oxfile(&dir.join("run"))
@@ -1583,6 +1742,53 @@ mod tests {
         assert!(run.join("oxfile.toml.bak").exists() && etc.join("Caddyfile").exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn init_generates_link_token_capture_key_runtime_and_var() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        init_instance(dir).expect("init");
+        assert!(dir.join("var").is_dir(), "var directory created");
+        for rel in ["etc/link/signing.pem", "etc/link/server.token", "etc/diag-capture.key"] {
+            let md = std::fs::metadata(dir.join(rel)).expect(rel);
+            assert_eq!(md.permissions().mode() & 0o777, 0o600, "{rel} must be 0600");
+        }
+        let pem = std::fs::read_to_string(dir.join("etc/link/signing.pem")).unwrap();
+        let token_bytes = std::fs::read(dir.join("etc/link/server.token")).unwrap();
+        let (vk, token) = mediaservo_link::TokenFile::decode(&token_bytes).expect("token decodes");
+        let claims = token.verify(&vk).expect("token verifies");
+        assert_eq!(claims.role, mediaservo_link::Role::Server);
+        assert_eq!(claims.node_id, "server");
+        let pub_pem = std::fs::read_to_string(dir.join("etc/link/signing.pub")).unwrap();
+        assert_eq!(vk.pem(), pub_pem.as_bytes());
+        assert!(pem.contains("BEGIN PRIVATE KEY"));
+        // machine key load validates and has stable key id
+        let key_before = std::fs::read(dir.join("etc/diag-capture.key")).unwrap();
+        let key = mediaservo_diag::capture_key::CaptureKey::load(&dir.join("etc/diag-capture.key"))
+            .expect("capture key loads");
+        assert!(!key.key_id.is_empty());
+        // runtime sample is valid and loadable
+        let rt = dir.join("etc/diag.runtime.yaml");
+        let rt_raw = std::fs::read_to_string(&rt).unwrap();
+        let parsed: mediaservo_diag::config::DiagRuntimeConfig =
+            serde_yaml::from_str(&rt_raw).expect("runtime sample parses");
+        parsed.validate().expect("runtime sample validates");
+        let _watch = mediaservo_diag::watch::RuntimeWatch::load(&rt).expect("runtime watch load");
+        // second init idempotent: capture key + token preserved; deleted token reissued
+        init_instance(dir).expect("second init");
+        assert_eq!(std::fs::read(dir.join("etc/diag-capture.key")).unwrap(), key_before);
+        std::fs::remove_file(dir.join("etc/link/server.token")).unwrap();
+        init_instance(dir).expect("init after token delete");
+        assert!(dir.join("etc/link/server.token").exists(), "missing token reissued");
+        // public-key mismatch token reissued against current signing.pem
+        let bad = b"not a token";
+        std::fs::write(dir.join("etc/link/server.token"), bad).unwrap();
+        init_instance(dir).expect("init after corrupt token");
+        let bytes = std::fs::read(dir.join("etc/link/server.token")).unwrap();
+        assert!(mediaservo_link::TokenFile::decode(&bytes).is_ok(), "corrupt token reissued");
+    }
+
     #[test]
     fn admin_bootstrap_is_idempotent() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1666,7 +1872,7 @@ mod tests {
         write_oxfile(&dir.join("run")).expect("write oxfile");
         let ox = std::fs::read_to_string(dir.join("run").join("oxfile.toml")).expect("read ox");
         assert!(
-            ox.contains("serve --listen 127.0.0.1:9811"),
+            ox.contains("serve --listen \\\"127.0.0.1:9811\\\""),
             "weaknet_port renders into the oxfile --listen (both products share a source)"
         );
     }
@@ -1844,6 +2050,7 @@ mod psk_bootstrap_tests {
     // process-global; edition-2024 set_var is unsafe -- precedent: tests/integration_test.rs).
     #[test]
     fn psk_bootstrap_states_and_first_writer_wins() {
+        let _env_guard = test_env_guard();
         // 1) legal value -> used verbatim
         let legal = "smoke-psk-abcdef-0123456789";
         unsafe { std::env::set_var("MEDIASERVO_PSK", legal) };

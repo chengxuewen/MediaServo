@@ -100,3 +100,25 @@ sfu:
 #tls:
 #  cert_path: "/etc/mediaservo/tls.crt"
 #  key_path: "/etc/mediaservo/tls.key"
+
+# ------------------------------------------------------------- diag --------
+# Server diagnostic black-box (Phase S). YAML-only (no env fallback).
+# Absent in an existing server.yaml = disabled; new installs default enabled.
+diag:
+  enabled: true
+  out_dir: "var/diag"
+  slice_duration_secs: 60
+  slice_size_bytes: 268435456
+  quota_bytes: 4294967296
+  floor_bytes: 2147483648
+  retention_secs: 259200
+  lock_budget_bytes: 1073741824
+  max_rooms_tracked: 256
+  ring_window_secs: 60
+  trigger:
+    pre_window_secs: 120
+    post_window_secs: 120
+    cpu_threshold_percent: 90.0
+    threshold_secs: 10
+    anomaly_ratio_threshold: 2.0
+    anomaly_sustain_secs: 10

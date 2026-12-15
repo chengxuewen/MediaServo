@@ -28,6 +28,9 @@ pub enum Role {
     /// are not bus participants but must still get their logs into the blackbox
     /// (audio, emergency). Least privilege: they cannot read video/telemetry.
     Logger,
+    /// Server diag namespace publisher (2026-12-15 Phase S): publishes
+    /// telemetry/server/* + diag/log/server, never subscribes.
+    Server,
 }
 
 impl std::fmt::Display for Role {
@@ -43,6 +46,7 @@ impl std::fmt::Display for Role {
             Self::Perception => "perception",
             Self::Monitor => "monitor",
             Self::Logger => "logger",
+            Self::Server => "server",
         };
         f.write_str(name)
     }
@@ -121,6 +125,13 @@ impl NodeAcl {
             // Log-only: publish its own log channel, read nothing (least
             // privilege for non-data-plane processes).
             Role::Logger => (vec!["diag/log/*".into()], vec![]),
+            // Server diagnostic publisher: only its dedicated namespace + own
+            // log topic; zero subscribe rights (server-diag uses the restricted
+            // read-only open preset, not a Server token).
+            Role::Server => (
+                vec!["telemetry/server/*".into(), "diag/log/server".into()],
+                vec![],
+            ),
         };
         Self { node_id, role, publish_allow, subscribe_allow }
     }
@@ -142,7 +153,14 @@ impl NodeAcl {
 
     /// Whether publishing this topic is allowed; denials write an audit log (D237 + C15).
     pub fn can_publish(&self, topic: &FrameTopic) -> bool {
-        let ok = self.publish_allow.iter().any(|p| topic.matches(p));
+        // Role-based negative namespace rule (Phase S ruling 16): independently
+        // of a token's embedded ACL (old telemetry/* wildcard tokens stay
+        // decodable), no role except Server may publish the server namespace.
+        // Other diag/log/* cross-role spoofing remains a documented limitation.
+        let t = topic.as_str();
+        let server_ns = t.starts_with("telemetry/server/") || t == "diag/log/server";
+        let ok = (self.role == Role::Server || !server_ns)
+            && self.publish_allow.iter().any(|p| topic.matches(p));
         if !ok {
             tracing::warn!(
                 node = %self.node_id.as_str(),
@@ -164,5 +182,72 @@ impl NodeAcl {
             );
         }
         ok
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> FrameTopic { FrameTopic::new(s) }
+
+    #[test]
+    fn all_roles_round_trip_display_and_serde() {
+        let roles = [
+            Role::Capture, Role::Processor, Role::Pusher, Role::Puller,
+            Role::Recorder, Role::Control, Role::Perception, Role::Monitor,
+            Role::Logger, Role::Server,
+        ];
+        for r in roles {
+            let name = r.to_string();
+            let json = serde_json::to_string(&r).unwrap();
+            let back: Role = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, r);
+            assert_eq!(name, match r {
+                Role::Capture => "capture", Role::Processor => "processor",
+                Role::Pusher => "pusher", Role::Puller => "puller",
+                Role::Recorder => "recorder", Role::Control => "control",
+                Role::Perception => "perception", Role::Monitor => "monitor",
+                Role::Logger => "logger", Role::Server => "server",
+            });
+        }
+    }
+
+    #[test]
+    fn server_acl_is_tightly_scoped() {
+        let acl = NodeAcl::for_role(NodeId::new("srv"), Role::Server);
+        assert!(acl.can_publish(&t("telemetry/server/rooms")));
+        assert!(acl.can_publish(&t("telemetry/server/sfu")));
+        assert!(acl.can_publish(&t("diag/log/server")));
+        assert!(!acl.can_publish(&t("telemetry/other")));
+        assert!(!acl.can_publish(&t("video/raw/cam0")));
+        assert!(!acl.can_subscribe(&t("telemetry/server/rooms")));
+        assert!(!acl.can_subscribe(&t("diag/log/agent")));
+    }
+
+    #[test]
+    fn non_server_roles_cannot_publish_server_namespace_even_with_wildcard_token() {
+        // Simulate an old telemetry/* + diag/log/* token embedded ACL.
+        let old = NodeAcl {
+            node_id: NodeId::new("old-pusher"),
+            role: Role::Pusher,
+            publish_allow: vec!["telemetry/*".into(), "diag/log/*".into()],
+            subscribe_allow: vec!["video/*".into()],
+        };
+        assert!(old.can_publish(&t("telemetry/other")));
+        assert!(!old.can_publish(&t("telemetry/server/rooms")));
+        assert!(!old.can_publish(&t("diag/log/server")));
+        assert!(old.can_publish(&t("diag/log/agent")));
+        // Logger/Monitor/Recorder wildcard logs also cannot forge the server log.
+        for role in [Role::Logger, Role::Monitor, Role::Recorder, Role::Capture] {
+            let a = NodeAcl {
+                node_id: NodeId::new("x"), role,
+                publish_allow: vec!["telemetry/*".into(), "diag/log/*".into()],
+                subscribe_allow: vec!["telemetry/server/*".into(), "diag/log/*".into()],
+            };
+            assert!(!a.can_publish(&t("telemetry/server/sfu")), "{role:?}");
+            assert!(!a.can_publish(&t("diag/log/server")), "{role:?}");
+        }
     }
 }

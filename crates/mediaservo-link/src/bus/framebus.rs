@@ -48,6 +48,15 @@ pub struct DiscoveredTopic {
 }
 
 /// Frame bus (one instance per node; register-on-attach, D235).
+/// Credential-free read-only open-attach preset (Phase S ruling 21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenPreset {
+    /// Legacy host monitoring surface: video/* + telemetry/* + diag/log/*.
+    Monitor,
+    /// Server-diag restricted surface: telemetry/server/* + diag/log/* only.
+    ServerDiag,
+}
+
 pub struct FrameBus {
     node: Node<ipc_threadsafe::Service>,
     acl: NodeAcl,
@@ -225,6 +234,17 @@ impl FrameBus {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        Self::attach_open_scoped(OpenPreset::Monitor, topics)
+    }
+
+    /// Credential-free read-only attach with an explicit preset (Phase S
+    /// ruling 21): `Monitor` keeps the legacy attach_open semantics;
+    /// `ServerDiag` allows only `telemetry/server/*` + `diag/log/*` (no video).
+    pub fn attach_open_scoped<I, S>(preset: OpenPreset, topics: I) -> Result<Self, LinkError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
         let subscribe_allow: Vec<String> = topics.into_iter().map(Into::into).collect();
         // D4: an empty list is a programming error (never "subscribe to everything").
         if subscribe_allow.is_empty() {
@@ -243,21 +263,29 @@ impl FrameBus {
             }
         }
         let node_id = NodeId::new(unique_local_node_id());
-        let monitor = NodeAcl::for_role(node_id.clone(), Role::Monitor);
-        // Ruling 11 (+ review A1): hard-limit to the Monitor preset. A bare family name is
+        let preset_acl = match preset {
+            OpenPreset::Monitor => NodeAcl::for_role(node_id.clone(), Role::Monitor),
+            OpenPreset::ServerDiag => NodeAcl {
+                node_id: node_id.clone(),
+                role: Role::Monitor,
+                publish_allow: Vec::new(),
+                subscribe_allow: vec!["telemetry/server/*".into(), "diag/log/*".into()],
+            },
+        };
+        // Ruling 11 (+ review A1): hard-limit to the selected preset. A bare family name is
         // rejected on purpose: `FrameTopic::matches("video/*")` requires the `video/` prefix, so
         // admitting bare `video` here would attach fine and then deny every subscribe (silent
         // zero frames).
         for pattern in &subscribe_allow {
             let allowed =
-                monitor.subscribe_allow.iter().any(|preset| match preset.strip_suffix("/*") {
+                preset_acl.subscribe_allow.iter().any(|allowed_pat| match allowed_pat.strip_suffix("/*") {
                     Some(pfx) => pattern.starts_with(&format!("{pfx}/")),
-                    None => pattern == preset,
+                    None => pattern == allowed_pat,
                 });
             if !allowed {
                 // Name-family mismatch, not an existence question: no node exists yet, so
                 // no probe (adjudication 14=A — denial paths must not create resources).
-                return Err(monitor.denial(pattern, false, None));
+                return Err(preset_acl.denial(pattern, false, None));
             }
         }
         let acl =

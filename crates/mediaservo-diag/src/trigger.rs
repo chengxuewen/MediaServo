@@ -109,51 +109,9 @@ pub struct TriggerSession {
     pub refused: usize,
 }
 
-/// Trigger configuration (struct tier — numbers are O2/B0b placeholders
-/// until measured; the semantics are fixed by rulings 13/14/15).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TriggerConfig {
-    /// Pre-window seconds (slices closed within this before the trigger).
-    #[serde(default = "default_pre_window_secs")]
-    pub pre_window_secs: u64,
-    /// Post-window seconds (slices closing within this after the trigger).
-    #[serde(default = "default_post_window_secs")]
-    pub post_window_secs: u64,
-    /// Resource path: CPU percent crossing this for `threshold_secs`
-    /// consecutive samples fires (V4/A10: threshold held for T seconds).
-    #[serde(default = "default_cpu_threshold_percent")]
-    pub cpu_threshold_percent: f32,
-    /// Consecutive seconds the threshold must hold (T of V4).
-    #[serde(default = "default_threshold_secs")]
-    pub threshold_secs: u64,
-}
-
-fn default_pre_window_secs() -> u64 {
-    120
-}
-fn default_post_window_secs() -> u64 {
-    120
-}
-fn default_cpu_threshold_percent() -> f32 {
-    90.0
-}
-fn default_threshold_secs() -> u64 {
-    10
-}
-
-impl Default for TriggerConfig {
-    fn default() -> Self {
-        Self {
-            // shortcut: O2 placeholders — windows/numbers get B0b-measured
-            // values; the close-time alignment semantics are fixed (ruling 13).
-            pre_window_secs: 120,
-            post_window_secs: 120,
-            cpu_threshold_percent: 90.0,
-            threshold_secs: 10,
-        }
-    }
-}
+/// Trigger configuration is shared with mediaservo-common (Phase S ruling
+/// 5=A/24) so server config can validate it without a crate cycle.
+pub use mediaservo_common::config::TriggerConfig;
 
 /// The trigger engine (one per host-diag process; the wiring feeds it
 /// samples, polls the manual file, and calls `on_slice_closed` on the
@@ -207,12 +165,17 @@ impl TriggerEngine {
     /// Poll the manual trigger file (ruling 15: consume-on-read).
     pub fn poll_manual(&mut self) -> Option<TriggerRecord> {
         let p = trigger_file(&self.out_dir);
-        match std::fs::read_to_string(&p) {
+        match crate::artifacts::read_control_file(&p, false) {
             Ok(note) => {
-                let _ = std::fs::remove_file(&p); // consumed
+                let _ = crate::artifacts::consume_control_file(&p);
                 Some(self.fire(TriggerSource::Manual(note.trim().to_string())))
             }
-            Err(_) => None,
+            Err(e) => {
+                if p.symlink_metadata().is_ok() {
+                    tracing::warn!(path = %p.display(), error = %e, "manual trigger rejected");
+                }
+                None
+            }
         }
     }
 

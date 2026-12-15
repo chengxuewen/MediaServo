@@ -123,6 +123,209 @@ pub struct ServerConfig {
     /// secret = disabled (the admin ICE endpoint answers empty uris).
     #[serde(default)]
     pub turn: TurnConfig,
+
+    /// Server diagnostic black-box (Phase S). Absent = disabled (existing
+    /// server.yaml is never rewritten); the init template writes an enabled
+    /// default section for new installs.
+    #[serde(default)]
+    pub diag: Option<ServerDiagConfig>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            version: default_version(),
+            listen: ListenConfig { host: default_host(), port: default_port() },
+            room_capacity: default_room_capacity(),
+            psk: None,
+            jwt_secret: None,
+            admin_jwt_secret: None,
+            rate_limit: default_rate_limit(),
+            ws_max_message_size: default_ws_max_message_size(),
+            consumer_limit_per_stream: default_consumer_limit_per_stream(),
+            tls: None,
+            devices_file: None,
+            accounts_file: None,
+            api_keys_file: None,
+            allow_dev_credentials: false,
+            allow_dev_enroll: false,
+            api_token_ttl_secs: default_api_token_ttl(),
+            sfu: SfuConfig::default(),
+            web: WebConfig::default(),
+            turn: TurnConfig::default(),
+            diag: None,
+        }
+    }
+}
+
+/// Trigger engine shape shared by host and server diag profiles (Phase S
+/// ruling 5=A: lives in common so ServerDiagConfig can validate it without a
+/// dependency cycle; mediaservo-diag re-exports it).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerConfig {
+    /// Pre-window seconds (slices closed within this before the trigger).
+    #[serde(default = "default_trigger_pre_window_secs")]
+    pub pre_window_secs: u64,
+    /// Post-window seconds (slices closing within this after the trigger).
+    #[serde(default = "default_trigger_post_window_secs")]
+    pub post_window_secs: u64,
+    /// Resource path: CPU percent crossing this for `threshold_secs` fires.
+    #[serde(default = "default_trigger_cpu_threshold_percent")]
+    pub cpu_threshold_percent: f32,
+    /// Consecutive seconds the threshold must hold (T).
+    #[serde(default = "default_trigger_threshold_secs")]
+    pub threshold_secs: u64,
+    /// Relative anomaly ratio K (metric / baseline) — TODO(A7) placeholder.
+    #[serde(default = "default_trigger_anomaly_ratio")]
+    pub anomaly_ratio_threshold: f32,
+    /// Relative anomaly sustain seconds T — TODO(A7) placeholder.
+    #[serde(default = "default_trigger_anomaly_sustain_secs")]
+    pub anomaly_sustain_secs: u64,
+}
+
+fn default_trigger_pre_window_secs() -> u64 { 120 }
+fn default_trigger_post_window_secs() -> u64 { 120 }
+fn default_trigger_cpu_threshold_percent() -> f32 { 90.0 }
+fn default_trigger_threshold_secs() -> u64 { 10 }
+fn default_trigger_anomaly_ratio() -> f32 { 2.0 }
+fn default_trigger_anomaly_sustain_secs() -> u64 { 10 }
+
+impl Default for TriggerConfig {
+    fn default() -> Self {
+        Self {
+            pre_window_secs: 120,
+            post_window_secs: 120,
+            cpu_threshold_percent: 90.0,
+            threshold_secs: 10,
+            anomaly_ratio_threshold: 2.0,
+            anomaly_sustain_secs: 10,
+        }
+    }
+}
+
+impl TriggerConfig {
+    /// Explicit bounds (Phase S ruling 24): startup/config validation calls
+    /// this from both host DiagConfig and server ServerDiagConfig.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.pre_window_secs > 86400 {
+            return Err("trigger.pre_window_secs must be in 0..=86400".into());
+        }
+        if self.post_window_secs > 86400 {
+            return Err("trigger.post_window_secs must be in 0..=86400".into());
+        }
+        if !self.cpu_threshold_percent.is_finite()
+            || self.cpu_threshold_percent <= 0.0
+            || self.cpu_threshold_percent > 100.0
+        {
+            return Err("trigger.cpu_threshold_percent must be in (0, 100]".into());
+        }
+        if self.threshold_secs == 0 || self.threshold_secs > 86400 {
+            return Err("trigger.threshold_secs must be in 1..=86400".into());
+        }
+        if !self.anomaly_ratio_threshold.is_finite()
+            || self.anomaly_ratio_threshold <= 1.0
+            || self.anomaly_ratio_threshold > 100.0
+        {
+            return Err("trigger.anomaly_ratio_threshold must be in (1, 100]".into());
+        }
+        if self.anomaly_sustain_secs == 0 || self.anomaly_sustain_secs > 86400 {
+            return Err("trigger.anomaly_sustain_secs must be in 1..=86400".into());
+        }
+        Ok(())
+    }
+}
+
+/// Server-specific diagnostic config (`server.yaml` `diag:` section).
+/// Defaults follow host placeholders except retention = 72h (A6).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ServerDiagConfig {
+    #[serde(default = "default_diag_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_server_diag_out_dir")]
+    pub out_dir: String,
+    #[serde(default = "default_diag_slice_secs")]
+    pub slice_duration_secs: u64,
+    #[serde(default = "default_diag_slice_bytes")]
+    pub slice_size_bytes: u64,
+    #[serde(default = "default_diag_quota_bytes")]
+    pub quota_bytes: u64,
+    #[serde(default = "default_diag_floor_bytes")]
+    pub floor_bytes: u64,
+    #[serde(default = "default_server_diag_retention_secs")]
+    pub retention_secs: u64,
+    #[serde(default = "default_diag_lock_budget_bytes")]
+    pub lock_budget_bytes: u64,
+    /// Per-room memory ring cap (LRU eviction above it) — TODO(A7) budget.
+    #[serde(default = "default_server_diag_max_rooms")]
+    pub max_rooms_tracked: usize,
+    /// Per-room ring window seconds (A5 placeholder 60s).
+    #[serde(default = "default_diag_ring_window_secs")]
+    pub ring_window_secs: u64,
+    #[serde(default = "default_diag_trigger")]
+    pub trigger: TriggerConfig,
+}
+
+fn default_diag_enabled() -> bool { true }
+fn default_server_diag_out_dir() -> String { "var/diag".into() }
+fn default_diag_slice_secs() -> u64 { 60 }
+fn default_diag_slice_bytes() -> u64 { 256 * 1024 * 1024 }
+fn default_diag_quota_bytes() -> u64 { 4 * 1024 * 1024 * 1024 }
+fn default_diag_floor_bytes() -> u64 { 2 * 1024 * 1024 * 1024 }
+fn default_server_diag_retention_secs() -> u64 { 72 * 3600 }
+fn default_diag_lock_budget_bytes() -> u64 { 1024 * 1024 * 1024 }
+fn default_server_diag_max_rooms() -> usize { 256 }
+fn default_diag_ring_window_secs() -> u64 { 60 }
+fn default_diag_trigger() -> TriggerConfig { TriggerConfig::default() }
+
+impl Default for ServerDiagConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_diag_enabled(),
+            out_dir: default_server_diag_out_dir(),
+            slice_duration_secs: default_diag_slice_secs(),
+            slice_size_bytes: default_diag_slice_bytes(),
+            quota_bytes: default_diag_quota_bytes(),
+            floor_bytes: default_diag_floor_bytes(),
+            retention_secs: default_server_diag_retention_secs(),
+            lock_budget_bytes: default_diag_lock_budget_bytes(),
+            max_rooms_tracked: default_server_diag_max_rooms(),
+            ring_window_secs: default_diag_ring_window_secs(),
+            trigger: default_diag_trigger(),
+        }
+    }
+}
+
+impl ServerDiagConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.slice_duration_secs == 0 {
+            return Err("diag.slice_duration_secs must be > 0".into());
+        }
+        if self.slice_size_bytes < 1024 * 1024 {
+            return Err("diag.slice_size_bytes must be >= 1 MiB".into());
+        }
+        if self.quota_bytes < self.slice_size_bytes {
+            return Err("diag.quota_bytes must be >= slice_size_bytes".into());
+        }
+        if self.floor_bytes == 0 {
+            return Err("diag.floor_bytes must be > 0".into());
+        }
+        if self.retention_secs == 0 {
+            return Err("diag.retention_secs must be > 0".into());
+        }
+        if self.lock_budget_bytes > self.quota_bytes {
+            return Err("diag.lock_budget_bytes must be <= quota_bytes".into());
+        }
+        if self.max_rooms_tracked == 0 || self.max_rooms_tracked > 1_000_000 {
+            return Err("diag.max_rooms_tracked must be in 1..=1000000".into());
+        }
+        if self.ring_window_secs == 0 || self.ring_window_secs > 3600 {
+            return Err("diag.ring_window_secs must be in 1..=3600".into());
+        }
+        self.trigger.validate()?;
+        Ok(())
+    }
 }
 
 /// Env-override resolver for `allow_dev_enroll` (dev-credentials-hardening D1):
@@ -796,4 +999,33 @@ sfu:
         let parsed: WebConfig = serde_yaml::from_str("{}").unwrap();
         assert_eq!(parsed, WebConfig::default());
     }
+
+    #[test]
+    fn server_diag_defaults_and_validation() {
+        let d = ServerDiagConfig::default();
+        assert!(d.validate().is_ok());
+        assert_eq!(d.retention_secs, 259200);
+        assert_eq!(d.out_dir, "var/diag");
+        assert_eq!(d.trigger, TriggerConfig::default());
+        let mut bad = d.clone();
+        bad.trigger.cpu_threshold_percent = 150.0;
+        assert!(bad.validate().unwrap_err().contains("cpu_threshold_percent"));
+        let mut bad = d.clone();
+        bad.max_rooms_tracked = 0;
+        assert!(bad.validate().unwrap_err().contains("max_rooms_tracked"));
+    }
+
+    #[test]
+    fn server_config_default_serializes_all_fields_including_diag() {
+        let v = serde_yaml::to_value(ServerConfig::default()).unwrap();
+        let map = v.as_mapping().unwrap();
+        for key in ["diag", "allow_dev_credentials", "allow_dev_enroll", "turn"] {
+            assert!(map.contains_key(&serde_yaml::Value::String(key.to_string())), "missing {key}");
+        }
+        let absent: ServerConfig = serde_yaml::from_str("listen: {}\n").unwrap();
+        assert!(absent.diag.is_none(), "missing diag section = disabled");
+        let explicit: ServerConfig = serde_yaml::from_str("listen: {}\ndiag: {}\n").unwrap();
+        assert!(explicit.diag.unwrap().enabled);
+    }
+
 }

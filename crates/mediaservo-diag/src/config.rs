@@ -121,6 +121,7 @@ impl DiagConfig {
         if self.lock_budget_bytes > self.quota_bytes {
             return Err("diag.lock_budget_bytes must be <= quota_bytes".into());
         }
+        self.trigger.validate()?;
         Ok(())
     }
 }
@@ -281,4 +282,64 @@ mod tests {
         let c = DiagRuntimeConfig { log_debug_ttl: 86400, ..Default::default() };
         assert!(c.validate().is_ok());
     }
+}
+
+
+/// Unique conversion from the server-specific config to the shared kernel
+/// config (Phase S ruling 5=A / 22). Default values are asserted in tests.
+impl From<&mediaservo_common::config::ServerDiagConfig> for DiagConfig {
+    fn from(s: &mediaservo_common::config::ServerDiagConfig) -> Self {
+        Self {
+            enabled: s.enabled,
+            out_dir: s.out_dir.clone(),
+            slice_duration_secs: s.slice_duration_secs,
+            slice_size_bytes: s.slice_size_bytes,
+            quota_bytes: s.quota_bytes,
+            floor_bytes: s.floor_bytes,
+            retention_secs: s.retention_secs,
+            lock_budget_bytes: s.lock_budget_bytes,
+            trigger: s.trigger.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod server_conversion_tests {
+    use super::*;
+    #[test]
+    fn server_default_conversion_matches_diag_defaults_except_retention() {
+        let s = mediaservo_common::config::ServerDiagConfig::default();
+        let d = DiagConfig::from(&s);
+        let host = DiagConfig::default();
+        assert_eq!(d.enabled, host.enabled);
+        assert_eq!(d.slice_duration_secs, host.slice_duration_secs);
+        assert_eq!(d.slice_size_bytes, host.slice_size_bytes);
+        assert_eq!(d.quota_bytes, host.quota_bytes);
+        assert_eq!(d.floor_bytes, host.floor_bytes);
+        assert_eq!(d.lock_budget_bytes, host.lock_budget_bytes);
+        assert_eq!(d.retention_secs, 259200);
+        assert_eq!(d.trigger, host.trigger);
+        assert_eq!(d.out_dir, "var/diag");
+    }
+}
+
+/// Valid, loadable `diag.runtime.yaml` sample with comments (generated once
+/// at init when missing; never overwritten). Kept in sync with defaults.
+pub fn runtime_yaml_template() -> String {
+    let d = DiagRuntimeConfig::default();
+    format!(
+        "# MediaServo diag runtime config (hot-reloaded by 1s polling; invalid reload keeps previous values)\n\
+# log_level: trace|debug|info|warn|error (single word)\n\
+log_level: {}\n\
+# effective when log_level admits DEBUG; auto-reverts to info after TTL\n\
+log_debug_ttl: {}\n\
+# self-sampled channel period (seconds)\n\
+sample_interval_secs: {}\n\
+# text-log janitor external-rename cap (bytes) / retained generations / cycle secs\n\
+janitor_max_bytes: {}\n\
+janitor_max_generations: {}\n\
+janitor_period_secs: {}\n",
+        d.log_level, d.log_debug_ttl, d.sample_interval_secs,
+        d.janitor_max_bytes, d.janitor_max_generations, d.janitor_period_secs
+    )
 }

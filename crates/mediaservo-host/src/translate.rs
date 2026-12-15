@@ -186,6 +186,8 @@ pub fn security_config_dir(cfg: &str, dir: Option<&Path>) -> Result<SecurityConf
             "control" => mediaservo_link::Role::Control,
             "perception" => mediaservo_link::Role::Perception,
             "monitor" => mediaservo_link::Role::Monitor,
+            "logger" => mediaservo_link::Role::Logger,
+            "server" => mediaservo_link::Role::Server,
             other => return Err(format!("security.consumers[{}]: unknown role {other}", c.name)),
         };
         consumers.push(SecurityConsumer {
@@ -457,55 +459,11 @@ pub fn log_roles(cfg: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Instance root for a `host.yaml` path — the single resolver shared by tee,
-/// host status, host-diag and the oxfile renderer (rulings 40=A / 45=A).
-///
-/// Rule: a parent directory named `etc` means `<inst>/etc/host.yaml` → `<inst>`;
-/// any other layout resolves against the config file's own directory (officially
-/// supported, no extra warning). Relative config paths are made absolute before
-/// resolving, so callers never depend on the working directory afterward.
-/// Empty or unresolvable paths return `None`.
-pub fn instance_root(config: &Path) -> Option<PathBuf> {
-    if config.as_os_str().is_empty() {
-        return None;
-    }
-    let abs = if config.is_absolute() {
-        config.to_path_buf()
-    } else {
-        std::env::current_dir().ok()?.join(config)
-    };
-    let parent = abs.parent()?;
-    if parent.file_name().and_then(|n| n.to_str()) == Some("etc") {
-        parent.parent().map(Path::to_path_buf)
-    } else {
-        Some(parent.to_path_buf())
-    }
-}
-
-/// Resolve a path value against the instance root: absolute values stay
-/// absolute, relative values join the root resolved by [`instance_root`].
-pub fn resolve_instance_path(config: &Path, value: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        return Some(path);
-    }
-    Some(instance_root(config)?.join(path))
-}
-
-/// Resolve `diag.out_dir` from a `host.yaml` path (ruling 26=A): default
-/// `run/diag`, relative against [`instance_root`], absolute unchanged.
-/// Unreadable/invalid config returns `None` — callers choose their fallback
-/// (status falls back to `<inst>/run/diag`; tee writes nothing).
-pub fn diag_out_dir_from_config(config: &Path) -> Option<PathBuf> {
-    let raw = std::fs::read_to_string(config).ok()?;
-    let doc: serde_yaml::Value = serde_yaml::from_str(&raw).ok()?;
-    let out = doc
-        .get("diag")
-        .and_then(|d| d.get("out_dir"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("run/diag");
-    resolve_instance_path(config, out)
-}
+/// Shared instance-root resolver (moved to `mediaservo-diag` in Phase S; host
+/// keeps these thin re-exports so existing callers are unchanged).
+pub use mediaservo_diag::paths::{
+    diag_out_dir_from_config, instance_root, resolve_instance_path,
+};
 
 /// The `[apps.logs]` stdout/stderr paths for every roster app — the same
 /// derivation `push_app` renders into the oxfile (`{log_dir}/{app}.{out,err}.log`).

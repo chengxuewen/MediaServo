@@ -22,9 +22,19 @@ pub struct TeeStats {
     pub lines: AtomicU64,
     /// Bytes dropped at write-back (L5: drop + count, never block).
     pub dropped_bytes: AtomicU64,
+    /// Lines dropped at write-back / sink queue overflow.
+    pub dropped_lines: AtomicU64,
+    /// Bytes dropped at the sink/bus queue (bound overflow).
+    pub sink_dropped_bytes: AtomicU64,
+    /// Lines dropped at the sink/bus queue (bound overflow).
+    pub sink_dropped_lines: AtomicU64,
     /// Heartbeat: increments every loop iteration (liveness proof).
     pub heartbeat: AtomicU64,
 }
+
+/// Bounded per-consumer queue capacity (lines). Producer never blocks: a
+/// full queue drops + counts (ruling 13). Tests may use the smaller helper.
+pub const DEFAULT_TEE_QUEUE_CAP: usize = 1024;
 
 /// Where diverted lines go after write-back (the mcap side).
 /// Implementations must never block: a slow sink drops, it does not stall.
@@ -32,20 +42,61 @@ pub trait LineSink: Send + 'static {
     fn accept(&mut self, line: &[u8]);
 }
 
-/// Divert loop over a pipe: reads lines from `pipe_read`, writes each back
-/// to `writeback` (the dup'ed original fd target — orchestrator view stays
-/// byte-identical), passes each to `sink`. Ends when the pipe closes
-/// (Ok(0)) or `shutdown` is set.
+/// Divert loop over a pipe: reads lines from `pipe_read`, hands them to
+/// bounded queues consumed by an independent write-back thread and an
+/// independent sink/bus thread (ruling 13: the producer path never blocks on
+/// either). Ends when the pipe closes (Ok(0)) or `shutdown` is set.
 ///
 /// Runs in the caller's thread; the business process spawns it once.
 pub fn divert_loop(
     pipe_read: impl Read + Send + 'static,
-    mut writeback: impl Write + Send + 'static,
-    mut sink: Box<dyn LineSink>,
+    writeback: impl Write + Send + 'static,
+    sink: Box<dyn LineSink>,
     stats: Arc<TeeStats>,
     shutdown: Arc<AtomicBool>,
 ) {
-    // L5: zero-panic invariant — the whole loop is under catch_unwind.
+    divert_loop_bounded(pipe_read, writeback, sink, stats, shutdown, DEFAULT_TEE_QUEUE_CAP);
+}
+
+/// Same as [`divert_loop`] with an explicit bounded queue capacity (tests /
+/// server rate-budget fixtures).
+pub fn divert_loop_bounded(
+    pipe_read: impl Read + Send + 'static,
+    writeback: impl Write + Send + 'static,
+    mut sink: Box<dyn LineSink>,
+    stats: Arc<TeeStats>,
+    shutdown: Arc<AtomicBool>,
+    queue_cap: usize,
+) {
+    let cap = queue_cap.max(1);
+    let (wb_tx, wb_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(cap);
+    let (sink_tx, sink_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(cap);
+    let wb_stats = stats.clone();
+    let wb_consumer = std::thread::Builder::new()
+        .name("tee-writeback".into())
+        .spawn(move || {
+            let mut writeback = writeback;
+            while let Ok(line) = wb_rx.recv() {
+                if writeback.write_all(&line).is_err() {
+                    wb_stats.dropped_bytes.fetch_add(line.len() as u64, Ordering::Relaxed);
+                }
+            }
+        });
+    let sink_stats = stats.clone();
+    let sink_consumer = std::thread::Builder::new()
+        .name("tee-sink".into())
+        .spawn(move || {
+            while let Ok(line) = sink_rx.recv() {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    sink.accept(&line);
+                }));
+                if r.is_err() {
+                    sink_stats.sink_dropped_lines.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+
+    // L5: zero-panic invariant — the whole producer loop is under catch_unwind.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut reader = std::io::BufReader::new(pipe_read);
         let mut line = Vec::with_capacity(512);
@@ -58,12 +109,30 @@ pub fn divert_loop(
                 Ok(0) => break, // pipe closed: fd teardown ends the loop
                 Ok(_n) => {
                     stats.heartbeat.fetch_add(1, Ordering::Relaxed);
-                    // Write-back: errors drop + count (EPIPE-class never
-                    // blocks or propagates — L5).
-                    if writeback.write(&line).is_err() {
-                        stats.dropped_bytes.fetch_add(line.len() as u64, Ordering::Relaxed);
+                    // Bounded non-blocking handoff to writeback (L5).
+                    match wb_tx.try_send(line.clone()) {
+                        Ok(()) => {}
+                        Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                            stats.dropped_bytes.fetch_add(line.len() as u64, Ordering::Relaxed);
+                            stats.dropped_lines.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                            stats.dropped_bytes.fetch_add(line.len() as u64, Ordering::Relaxed);
+                            stats.dropped_lines.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
-                    sink.accept(&line);
+                    // Bounded non-blocking handoff to sink/bus.
+                    match sink_tx.try_send(line.clone()) {
+                        Ok(()) => {}
+                        Err(std::sync::mpsc::TrySendError::Full(l)) => {
+                            stats.sink_dropped_bytes.fetch_add(l.len() as u64, Ordering::Relaxed);
+                            stats.sink_dropped_lines.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(std::sync::mpsc::TrySendError::Disconnected(l)) => {
+                            stats.sink_dropped_bytes.fetch_add(l.len() as u64, Ordering::Relaxed);
+                            stats.sink_dropped_lines.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                     stats.lines.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(_) => {
@@ -73,9 +142,15 @@ pub fn divert_loop(
             }
         }
     }));
+    drop(wb_tx);
+    drop(sink_tx);
+    if let Ok(h) = wb_consumer {
+        let _ = h.join();
+    }
+    if let Ok(h) = sink_consumer {
+        let _ = h.join();
+    }
     if result.is_err() {
-        // Panicking sink/thread contained by catch_unwind; stats prove
-        // liveness/absence. B2-4 surfaces this through metrics.
         eprintln!("tee: divert loop panicked (L5 invariant broken — see stats)");
     }
 }

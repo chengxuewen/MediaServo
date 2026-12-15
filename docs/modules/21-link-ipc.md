@@ -50,6 +50,7 @@ Each worker / ROS node = an independent process holding a **NodeId + Role + capa
 | `puller` | Cockpit pull | — (via field, remote) | — (outside the local bus) |
 | `monitor` | Host agent / diagnostics | `diag/log/*` | `video/*`, `telemetry/*`, `diag/log/*` |
 | `logger` | Non-data-plane process (audio, emergency) | `diag/log/*` | — |
+| `server` | Server process (Phase S diagnostics) | `telemetry/server/*`, `diag/log/server` | — |
 
 > Reading: a stitch node = `sub video/raw/* + pub video/proc/*`; push nodes never publish frames (their "publish" is WebRTC); the control node has exclusive write on `control/cmd`. Least privilege + isolation (a compromised perception node still cannot publish `control/cmd`).
 

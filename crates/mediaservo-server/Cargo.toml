@@ -12,6 +12,9 @@ path = "src/main.rs"
 [dependencies]
 # Shared core crate
 mediaservo-common = { path = "../mediaservo-common" }
+mediaservo-diag = { path = "../mediaservo-diag" }
+mediaservo-link = { path = "../mediaservo-link" }
+pkcs8 = { version = "0.10", features = ["pem"] }
 
 # WebRTC relay (optional)
 mediaservo-webrtc = { path = "../mediaservo-webrtc", optional = true }
