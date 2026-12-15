@@ -97,7 +97,9 @@ impl RuntimeWatch {
     }
 
     /// One poll tick. Cheap when unchanged (stat only); on (mtime, size)
-    /// change, re-read + validate + swap or WARN-and-keep.
+    /// change, re-read + validate + swap or WARN-and-keep. A rejected file
+    /// updates `observed` too (ruling 2=A), so an unchanged bad file is
+    /// warned/counted once per content change, not once per poll tick.
     ///
     /// Returns true when the effective config changed.
     pub fn poll_once(&mut self) -> bool {
@@ -128,6 +130,7 @@ impl RuntimeWatch {
                 // OTel lesson: invalid keeps the OLD value, WARN names the
                 // problem; the process never exits on config errors.
                 tracing::warn!("diag.runtime reload rejected, keeping previous: {e}");
+                self.observed = (mtime, size);
                 self.rejected_reloads += 1;
                 false
             }
@@ -210,6 +213,8 @@ mod tests {
         assert!(!w.poll_once(), "rejected change must not swap");
         assert_eq!(w.effective().log_level, "info", "old value kept");
         assert_eq!(w.rejected_reloads, 1);
+        assert!(!w.poll_once(), "unchanged invalid file is not re-processed");
+        assert_eq!(w.rejected_reloads, 1, "rejection is counted once per content change");
 
         settle_mtime();
         write_atomic(&p, "unknown_key: 1\n"); // unknown key
@@ -250,12 +255,17 @@ mod tests {
         write_atomic(&p, "sample_interval_secs: 0\n"); // invalid at startup
         let mut w = RuntimeWatch::defaults(&p);
         assert_eq!(w.effective(), &DiagRuntimeConfig::default());
+        // Ruling 1=A: while the file is still broken the poll rejects it and
+        // counts it instead of silently accepting or ignoring it.
+        assert!(!w.poll_once(), "invalid startup file must be rejected");
+        assert_eq!(w.rejected_reloads, 1);
 
         settle_mtime();
         write_atomic(&p, "log_level: debug\nsample_interval_secs: 1\n");
         assert!(w.poll_once(), "fixed config must hot-reload");
         assert_eq!(w.effective().log_level, "debug");
         assert_eq!(w.accepted_reloads, 1);
+        assert_eq!(w.rejected_reloads, 1, "fix must not add rejections");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

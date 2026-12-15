@@ -31,7 +31,6 @@ use mediaservo_diag::recorder::RecordContext;
 use mediaservo_diag::sampler::{DEFAULT_EXTERNAL_TOP_N, ProcessSampleConfig};
 use mediaservo_diag::slice::SliceMeta;
 
-#[path = "host-diag/tasks.rs"]
 mod tasks;
 use mediaservo_diag::trigger::{EventQueue, SliceLockOutcome, TriggerEngine};
 use mediaservo_diag::warden::WardenParams;

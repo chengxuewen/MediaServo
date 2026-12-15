@@ -96,7 +96,9 @@ control:
 # Struct tier: changes here rebuild the diag recorder (apply in a stop
 # window — the documented known limitation). Runtime tier (log level,
 # sample/janitor periods) lives in diag.runtime.yaml next to this file and
-# hot-reloads without restart. All keys optional — absent section = defaults.
+# hot-reloads without restart; an invalid runtime file at startup falls back
+# to defaults and still hot-reloads once fixed. All keys optional — absent
+# section = defaults.
 # diag:
 #   enabled: true                # false = no diag process (ruling 23=A; default on)
 #   out_dir: run/diag            # mcap slice output directory
