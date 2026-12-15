@@ -79,11 +79,16 @@ else
 fi
 for f in etc/host.yaml etc/link/signing.pem etc/link/signing.pub etc/link/cam0.token etc/link/cam0-stream.token \
          etc/link/recorder.token etc/link/agent.token etc/link/ros_bridge.yaml etc/link/caps.json \
-         etc/link/issuance.jsonl identity.json host-version.txt CHANGES.md \
+         etc/link/issuance.jsonl host-version.txt CHANGES.md \
          bin/mediaservo-framebus-stats bin/mediaservo-framebus-top \
          lib/libmediaservo_link.so.0 lib/libmediaservo_link.so; do
     echo "$LIST" | grep -q "^$HOST_ROOT/$f$" || { echo "FAIL: package lacks $HOST_ROOT/$f"; FAIL=1; }
 done
+# PIT-283: identity.json is site-side; a shipped copy would seed every device
+# with the build machine's device id (commit 5dcc190 removed it from the pkg).
+if echo "$LIST" | grep -q "^$HOST_ROOT/identity.json$"; then
+    echo "FAIL: package shipped identity.json (PIT-283 — site init regenerates per instance)"; FAIL=1
+fi
 # J4/F3: the viewer rides along only when the build machine had the X11 dev headers;
 # when it is present it must be a real-window build (profile=desktop + x11=yes).
 if [ -x target/examples/bin/mediaservo-framebus-viewer ]; then
@@ -97,7 +102,7 @@ else
 fi
 echo "$LIST" | grep -q "^$HOST_ROOT/run/logs/$" || { echo "FAIL: package lacks $HOST_ROOT/run/logs/"; FAIL=1; }
 echo "$LIST" | grep -q "^$HOST_ROOT/recordings/$" || { echo "FAIL: package lacks $HOST_ROOT/recordings/"; FAIL=1; }
-echo "OK: host package layout complete (versioned top dir $HOST_ROOT/ + bin + framebus tools + oxmgr + etc/link credentials + run/logs + recordings + identity.json + host-version.txt)"
+echo "OK: host package layout complete (versioned top dir $HOST_ROOT/ + bin + framebus tools + oxmgr + etc/link credentials + run/logs + recordings + host-version.txt; no identity.json per PIT-283)"
 
 # ── 3. extract to a clean dir → doctor + start/status/stop smoke ──────
 note "extract + smoke"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# all-gates — local merged gate for the 13 ci.yml jobs (verified 09-18: the remote has no Actions runner,
+# all-gates — local merged gate for the 14 ci.yml jobs (verified 09-18: the remote has no Actions runner,
 # this script = the gate's real execution form; ci.yml stays for auto-activation on the GitHub mirror day, both forms share one semantics).
 # Usage: pixi run all-gates [--full]
 #   Default quick: static/compile/pure-test gates; --full adds heavy gates (bindings assembly/cxx/gui/gstreamer/deploy/packaging).
@@ -153,6 +153,9 @@ if [ "$FULL" = 1 ]; then
     # real scan rides the package verbs (mediaservo.sh _ms_package).
     gate "abi ceiling self-test"  bash scripts/gate-abi-ceiling.sh --self-test
     gate "delivery smoke"         bash scripts/e2e-delivery.sh
+    # diag-blackbox ruling 23=A: the black-box runtime gate (oxmgr + python mcap
+    # install on a CI runner; locally the script SKIPs those two legs).
+    gate "diag e2e"               bash scripts/e2e-diag.sh
     gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
     # Packaging lane (host + sdk-field tars, extraction, doctor + start/stop
     # smoke). oxmgr is a hard packaging dependency (the host tree ships the

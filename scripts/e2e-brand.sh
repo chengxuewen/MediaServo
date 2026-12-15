@@ -56,6 +56,11 @@ for app in agent recorder controller emergency audio capturer streamer diag; do
     # the -L assertion predated SR7 (stale-assert debt, P3b ruling: fix all)
     [ -s "$TMP/bin/cp-$app" ] && [ -x "$TMP/bin/cp-$app" ] || { echo "FAIL: missing bin/cp-$app"; FAIL=1; }
 done
+# PIT-283 (2026-12-07): deploy must NOT ship identity.json; the site's own
+# `init` generates it with the branded device prefix.
+[ ! -f "$TMP/identity.json" ] || { echo "FAIL: deploy shipped identity.json (PIT-283)"; FAIL=1; }
+env MEDIASERVO_BRAND=cp "$TMP/bin/cp-host" init "$TMP" >/dev/null 2>&1 \
+    || { echo "FAIL: site init failed for branded instance"; FAIL=1; }
 python3 -c "import json; d=json.load(open('$TMP/identity.json')); assert d['device_id'].startswith('cp-'), d" \
     || { echo "FAIL: identity device_id should start with cp-"; FAIL=1; }
 echo "OK: root shortcuts + bin/cp-* links + identity cp-<12hex>"

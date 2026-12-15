@@ -77,7 +77,10 @@ file(MAKE_DIRECTORY "${_root}/run/logs" "${_root}/recordings")
 # The unquoted expansion `@RUST_BRAND@` is the correct truthiness probe; an
 # empty brand must be guarded (a bare `if()` is a syntax error).
 set(_rb "@RUST_BRAND@")
-if(_rb)
+# "mediaservo" is the default-brand env value (brand.rs maps it back to the
+# default layout), so its app binary is still host-recorder, not
+# mediaservo-recorder. Only a custom brand renames the app binary.
+if(_rb AND NOT _rb STREQUAL "mediaservo")
     set(_rec_dn "@RUST_BRAND@-recorder")
 else()
     set(_rec_dn "host-recorder")

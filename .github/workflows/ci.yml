@@ -133,6 +133,46 @@ jobs:
       - name: Cross-user auth matrix (B3, Docker)
         run: bash scripts/e2e-auth-multiuser.sh
 
+  test-diag-e2e:
+    # diag-blackbox ruling 23=A: the black-box runtime gate (mcap slices close
+    # readably, warden quota eviction, trigger lock + bundle export, synthetic
+    # gate). Linux-only. Strict: oxmgr + python `mcap` are installed here, so
+    # the two env-bound legs must RUN — a SKIP on those fails the job.
+    # The floor-ladder leg still SKIPs (needs an empty disk; CI cannot provide one).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install oxmgr 0.7.0 + python mcap (the two strict legs' prerequisites)
+        # Keep OXMGR_VER in sync with 3rdparty/oxmgr/README.md + msrtc.sh OXMGR_PKG
+        # (rulings 36=D / 43=B). No npm: download the same official musl tarball
+        # + .sha256 that the local archive stores, so CI/local/vehicle run one binary.
+        run: |
+          OXMGR_VER=0.7.0
+          OXMGR_TRIPLE=x86_64-unknown-linux-musl
+          OXMGR_PKG="oxmgr-v${OXMGR_VER}-${OXMGR_TRIPLE}"
+          curl -fsSL -o "$RUNNER_TEMP/${OXMGR_PKG}.tar.gz" \
+            "https://github.com/Vladimir-Urik/OxMgr/releases/download/v${OXMGR_VER}/${OXMGR_PKG}.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/${OXMGR_PKG}.tar.gz.sha256" \
+            "https://github.com/Vladimir-Urik/OxMgr/releases/download/v${OXMGR_VER}/${OXMGR_PKG}.tar.gz.sha256"
+          (cd "$RUNNER_TEMP" && sha256sum -c "${OXMGR_PKG}.tar.gz.sha256")
+          mkdir -p "$RUNNER_TEMP/oxmgr"
+          tar xzf "$RUNNER_TEMP/${OXMGR_PKG}.tar.gz" -C "$RUNNER_TEMP/oxmgr"
+          chmod +x "$RUNNER_TEMP/oxmgr/oxmgr"
+          echo "$RUNNER_TEMP/oxmgr" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/diag-venv"
+          "$RUNNER_TEMP/diag-venv/bin/pip" install --quiet mcap==1.7.0
+          echo "$RUNNER_TEMP/diag-venv/bin" >> "$GITHUB_PATH"
+          # GITHUB_PATH applies only to later steps; check via the explicit
+          # venv path in this step (ruling 24=A).
+          "$RUNNER_TEMP/diag-venv/bin/python" -c "import mcap.reader"
+          "$RUNNER_TEMP/oxmgr/oxmgr" --version
+      - name: diag e2e (strict)
+        env:
+          DIAG_E2E_STRICT: "1"
+        run: bash scripts/e2e-diag.sh
+
   test-cxx:
     # cxx header-only family compile+run gate (four SDK test programs) + C ABI symbol inspection
     # (drift on the three legacy surfaces + the new client surface). Prereq: build-c produces the four cdylibs.

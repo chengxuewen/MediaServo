@@ -8,15 +8,37 @@ cd "$(dirname "$0")/.."
 
 FAIL=0
 note() { echo "$(date +%T) == $1"; }
+first_slice() {  # <dir>: first closed self-sample slice (date-time + 6-digit seq, not -log-)
+    find "$1" -maxdepth 1 -type f -name '*-[0-9][0-9][0-9][0-9][0-9][0-9].mcap' ! -name '*-log-*' 2>/dev/null | sort | head -1
+}
 
-if [ ! -x target/debug/host-diag ]; then
-    note "building host-diag (debug)"
+# Ruling 23=A: the CI job installs oxmgr + python mcap, so the two env-bound
+# legs must RUN there. With DIAG_E2E_STRICT=1 a SKIP on those is a FAIL.
+# The floor-ladder leg keeps its SKIP: it needs an empty disk (impossible on a CI runner).
+STRICT="${DIAG_E2E_STRICT:-0}"
+skip_or_fail() {  # <message>
+    if [ "$STRICT" = "1" ]; then
+        echo "FAIL: $1 (strict mode: the CI job installs the prerequisite)"; FAIL=1
+    else
+        echo "SKIP: $1"
+    fi
+}
+
+# Build when missing OR STALE. `-x` alone once let a `cargo check`-era binary
+# (no rebuild) run the suite, producing a false FAIL that disappeared after
+# `cargo build` — a gate must never grade a binary its own source postdates.
+stale() {
+    [ ! -x "$1" ] || [ -n "$(find crates/ -newer "$1" -name '*.rs' -print -quit 2>/dev/null)" ]
+}
+if stale target/debug/host-diag; then
+    note "building host-diag (debug; missing or older than sources)"
     unset MESON_ARGS MESON
-    cargo build -p mediaservo-host --bin host-diag
+    cargo build -p mediaservo-host --bin host-diag || { echo "FAIL: host-diag build"; exit 1; }
 fi
-if [ ! -x target/debug/mediaservo-host ]; then
+if stale target/debug/mediaservo-host; then
+    note "building mediaservo-host (debug; missing or older than sources)"
     unset MESON_ARGS MESON
-    cargo build -p mediaservo-host --bin mediaservo-host
+    cargo build -p mediaservo-host --bin mediaservo-host || { echo "FAIL: host build"; exit 1; }
 fi
 
 TMP=$(mktemp -d)
@@ -32,11 +54,13 @@ diag:
   slice_size_bytes: 1048576
 EOF
 timeout 6 target/debug/host-diag --config "$TMP/host1.yaml" --runtime "$RUNTIME1" >"$TMP/diag1.log" 2>&1 || true
-grep -q "slice 0 closed" "$TMP/diag1.log" || { echo "FAIL: no closed slice in log: $(cat "$TMP/diag1.log" | head -3)"; FAIL=1; }
-test -f "$D1/2026-0000.mcap" || { echo "FAIL: closed slice missing: $(ls "$D1" 2>/dev/null)"; FAIL=1; }
-test -s "$D1/2026-0000.mcap" || { echo "FAIL: closed slice empty"; FAIL=1; }
-[ -f "$D1/2026-0001.mcap.tmp" ] || echo "NOTE: run ended before slice 1 opened (timing, non-fatal)"
-echo "OK: slice closed on disk"
+leg_failed=0
+grep -q "slice 1 closed" "$TMP/diag1.log" || { echo "FAIL: no closed slice in log: $(cat "$TMP/diag1.log" | head -3)"; FAIL=1; leg_failed=1; }
+SLICE1=$(first_slice "$D1")
+test -n "$SLICE1" && { test -f "$SLICE1" || { echo "FAIL: closed slice missing: $(ls "$D1" 2>/dev/null)"; FAIL=1; leg_failed=1; }; } || { echo "FAIL: closed slice missing: $(ls "$D1" 2>/dev/null)"; FAIL=1; leg_failed=1; }
+test -n "$SLICE1" && test -s "$SLICE1" || { echo "FAIL: closed slice empty"; FAIL=1; leg_failed=1; }
+ls "$D1"/*-*.mcap.tmp >/dev/null 2>&1 || echo "NOTE: run ended before next slice opened (timing, non-fatal)"
+[ "$leg_failed" -eq 0 ] && echo "OK: slice closed on disk"
 
 # ── 2. host status diag block (file-system facts) ─────
 note "host status diag block"
@@ -45,26 +69,34 @@ if command -v oxmgr >/dev/null 2>&1; then
     mkdir -p "$INST/run"
     cp -r "$D1" "$INST/run/diag"
     out=$(target/debug/mediaservo-host status "$INST" 2>&1 || true)
-    echo "$out" | grep -q "diag:" || { echo "FAIL: status lacks diag block: $out"; FAIL=1; }
-    echo "$out" | grep -E "diag: (last-write=.* current-size=.*B rotations=)" >/dev/null || { echo "FAIL: diag block rows malformed: $(echo "$out" | grep 'diag:')"; FAIL=1; }
-    echo "OK: status diag block"
+    leg_failed=0
+    echo "$out" | grep -q "diag:" || { echo "FAIL: status lacks diag block: $out"; FAIL=1; leg_failed=1; }
+    echo "$out" | grep -E "diag: (last-write=.* current-size=.*B rotations=)" >/dev/null || { echo "FAIL: diag block rows malformed: $(echo "$out" | grep 'diag:')"; FAIL=1; leg_failed=1; }
+    [ "$leg_failed" -eq 0 ] && echo "OK: status diag block"
 else
-    echo "SKIP: status diag block — no oxmgr on PATH (cmd_status needs the daemon list)"
+    skip_or_fail "status diag block — no oxmgr on PATH (cmd_status needs the daemon list)"
 fi
 
 # ── 3. exit-path: business logging independent of diag ─────
 note "exit-path: business logging with diag dead"
 out=$(target/debug/host-recorder 2>&1 || true)
-echo "$out" | grep -q "host process starting" || { echo "FAIL: business log line missing"; FAIL=1; }
-echo "OK: business logging independent"
+leg_failed=0
+echo "$out" | grep -q "host process starting" || { echo "FAIL: business log line missing"; FAIL=1; leg_failed=1; }
+[ "$leg_failed" -eq 0 ] && echo "OK: business logging independent"
 
 # ── 4. warden retention under tiny quota ─────
 note "warden retention: tiny quota evicts the oldest slice"
 D2="$TMP/run2"; mkdir -p "$D2"
 # 900k x2 pre-seeded: total 1.8 MiB against a 1 MiB quota — genuinely over
-# quota so the oldest-must-go rule is exercised (100k would never trigger).
-head -c 900000 /dev/zero | tr '\0' 'a' > "$D2/2026-0000.mcap"
-head -c 900000 /dev/zero | tr '\0' 'b' > "$D2/2026-0001.mcap"
+# quota so the oldest-must-go rule is exercised. Deterministic mtimes (10s vs
+# 5s ago, both still inside the retention window) pin the contract: oldest
+# unlocked evicted first (ruling 32=C).
+OLD="$D2/20200101-120000-000001.mcap"
+NEW="$D2/20200101-120000-000002.mcap"
+head -c 900000 /dev/zero | tr '\0' 'a' > "$OLD"
+head -c 900000 /dev/zero | tr '\0' 'b' > "$NEW"
+touch -d "10 seconds ago" "$OLD"
+touch -d "5 seconds ago" "$NEW"
 cat > "$TMP/host2.yaml" <<EOF
 diag:
   out_dir: $D2
@@ -74,13 +106,13 @@ diag:
   lock_budget_bytes: 1048576
 EOF
 timeout 6 target/debug/host-diag --config "$TMP/host2.yaml" --runtime "$TMP/diag.runtime.yaml" >"$TMP/diag2.log" 2>&1 || true
-# Deterministic assertion: the OLDEST pre-seeded slice (2026-0000.mcap,
-# oldest by mtime — seeded first) must be the one evicted under quota.
-# (Counting slices is timing-sensitive; the oldest-must-go rule is not.)
-if [ ! -f "$D2/2026-0000.mcap" ]; then
-    echo "OK: warden evicted the oldest slice under quota"
+# Assertion: the older seed is evicted, the newer seed survives, and the
+# remaining .mcap total is within quota (pipefail-safe find/awk counting).
+total_mcap=$(find "$D2" -maxdepth 1 -type f -name '*.mcap' -printf '%s\n' | awk '{s+=$1} END{print s+0}')
+if [ ! -f "$OLD" ] && [ -f "$NEW" ] && [ "$total_mcap" -le 1048576 ]; then
+    echo "OK: warden evicted the older seed first (total ${total_mcap}B <= quota)"
 else
-    echo "FAIL: oldest slice 2026-0000.mcap survived a 1MiB quota — warden did not evict"; FAIL=1
+    echo "FAIL: warden expected older seed gone, newer kept, total<=quota (old=$([ ! -f "$OLD" ] && echo gone || echo present), new=$([ -f "$NEW" ] && echo kept || echo gone), total=${total_mcap}B)"; FAIL=1
 fi
 
 # ── 5. trigger file fires: locks land + record rides /diag/event ─────
@@ -154,9 +186,11 @@ if [ "$LF_FLOOR" -le "$LF_FREE" ]; then
     echo "SKIP: floor ladder — free ${LF_FREE}B is already above half of ${LF_TOTAL}B; set the floor higher would break the W2 ceiling"
 else
     L="$TMP/ladder"; mkdir -p "$L/diag" "$L/run/logs"
-    head -c 200000 /dev/zero | tr '\0' 'u' > "$L/diag/2026-0000.mcap"   # unlocked
-    head -c 200000 /dev/zero | tr '\0' 'l' > "$L/diag/2026-0001.mcap"   # locked
-    : > "$L/diag/2026-0001.mcap.lock"
+    UNLOCKED="$L/diag/20200101-120000-000001.mcap"
+    LOCKED="$L/diag/20200101-120000-000002.mcap"
+    head -c 200000 /dev/zero | tr '\0' 'u' > "$UNLOCKED"   # unlocked
+    head -c 200000 /dev/zero | tr '\0' 'l' > "$LOCKED"     # locked
+    : > "$LOCKED.lock"
     head -c 100000 /dev/zero | tr '\0' 'c' > "$L/run/logs/host-agent.out.log"
     for g in 1 2 3 4 5 6 7; do
         head -c 50000 /dev/zero | tr '\0' "$g" > "$L/run/logs/host-agent.out.log.$g"
@@ -203,10 +237,10 @@ EOF
             && echo "OK: .bak untouched (ownership is name-shape, not a prefix guess)" \
             || { echo "FAIL: .bak was deleted — ownership too wide"; FAIL=1; }
         # ... and the locked slice never moves while the unlocked one goes
-        [ -f "$L/diag/2026-0001.mcap" ] \
+        [ -f "$LOCKED" ] \
             && echo "OK: locked slice survived" \
             || { echo "FAIL: locked slice was deleted"; FAIL=1; }
-        [ -f "$L/diag/2026-0000.mcap" ] \
+        [ -f "$UNLOCKED" ] \
             && { echo "FAIL: unlocked slice survived (ladder stopped early)"; FAIL=1; } \
             || echo "OK: unlocked slice evicted"
     fi
@@ -242,10 +276,12 @@ diag:
   slice_size_bytes: 1048576
 EOF
     timeout 6 target/debug/host-diag --config "$TMP/host5.yaml" --runtime /nonexistent >/dev/null 2>&1 || true
-    BASE=$(evread "$D5/2026-0000.mcap" /diag/system | python3 -c "import json,sys
+    SLICE5=$(first_slice "$D5")
+    BASE=$(evread "$SLICE5" /diag/system | python3 -c "import json,sys
 vals=[json.loads(l)['cpu_percent'] for l in sys.stdin]
 print(f'{sum(vals)/len(vals):.1f}' if vals else 'none')")
-    # injected run: 4 busy loops + threshold 55% (parameter injection, X1 form)
+    # injected run: one busy loop per core + threshold 55% (parameter injection, X1 form).
+    # 4 fixed loops capped an 8-core target (Jetson) at 50% total, so 55% could never fire.
     D6="$TMP/run6"
     cat > "$TMP/host6.yaml" <<EOF
 diag:
@@ -258,10 +294,12 @@ diag:
     pre_window_secs: 10
     post_window_secs: 5
 EOF
-    for i in 1 2 3 4; do timeout 10 bash -c 'while :; do :; done' & done
+    BURN=$(nproc 2>/dev/null || echo 4)
+    for _ in $(seq 1 "$BURN"); do timeout 10 bash -c 'while :; do :; done' & done
     timeout 10 target/debug/host-diag --config "$TMP/host6.yaml" --runtime /nonexistent >"$TMP/diag6.log" 2>&1 &
     wait
-    INJ=$(evread "$D6/2026-0000.mcap" /diag/system | python3 -c "import json,sys
+    SLICE6=$(first_slice "$D6")
+    INJ=$(evread "$SLICE6" /diag/system | python3 -c "import json,sys
 vals=[json.loads(l)['cpu_percent'] for l in sys.stdin]
 print(f'{sum(vals)/len(vals):.1f}' if vals else 'none')")
     FIRED=$(grep -c "trigger fired" "$TMP/diag6.log" || true)
@@ -272,7 +310,7 @@ print(f'{sum(vals)/len(vals):.1f}' if vals else 'none')")
         echo "FAIL: synthetic gate (baseline ${BASE}% vs injected ${INJ}%, fired ${FIRED}x)"; FAIL=1
     fi
 else
-    echo "SKIP: synthetic gate — python mcap library not installed (pip install mcap)"
+    skip_or_fail "synthetic gate — python mcap library not installed (pip install mcap)"
 fi
 
 # verdict
