@@ -1,0 +1,13 @@
+# Fresh-staging strip list (single source: Docker image stage + server package staging).
+# One path relative to the app tree root per line; trailing / = directory (rm -rf).
+# Bare-metal deploy trees and host packages are NOT stripped with this list.
+etc/.env
+etc/server.yaml
+etc/accounts.yaml
+etc/devices.yaml
+etc/Caddyfile
+etc/link/
+etc/diag-capture.key
+etc/diag.runtime.yaml
+run/oxfile.toml
+run/oxfile.toml.bak

@@ -274,6 +274,8 @@ function(_msr_pack_server)
     set(_gen "${CMAKE_CURRENT_BINARY_DIR}/pkg-gen")
     set(SRV_NAME "${_sname}")
     set(OXMGR_BIN "${MEDIASERVO_OXMGR_BIN}")   # R14: legs template needs the template var (render scope)
+    set(MEDIASERVO_PACK_SERVER 1)
+    set(MEDIASERVO_STRIP_LIST "${MEDIASERVO_PACK_LEGS}/fresh-staging-strip.txt")
     configure_file("${MEDIASERVO_PACK_LEGS}/server-legs.cmake.in"
                    "${_gen}/server-legs.cmake" @ONLY)
     install(SCRIPT "${_gen}/server-legs.cmake")

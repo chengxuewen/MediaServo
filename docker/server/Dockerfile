@@ -44,10 +44,10 @@ COPY . /workspace
 # musl-static tarball -> sha256 verify (corrupt archive = refuse, never silent) ->
 # untar onto PATH. The deploy face resolves oxmgr via find_program(PATH) and the
 # R14 server-legs row copies it into the tree bin/.
-COPY --from=oxmgrpkg oxmgr-v0.5.0-x86_64-unknown-linux-musl.tar.gz oxmgr-v0.5.0-x86_64-unknown-linux-musl.tar.gz.sha256 /tmp/oxmgr/
+COPY --from=oxmgrpkg oxmgr-v0.7.0-x86_64-unknown-linux-musl.tar.gz oxmgr-v0.7.0-x86_64-unknown-linux-musl.tar.gz.sha256 /tmp/oxmgr/
 RUN cd /tmp/oxmgr && \
-    sha256sum -c oxmgr-v0.5.0-x86_64-unknown-linux-musl.tar.gz.sha256 && \
-    tar xzf oxmgr-v0.5.0-x86_64-unknown-linux-musl.tar.gz -C /usr/local/bin && \
+    sha256sum -c oxmgr-v0.7.0-x86_64-unknown-linux-musl.tar.gz.sha256 && \
+    tar xzf oxmgr-v0.7.0-x86_64-unknown-linux-musl.tar.gz -C /usr/local/bin && \
     chmod 755 /usr/local/bin/oxmgr && oxmgr --version
 
 # admin + voice dists are HARD build deps of the tree web legs (P2-C1: the deploy
@@ -84,11 +84,14 @@ RUN --mount=from=wrapcache,target=/wrapcache,ro \
 # oxfile would never pick up the runtime env — PIT-160 first-writer-wins skips
 # an existing file — so run/oxfile.toml{,.bak} must not ride the image. etc/ is
 # left as empty scaffolding: init is the single first-boot writer.
-RUN rm -f /opt/${BRAND}/etc/server.yaml /opt/${BRAND}/etc/.env \
-          /opt/${BRAND}/etc/accounts.yaml /opt/${BRAND}/etc/devices.yaml \
-          /opt/${BRAND}/etc/Caddyfile \
-          /opt/${BRAND}/run/oxfile.toml /opt/${BRAND}/run/oxfile.toml.bak && \
-    mkdir -p /opt/${BRAND}/etc /opt/${BRAND}/run/logs /opt/${BRAND}/recordings && \
+RUN set -eu; \
+    while IFS= read -r _p; do \
+        case "$_p" in ''|'#'*) continue ;; esac; \
+        _t="/opt/${BRAND}/$_p"; \
+        if [ "${_p%/}" = "$_p" ]; then rm -f "$_t"; else rm -rf "$_t"; fi; \
+        test ! -e "$_t"; \
+    done < /workspace/cmake/pack-legs/fresh-staging-strip.txt; \
+    mkdir -p /opt/${BRAND}/etc /opt/${BRAND}/run/logs /opt/${BRAND}/recordings /opt/${BRAND}/var && \
     test ! -e /opt/${BRAND}/etc/server.yaml && \
     test ! -e /opt/${BRAND}/run/oxfile.toml
 

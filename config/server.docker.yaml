@@ -5,8 +5,11 @@
 # Every key below is optional unless marked REQUIRED; defaults come from
 # crates/mediaservo-common/src/config.rs (ServerConfig / SfuConfig / WebConfig).
 #
-# Precedence rules used throughout this file:
-#   env var > yaml value > built-in default (where both exist).
+# Precedence rules (per field; not one global order):
+#   web.port / sfu.port: yaml value > env (MEDIASERVO_WEB_PORT / MEDIASERVO_SFU_PORT) > default
+#   sfu.announced_ips: env MEDIASERVO_SFU_ANNOUNCED_IP > yaml > auto-detect
+#   allow_dev_credentials / allow_dev_enroll: env > yaml (env override wins)
+#   diag: YAML only (no env fallback)
 
 version: 1
 

@@ -37,6 +37,27 @@ execute_process(COMMAND "${_srv}" init "${_root}" RESULT_VARIABLE _irc)
 if(NOT _irc EQUAL 0)
     message(FATAL_ERROR "Error: ${_srv} init failed (exit code ${_irc})")
 endif()
+file(MAKE_DIRECTORY "${_root}/var")
+
+# Package staging only (fresh-staging rule): strip init outputs using the
+# shared single-source list; bare-metal deploy trees keep their init state.
+if(MEDIASERVO_PACK_SERVER)
+    set(_strip_list "@MEDIASERVO_STRIP_LIST@")
+    file(STRINGS "${_strip_list}" _strip_entries)
+    foreach(_entry IN LISTS _strip_entries)
+        if(_entry STREQUAL "" OR _entry MATCHES "^#")
+            continue()
+        endif()
+        if(_entry MATCHES "/$")
+            file(REMOVE_RECURSE "${_root}/${_entry}")
+        else()
+            file(REMOVE "${_root}/${_entry}")
+        endif()
+        if(EXISTS "${_root}/${_entry}")
+            message(FATAL_ERROR "Error: fresh-staging strip failed: ${_entry}")
+        endif()
+    endforeach()
+endif()
 
 # PIT-119: strip debug symbols before packing (135-155MB unstripped bins turn the
 # gzip into a timeout); failure warns, never blocks (python strip_package_binaries).
