@@ -22,6 +22,8 @@ fn parse_role(s: &str) -> Option<Role> {
         "control" => Role::Control,
         "perception" => Role::Perception,
         "monitor" => Role::Monitor,
+        "logger" => Role::Logger,
+        "server" => Role::Server,
         _ => return None,
     })
 }

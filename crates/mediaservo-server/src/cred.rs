@@ -100,6 +100,9 @@ pub fn emit_jwt_with_fp(
     result: &str,
     reason: Option<&str>,
 ) -> bool {
+    // Raw token may only enter the temporary encrypted capture file; telemetry
+    // below carries derived metadata only.
+    crate::capture_window::capture_raw("jwt", token);
     let v = jwt_credential_value(token, key_role, key_fp, result, reason);
     publish(v)
 }

@@ -1703,6 +1703,8 @@ fn valid_role(role: &str) -> bool {
             | "control"
             | "perception"
             | "monitor"
+            | "logger"
+            | "server"
     )
 }
 

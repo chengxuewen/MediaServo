@@ -15,6 +15,7 @@ use mediaservo_diag::budget::{resolve_memory_budget_now, validate_ring_budget};
 use mediaservo_diag::bus_sink::{
     SeqGapTracker, attach_log_subscriber_scoped, drain_logs_with_poll, mcap_channel_for_topic,
 };
+use mediaservo_diag::capture::sweep_capture_dir;
 use mediaservo_diag::channels::channel;
 use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, ExportOptions, SnapshotProfile};
 use mediaservo_diag::export_worker::{ExportEvent, ExportWorker};
@@ -360,6 +361,7 @@ fn run() -> Result<(), String> {
     let log_dir_path = instance_root.join("run/logs");
     let log_dir = log_dir_path.to_string_lossy().into_owned();
     let janitor_paths = mediaservo_server::app_logs::app_log_paths(&instance_root, &log_dir, true);
+    let capture_dir = instance_root.join("var").join("diag-capture");
     let effective_floor = match check_floor_reachable(
         diag_cfg.floor_bytes,
         mediaservo_diag::total_bytes_of(&out_dir),
@@ -511,6 +513,13 @@ fn run() -> Result<(), String> {
             }
         }
         let _ = export_worker.try_sweep(&out_dir, BUNDLE_RETENTION_SECS);
+        // Server-diag owns only the 24h TTL cleanup of sealed capture files
+        // (never reads raw capture content; active temp files are skipped).
+        let _ = sweep_capture_dir(
+            &capture_dir,
+            mediaservo_diag::trigger::wall_ns() / 1_000_000_000,
+            false,
+        );
         while let Some(ev) = export_worker.try_recv_event() {
             match ev {
                 ExportEvent::Exported { path, .. } => {
