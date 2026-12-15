@@ -73,6 +73,7 @@
 | C75 | ffmpeg 连坐排查纪律——先 readelf 分层再切依赖边；守卫必须真跑双向证伪 (2026-12-09) |
 | C76 | 删 Cargo feature 定义会让 cfg!(feature=...) 触发 unexpected_cfgs——保留空定义 `X = []` (2026-12-09) |
 | C77 | 发布包流程——`package` 不构建、`deploy/package` 都要 `--release`、改 SDK 文档必须重 deploy (2026-12-14) |
+| C78 | 计划状态汇报先对账 git——`git log -- <计划的 crate>` 与计划头并排；提交>0 而计划写零代码 = 计划是错源 (2026-12-15) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -958,3 +959,10 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **检查**: 打包后解包验证 `bin/msrtc-host version` 报的版本 = `Cargo.toml` 版本；`readelf -S <bin> | grep -c debug_info` = 0（Release）；`grep -c video/raw <pkg>/docs/sdk-cxx/link.md` > 0（文档已同步）；`echo $?` 在 `package` 后为 0。
 - **来源**: host-abi-glibcxx-ceiling 重打包轮（2026-12-14）：bump 到 0.1.6 后直接 `package host`，包名 0.1.6 但 `version` 报 0.1.5——因为 `out/host/bin` 是 12-09 的产物；同轮 x86_64 重打时**漏了 `package --release`**，staging 抓到 `target/debug` 的 conda gcc14 产物（3.4.30），被 ABI 门禁拒包（门禁证明它是活的），带 `--release` 后通过；SDK 的 link.md 源码已随 12-14 改名提交更新，0.1.5 包里仍是旧版。
 - **禁止**: 改版本号后直接 `package`；用 Debug deploy 产物出发布包；改 SDK 文档后不出新 SDK 包就宣布"文档已更新"。
+
+## C78: 计划状态汇报先对账 git，再读计划 (2026-12-15, PIT-313 教训结构化)
+「约束」: 任何"计划进度 / 实现状态"类汇报（plan-brief、状态分析、复审开头），在读 `PLAN.md` 之前先跑一条对账命令，把结果与计划头并排给出：
+- 对账：`git log --oneline --since=<计划开轮日> -- <计划点名的 crate/目录> | wc -l`
+- 判定：提交 >0 且计划写"零改动 / 未开工" → 计划是错源，汇报首行标 `STALE:`，以 git 为准；提交 =0 → 计划可信。
+- 落账纪律：每轮实现收口**当场**回写 §0 状态看板与 Phase 表（C45 的"交付记录单源"要求的是记录**真实**，不只是存在）。
+- **检查**: brief / 状态汇报里必须能找到对账行（提交数 + 与计划头的对照）；`grep -c "代码零改动" PLAN.md` 与 `git log` 并排出现。
