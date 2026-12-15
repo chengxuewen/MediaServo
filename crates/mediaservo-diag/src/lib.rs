@@ -9,6 +9,7 @@ pub mod bus_sink;
 pub mod channels;
 pub mod config;
 pub mod export;
+pub mod fs_warden;
 pub mod gpu;
 pub mod janitor;
 pub mod metadata;
