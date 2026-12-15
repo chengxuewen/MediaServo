@@ -315,7 +315,6 @@ async fn wait_for_shutdown() -> ExitCode {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let tee = mediaservo_host::init_logging("capturer");
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -323,7 +322,15 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    mediaservo_host::attach_log_bus(tee.as_ref(), Some(args.token.as_path()), "capturer");
+    // Ruling 21=B: the publish role carries the instance id so it matches
+    // `translate::log_roles` / §1.9.2 (`diag/log/capturer-<id>`). Args are
+    // parsed first — arg errors print to stderr without a tee, which is
+    // startup noise the text log already keeps.
+    let role = mediaservo_host::translate::instance_name("capturer", &args.camera);
+    let tee = mediaservo_host::init_logging(&role);
+    mediaservo_host::attach_log_bus(tee.as_ref(), Some(args.token.as_path()), &role);
+    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-capturer-<id>.stats.
+    mediaservo_host::start_tee_stats_writer(tee.as_ref(), Some(args.config.as_path()));
 
     // video source config (mode/width/height/fps/input/reconnect_ms; defaults generator/1280x720/30)
     let cfg_text = match std::fs::read_to_string(&args.config) {

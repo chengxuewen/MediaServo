@@ -17,7 +17,7 @@ pub mod emergency;
 pub mod translate;
 
 mod tee_install;
-pub use crate::tee_install::attach_log_bus;
+pub use crate::tee_install::{attach_log_bus, start_tee_stats_writer};
 
 /// Initializes the logging system; role is the identifying field of the first log event.
 ///
@@ -64,4 +64,64 @@ pub async fn run_placeholder(role: &str) -> Result<(), Box<dyn std::error::Error
         tokio::signal::ctrl_c().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod credential_log_guard_tests {
+    /// Ruling 44=A: host logs may mention credential file paths or failure
+    /// reasons, but must never interpolate raw token/PSK/key/Authorization
+    /// values (the same derived-only rule as the server side). Lightweight
+    /// source guard so a future log line cannot regress this silently.
+    ///
+    /// shortcut: line-based scan catches single-line log macro calls; a
+    /// credential placed on a continuation line of a multi-line macro still
+    /// needs the review checklist (CI security checklist).
+    #[test]
+    fn host_bin_logs_never_interpolate_raw_credentials() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin");
+        let bins = [
+            "host-agent.rs",
+            "host-audio.rs",
+            "host-capturer.rs",
+            "host-controller.rs",
+            "host-emergency.rs",
+            "host-recorder.rs",
+            "host-streamer.rs",
+        ];
+        let log_macros = [
+            "println!(",
+            "eprintln!(",
+            "tracing::trace!(",
+            "tracing::debug!(",
+            "tracing::info!(",
+            "tracing::warn!(",
+            "tracing::error!(",
+        ];
+        let forbidden = [
+            "psk",
+            "token_bytes",
+            "verifying_key",
+            "hmac_key",
+            "password",
+            "secret",
+            "authorization",
+            "bearer",
+        ];
+        for bin in bins {
+            let src = std::fs::read_to_string(dir.join(bin)).unwrap();
+            for (lineno, line) in src.lines().enumerate() {
+                let is_log = log_macros.iter().any(|m| line.contains(m));
+                if !is_log {
+                    continue;
+                }
+                for bad in forbidden {
+                    assert!(
+                        !line.contains(bad),
+                        "{bin}:{} log line may expose raw credential {bad:?}: {line}",
+                        lineno + 1
+                    );
+                }
+            }
+        }
+    }
 }

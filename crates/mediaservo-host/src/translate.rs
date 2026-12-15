@@ -435,6 +435,78 @@ pub(crate) fn app_name(base: &str) -> String {
     format!("{}{}", mediaservo_common::brand::media_brand().app_prefix, base)
 }
 
+/// Log-role names for every tee-bearing process (diag-blackbox ruling 21=B).
+///
+/// Single source for BOTH ends: `host-diag` subscribes these topics and the
+/// business processes derive their publish role from the same function — a
+/// hand-written list on either side drifts silently (the 2026-12-14 audit
+/// found capturer/streamer published while diag subscribed five names only).
+///
+/// Roster residents publish their bare base (`agent`), multi-instance bases
+/// carry the instance id (`capturer-cam0`) — log roles have NO brand prefix,
+/// unlike the oxfile app names (`host-agent`, `host-capturer-cam0`).
+/// `diag` itself is excluded — it is the consumer (plan §5.1 "subscribed but
+/// not started").
+pub fn log_roles(cfg: &str) -> Result<Vec<String>, String> {
+    let HostConfig { sources, streams, .. } = serde_yaml::from_str::<HostConfig>(cfg)
+        .map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let mut out: Vec<String> =
+        FIXED_APP_BASES.iter().filter(|b| **b != "diag").map(|b| (*b).to_string()).collect();
+    out.extend(sources.iter().map(|s| instance_name("capturer", &s.id)));
+    out.extend(streams.iter().map(|s| instance_name("streamer", &s.id)));
+    Ok(out)
+}
+
+/// Instance root for a `host.yaml` path — the single resolver shared by tee,
+/// host status, host-diag and the oxfile renderer (rulings 40=A / 45=A).
+///
+/// Rule: a parent directory named `etc` means `<inst>/etc/host.yaml` → `<inst>`;
+/// any other layout resolves against the config file's own directory (officially
+/// supported, no extra warning). Relative config paths are made absolute before
+/// resolving, so callers never depend on the working directory afterward.
+/// Empty or unresolvable paths return `None`.
+pub fn instance_root(config: &Path) -> Option<PathBuf> {
+    if config.as_os_str().is_empty() {
+        return None;
+    }
+    let abs = if config.is_absolute() {
+        config.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(config)
+    };
+    let parent = abs.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) == Some("etc") {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+/// Resolve a path value against the instance root: absolute values stay
+/// absolute, relative values join the root resolved by [`instance_root`].
+pub fn resolve_instance_path(config: &Path, value: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        return Some(path);
+    }
+    Some(instance_root(config)?.join(path))
+}
+
+/// Resolve `diag.out_dir` from a `host.yaml` path (ruling 26=A): default
+/// `run/diag`, relative against [`instance_root`], absolute unchanged.
+/// Unreadable/invalid config returns `None` — callers choose their fallback
+/// (status falls back to `<inst>/run/diag`; tee writes nothing).
+pub fn diag_out_dir_from_config(config: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(config).ok()?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&raw).ok()?;
+    let out = doc
+        .get("diag")
+        .and_then(|d| d.get("out_dir"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("run/diag");
+    resolve_instance_path(config, out)
+}
+
 /// The `[apps.logs]` stdout/stderr paths for every roster app — the same
 /// derivation `push_app` renders into the oxfile (`{log_dir}/{app}.{out,err}.log`).
 ///
@@ -793,6 +865,9 @@ fn to_oxfile_with_paths(
     // (record_enabled_raw), NOT the flattened record_config() default — absent/true/false
     // must stay distinguishable here. Only explicit `enabled: false` drops the recorder app.
     let record_enabled = record_enabled_raw(cfg)?;
+    // Ruling 23=A: `diag.enabled: false` → no diag slot at all (same shape as record).
+    // Absent / true → the diag app renders as before.
+    let diag_on = diag_enabled(cfg)?;
 
     // Every path that reaches a renderer goes through the single gate (ruling 5/7): UTF-8 only and no
     // control characters — a newline would split both line-oriented formats apart.
@@ -819,8 +894,7 @@ fn to_oxfile_with_paths(
     // bell re-reconciles, so there is no orphan gap. cwd is kept on purpose: apps resolve relative paths against
     // it and it underpins the daemon-cwd-independence lesson (absolute log paths below) — it is not
     // watch-specific. The pathless variant (doctor) carries no cwd.
-    let inst_root =
-        config_path.parent().and_then(|p| p.parent()).map(|d| d.to_string_lossy().into_owned());
+    let inst_root = instance_root(config_path).map(|d| d.to_string_lossy().into_owned());
     if let Some(cwd) = inst_root.as_deref() {
         out.push_str(&format!("cwd = {}\n", path_safe::toml_string(cwd)));
     }
@@ -835,6 +909,10 @@ fn to_oxfile_with_paths(
         // the program gate (record_config unwrap_or(false) + expected_process_names) keeps
         // its shape: absent = slot exists + process parks exit-0 = today's behavior.
         if base == "recorder" && record_enabled == Some(false) {
+            continue;
+        }
+        // Ruling 23=A: diag.enabled=false → no diag slot (no process, no oxmgr entry).
+        if base == "diag" && !diag_on {
             continue;
         }
         let name = app_name(base);
@@ -896,6 +974,9 @@ fn to_oxfile_with_paths(
             let token = format!("{token_dir_abs}/controller.token");
             tokens.push(token.clone());
             path_safe::push_flag(&mut cmd, "--token", &token);
+            // Ruling 19=A: --config carries host.yaml so the process can read
+            // diag.out_dir for its tee-stats file (no cwd reliance).
+            path_safe::push_flag(&mut cmd, "--config", &config_path_display);
         }
         // H2: host-audio must carry --room audio-<room> ([signaling] room or the default vehicle).
         if name == app_name("audio") {
@@ -907,6 +988,7 @@ fn to_oxfile_with_paths(
                 let token = format!("{token_dir_abs}/audio.token");
                 tokens.push(token.clone());
                 path_safe::push_flag(&mut cmd, "--token", &token);
+                path_safe::push_flag(&mut cmd, "--config", &config_path_display);
             }
         }
         // 2026-12-11: emergency log-channel token (Role::Logger — log only).
@@ -914,6 +996,7 @@ fn to_oxfile_with_paths(
             let token = format!("{token_dir_abs}/emergency.token");
             tokens.push(token.clone());
             path_safe::push_flag(&mut cmd, "--token", &token);
+            path_safe::push_flag(&mut cmd, "--config", &config_path_display);
         }
         // diag-blackbox B2-4: host-diag carries --config (the diag: struct-tier
         // section) + --runtime (diag.runtime.yaml, generated beside it when
@@ -1027,6 +1110,10 @@ pub fn expected_process_names(cfg: &str) -> Result<Vec<String>, String> {
     // and oxmgr on_failure does not restart → exclude it from expected, otherwise the default config false-alarms ProcessMissing forever.
     if !record_config(cfg)?.enabled {
         out.retain(|n| n != &app_name("recorder"));
+    }
+    // Ruling 23=A: diag.enabled=false → not in the roster, so not expected either.
+    if !diag_enabled(cfg)? {
+        out.retain(|n| n != &app_name("diag"));
     }
     for src in &sources {
         out.push(instance_name(&app_name("capturer"), src));
@@ -1143,6 +1230,14 @@ pub fn record_enabled_raw(cfg: &str) -> Result<Option<bool>, String> {
     Ok(cfg.record.and_then(|r| r.enabled))
 }
 
+/// `diag.enabled` from host.yaml (ruling 23=A; default true = ruling 2=C "默认开").
+/// Absent `diag:` section or absent `enabled:` key means enabled.
+pub fn diag_enabled(cfg: &str) -> Result<bool, String> {
+    let doc: serde_yaml::Value =
+        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    Ok(doc.get("diag").and_then(|d| d.get("enabled")).and_then(|v| v.as_bool()).unwrap_or(true))
+}
+
 /// Look up a single video source config by id (not found → Ok(None)).
 pub fn camera_config(cfg: &str, id: &str) -> Result<Option<SourceConfig>, String> {
     Ok(camera_configs(cfg)?.into_iter().find(|c| c.id == id))
@@ -1217,7 +1312,12 @@ pub fn stream_config(cfg: &str, id: &str) -> Result<Option<StreamConfig>, String
 
 /// Instance app names are uniformly `type-id` (E4 stable identity: config add/remove never renames existing instances,
 /// oxmgr restart history / health records stay continuous; the topology desired state shares the same source).
-fn instance_name(kind: &str, id: &str) -> String {
+/// `type-id` instance identity — the oxfile app suffix AND the log-role suffix.
+///
+/// Public so the publishers derive their role from the same function the
+/// subscriber's list uses (ruling 21=B): a hand-written `format!` on either
+/// side drifts silently, and a drifted role means the logs go nowhere.
+pub fn instance_name(kind: &str, id: &str) -> String {
     format!("{kind}-{id}")
 }
 
@@ -2369,6 +2469,26 @@ control:
     }
 
     /// record_enabled_raw keeps the tri-state that record_config() flattens away.
+    /// Ruling 23=A: `diag.enabled: false` removes the diag slot from the roster
+    /// and from the expected-process list; absent = enabled (ruling 2=C default-on).
+    #[test]
+    fn diag_enabled_defaults_true_and_skips_the_roster_when_false() {
+        assert!(diag_enabled(CFG_V0).unwrap(), "absent diag section = enabled");
+        let off = format!("{CFG_V0}\ndiag:\n  enabled: false\n");
+        assert!(!diag_enabled(&off).unwrap());
+        let ox = to_oxfile(&off).unwrap();
+        assert!(
+            !ox.contains("name = \"host-diag\""),
+            "diag app must not be rendered when disabled: {ox}"
+        );
+        assert!(!expected_process_names(&off).unwrap().contains(&app_name("diag")));
+
+        let on = format!("{CFG_V0}\ndiag:\n  enabled: true\n");
+        assert!(diag_enabled(&on).unwrap());
+        assert!(to_oxfile(&on).unwrap().contains("name = \"host-diag\""));
+        assert!(expected_process_names(&on).unwrap().contains(&app_name("diag")));
+    }
+
     #[test]
     fn record_enabled_raw_keeps_tristate() {
         assert_eq!(record_enabled_raw(CFG_V0).unwrap(), None);
@@ -2379,6 +2499,112 @@ control:
         assert_eq!(
             record_enabled_raw(&format!("{CFG_V0}\nrecord:\n  enabled: false\n")).unwrap(),
             Some(false)
+        );
+    }
+
+    /// Ruling 21=B: the subscribe list is derived from the roster, so adding a
+    /// process can never again leave its logs silently unrecorded (the
+    /// 2026-12-14 audit found capturer/streamer publishing to nobody).
+    #[test]
+    fn log_roles_covers_every_publishing_process() {
+        let roles = log_roles(CFG_V0).unwrap();
+        // Roster singletons except the consumer itself.
+        for base in ["agent", "recorder", "controller", "emergency", "audio"] {
+            assert!(roles.iter().any(|r| r == base), "{base} missing: {roles:?}");
+        }
+        // The consumer must not subscribe to itself.
+        assert!(!roles.iter().any(|r| r == "diag"), "diag must not self-subscribe: {roles:?}");
+        // Multi-instance bases carry the instance id — the shape the publishers
+        // derive via `instance_name("capturer", &args.camera)` / `args.stream`.
+        assert!(roles.iter().any(|r| r == "capturer-cam0"), "capturer instance missing: {roles:?}");
+        assert!(roles.iter().any(|r| r == "streamer-s0"), "streamer instance missing: {roles:?}");
+    }
+
+    /// A config with no sources/streams still yields the roster bases — the
+    /// diag process falls back to nothing-silent, not nothing-at-all.
+    #[test]
+    fn log_roles_without_instances_still_lists_roster() {
+        let roles = log_roles("diag:\n  out_dir: run/diag\n").unwrap();
+        assert_eq!(roles.len(), 5, "roster bases only: {roles:?}");
+        assert!(roles.iter().all(|r| !r.contains('-')), "no instances expected: {roles:?}");
+    }
+
+    /// Rulings 40=A / 45=A: one instance-root rule serves tee, status,
+    /// host-diag and the oxfile renderer — `etc` layout anchors at the parent
+    /// of `etc`; non-`etc` layouts anchor at the config file's own directory
+    /// (officially supported, no warning).
+    #[test]
+    fn instance_root_supports_etc_and_non_etc_layouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inst = tmp.path();
+
+        // etc layout
+        std::fs::create_dir_all(inst.join("etc")).unwrap();
+        let etc_cfg = inst.join("etc").join("host.yaml");
+        assert_eq!(instance_root(&etc_cfg), Some(inst.to_path_buf()));
+
+        // non-etc layout: config directory itself is the instance root
+        let custom_dir = inst.join("custom").join("conf");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        let custom_cfg = custom_dir.join("host.yaml");
+        assert_eq!(instance_root(&custom_cfg), Some(custom_dir.clone()));
+
+        // diag.out_dir follows the same rule in both layouts
+        std::fs::write(&etc_cfg, "diag:\n  out_dir: custom/diag\n").unwrap();
+        assert_eq!(diag_out_dir_from_config(&etc_cfg), Some(inst.join("custom/diag")));
+        std::fs::write(&custom_cfg, "diag:\n  out_dir: run/diag\n").unwrap();
+        assert_eq!(diag_out_dir_from_config(&custom_cfg), Some(custom_dir.join("run/diag")));
+
+        // absolute out_dir unchanged; missing config -> None; empty config path -> None
+        std::fs::write(&custom_cfg, "diag:\n  out_dir: /var/lib/diag\n").unwrap();
+        assert_eq!(
+            diag_out_dir_from_config(&custom_cfg),
+            Some(std::path::PathBuf::from("/var/lib/diag"))
+        );
+        assert_eq!(diag_out_dir_from_config(&inst.join("missing.yaml")), None);
+        assert_eq!(instance_root(Path::new("")), None);
+        assert_eq!(resolve_instance_path(&etc_cfg, "/abs/x"), Some(PathBuf::from("/abs/x")));
+    }
+
+    /// A non-`etc` config path renders cwd and log_dir from its own directory,
+    /// not from a hardcoded `parent().parent()` guess (ruling 30=A / 45=A).
+    #[test]
+    fn non_etc_layout_renders_cwd_and_log_dir_consistently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let flat = tmp.path().join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        let config = flat.join("host.yaml");
+        let token_dir = flat.join("etc").join("link");
+        let rendered = to_oxfile_with_paths(CFG_V0, &config, &token_dir).unwrap().text;
+        assert!(
+            rendered
+                .contains(&format!("cwd = {}", path_safe::toml_string(&flat.to_string_lossy())))
+        );
+        assert!(rendered.contains(&format!("{}/run/logs/", flat.display())));
+        assert!(
+            rendered.contains(&config.to_string_lossy().into_owned()),
+            "rendered apps must point at the same config path"
+        );
+    }
+
+    /// The publisher and the subscriber must derive the role from the SAME
+    /// function (ruling 21=B). Publishers call `instance_name` at runtime with
+    /// their `--camera` / `--stream` value; this pins that the name they
+    /// produce is exactly what appears in the subscribe list.
+    #[test]
+    fn publisher_role_matches_subscribe_list() {
+        let roles = log_roles(CFG_V0).unwrap();
+        // What host-capturer computes from `--camera cam0`.
+        let published = instance_name("capturer", "cam0");
+        assert!(
+            roles.contains(&published),
+            "publisher sends {published:?} but diag subscribes {roles:?} — logs would go nowhere"
+        );
+        // What host-streamer computes from `--stream s0`.
+        let published = instance_name("streamer", "s0");
+        assert!(
+            roles.contains(&published),
+            "publisher sends {published:?} but diag subscribes {roles:?} — logs would go nowhere"
         );
     }
 }

@@ -8,6 +8,7 @@
 //! Slice lifecycle here is intentionally minimal (slice 1b): fixed slice
 //! duration rollover, no quota/retention (that is B2-2's life model).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sysinfo::System;
@@ -26,12 +27,21 @@ fn wall_ns() -> u64 {
 /// `record_self_sampled` + the trigger-event queue (B3-1: trigger records
 /// ride the `/diag/event` channel of the SAME slice the samples write
 /// into — one timeline).
+///
+/// `slice_max_bytes` is the size half of ruling 22=A ("close by duration OR
+/// size, whichever first"). Pass `u64::MAX` for duration-only.
+///
+/// `early_close` is the shared slice-early-close signal (ruling 27=A): the
+/// loop stops promptly when it is already set (another channel closed the
+/// slice by size), and sets it when this loop's own size cap fires.
 pub fn record_with_events(
     path: &std::path::Path,
     interval: Duration,
     slice_duration: Duration,
     seal_interval: Duration,
     events: Option<EventQueue>,
+    slice_max_bytes: u64,
+    early_close: Option<&AtomicBool>,
 ) -> Result<(u64, u64), SliceError> {
     let mut sys = System::new();
     sys.refresh_cpu_usage(); // prime the usage rate (needs two points)
@@ -44,8 +54,16 @@ pub fn record_with_events(
     let started = Instant::now();
     let mut last_seal = Instant::now();
     let mut written = 0u64;
+    // Check the on-disk size at most once a second (a stat per sample tick is
+    // cheap, but this keeps the gate's "no periodic filesystem churn" spirit).
+    let mut last_size_check = Instant::now();
     while started.elapsed() < slice_duration {
-        std::thread::sleep(interval);
+        if early_close.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            break;
+        }
+        if !sleep_interruptible(interval, early_close) {
+            break;
+        }
         sys.refresh_cpu_usage();
 
         let ts = wall_ns();
@@ -68,12 +86,43 @@ pub fn record_with_events(
             writer.seal_chunk()?;
             last_seal = Instant::now();
         }
+
+        // Ruling 22=A: size is the other half of "whichever first". Checked
+        // after the seal so the stat sees the bytes just flushed; at most once
+        // a second so a 100 ms sample tick does not stat 10x/s.
+        if last_size_check.elapsed() >= Duration::from_secs(1) {
+            last_size_check = Instant::now();
+            if slice_max_bytes != u64::MAX && writer.current_size_bytes() >= slice_max_bytes {
+                if let Some(f) = early_close {
+                    f.store(true, Ordering::Relaxed);
+                }
+                break;
+            }
+        }
     }
     // Close: finish + fsync + rename + dir fsync — the closed slice at
     // `path` is now readable (Z2 gate).
     writer.close()?;
     let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or_default();
     Ok((written, bytes))
+}
+
+/// Sleep up to `duration`, waking every 50 ms to honor the shared early-close
+/// signal. Returns `false` when the signal arrived (stop), `true` otherwise.
+fn sleep_interruptible(duration: Duration, early_close: Option<&AtomicBool>) -> bool {
+    let Some(flag) = early_close else {
+        std::thread::sleep(duration);
+        return true;
+    };
+    let deadline = Instant::now() + duration;
+    while !flag.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(50)));
+    }
+    false
 }
 
 #[cfg(test)]
@@ -90,7 +139,7 @@ mod tests {
         slice_duration: Duration,
         seal_interval: Duration,
     ) -> Result<(u64, u64), SliceError> {
-        record_with_events(path, interval, slice_duration, seal_interval, None)
+        record_with_events(path, interval, slice_duration, seal_interval, None, u64::MAX, None)
     }
 
     #[test]
@@ -128,6 +177,86 @@ mod tests {
         assert!(seen.contains(channel::SYSTEM), "missing system channel");
         assert!(seen.contains(channel::GPU), "missing gpu channel");
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Ruling 22=A: a slice closes early when it hits the size cap, not only
+    /// when the duration expires. Without this the config knob was accepted and
+    /// ignored (audit G1) — a burst could grow one slice to the whole quota.
+    #[test]
+    fn closes_early_when_size_cap_reached() {
+        let dir = std::env::temp_dir().join(format!("diag-rec-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("slice.mcap");
+
+        // 60 s duration vs a 1 KiB cap: duration can never be the closer here,
+        // so a closure proves the size branch fired.
+        let started = Instant::now();
+        let early = AtomicBool::new(false);
+        let (_written, bytes) = record_with_events(
+            &path,
+            Duration::from_millis(20),
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+            None,
+            1024,
+            Some(&early),
+        )
+        .expect("size-capped recording must not fail");
+        assert!(early.load(Ordering::Relaxed), "size cap must raise the shared early-close signal");
+        let elapsed = started.elapsed();
+
+        assert!(bytes >= 1024, "closed slice should have reached the cap, got {bytes}B");
+        assert!(
+            elapsed < Duration::from_secs(30),
+            "must close on size, not wait out the 60s duration (took {elapsed:?})"
+        );
+
+        // Still a valid, readable slice (the Z2 gate applies to early closes too).
+        let file = std::fs::File::open(&path).unwrap();
+        let mut n = 0u64;
+        for msg in mcap::io::MessageReader::new(std::io::BufReader::new(file)) {
+            msg.expect("early-closed slice must read back");
+            n += 1;
+        }
+        assert!(n > 0, "early-closed slice has no messages");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Ruling 27=A: another channel's early close stops this loop promptly,
+    /// even when the sample interval is much larger than the remaining wait.
+    #[test]
+    fn shared_early_close_signal_stops_self_sampling() {
+        let dir = std::env::temp_dir().join(format!("diag-rec-early-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("slice.mcap");
+
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let flag_setter = flag.clone();
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            flag_setter.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let (_written, bytes) = record_with_events(
+            &path,
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+            Duration::from_millis(500),
+            None,
+            u64::MAX,
+            Some(&flag),
+        )
+        .expect("early-closed recording must not fail");
+        let elapsed = started.elapsed();
+        setter.join().unwrap();
+
+        assert!(bytes > 0, "early-closed slice must still close with bytes");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "must react to the shared signal, not wait out 60s (took {elapsed:?})"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

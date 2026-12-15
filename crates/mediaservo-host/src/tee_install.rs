@@ -13,10 +13,13 @@
 //! (`diag/log/<role>`), ONE shared bus; the stream identity rides the
 //! payload (`stream: "out" | "err"`), per §1.9.3's field list.
 //!
-//! Timing: `init_logging` runs BEFORE argument parsing (bins call it
-//! first), so the bus token path is unknown at install time — the tee
-//! installs write-back-only and the process attaches the bus AFTER
-//! parsing `--token` ([`TeeHandle::attach_bus`], the second stage).
+//! Timing: `init_logging` installs the tee at process start. Five roster
+//! singletons call it before argument parsing; capturer/streamer parse
+//! their args first because the log role carries the instance id
+//! (`capturer-<id>` / `streamer-<id>`), which is only known after parsing
+//! `--camera` / `--stream`. In both shapes the tee starts write-back-only:
+//! the bus token path is unknown at install time, and the process attaches
+//! the bus AFTER parsing `--token` ([`TeeHandle::attach_bus`], second stage).
 //!
 //! Invariants (L5=B, test-pinned in mediaservo-diag): never blocks the
 //! business path (non-blocking write-back, drop+count); never panics out.
@@ -72,6 +75,52 @@ impl TeeHandle {
     pub fn stats(&self) -> &TeeStats {
         &self.stats
     }
+
+    /// Shared counters for the periodic stats writer (ruling 19=A).
+    fn stats_arc(&self) -> Arc<TeeStats> {
+        Arc::clone(&self.stats)
+    }
+}
+
+/// One atomic snapshot: `tee-<role>.stats` via tmp + rename (ruling 19=A).
+fn write_tee_stats_snapshot(out_dir: &Path, role: &str, stats: &TeeStats) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let json = serde_json::json!({
+        "role": role,
+        "lines": stats.lines.load(std::sync::atomic::Ordering::Relaxed),
+        "dropped_bytes": stats.dropped_bytes.load(std::sync::atomic::Ordering::Relaxed),
+        "heartbeat": stats.heartbeat.load(std::sync::atomic::Ordering::Relaxed),
+        "ts_ms": now_ms,
+    })
+    .to_string();
+    let tmp = out_dir.join(format!("tee-{role}.stats.tmp"));
+    let final_path = out_dir.join(format!("tee-{role}.stats"));
+    if std::fs::write(&tmp, &json).is_ok() {
+        let _ = std::fs::rename(&tmp, &final_path);
+    }
+}
+
+/// Start the periodic tee-stats writer (ruling 19=A): every second write
+/// `<diag.out_dir>/tee-<role>.stats` atomically (tmp + rename) so `host status`
+/// — another process — can report dropped bytes without touching memory.
+pub fn start_tee_stats_writer(tee: Option<&TeeHandle>, config: Option<&Path>) {
+    let (Some(tee), Some(config)) = (tee, config) else { return };
+    let Some(out_dir) = crate::translate::diag_out_dir_from_config(config) else { return };
+    let stats = tee.stats_arc();
+    let role = tee.role.clone();
+    std::thread::Builder::new()
+        .name(format!("tee-stats-{role}"))
+        .spawn(move || {
+            let _ = std::fs::create_dir_all(&out_dir);
+            loop {
+                write_tee_stats_snapshot(&out_dir, &role, &stats);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        })
+        .ok();
 }
 
 /// A stream's publish path: consults the shared slot; no bus -> write-back
@@ -262,5 +311,54 @@ mod tests {
         assert!(h.attach_bus(std::path::Path::new("/nonexistent.token")).is_err());
         // stats observable on the handle
         let _ = h.stats();
+    }
+
+    /// Ruling 19=A: `diag.out_dir` comes from the process's own `--config`
+    /// (host.yaml), relative paths resolve against the instance root — not cwd.
+    #[test]
+    fn diag_out_dir_resolves_from_config_never_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inst = tmp.path();
+        std::fs::create_dir_all(inst.join("etc")).unwrap();
+        let cfg = inst.join("etc").join("host.yaml");
+        let resolve = crate::translate::diag_out_dir_from_config;
+
+        std::fs::write(&cfg, "diag:\n  out_dir: custom/diag\n").unwrap();
+        assert_eq!(resolve(&cfg), Some(inst.join("custom/diag")));
+
+        // section absent -> documented default
+        std::fs::write(&cfg, "streams: []\n").unwrap();
+        assert_eq!(resolve(&cfg), Some(inst.join("run/diag")));
+
+        // absolute stays absolute
+        std::fs::write(&cfg, "diag:\n  out_dir: /var/lib/diag\n").unwrap();
+        assert_eq!(resolve(&cfg), Some(std::path::PathBuf::from("/var/lib/diag")));
+
+        // non-etc layout: config's own directory is the instance root (ruling 45=A)
+        let flat = inst.join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        let flat_cfg = flat.join("host.yaml");
+        std::fs::write(&flat_cfg, "diag:\n  out_dir: custom/diag\n").unwrap();
+        assert_eq!(resolve(&flat_cfg), Some(flat.join("custom/diag")));
+
+        // unreadable config -> None (callers write nothing, never panic)
+        assert_eq!(resolve(&inst.join("missing.yaml")), None);
+    }
+
+    /// The snapshot file carries exactly the counters `host status` reads.
+    #[test]
+    fn stats_snapshot_writes_counters_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stats = TeeStats::default();
+        stats.dropped_bytes.store(42, Ordering::Relaxed);
+        stats.lines.store(7, Ordering::Relaxed);
+        write_tee_stats_snapshot(tmp.path(), "agent", &stats);
+
+        let raw = std::fs::read_to_string(tmp.path().join("tee-agent.stats")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["role"], "agent");
+        assert_eq!(v["dropped_bytes"], 42);
+        assert_eq!(v["lines"], 7);
+        assert!(!tmp.path().join("tee-agent.stats.tmp").exists(), "tmp must be renamed away");
     }
 }

@@ -48,23 +48,25 @@ const DEFAULT_AUDIT: &str = "/tmp/mediaservo-emergency-audit.jsonl";
 /// Wait before self-heal exit on ICE Failed (same as PIT-87: exit after state settles, restart relaunches).
 const ICE_FAILED_WAIT: Duration = Duration::from_secs(1);
 
-const USAGE: &str =
-    "Usage: host-emergency [--gateway <local gateway ws url>] [--audit <audit file>]";
+const USAGE: &str = "Usage: host-emergency [--gateway <local gateway ws url>] [--audit <audit file>] [--config <host.yaml>]";
 
 /// Pure arg parsing (unit-testable): `--gateway <url>` / `--audit <path>`, both with defaults.
+/// The 4th element is `--config` (host.yaml, for `diag.out_dir` — ruling 19=A tee-stats file).
 fn args_from(
     args: impl Iterator<Item = String>,
-) -> Result<(String, PathBuf, Option<PathBuf>), String> {
+) -> Result<(String, PathBuf, Option<PathBuf>, Option<PathBuf>), String> {
     let mut args = args.peekable();
     let mut gateway: Option<String> = None;
     let mut audit: Option<PathBuf> = None;
     let mut token: Option<PathBuf> = None;
+    let mut config: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--gateway" => gateway = Some(args.next().ok_or("--gateway missing value")?),
             "--audit" => audit = Some(args.next().ok_or("--audit missing value")?.into()),
             // Log-channel token (2026-12-11); None = tee stays write-back only.
             "--token" => token = Some(args.next().ok_or("--token missing value")?.into()),
+            "--config" => config = Some(args.next().ok_or("--config missing value")?.into()),
             _ => return Err(format!("unknown arg: {arg}\n{USAGE}")),
         }
     }
@@ -72,10 +74,11 @@ fn args_from(
         gateway.unwrap_or_else(|| DEFAULT_GATEWAY.to_string()),
         audit.unwrap_or_else(|| PathBuf::from(DEFAULT_AUDIT)),
         token,
+        config,
     ))
 }
 
-fn parse_args() -> Result<(String, PathBuf, Option<PathBuf>), String> {
+fn parse_args() -> Result<(String, PathBuf, Option<PathBuf>, Option<PathBuf>), String> {
     args_from(path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter())
 }
 
@@ -195,7 +198,7 @@ async fn local_trigger(actuator: &dyn EmergencyActuator) {
 #[tokio::main]
 async fn main() -> ExitCode {
     let tee = mediaservo_host::init_logging("emergency");
-    let (gateway, audit_path, token) = match parse_args() {
+    let (gateway, audit_path, token, config) = match parse_args() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -207,6 +210,8 @@ async fn main() -> ExitCode {
     // bus participant, so it uses the log-only Role::Logger token (publish
     // diag/log only, no data-plane rights).
     mediaservo_host::attach_log_bus(tee.as_ref(), token.as_deref(), "emergency");
+    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-emergency.stats.
+    mediaservo_host::start_tee_stats_writer(tee.as_ref(), config.as_deref());
 
     // Strong audit (D-H11 local side): file unavailable = cannot run (fail at startup)
     let actuator: Arc<dyn EmergencyActuator> = match StubEmergencyActuator::new(&audit_path) {
@@ -439,14 +444,14 @@ mod tests {
 
     #[test]
     fn args_from_defaults() {
-        let (gw, audit, _) = args_from(vec![].into_iter()).unwrap();
+        let (gw, audit, _, _) = args_from(vec![].into_iter()).unwrap();
         assert_eq!(gw, DEFAULT_GATEWAY);
         assert_eq!(audit, PathBuf::from(DEFAULT_AUDIT));
     }
 
     #[test]
     fn args_from_override_wins() {
-        let (gw, audit, _) = args_from(
+        let (gw, audit, _, _) = args_from(
             vec![
                 "--gateway".into(),
                 "ws://127.0.0.1:18888/ws".into(),

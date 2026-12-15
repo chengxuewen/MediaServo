@@ -34,7 +34,7 @@ const ROOM: &str = "control";
 const SRC: &str = "host-controller";
 
 const USAGE: &str = "Usage: host-controller [--gateway <local gateway ws url>] [--token <FrameBus token path>] \
-    [--hmac-key-file <e-stop signing key file>]";
+    [--hmac-key-file <e-stop signing key file>] [--config <host.yaml>]";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -44,6 +44,8 @@ struct Args {
     /// Emergency-stop HMAC verification key file (V5: rendered from [control].hmac_key_file;
     /// explicit > env MEDIASERVO_CONTROL_HMAC_KEY_FILE; read failure = early exit, no silent downgrade).
     hmac_key_file: Option<PathBuf>,
+    /// host.yaml path — only for `diag.out_dir` (ruling 19=A tee-stats file).
+    config: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -63,6 +65,9 @@ fn args_from(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--hmac-key-file" => {
                 out.hmac_key_file =
                     Some(PathBuf::from(args.next().ok_or("--hmac-key-file missing value")?))
+            }
+            "--config" => {
+                out.config = Some(PathBuf::from(args.next().ok_or("--config missing value")?))
             }
             _ => return Err(format!("unknown arg: {arg}\n{USAGE}")),
         }
@@ -109,6 +114,8 @@ async fn main() -> ExitCode {
     // reach diag (Control carries the diag/log publish right as of the
     // cross-cutting log grant). The data-plane bus attach happens below.
     mediaservo_host::attach_log_bus(tee.as_ref(), args.token.as_deref(), "controller");
+    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-controller.stats.
+    mediaservo_host::start_tee_stats_writer(tee.as_ref(), args.config.as_deref());
     let gateway = args.gateway.unwrap_or_else(|| "ws://127.0.0.1:17980/ws".to_string());
 
     // Signaling: via local gateway (D2 envelope wire; gateway intercepts RoomJoin and synthesizes RoomJoined)

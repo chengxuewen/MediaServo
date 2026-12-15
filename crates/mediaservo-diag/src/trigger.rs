@@ -382,8 +382,8 @@ mod tests {
     #[test]
     fn manual_trigger_fires_consumes_and_locks_pre_window() {
         let dir = tmp_dir("manual");
-        let a = seed_closed_slice(&dir, "2026-0000.mcap", 100);
-        let b = seed_closed_slice(&dir, "2026-0001.mcap", 100);
+        let a = seed_closed_slice(&dir, "20200101-120000-000001.mcap", 100);
+        let b = seed_closed_slice(&dir, "20200101-120000-000002.mcap", 100);
         std::fs::write(trigger_file(&dir), "e2e note").unwrap();
         let mut eng = TriggerEngine::new(TriggerConfig::default(), &dir, u64::MAX);
         let rec = eng.poll_manual().expect("trigger file must fire");
@@ -399,7 +399,7 @@ mod tests {
     fn old_slices_outside_pre_window_are_not_locked() {
         let dir = tmp_dir("old");
         // Two-minute-old mtime (default pre window is 120s, boundary excluded).
-        let old = dir.join("2026-0000.mcap");
+        let old = dir.join("20200101-120000-000001.mcap");
         std::fs::write(&old, vec![b'a'; 100]).unwrap();
         let two_min_ago = SystemTime::now() - Duration::from_secs(121);
         let f = std::fs::File::options().append(true).open(&old).unwrap();
@@ -423,12 +423,12 @@ mod tests {
         );
         let _ = eng.poll_manual().expect("fire");
         // A new slice closing while the session is live gets locked.
-        let c = seed_closed_slice(&dir, "2026-0002.mcap", 100);
+        let c = seed_closed_slice(&dir, "20200101-120000-000003.mcap", 100);
         assert_eq!(eng.on_slice_closed(&c), SliceLockOutcome::Locked);
         assert!(lock_path(&c).exists());
         // After the post deadline the session closes and stops locking.
         std::thread::sleep(Duration::from_millis(1100));
-        let d = seed_closed_slice(&dir, "2026-0003.mcap", 100);
+        let d = seed_closed_slice(&dir, "20200101-120000-000004.mcap", 100);
         assert_eq!(eng.on_slice_closed(&d), SliceLockOutcome::SessionEnded);
         assert!(!lock_path(&d).exists());
         assert!(eng.session.is_none());
@@ -461,8 +461,8 @@ mod tests {
     #[test]
     fn budget_refusal_is_counted_not_silenced() {
         let dir = tmp_dir("budget");
-        let _a = seed_closed_slice(&dir, "2026-0000.mcap", 100);
-        let _b = seed_closed_slice(&dir, "2026-0001.mcap", 100);
+        let _a = seed_closed_slice(&dir, "20200101-120000-000001.mcap", 100);
+        let _b = seed_closed_slice(&dir, "20200101-120000-000002.mcap", 100);
         std::fs::write(trigger_file(&dir), "").unwrap();
         // Budget of 1 byte: the first 100-byte lock fits (checked BEFORE
         // creation, total=0 at check time), the second is refused.
@@ -490,7 +490,7 @@ mod tests {
         // Union deadline: ~1s from the merge, so a slice at +1.2s (after the
         // original deadline but within the union) still locks.
         std::thread::sleep(Duration::from_millis(600));
-        let c = seed_closed_slice(&dir, "2026-0000.mcap", 10);
+        let c = seed_closed_slice(&dir, "20200101-120000-000001.mcap", 10);
         assert_eq!(
             eng.on_slice_closed(&c),
             SliceLockOutcome::Locked,

@@ -392,8 +392,8 @@ mod tests {
 
     #[test]
     fn lock_sidecar_path_is_suffix() {
-        let p = lock_path(Path::new("/d/2026-0001.mcap"));
-        assert_eq!(p, PathBuf::from("/d/2026-0001.mcap.lock"));
+        let p = lock_path(Path::new("/d/20200101-120000-000002.mcap"));
+        assert_eq!(p, PathBuf::from("/d/20200101-120000-000002.mcap.lock"));
     }
 
     #[test]

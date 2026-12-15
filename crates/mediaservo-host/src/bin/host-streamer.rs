@@ -522,7 +522,6 @@ async fn log_stats(
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let tee = mediaservo_host::init_logging("streamer");
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -530,7 +529,13 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    mediaservo_host::attach_log_bus(tee.as_ref(), Some(args.token.as_path()), "streamer");
+    // Ruling 21=B: role carries the instance id (matches `translate::log_roles`
+    // and §1.9.2 `diag/log/streamer-<id>`).
+    let role = mediaservo_host::translate::instance_name("streamer", &args.stream);
+    let tee = mediaservo_host::init_logging(&role);
+    mediaservo_host::attach_log_bus(tee.as_ref(), Some(args.token.as_path()), &role);
+    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-streamer-<id>.stats.
+    mediaservo_host::start_tee_stats_writer(tee.as_ref(), Some(args.config.as_path()));
 
     // stream config (camera/codec default to id/h264) + camera config (fps)
     let cfg_text = match std::fs::read_to_string(&args.config) {

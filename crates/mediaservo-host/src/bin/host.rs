@@ -738,6 +738,9 @@ fn cmd_status(args: &mut impl Iterator<Item = String>) -> i32 {
         // T1-c sentinel: zero live apps with heavy residue is exactly the post-stop corpse shape.
         print_shm_drift(0);
         print_config_block(&dir);
+        // Ruling 25=A: file-system diag facts do not depend on the process
+        // table — the empty-namespace branch must print the diag block too.
+        print_diag_block(&dir);
         return 0;
     }
     println!("{:<28} {:<10} PID", "NAME", "STATUS");
@@ -789,10 +792,18 @@ fn print_config_block(dir: &std::path::Path) {
 /// the whole point of Y1: the observability outlet must outlive the
 /// observed); metrics-only rows (drops/degraded) print "unavailable" when
 /// the process is gone instead of pretending.
+/// The diag directory `host status` reads: shared `diag.out_dir` resolver
+/// (ruling 26=A) fed from `<inst>/etc/host.yaml`, falling back to the
+/// documented `<inst>/run/diag` default when the config is absent/unreadable.
+fn status_diag_dir(dir: &Path) -> PathBuf {
+    mediaservo_host::translate::diag_out_dir_from_config(&dir.join("etc").join("host.yaml"))
+        .unwrap_or_else(|| dir.join("run").join("diag"))
+}
+
 fn print_diag_block(dir: &std::path::Path) {
-    let diag_dir = dir.join("run").join("diag");
+    let diag_dir = status_diag_dir(dir);
     if !diag_dir.exists() {
-        println!("diag: no run/diag directory (diag not installed?)");
+        println!("diag: no {} directory (diag not installed?)", diag_dir.display());
         return;
     }
     // Closed slices sorted by mtime; the newest = the freshest successful write.
@@ -829,9 +840,13 @@ fn print_diag_block(dir: &std::path::Path) {
     // Partition free space (the disk the slices land on) — via diag's
     // sysinfo face (host does not dep sysinfo directly).
     let free = mediaservo_diag::free_bytes_of(&diag_dir);
-    // Metrics rows: drops/degraded live on the diag process's /metrics;
-    // when the process is down we say unavailable (never pretend).
-    let (dropped, degraded) = (None::<u64>, None::<&'static str>);
+    // Ruling 19=A: tee counters live in `<diag.out_dir>/tee-<role>.stats`,
+    // written by each business process; sum dropped and flag degradation.
+    // No stats file at all → unavailable (never pretend).
+    let (dropped, degraded) = match read_tee_stats(&diag_dir) {
+        Some((d, deg)) => (Some(d), Some(if deg { "yes" } else { "no" })),
+        None => (None, None),
+    };
     println!(
         "diag: last-write={} current-size={}B rotations={rotations} dropped={} degraded={} free={}B",
         hum_time(last_write),
@@ -840,6 +855,45 @@ fn print_diag_block(dir: &std::path::Path) {
         degraded.map_or("unavailable".to_string(), |d| d.to_string()),
         free,
     );
+}
+
+/// Ruling 29=A: the stats writer runs once per second; five missed periods
+/// (5 s) means the process is gone or the file is a leftover — stale snapshots
+/// must not pollute `host status` forever.
+const TEE_STATS_FRESH_MS: u64 = 5_000;
+
+/// Read every fresh `tee-<role>.stats` snapshot a business process writes
+/// (ruling 19=A). Returns `(dropped_bytes_sum, degraded)`; `None` when no
+/// fresh stats file exists (all stale/missing → unavailable).
+/// `degraded` = any fresh process reports dropped bytes.
+fn read_tee_stats(diag_dir: &Path) -> Option<(u64, bool)> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut files = 0u32;
+    let mut dropped = 0u64;
+    let mut degraded = false;
+    for entry in std::fs::read_dir(diag_dir).ok()?.flatten() {
+        let p = entry.path();
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if !(name.starts_with("tee-") && name.ends_with(".stats")) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&p) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
+        let Some(ts_ms) = v.get("ts_ms").and_then(|x| x.as_u64()) else { continue };
+        if now_ms.saturating_sub(ts_ms) > TEE_STATS_FRESH_MS {
+            continue;
+        }
+        files += 1;
+        let d = v.get("dropped_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+        dropped = dropped.saturating_add(d);
+        if d > 0 {
+            degraded = true;
+        }
+    }
+    if files == 0 { None } else { Some((dropped, degraded)) }
 }
 
 /// Human wall-clock for the status line (None = never / no slices yet).
@@ -4183,5 +4237,87 @@ mod topic_rewrite {
         assert_eq!(rewrite("video/raw/*", true), None);
         assert_eq!(rewrite("video/proc/*", true), None);
         assert_eq!(rewrite("video/raw/cam0", false), None);
+    }
+}
+
+#[cfg(test)]
+mod diag_tee_stats_tests {
+    use super::*;
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Ruling 19=A: `host status` reads the per-process tee-stats snapshots.
+    #[test]
+    fn read_tee_stats_sums_dropped_and_flags_degraded() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(read_tee_stats(t.path()).is_none(), "no stats files -> unavailable");
+        let fresh = now_ms();
+
+        std::fs::write(
+            t.path().join("tee-agent.stats"),
+            format!(r#"{{"role":"agent","dropped_bytes":0,"lines":3,"ts_ms":{fresh}}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            t.path().join("tee-audio.stats"),
+            format!(r#"{{"role":"audio","dropped_bytes":5,"lines":1,"ts_ms":{fresh}}}"#),
+        )
+        .unwrap();
+        // A leftover tmp and non-stats files must not be counted.
+        std::fs::write(t.path().join("tee-agent.stats.tmp"), r#"{"dropped_bytes":999}"#).unwrap();
+        std::fs::write(t.path().join("20261215-120000-000001.mcap"), b"x").unwrap();
+
+        let (dropped, degraded) = read_tee_stats(t.path()).unwrap();
+        assert_eq!(dropped, 5);
+        assert!(degraded, "any dropped bytes -> degraded");
+    }
+
+    /// Ruling 29=A: snapshots older than 5 s are stale and ignored; a mix
+    /// counts only the fresh ones, and all-stale is unavailable (None).
+    #[test]
+    fn read_tee_stats_ignores_stale_snapshots() {
+        let t = tempfile::tempdir().unwrap();
+        let now = now_ms();
+        let stale = now.saturating_sub(10_000);
+
+        // all stale -> unavailable
+        std::fs::write(
+            t.path().join("tee-agent.stats"),
+            format!(r#"{{"role":"agent","dropped_bytes":9,"lines":1,"ts_ms":{stale}}}"#),
+        )
+        .unwrap();
+        assert!(read_tee_stats(t.path()).is_none(), "all-stale must be unavailable");
+
+        // mixed: fresh audio + stale agent -> only fresh counted
+        std::fs::write(
+            t.path().join("tee-audio.stats"),
+            format!(r#"{{"role":"audio","dropped_bytes":2,"lines":1,"ts_ms":{now}}}"#),
+        )
+        .unwrap();
+        let (dropped, degraded) = read_tee_stats(t.path()).unwrap();
+        assert_eq!(dropped, 2, "stale dropped_bytes must not be summed");
+        assert!(degraded);
+    }
+
+    #[test]
+    fn status_diag_dir_resolves_configured_out_dir() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        // missing config -> documented default
+        assert_eq!(status_diag_dir(dir), dir.join("run").join("diag"));
+
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::write(dir.join("etc").join("host.yaml"), "diag:\n  out_dir: custom/diag\n")
+            .unwrap();
+        assert_eq!(status_diag_dir(dir), dir.join("custom/diag"));
+
+        std::fs::write(dir.join("etc").join("host.yaml"), "diag:\n  out_dir: /var/lib/diag\n")
+            .unwrap();
+        assert_eq!(status_diag_dir(dir), PathBuf::from("/var/lib/diag"));
     }
 }

@@ -24,6 +24,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiagConfig {
+    /// Is the diag app rendered into the roster? (ruling 23=A; default true —
+    /// ruling 2=C "默认开"). `false` = the diag `[[apps]]` entry is skipped at
+    /// translate time, so the process never starts.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     /// Output directory for mcap slices. Default `run/diag`.
     #[serde(default = "default_out_dir")]
     pub out_dir: String,
@@ -54,6 +59,7 @@ pub struct DiagConfig {
 impl Default for DiagConfig {
     fn default() -> Self {
         Self {
+            enabled: default_enabled(),
             out_dir: default_out_dir(),
             slice_duration_secs: default_slice_secs(),
             slice_size_bytes: default_slice_bytes(),
@@ -64,6 +70,10 @@ impl Default for DiagConfig {
             trigger: default_trigger(),
         }
     }
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 fn default_trigger() -> crate::trigger::TriggerConfig {
@@ -120,9 +130,15 @@ impl DiagConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiagRuntimeConfig {
-    /// Log level filter (tracing EnvFilter syntax, e.g. "info").
+    /// Log level filter: one word — `trace`, `debug`, `info`, `warn` or
+    /// `error` (case-insensitive). Anything else fails validation.
     #[serde(default = "default_log_level")]
     pub log_level: String,
+    /// DEBUG/Trace level time-to-live (seconds, 1..=86400; default 300).
+    /// When the effective level admits DEBUG, the filter auto-reverts to
+    /// `info` after this many seconds (ruling 49=A — no third override layer).
+    #[serde(default = "default_log_debug_ttl")]
+    pub log_debug_ttl: u64,
     /// Self-sampled channel period (seconds).
     #[serde(default = "default_sample_interval")]
     pub sample_interval_secs: u64,
@@ -141,6 +157,7 @@ impl Default for DiagRuntimeConfig {
     fn default() -> Self {
         Self {
             log_level: default_log_level(),
+            log_debug_ttl: default_log_debug_ttl(),
             sample_interval_secs: default_sample_interval(),
             janitor_max_bytes: default_janitor_max_bytes(),
             janitor_max_generations: default_janitor_gens(),
@@ -151,6 +168,9 @@ impl Default for DiagRuntimeConfig {
 
 fn default_log_level() -> String {
     "info".into()
+}
+fn default_log_debug_ttl() -> u64 {
+    300
 }
 fn default_sample_interval() -> u64 {
     1
@@ -181,8 +201,11 @@ impl DiagRuntimeConfig {
         if self.janitor_period_secs == 0 || self.janitor_period_secs > 3600 {
             return Err("diag.runtime janitor_period_secs must be in 1..=3600".into());
         }
-        if self.log_level.is_empty() {
-            return Err("diag.runtime log_level must not be empty".into());
+        if !crate::channels::is_valid_log_level(&self.log_level) {
+            return Err("diag.runtime log_level must be one of trace/debug/info/warn/error".into());
+        }
+        if self.log_debug_ttl == 0 || self.log_debug_ttl > 86400 {
+            return Err("diag.runtime log_debug_ttl must be in 1..=86400".into());
         }
         Ok(())
     }
@@ -230,5 +253,32 @@ mod tests {
         let c = DiagRuntimeConfig { sample_interval_secs: 0, ..Default::default() };
         let e = c.validate().unwrap_err();
         assert!(e.contains("sample_interval_secs"));
+    }
+
+    #[test]
+    fn runtime_log_level_accepts_only_single_level_words() {
+        for word in ["trace", "DEBUG", "Info", "warn", "error", " debug "] {
+            let c = DiagRuntimeConfig { log_level: word.into(), ..Default::default() };
+            assert!(c.validate().is_ok(), "{word:?} must validate");
+        }
+        for bad in ["", "verbose", "info,debug", "debug,warn", "warn2"] {
+            let c = DiagRuntimeConfig { log_level: bad.into(), ..Default::default() };
+            let e = c.validate().unwrap_err();
+            assert!(e.contains("log_level"), "error must name log_level: {e}");
+        }
+    }
+
+    #[test]
+    fn runtime_log_debug_ttl_defaults_and_range() {
+        assert_eq!(DiagRuntimeConfig::default().log_debug_ttl, 300);
+        for bad in [0, 86401] {
+            let c = DiagRuntimeConfig { log_debug_ttl: bad, ..Default::default() };
+            let e = c.validate().unwrap_err();
+            assert!(e.contains("log_debug_ttl"), "error must name log_debug_ttl: {e}");
+        }
+        let c = DiagRuntimeConfig { log_debug_ttl: 1, ..Default::default() };
+        assert!(c.validate().is_ok());
+        let c = DiagRuntimeConfig { log_debug_ttl: 86400, ..Default::default() };
+        assert!(c.validate().is_ok());
     }
 }

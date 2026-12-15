@@ -134,6 +134,16 @@ impl SliceWriter {
         &self.tmp_path
     }
 
+    /// Current on-disk size of the open slice, in bytes (ruling 22=A: the
+    /// size half of "close by duration OR size, whichever first").
+    ///
+    /// One `stat` on a known path, not a directory scan — the §1.10
+    /// performance gate forbids periodic directory walks, not this. Returns 0
+    /// when the file is not there yet (harmless: duration still closes it).
+    pub fn current_size_bytes(&self) -> u64 {
+        std::fs::metadata(&self.tmp_path).map(|m| m.len()).unwrap_or(0)
+    }
+
     /// Periodic chunk seal + kernel flush from the ingest loop (Z3: flush
     /// every 1s keeps process-crash loss bounded; mcap flush() closes the
     /// current chunk so readers can stream up to here).

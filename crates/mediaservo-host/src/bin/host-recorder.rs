@@ -178,6 +178,8 @@ async fn main() -> ExitCode {
         }
     };
     mediaservo_host::attach_log_bus(tee.as_ref(), Some(args.token.as_path()), "recorder");
+    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-recorder.stats.
+    mediaservo_host::start_tee_stats_writer(tee.as_ref(), Some(args.config.as_path()));
 
     // [record] enabled gate (before token read — when disabled, exit 0 with no credentials at all)
     let cfg_text = match std::fs::read_to_string(&args.config) {

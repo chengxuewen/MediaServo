@@ -17,7 +17,9 @@
 
 use mediaservo_common::path_safe;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
 use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
@@ -33,27 +35,165 @@ use mediaservo_diag::{free_bytes_of, total_bytes_of};
 
 /// Drain poll between log frames (bounded liveness, not config-tier).
 const DRAIN_POLL: Duration = Duration::from_millis(50);
-/// Log roles to subscribe (L2: same-source with the oxfile roster is a
-/// B2-4 wiring; skeleton uses the fixed app bases — see plan §5.1
-/// "subscribed but not started").
+/// Fallback log roles when `host.yaml` cannot be parsed (ruling 21=B: the
+/// real list comes from `translate::log_roles` — this is roster bases only,
+/// so a broken config degrades to "record the singletons" rather than nothing).
 const LOG_ROLES: &[&str] = &["agent", "recorder", "controller", "emergency", "audio"];
 
-/// Load the struct-tier config: `--config <host.yaml>` if given, else
-/// `host.yaml` next to the binary's workdir, else defaults. The `diag:`
-/// section is optional (absent = defaults; unknown keys fail loudly).
-fn load_struct_config(explicit: Option<&str>) -> Result<DiagConfig, String> {
-    // Minimal yaml section extraction: serde_yaml needs the doc; we parse
-    // the whole file as serde_yaml::Value and pull `diag` (host.yaml has
-    // many other sections diag must not disturb).
-    let path = explicit.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("host.yaml"));
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| format!("host.yaml: {e} (pass --config <path>)"))?;
-    let doc: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
-    let diag = doc.get("diag").cloned().unwrap_or(serde_yaml::Value::Null);
-    let cfg: DiagConfig =
-        serde_yaml::from_value(diag).map_err(|e| format!("host.yaml diag: section: {e}"))?;
-    cfg.validate()?;
-    Ok(cfg)
+/// Load the struct-tier config from `config_path`. The `diag:` section is
+/// optional (absent = defaults; unknown keys fail loudly), but a bad `diag:`
+/// section only falls back the diag config to defaults — the raw document is
+/// always returned when the file was readable so the log-role list still
+/// comes from the same source (ruling 31=A: split raw read from diag parse).
+fn load_struct_config(path: &Path) -> (DiagConfig, String) {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) => {
+            eprintln!("host-diag: host.yaml: {e} (pass --config <path>) — using diag defaults");
+            return (DiagConfig::default(), String::new());
+        }
+    };
+    let parsed = (|| {
+        let doc: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
+        let diag = doc.get("diag").cloned().unwrap_or(serde_yaml::Value::Null);
+        let cfg: DiagConfig =
+            serde_yaml::from_value(diag).map_err(|e| format!("host.yaml diag: section: {e}"))?;
+        cfg.validate()?;
+        Ok::<DiagConfig, String>(cfg)
+    })();
+    let cfg = match parsed {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("host-diag: {e} — using diag defaults");
+            DiagConfig::default()
+        }
+    };
+    (cfg, raw)
+}
+
+/// Slice filename timestamp: UTC `YYYYMMDD-HHMMSS` for an epoch-second value
+/// (ruling 48=B — injectable time source; production passes the system clock).
+fn slice_timestamp(epoch_secs: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(epoch_secs, 0)
+        .map(|dt| dt.format("%Y%m%d-%H%M%S").to_string())
+        .unwrap_or_else(|| "19700101-000000".to_string())
+}
+
+/// `<YYYYMMDD>-<HHMMSS>-<seq:06>.mcap` / `...-log-<seq:06>.mcap`.
+fn slice_file_name(timestamp: &str, is_log: bool, seq: u64) -> String {
+    if is_log {
+        format!("{timestamp}-log-{seq:06}.mcap")
+    } else {
+        format!("{timestamp}-{seq:06}.mcap")
+    }
+}
+
+fn unix_now_secs() -> i64 {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(_) => 0,
+    }
+}
+
+fn path_taken(path: &Path) -> bool {
+    if path.exists() {
+        return true;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    PathBuf::from(tmp).exists()
+}
+
+/// Pick the next free sequence for a (timestamp, day) pair: if the target
+/// `.mcap` or `.mcap.tmp` already exists, advance the sequence — never
+/// overwrite a landed slice (ruling 48=B).
+fn allocate_slice_paths(out_dir: &Path, timestamp: &str, mut seq: u64) -> (PathBuf, PathBuf, u64) {
+    loop {
+        let main = out_dir.join(slice_file_name(timestamp, false, seq));
+        let log = out_dir.join(slice_file_name(timestamp, true, seq));
+        if !path_taken(&main) && !path_taken(&log) {
+            return (main, log, seq);
+        }
+        seq += 1;
+    }
+}
+
+/// Continue numbering from the highest sequence already on disk for the
+/// current day prefix (`YYYYMMDD-`), across restarts (ruling 48=B).
+fn next_seq_for_day(out_dir: &Path, day_prefix: &str) -> u64 {
+    let mut max_seq: Option<u64> = None;
+    let Ok(rd) = std::fs::read_dir(out_dir) else { return 1 };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(stem) = name.strip_suffix(".mcap") else { continue };
+        if !stem.starts_with(day_prefix) {
+            continue;
+        }
+        let parts: Vec<&str> = stem.split('-').collect();
+        let valid = (parts.len() == 3 || (parts.len() == 4 && parts[2] == "log"))
+            && parts[0].len() == 8
+            && parts[1].len() == 6
+            && parts[0].bytes().all(|b| b.is_ascii_digit())
+            && parts[1].bytes().all(|b| b.is_ascii_digit());
+        if !valid {
+            continue;
+        }
+        if let Some(seq) = parts.last().and_then(|s| s.parse::<u64>().ok()) {
+            max_seq = Some(max_seq.map_or(seq, |m| m.max(seq)));
+        }
+    }
+    max_seq.map_or(1, |m| m.saturating_add(1))
+}
+
+/// Debug-level TTL gate (ruling 49=A): when the effective level admits DEBUG
+/// (debug/trace), arm a deadline; when it passes, revert the filter to INFO.
+/// An accepted hot-reload re-arms the timer from the reload time.
+struct LevelGate {
+    threshold: u8,
+    deadline: Option<Instant>,
+}
+
+impl LevelGate {
+    fn new(level: &str, ttl_secs: u64, now: Instant) -> Self {
+        let mut gate = Self { threshold: 1, deadline: None };
+        gate.set_level(level, ttl_secs, now);
+        gate
+    }
+
+    fn set_level(&mut self, level: &str, ttl_secs: u64, now: Instant) {
+        self.threshold = mediaservo_diag::channels::level_threshold(level);
+        self.deadline = (self.threshold == 0).then(|| now + Duration::from_secs(ttl_secs));
+    }
+
+    /// Returns true exactly when the TTL expires on this tick.
+    fn tick(&mut self, now: Instant) -> bool {
+        if let Some(deadline) = self.deadline
+            && now >= deadline
+        {
+            self.threshold = 1;
+            self.deadline = None;
+            return true;
+        }
+        false
+    }
+
+    fn threshold(&self) -> u8 {
+        self.threshold
+    }
+}
+
+/// Sleep up to `duration`, waking every 50 ms to honor a shared stop flag.
+/// Returns false when the stop flag fired (caller should end the loop).
+fn sleep_until_or_early(duration: Duration, stop: &AtomicBool) -> bool {
+    let deadline = Instant::now() + duration;
+    while !stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(50)));
+    }
+    false
 }
 
 /// Production WardenFs over the diag dir.
@@ -189,10 +329,17 @@ fn main() {
         }
     }
 
-    let struct_cfg = load_struct_config(config_arg.as_deref()).unwrap_or_else(|e| {
-        eprintln!("host-diag: {e} — using diag defaults");
-        DiagConfig::default()
-    });
+    let config_path =
+        config_arg.as_deref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("host.yaml"));
+    let (struct_cfg, config_raw) = load_struct_config(&config_path);
+    // Ruling 21=B: the subscribe list comes from the same renderer the oxfile
+    // uses; an unreadable config falls back to the roster-only set rather than
+    // silently recording nothing.
+    let log_roles: Vec<String> =
+        mediaservo_host::translate::log_roles(&config_raw).unwrap_or_else(|e| {
+            eprintln!("host-diag: log roles from config failed ({e}) — roster bases only");
+            LOG_ROLES.iter().map(|r| (*r).to_string()).collect()
+        });
     let runtime_path =
         runtime_arg.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("diag.runtime.yaml"));
     let mut watch = RuntimeWatch::load(&runtime_path).unwrap_or_else(|e| {
@@ -202,7 +349,17 @@ fn main() {
         w
     });
 
-    let out_dir = PathBuf::from(&struct_cfg.out_dir);
+    // Ruling 40=A: resolve out_dir from the config file's instance root, never
+    // from the process cwd (shared resolver with tee/status/translate).
+    let out_dir =
+        mediaservo_host::translate::resolve_instance_path(&config_path, &struct_cfg.out_dir)
+            .unwrap_or_else(|| PathBuf::from(&struct_cfg.out_dir));
+    let log_dir = mediaservo_host::translate::instance_root(&config_path)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("run")
+        .join("logs")
+        .to_string_lossy()
+        .into_owned();
     std::fs::create_dir_all(&out_dir).expect("create diag out dir");
 
     // B3-1 trigger engine: three sources, session debounce, window locks
@@ -215,6 +372,8 @@ fn main() {
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("diag runtime");
 
     let slice_duration = Duration::from_secs(struct_cfg.slice_duration_secs);
+    // Ruling 22=A: the size half of "close by duration OR size, whichever first".
+    let slice_max_bytes = struct_cfg.slice_size_bytes;
     println!(
         "host-diag: out={} slice={}s quota={}B floor={}B runtime_watch={}",
         out_dir.display(),
@@ -225,22 +384,34 @@ fn main() {
     );
 
     rt.block_on(async move {
-        // Slice sequence continues from the existing files: never overwrite
-        // a landed slice (a restart after a crash must append, not truncate
-        // history — the evidence-collection rule).
-        let mut slice_seq = 0u64;
-        while out_dir.join(format!("2026-{slice_seq:04}.mcap")).exists()
-            || out_dir.join(format!("2026-log-{slice_seq:04}.mcap")).exists()
-        {
-            slice_seq += 1;
-        }
+        // Slice sequence continues from today's existing files: never
+        // overwrite a landed slice (a restart after a crash must append, not
+        // truncate history — rulings 47/48).
+        let day_prefix = format!("{}-", &slice_timestamp(unix_now_secs())[..8]);
+        let mut slice_seq = next_seq_for_day(&out_dir, &day_prefix);
+        // Ruling 49=A: debug/trace log_level carries a TTL that survives slice
+        // boundaries; hot reloads re-arm it.
+        let mut level_gate = LevelGate::new(
+            &watch.effective().log_level,
+            watch.effective().log_debug_ttl,
+            Instant::now(),
+        );
         loop {
             let rt_cfg = watch.effective().clone();
 
-            let slice_path = out_dir.join(format!("2026-{slice_seq:04}.mcap"));
+            let now = Instant::now();
+            if level_gate.tick(now) {
+                println!("host-diag: DEBUG log level TTL expired — filter reverted to info");
+            }
+            let timestamp = slice_timestamp(unix_now_secs());
+            let (slice_path, log_path, used_seq) =
+                allocate_slice_paths(&out_dir, &timestamp, slice_seq);
+            slice_seq = used_seq;
+            let early_close = Arc::new(AtomicBool::new(false));
             let rec_path = slice_path.clone();
             let sample_interval = Duration::from_secs(rt_cfg.sample_interval_secs);
             let event_q_clone = event_q.clone();
+            let early_rec = early_close.clone();
             let rec = std::thread::spawn(move || {
                 mediaservo_diag::recorder::record_with_events(
                     &rec_path,
@@ -248,15 +419,26 @@ fn main() {
                     slice_duration,
                     DRAIN_POLL.max(Duration::from_secs(1)),
                     Some(event_q_clone),
+                    slice_max_bytes,
+                    Some(early_rec.as_ref()),
                 )
             });
 
             // Log channel: attach + drain for the same slice window.
-            let log_path = out_dir.join(format!("2026-log-{slice_seq:04}.mcap"));
-            let topics: Vec<String> = LOG_ROLES.iter().map(|r| format!("diag/log/{r}")).collect();
+            let topics: Vec<String> =
+                log_roles.iter().map(|r| format!("diag/log/{r}")).collect();
+            // Ruling 20=A: the runtime `log_level` gates what enters the mcap.
+            // Shared atomic so a hot reload (polled every 1s by the outer
+            // loop) and TTL expiry apply without waiting for the next slice.
+            let level_threshold = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(
+                level_gate.threshold(),
+            ));
+            let level_threshold_task = level_threshold.clone();
+            let early_drain = early_close.clone();
+            let log_path_task = log_path.clone();
             let drain_task = tokio::task::spawn(async move {
                 if let Ok((bus, streams)) = attach_log_subscriber(&topics) {
-                    let mut writer = SliceWriter::create(&log_path).expect("slice create");
+                    let mut writer = SliceWriter::create(&log_path_task).expect("slice create");
                     let chs: Vec<(String, u16)> = topics
                         .iter()
                         .map(|t| {
@@ -265,9 +447,22 @@ fn main() {
                         })
                         .collect();
                     let slice_start = std::time::Instant::now();
-                    while slice_start.elapsed() < slice_duration {
+                    let mut last_size_check = std::time::Instant::now();
+                    // Ruling 22=A: the log slice closes on size too — a log
+                    // storm would otherwise grow one slice to the quota.
+                    let mut close_by_size = false;
+                    while slice_start.elapsed() < slice_duration
+                        && !early_drain.load(Ordering::Relaxed)
+                    {
                         let streams_v = streams.clone();
+                        let threshold = level_threshold_task.load(std::sync::atomic::Ordering::Relaxed);
                         drain_logs(streams_v, |frame| {
+                            // Ruling 20=A: level gate — only what the runtime
+                            // `log_level` admits enters the mcap.
+                            let tier = mediaservo_diag::channels::payload_tier(&frame.payload);
+                            if !mediaservo_diag::channels::admits_threshold(threshold, tier) {
+                                return;
+                            }
                             let ts = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map(|d| d.as_nanos() as u64)
@@ -286,6 +481,26 @@ fn main() {
                         })
                         .await;
                         tokio::time::sleep(DRAIN_POLL).await;
+                        if last_size_check.elapsed() >= Duration::from_secs(1) {
+                            last_size_check = std::time::Instant::now();
+                            // Ruling 28=A: seal the open chunk before stat so
+                            // the size check sees flushed bytes and maintains
+                            // the 1s flush contract; seal failures stay visible.
+                            if let Err(e) = writer.seal_chunk() {
+                                eprintln!("host-diag: log slice seal failed: {e}");
+                            }
+                            if writer.current_size_bytes() >= slice_max_bytes {
+                                early_drain.store(true, Ordering::Relaxed);
+                                close_by_size = true;
+                                break;
+                            }
+                        }
+                    }
+                    if close_by_size {
+                        println!(
+                            "host-diag: log slice {used_seq:04} closed by size ({}B >= {slice_max_bytes}B)",
+                            writer.current_size_bytes()
+                        );
                     }
                     writer.close().expect("log slice close");
                     drop(bus);
@@ -301,12 +516,11 @@ fn main() {
             let janitor_period = Duration::from_secs(rt_cfg.janitor_period_secs);
             // N3: derive the guarded text-log set from the oxfile renderer's own
             // derivation (single source, plan L2) instead of leaving it empty —
-            // an empty list meant runtime text-log capping never ran.
-            let log_dir = std::env::current_dir()
-                .map(|d| d.join("run/logs").to_string_lossy().into_owned())
-                .unwrap_or_else(|_| "run/logs".to_string());
+            // an empty list meant runtime text-log capping never ran. Ruling
+            // 40=A: log_dir comes from the config's instance root, not cwd.
             let text_paths = mediaservo_host::translate::app_log_paths(&log_dir);
             let janitor_paths = text_paths.clone();
+            let early_janitor = early_close.clone();
             let janitor = std::thread::spawn(move || {
                 let text_paths = janitor_paths;
                 let deadline = std::time::Instant::now() + slice_duration;
@@ -314,12 +528,17 @@ fn main() {
                 // after rotation, to detect a writer that stopped reopening (it
                 // keeps growing `.1`; an idle process does not).
                 let mut rotated_last: Vec<(PathBuf, u64)> = Vec::new();
-                while std::time::Instant::now() < deadline {
+                while std::time::Instant::now() < deadline
+                    && !early_janitor.load(Ordering::Relaxed)
+                {
                     // T-2 (ruling 2026-12-11): never sleep past the deadline —
                     // the main loop joins this thread after the slice, so a
                     // period longer than the slice silently stopped recording.
+                    // Ruling 27=A: the sleep is interruptible on early close.
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                    std::thread::sleep(janitor_period.min(remaining));
+                    if !sleep_until_or_early(janitor_period.min(remaining), &early_janitor) {
+                        break;
+                    }
                     // Check BEFORE this cycle's rotations so `.1` is still last
                     // cycle's file.
                     for (p, size_at_rotation) in &rotated_last {
@@ -328,15 +547,15 @@ fn main() {
                             s.push(".1");
                             PathBuf::from(s)
                         };
-                        if let Ok(m) = std::fs::metadata(&gen1) {
-                            if m.len() > *size_at_rotation {
-                                eprintln!(
+                        if let Ok(m) = std::fs::metadata(&gen1)
+                            && m.len() > *size_at_rotation
+                        {
+                            eprintln!(
                                     "host-diag: janitor degraded — {} did not reopen after rotation (.1 grew {} -> {}); text capping bypassed",
                                     p.display(),
                                     size_at_rotation,
                                     m.len()
                                 );
-                            }
                         }
                     }
                     rotated_last.clear();
@@ -375,12 +594,30 @@ fn main() {
 
             while std::time::Instant::now() < poll_deadline {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                if early_close.load(Ordering::Relaxed) {
+                    break;
+                }
                 if watch.poll_once() {
                     println!(
                         "host-diag: runtime config reloaded (hash={:#x}, rejected={})",
                         watch.effective_hash(),
                         watch.rejected_reloads
                     );
+                    // Ruling 20=A: a log_level change applies to the running
+                    // drain task within the current slice (no restart).
+                    // Ruling 49=A: an accepted reload re-arms the DEBUG TTL.
+                    let now = Instant::now();
+                    let effective = watch.effective();
+                    level_gate.set_level(
+                        &effective.log_level,
+                        effective.log_debug_ttl,
+                        now,
+                    );
+                    level_threshold.store(level_gate.threshold(), Ordering::Relaxed);
+                }
+                if level_gate.tick(Instant::now()) {
+                    level_threshold.store(level_gate.threshold(), Ordering::Relaxed);
+                    println!("host-diag: DEBUG log level TTL expired — filter reverted to info");
                 }
                 if let Some(rec) = trigger.feed_cpu(mediaservo_diag::cpu_percent_now()) {
                     println!(
@@ -404,9 +641,8 @@ fn main() {
             // retention hook's slot — session live + in window -> lock.
             // B3-2: a finished session exports its bundle here (the
             // session's evidence is fully on disk by now).
-            let log_slice_path = out_dir.join(format!("2026-log-{slice_seq:04}.mcap"));
             let mut session_ended = false;
-            for p in [&slice_path, &log_slice_path] {
+            for p in [&slice_path, &log_path] {
                 if trigger.on_slice_closed(p) == SliceLockOutcome::SessionEnded {
                     session_ended = true;
                 }
@@ -414,7 +650,7 @@ fn main() {
 
             match rec {
                 Ok((written, _bytes)) => {
-                    println!("host-diag: slice {slice_seq} closed, {written} self-sampled messages")
+                    println!("host-diag: slice {used_seq} closed, {written} self-sampled messages")
                 }
                 Err(e) => eprintln!("host-diag: self-sample failed: {e:?}"),
             }
@@ -500,7 +736,7 @@ mod tests {
     #[test]
     fn owns_the_diag_dir_and_any_rotation_beyond_six() {
         let w = warden("/d", &["/l/host-agent.out.log"]);
-        assert!(w.owns(Path::new("/d/2026-0000.mcap")), "diag dir is owned");
+        assert!(w.owns(Path::new("/d/20200101-120000-000001.mcap")), "diag dir is owned");
         assert!(w.owns(Path::new("/l/host-agent.out.log")), "the live file is owned");
         assert!(w.owns(Path::new("/l/host-agent.out.log.1")), "generation 1");
         // T-3 regression: the old 1..=6 cap refused these, so the ladder
@@ -520,5 +756,99 @@ mod tests {
         assert!(!w.owns(Path::new("/l/host-agent.out.log.x1")), "non-digit generation");
         assert!(!w.owns(Path::new("/other/host-agent.out.log.1")), "different directory");
         assert!(!w.owns(Path::new("/etc/passwd")), "unrelated file");
+    }
+
+    /// Ruling 31=A: a bad `diag:` section falls back only the diag config;
+    /// the raw config stays available so log_roles still sees capturer/streamer.
+    #[test]
+    fn invalid_diag_section_keeps_raw_for_log_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.yaml");
+        std::fs::write(
+            &path,
+            "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\ndiag:\n  slice_size_bytes: not-a-number\n",
+        )
+        .unwrap();
+        let (cfg, raw) = load_struct_config(&path);
+        assert_eq!(cfg, DiagConfig::default(), "bad diag section -> diag defaults");
+        assert!(!raw.is_empty(), "raw config must survive diag-section failure");
+        let roles = mediaservo_host::translate::log_roles(&raw).unwrap();
+        assert!(roles.iter().any(|r| r == "capturer-cam0"), "roles: {roles:?}");
+        assert!(roles.iter().any(|r| r == "streamer-s0"), "roles: {roles:?}");
+    }
+
+    /// Ruling 48=B: date-time + sequence names, with time injectable (fixed
+    /// epoch here) and today's existing files continuing the sequence.
+    #[test]
+    fn slice_names_use_injectable_datetime_and_daily_sequence() {
+        assert_eq!(slice_timestamp(1_700_000_000), "20231114-221320");
+        assert_eq!(slice_timestamp(0), "19700101-000000");
+        assert_eq!(slice_file_name("20231114-221320", false, 1), "20231114-221320-000001.mcap");
+        assert_eq!(slice_file_name("20231114-221320", true, 1), "20231114-221320-log-000001.mcap");
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("20231114-221320-000001.mcap"), b"a").unwrap();
+        std::fs::write(dir.path().join("20231114-221320-log-000001.mcap"), b"b").unwrap();
+        std::fs::write(dir.path().join("20231114-225959-000007.mcap"), b"c").unwrap();
+        std::fs::write(dir.path().join("20231115-000000-000099.mcap"), b"d").unwrap();
+        std::fs::write(dir.path().join("20231114-bad-000002.mcap"), b"e").unwrap();
+        assert_eq!(next_seq_for_day(dir.path(), "20231114-"), 8, "max today seq + 1");
+
+        // Same second/sequence collision advances instead of overwriting; a
+        // .tmp leftover also counts as taken.
+        std::fs::write(dir.path().join("20231114-221320-000009.mcap.tmp"), b"t").unwrap();
+        let (main, log, seq) = allocate_slice_paths(dir.path(), "20231114-221320", 9);
+        assert_eq!(seq, 10);
+        assert!(main.ends_with("20231114-221320-000010.mcap"));
+        assert!(log.ends_with("20231114-221320-log-000010.mcap"));
+    }
+
+    /// Ruling 49=A: debug/trace level expires to info after the TTL; info has
+    /// no deadline; an accepted reload re-arms the timer.
+    #[test]
+    fn debug_level_ttl_expires_and_reloads_rearm() {
+        let now = Instant::now();
+        let mut gate = LevelGate::new("info", 300, now);
+        assert_eq!(gate.threshold(), 1);
+        assert!(!gate.tick(now + Duration::from_secs(10_000)));
+
+        let mut gate = LevelGate::new("debug", 300, now);
+        assert_eq!(gate.threshold(), 0);
+        assert!(!gate.tick(now + Duration::from_secs(299)));
+        assert_eq!(gate.threshold(), 0);
+        assert!(gate.tick(now + Duration::from_secs(300)), "TTL must expire at 300s");
+        assert_eq!(gate.threshold(), 1);
+        assert!(!gate.tick(now + Duration::from_secs(600)), "expires exactly once");
+
+        // reload debug at t=200s resets the deadline to t=500s
+        let mut gate = LevelGate::new("debug", 300, now);
+        gate.set_level("debug", 300, now + Duration::from_secs(200));
+        assert!(!gate.tick(now + Duration::from_secs(301)), "old deadline must be cleared");
+        assert!(gate.tick(now + Duration::from_secs(500)));
+        // switching back to info disarms
+        let mut gate = LevelGate::new("debug", 300, now);
+        gate.set_level("info", 300, now);
+        assert!(!gate.tick(now + Duration::from_secs(1000)));
+        assert_eq!(gate.threshold(), 1);
+    }
+
+    /// Ruling 27=A: janitor/recorder sleeps honor the early-close flag.
+    #[test]
+    fn interruptible_sleep_stops_on_signal() {
+        let stop = AtomicBool::new(false);
+        let started = Instant::now();
+        assert!(sleep_until_or_early(Duration::from_millis(50), &stop));
+        assert!(started.elapsed() >= Duration::from_millis(40));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let setter = stop.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            setter.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        assert!(!sleep_until_or_early(Duration::from_secs(10), &stop));
+        t.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3), "must wake promptly");
     }
 }

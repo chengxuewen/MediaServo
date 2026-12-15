@@ -98,6 +98,7 @@ control:
 # sample/janitor periods) lives in diag.runtime.yaml next to this file and
 # hot-reloads without restart. All keys optional — absent section = defaults.
 # diag:
+#   enabled: true                # false = no diag process (ruling 23=A; default on)
 #   out_dir: run/diag            # mcap slice output directory
 #   slice_duration_secs: 60      # close slice by duration OR size, whichever first
 #   slice_size_bytes: 268435456  # 256 MiB

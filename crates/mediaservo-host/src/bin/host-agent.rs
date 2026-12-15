@@ -258,6 +258,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         token_path.as_deref().map(std::path::Path::new),
         "agent",
     );
+    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-agent.stats.
+    mediaservo_host::start_tee_stats_writer(
+        tee.as_ref(),
+        config_path.as_deref().map(std::path::Path::new),
+    );
     // E1-E3: topology + data-flow + signaling monitoring + StatusReport reporting (single loop, 5s)
     // E4: the config version (= the most recent ConfigPush.version after a successful apply; associated in StatusReport)
     // F1: restore from the etc/host.yaml.bak-<version> backup at startup -- the agent is watched by oxfile

@@ -173,20 +173,26 @@ mod tests {
     #[test]
     fn export_copies_locked_only_and_writes_ledger() {
         let dir = tmp_dir("export");
-        std::fs::write(dir.join("2026-0000.mcap"), b"AAAA").unwrap();
-        std::fs::write(dir.join("2026-0001.mcap"), b"BBBBBB").unwrap();
-        std::fs::write(dir.join("2026-0002.mcap"), b"CC").unwrap(); // unlocked
-        std::fs::write(crate::warden::lock_path(&dir.join("2026-0000.mcap")), b"locked_at=1")
-            .unwrap();
-        std::fs::write(crate::warden::lock_path(&dir.join("2026-0001.mcap")), b"locked_at=1")
-            .unwrap();
+        std::fs::write(dir.join("20200101-120000-000001.mcap"), b"AAAA").unwrap();
+        std::fs::write(dir.join("20200101-120000-000002.mcap"), b"BBBBBB").unwrap();
+        std::fs::write(dir.join("20200101-120000-000003.mcap"), b"CC").unwrap(); // unlocked
+        std::fs::write(
+            crate::warden::lock_path(&dir.join("20200101-120000-000001.mcap")),
+            b"locked_at=1",
+        )
+        .unwrap();
+        std::fs::write(
+            crate::warden::lock_path(&dir.join("20200101-120000-000002.mcap")),
+            b"locked_at=1",
+        )
+        .unwrap();
 
         let bundle = export_bundle(&dir).expect("export");
         assert!(bundle.is_dir());
         // Only the two locked slices copied.
-        assert!(bundle.join("2026-0000.mcap").exists());
-        assert!(bundle.join("2026-0001.mcap").exists());
-        assert!(!bundle.join("2026-0002.mcap").exists());
+        assert!(bundle.join("20200101-120000-000001.mcap").exists());
+        assert!(bundle.join("20200101-120000-000002.mcap").exists());
+        assert!(!bundle.join("20200101-120000-000003.mcap").exists());
         // Ledger has both, hashes are correct-length.
         let sums = std::fs::read_to_string(bundle.join("checksums.sha256")).unwrap();
         assert_eq!(sums.lines().count(), 2);
@@ -198,14 +204,14 @@ mod tests {
         assert_eq!(m["slices"].as_array().unwrap().len(), 2);
         assert!(bundle.join("system.txt").exists());
         // Source slices untouched (export copies, never moves).
-        assert!(dir.join("2026-0002.mcap").exists());
+        assert!(dir.join("20200101-120000-000003.mcap").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn export_without_locked_slices_errors_cleanly() {
         let dir = tmp_dir("empty");
-        std::fs::write(dir.join("2026-0000.mcap"), b"AA").unwrap(); // unlocked
+        std::fs::write(dir.join("20200101-120000-000001.mcap"), b"AA").unwrap(); // unlocked
         let r = export_bundle(&dir);
         assert!(r.is_err());
         assert!(!dir.join(format!("{BUNDLE_PREFIX}0")).exists());

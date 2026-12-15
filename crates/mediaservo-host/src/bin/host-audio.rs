@@ -46,6 +46,8 @@ struct Args {
     /// FrameBus token for the log channel (2026-12-11); None = tee stays
     /// write-back only.
     token: Option<std::path::PathBuf>,
+    /// host.yaml path — only for `diag.out_dir` (ruling 19=A tee-stats file).
+    config: Option<std::path::PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -57,6 +59,7 @@ fn parse_args() -> Result<Args, String> {
     let mut duration_secs = None;
     let mut tone_hz = 440u16;
     let mut token = None;
+    let mut config = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--room" => room = args.next(),
@@ -64,6 +67,7 @@ fn parse_args() -> Result<Args, String> {
             "--server" => server = args.next(),
             "--psk" => psk = args.next(),
             "--token" => token = args.next().map(std::path::PathBuf::from),
+            "--config" => config = args.next().map(std::path::PathBuf::from),
             "--duration" => {
                 duration_secs = args.next().and_then(|v| v.parse().ok());
             }
@@ -80,7 +84,7 @@ fn parse_args() -> Result<Args, String> {
             "--room must be of form audio-<vehicle> (H2 audio room convention), got {room}"
         ));
     }
-    Ok(Args { room, gateway, server, psk, duration_secs, tone_hz, token })
+    Ok(Args { room, gateway, server, psk, duration_secs, tone_hz, token, config })
 }
 
 /// Await one signaling event of the given kind (skipping unrelated broadcasts/acks).
@@ -435,6 +439,8 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     // participant, so it uses the log-only Role::Logger token (publish
     // diag/log only, no data-plane rights).
     mediaservo_host::attach_log_bus(tee.as_ref(), args.token.as_deref(), "audio");
+    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-audio.stats.
+    mediaservo_host::start_tee_stats_writer(tee.as_ref(), args.config.as_deref());
 
     // Signaling connect (gateway mode = vehicle session child process; --server = direct)
     let signal = match (&args.gateway, &args.server) {
