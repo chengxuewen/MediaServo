@@ -173,7 +173,7 @@ jobs:
           DIAG_I_STRICT: "1"
         run: |
           cargo test -p mediaservo-host \
-            --test diag_tee --test diag_janitor --test diag_hot_reload --test diag_crash_restart \
+            --test diag_tee --test diag_janitor --test diag_hot_reload --test diag_crash_restart --test diag_sampling \
             -- --test-threads=1
       - name: diag e2e (strict)
         env:

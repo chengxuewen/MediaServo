@@ -11,6 +11,7 @@ pub mod config;
 pub mod export;
 pub mod gpu;
 pub mod janitor;
+pub mod metadata;
 pub mod recorder;
 pub mod sampler;
 pub mod slice;

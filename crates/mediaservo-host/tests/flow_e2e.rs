@@ -130,6 +130,13 @@ async fn streamer_stats_ingestion() {
         codec: "h264".into(),
         avg_encode_ms: None,
         encoder_implementation: None,
+        fps: 30.0,
+        ssrc: 0,
+        packets_sent: 0,
+        rtt_ms: None,
+        jitter: None,
+        packets_lost: None,
+        nack_count: None,
     };
     let payload = serde_json::to_vec(&stats).expect("stats json");
     bus.publish(

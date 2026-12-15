@@ -91,6 +91,23 @@ pub struct StreamerStats {
     /// Actual encoder implementation (software/hardware identification -- libwebrtc get_stats).
     #[serde(default)]
     pub encoder_implementation: Option<String>,
+    /// O47: RTP/media telemetry additions (additive, serde defaults keep old
+    /// payloads parseable). Sender-side outbound stats expose these; receiver-
+    /// side loss/jitter/NACK remain None until a receiver publisher exists.
+    #[serde(default)]
+    pub fps: f64,
+    #[serde(default)]
+    pub ssrc: u32,
+    #[serde(default)]
+    pub packets_sent: u64,
+    #[serde(default)]
+    pub rtt_ms: Option<f64>,
+    #[serde(default)]
+    pub jitter: Option<f64>,
+    #[serde(default)]
+    pub packets_lost: Option<u64>,
+    #[serde(default)]
+    pub nack_count: Option<u64>,
 }
 
 /// Per-topic capture window state (written by the drain task; read and reset by collect).
@@ -322,6 +339,13 @@ mod tests {
             codec: "vp8".into(),
             avg_encode_ms: Some(3.5),
             encoder_implementation: Some("libvpx".into()),
+            fps: 30.0,
+            ssrc: 42,
+            packets_sent: 100,
+            rtt_ms: Some(12.5),
+            jitter: None,
+            packets_lost: None,
+            nack_count: None,
         };
         let json = serde_json::to_vec(&s).expect("serialize");
         let back: StreamerStats = serde_json::from_slice(&json).expect("deserialize");

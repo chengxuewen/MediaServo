@@ -11,6 +11,7 @@
 //! The flush/fsync thread split (W1=A) is *outside* this module: callers run
 //! `Writer::flush()` from their ingest loop and fsync on their own schedule.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,29 @@ pub struct SliceWriter {
     final_path: PathBuf,
     /// The `.tmp` path currently open.
     tmp_path: PathBuf,
+}
+
+/// Slice-level metadata context (O47 step ①): the metadata map and optional
+/// single attachment snapshot written at slice creation.
+#[derive(Debug, Clone, Default)]
+pub struct SliceMeta {
+    pub metadata: BTreeMap<String, String>,
+    /// (name, media_type, data) — e.g. the redacted `host.yaml` snapshot.
+    pub attachment: Option<(String, String, Vec<u8>)>,
+}
+
+impl SliceMeta {
+    /// Write the metadata + attachment into an open slice; failures bubble up
+    /// as observable `SliceError`s (callers log, never panic).
+    pub fn write_into(&self, writer: &mut SliceWriter, log_time_ns: u64) -> Result<(), SliceError> {
+        if !self.metadata.is_empty() {
+            writer.write_metadata(crate::metadata::HOST_METADATA_NAME, &self.metadata)?;
+        }
+        if let Some((name, media_type, data)) = &self.attachment {
+            writer.attach(name, media_type, data, log_time_ns, log_time_ns)?;
+        }
+        Ok(())
+    }
 }
 
 /// Errors from slice writing. Kept as a plain enum: the diag process treats
@@ -93,6 +117,40 @@ impl SliceWriter {
             },
             payload,
         )?;
+        Ok(())
+    }
+
+    /// Write one mcap Metadata record (O47 step ①).
+    pub fn write_metadata(
+        &mut self,
+        name: &str,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), SliceError> {
+        let w = self.writer.as_mut().expect("slice closed twice");
+        w.write_metadata(&mcap::records::Metadata {
+            name: name.to_string(),
+            metadata: metadata.clone(),
+        })?;
+        Ok(())
+    }
+
+    /// Attach one blob (O47 step ① config snapshot / version manifest).
+    pub fn attach(
+        &mut self,
+        name: &str,
+        media_type: &str,
+        data: &[u8],
+        log_time_ns: u64,
+        create_time_ns: u64,
+    ) -> Result<(), SliceError> {
+        let w = self.writer.as_mut().expect("slice closed twice");
+        w.attach(&mcap::Attachment {
+            log_time: log_time_ns,
+            create_time: create_time_ns,
+            name: name.to_string(),
+            media_type: media_type.to_string(),
+            data: std::borrow::Cow::Borrowed(data),
+        })?;
         Ok(())
     }
 
@@ -205,6 +263,40 @@ mod tests {
         sw.close().unwrap();
         assert!(path.exists());
         assert!(!sw.tmp_path().exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn slice_carries_metadata_and_attachment() {
+        let dir = temp_dir();
+        let path = dir.join("slice-meta.mcap");
+        let mut sw = SliceWriter::create(&path).unwrap();
+        let mut fields = BTreeMap::new();
+        fields.insert("io_semantics".to_string(), "block_layer_excl_page_cache".to_string());
+        let meta = SliceMeta {
+            metadata: fields,
+            attachment: Some((
+                crate::metadata::CONFIG_ATTACHMENT_NAME.to_string(),
+                crate::metadata::CONFIG_ATTACHMENT_MEDIA_TYPE.to_string(),
+                b"sources: []\n".to_vec(),
+            )),
+        };
+        meta.write_into(&mut sw, 123).unwrap();
+        sw.close().unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let summary = mcap::read::Summary::read(&bytes).unwrap().unwrap();
+        assert_eq!(summary.metadata_indexes.len(), 1);
+        assert_eq!(summary.attachment_indexes.len(), 1);
+        let md = mcap::read::metadata(&bytes, &summary.metadata_indexes[0]).unwrap();
+        assert_eq!(md.name, crate::metadata::HOST_METADATA_NAME);
+        assert_eq!(
+            md.metadata.get("io_semantics").map(String::as_str),
+            Some("block_layer_excl_page_cache")
+        );
+        let att = mcap::read::attachment(&bytes, &summary.attachment_indexes[0]).unwrap();
+        assert_eq!(att.name, crate::metadata::CONFIG_ATTACHMENT_NAME);
+        assert_eq!(att.data.as_ref(), b"sources: []\n");
         std::fs::remove_dir_all(&dir).ok();
     }
 

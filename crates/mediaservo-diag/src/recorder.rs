@@ -14,9 +14,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
 
 use crate::channels::channel;
-use crate::sampler::{sample_gpu, sample_system};
-use crate::slice::{SliceError, SliceWriter};
+use crate::sampler::{ProcessSampleConfig, ProcessSampler, sample_gpu, sample_system};
+use crate::slice::{SliceError, SliceMeta, SliceWriter};
 use crate::trigger::{EventQueue, take_pending};
+
+/// Optional extra context for a self-sampled slice (O47): metadata/attachment
+/// snapshot and process sampling config.
+pub struct RecordContext {
+    pub meta: Option<SliceMeta>,
+    pub process_cfg: Option<ProcessSampleConfig>,
+}
 
 /// Wall-clock nanoseconds since epoch (the mcap `log_time`; the dual
 /// timestamp discipline keeps `ts_mono_ns` inside payloads).
@@ -34,6 +41,7 @@ fn wall_ns() -> u64 {
 /// `early_close` is the shared slice-early-close signal (ruling 27=A): the
 /// loop stops promptly when it is already set (another channel closed the
 /// slice by size), and sets it when this loop's own size cap fires.
+#[allow(clippy::too_many_arguments)]
 pub fn record_with_events(
     path: &std::path::Path,
     interval: Duration,
@@ -42,14 +50,29 @@ pub fn record_with_events(
     events: Option<EventQueue>,
     slice_max_bytes: u64,
     early_close: Option<&AtomicBool>,
+    ctx: Option<RecordContext>,
 ) -> Result<(u64, u64), SliceError> {
     let mut sys = System::new();
     sys.refresh_cpu_usage(); // prime the usage rate (needs two points)
+    let (meta, process_cfg) = match ctx {
+        Some(c) => (c.meta, c.process_cfg),
+        None => (None, None),
+    };
 
     let mut writer = SliceWriter::create(path)?;
     let system_ch = writer.add_channel(channel::SYSTEM)?;
     let gpu_ch = writer.add_channel(channel::GPU)?;
     let event_ch = writer.add_channel(channel::EVENT)?;
+    let process_ch = match &process_cfg {
+        Some(_) => Some(writer.add_channel(channel::PROCESS)?),
+        None => None,
+    };
+    let mut process_sampler = process_cfg.as_ref().map(|_| ProcessSampler::system());
+    if let Some(meta) = &meta
+        && let Err(e) = meta.write_into(&mut writer, wall_ns())
+    {
+        eprintln!("diag recorder: slice metadata write failed: {e}");
+    }
 
     let started = Instant::now();
     let mut last_seal = Instant::now();
@@ -73,6 +96,17 @@ pub fn record_with_events(
         let gpu_json = serde_json::to_string(&sample_gpu()).unwrap_or_else(|_| "{}".to_string());
         writer.write_message(gpu_ch, ts, gpu_json.as_bytes())?;
         written += 2;
+
+        // O47 step ②: process snapshot (our media processes + external top-N,
+        // O16 permission degradation) rides every self-sampled tick.
+        if let (Some(ch), Some(cfg), Some(sampler)) =
+            (process_ch, process_cfg.as_ref(), process_sampler.as_mut())
+        {
+            let snapshot = sampler.sample(&mut sys, cfg);
+            let json = serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string());
+            writer.write_message(ch, ts, json.as_bytes())?;
+            written += 1;
+        }
 
         // B3-1: trigger records drained once per tick onto /diag/event.
         if let Some(q) = &events {
@@ -139,7 +173,16 @@ mod tests {
         slice_duration: Duration,
         seal_interval: Duration,
     ) -> Result<(u64, u64), SliceError> {
-        record_with_events(path, interval, slice_duration, seal_interval, None, u64::MAX, None)
+        record_with_events(
+            path,
+            interval,
+            slice_duration,
+            seal_interval,
+            None,
+            u64::MAX,
+            None,
+            None,
+        )
     }
 
     #[test]
@@ -201,6 +244,7 @@ mod tests {
             None,
             1024,
             Some(&early),
+            None,
         )
         .expect("size-capped recording must not fail");
         assert!(early.load(Ordering::Relaxed), "size cap must raise the shared early-close signal");
@@ -247,6 +291,7 @@ mod tests {
             None,
             u64::MAX,
             Some(&flag),
+            None,
         )
         .expect("early-closed recording must not fail");
         let elapsed = started.elapsed();

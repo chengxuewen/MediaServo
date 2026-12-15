@@ -22,10 +22,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
+use mediaservo_diag::channels::channel;
 use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
 use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, export_bundle, sweep_bundles};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
-use mediaservo_diag::slice::SliceWriter;
+use mediaservo_diag::metadata::{
+    CONFIG_ATTACHMENT_MEDIA_TYPE, CONFIG_ATTACHMENT_NAME, host_metadata, redact_yaml_secrets,
+};
+use mediaservo_diag::recorder::RecordContext;
+use mediaservo_diag::sampler::{
+    DEFAULT_EXTERNAL_TOP_N, MediaSample, ProcessSampleConfig, samples_from_streamer_json,
+};
+use mediaservo_diag::slice::{SliceMeta, SliceWriter};
 use mediaservo_diag::trigger::{EventQueue, SliceLockOutcome, TriggerEngine};
 use mediaservo_diag::warden::{
     WardenFs, WardenParams, check_floor_reachable, run_floor_ladder, run_retention_pass,
@@ -180,6 +188,20 @@ impl LevelGate {
     fn threshold(&self) -> u8 {
         self.threshold
     }
+}
+
+/// Per-slice metadata/attachment snapshot (O47 step ①): version, topology,
+/// io_semantics, runtime config + redacted host.yaml snapshot.
+fn build_slice_meta(config_raw: &str, runtime: &DiagRuntimeConfig) -> SliceMeta {
+    let metadata = host_metadata(env!("CARGO_PKG_VERSION"), config_raw, Some(runtime));
+    let attachment = redact_yaml_secrets(config_raw).ok().map(|snapshot| {
+        (
+            CONFIG_ATTACHMENT_NAME.to_string(),
+            CONFIG_ATTACHMENT_MEDIA_TYPE.to_string(),
+            snapshot.into_bytes(),
+        )
+    });
+    SliceMeta { metadata, attachment }
 }
 
 /// Sleep up to `duration`, waking every 50 ms to honor a shared stop flag.
@@ -354,12 +376,21 @@ fn main() {
     let out_dir =
         mediaservo_host::translate::resolve_instance_path(&config_path, &struct_cfg.out_dir)
             .unwrap_or_else(|| PathBuf::from(&struct_cfg.out_dir));
-    let log_dir = mediaservo_host::translate::instance_root(&config_path)
+    let instance_dirs: Vec<PathBuf> =
+        mediaservo_host::translate::instance_root(&config_path).into_iter().collect();
+    let log_dir = instance_dirs
+        .first()
+        .cloned()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("run")
         .join("logs")
         .to_string_lossy()
         .into_owned();
+    let stream_ids: Vec<String> = mediaservo_host::translate::stream_configs(&config_raw)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
     std::fs::create_dir_all(&out_dir).expect("create diag out dir");
 
     // B3-1 trigger engine: three sources, session debounce, window locks
@@ -407,11 +438,19 @@ fn main() {
             let (slice_path, log_path, used_seq) =
                 allocate_slice_paths(&out_dir, &timestamp, slice_seq);
             slice_seq = used_seq;
+            let slice_meta = build_slice_meta(&config_raw, &rt_cfg);
             let early_close = Arc::new(AtomicBool::new(false));
             let rec_path = slice_path.clone();
             let sample_interval = Duration::from_secs(rt_cfg.sample_interval_secs);
             let event_q_clone = event_q.clone();
             let early_rec = early_close.clone();
+            let rec_ctx = RecordContext {
+                meta: Some(slice_meta.clone()),
+                process_cfg: Some(ProcessSampleConfig {
+                    instance_dirs: instance_dirs.clone(),
+                    top_n: DEFAULT_EXTERNAL_TOP_N,
+                }),
+            };
             let rec = std::thread::spawn(move || {
                 mediaservo_diag::recorder::record_with_events(
                     &rec_path,
@@ -421,12 +460,15 @@ fn main() {
                     Some(event_q_clone),
                     slice_max_bytes,
                     Some(early_rec.as_ref()),
+                    Some(rec_ctx),
                 )
             });
 
-            // Log channel: attach + drain for the same slice window.
-            let topics: Vec<String> =
+            // Log + telemetry channels: attach + drain for the same slice window.
+            let log_topics: Vec<String> =
                 log_roles.iter().map(|r| format!("diag/log/{r}")).collect();
+            let mut topics = log_topics.clone();
+            topics.extend(stream_ids.iter().map(|id| format!("telemetry/stream/{id}")));
             // Ruling 20=A: the runtime `log_level` gates what enters the mcap.
             // Shared atomic so a hot reload (polled every 1s by the outer
             // loop) and TTL expiry apply without waiting for the next slice.
@@ -436,16 +478,37 @@ fn main() {
             let level_threshold_task = level_threshold.clone();
             let early_drain = early_close.clone();
             let log_path_task = log_path.clone();
+            let log_meta = slice_meta.clone();
+            let stream_ids_task = stream_ids.clone();
             let drain_task = tokio::task::spawn(async move {
-                if let Ok((bus, streams)) = attach_log_subscriber(&topics) {
+                let attached = attach_log_subscriber(&topics);
+                if let Err(e) = &attached {
+                    eprintln!("host-diag: log/telemetry subscriber attach failed: {e}");
+                }
+                if let Ok((bus, streams)) = attached {
                     let mut writer = SliceWriter::create(&log_path_task).expect("slice create");
-                    let chs: Vec<(String, u16)> = topics
+                    let chs: Vec<(String, u16)> = log_topics
                         .iter()
                         .map(|t| {
                             let role = t.trim_start_matches("diag/log/");
                             (t.clone(), writer.add_channel(&mcap_log_channel(role)).unwrap())
                         })
                         .collect();
+                    let media_ch = writer.add_channel(channel::MEDIA).unwrap();
+                    let rtp_ch = writer.add_channel(channel::RTP).unwrap();
+                    let meta_ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or_default();
+                    if let Err(e) = log_meta.write_into(&mut writer, meta_ts) {
+                        eprintln!("host-diag: log slice metadata write failed: {e}");
+                    }
+                    let mut prev_bytes: std::collections::HashMap<String, (u64, f64)> =
+                        std::collections::HashMap::new();
+                    let mut last_media: std::collections::HashMap<String, (MediaSample, Instant)> =
+                        std::collections::HashMap::new();
+                    let mut last_stall_emit: std::collections::HashMap<String, Instant> =
+                        std::collections::HashMap::new();
                     let slice_start = std::time::Instant::now();
                     let mut last_size_check = std::time::Instant::now();
                     // Ruling 22=A: the log slice closes on size too — a log
@@ -455,8 +518,35 @@ fn main() {
                         && !early_drain.load(Ordering::Relaxed)
                     {
                         let streams_v = streams.clone();
-                        let threshold = level_threshold_task.load(std::sync::atomic::Ordering::Relaxed);
+                        let threshold = level_threshold_task.load(Ordering::Relaxed);
                         drain_logs(streams_v, |frame| {
+                            if let Some(stream) = frame.topic.strip_prefix("telemetry/stream/") {
+                                let ts_wall = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs_f64())
+                                    .unwrap_or_default();
+                                let prev = prev_bytes.get(stream).copied();
+                                if let Some((media, rtp)) =
+                                    samples_from_streamer_json(stream, &frame.payload, ts_wall, prev)
+                                {
+                                    prev_bytes.insert(stream.to_string(), (media.bytes_sent, ts_wall));
+                                    let ts_ns = (ts_wall * 1e9) as u64;
+                                    if let Ok(json) = serde_json::to_string(&media)
+                                        && let Err(e) =
+                                            writer.write_message(media_ch, ts_ns, json.as_bytes())
+                                    {
+                                        eprintln!("host-diag: media sample write failed: {e}");
+                                    }
+                                    if let Ok(json) = serde_json::to_string(&rtp)
+                                        && let Err(e) =
+                                            writer.write_message(rtp_ch, ts_ns, json.as_bytes())
+                                    {
+                                        eprintln!("host-diag: rtp sample write failed: {e}");
+                                    }
+                                    last_media.insert(stream.to_string(), (media, Instant::now()));
+                                }
+                                return;
+                            }
                             // Ruling 20=A: level gate — only what the runtime
                             // `log_level` admits enters the mcap.
                             let tier = mediaservo_diag::channels::payload_tier(&frame.payload);
@@ -483,6 +573,55 @@ fn main() {
                         tokio::time::sleep(DRAIN_POLL).await;
                         if last_size_check.elapsed() >= Duration::from_secs(1) {
                             last_size_check = std::time::Instant::now();
+                            // O47 step ③: stalled media samples when a stream's
+                            // telemetry has been silent > 6s (3x the 2s period).
+                            let wall_now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs_f64())
+                                .unwrap_or_default();
+                            let loop_now = Instant::now();
+                            for id in &stream_ids_task {
+                                let stale = match last_media.get(id) {
+                                    Some((_, t)) => t.elapsed() > Duration::from_secs(6),
+                                    None => slice_start.elapsed() > Duration::from_secs(6),
+                                };
+                                let should_emit = stale
+                                    && last_stall_emit
+                                        .get(id)
+                                        .map(|t| t.elapsed() >= Duration::from_secs(2))
+                                        .unwrap_or(true);
+                                if should_emit {
+                                    let mut media = match last_media.get(id) {
+                                        Some((m, _)) => m.clone(),
+                                        None => MediaSample {
+                                            ts_wall: wall_now,
+                                            stream: id.clone(),
+                                            fps: 0.0,
+                                            bps: 0.0,
+                                            stalled: true,
+                                            frames_dropped: None,
+                                            encoder_implementation: None,
+                                            codec: String::new(),
+                                            frame_width: 0,
+                                            frame_height: 0,
+                                            bytes_sent: 0,
+                                            frames_encoded: 0,
+                                        },
+                                    };
+                                    media.ts_wall = wall_now;
+                                    media.stalled = true;
+                                    media.fps = 0.0;
+                                    media.bps = 0.0;
+                                    if let Ok(json) = serde_json::to_string(&media) {
+                                        let _ = writer.write_message(
+                                            media_ch,
+                                            (wall_now * 1e9) as u64,
+                                            json.as_bytes(),
+                                        );
+                                    }
+                                    last_stall_emit.insert(id.clone(), loop_now);
+                                }
+                            }
                             // Ruling 28=A: seal the open chunk before stat so
                             // the size check sees flushed bytes and maintains
                             // the 1s flush contract; seal failures stay visible.

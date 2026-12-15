@@ -490,6 +490,13 @@ async fn log_stats(
         codec: codec.to_string(),
         avg_encode_ms,
         encoder_implementation: o.encoder_implementation.clone(),
+        fps: o.frames_per_second,
+        ssrc: o.ssrc,
+        packets_sent: o.packets_sent,
+        rtt_ms: pc.connection_stats().map(|c| c.rtt_ms),
+        jitter: None,
+        packets_lost: None,
+        nack_count: None,
     }) {
         Ok(p) => p,
         Err(e) => {
