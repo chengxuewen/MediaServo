@@ -72,13 +72,13 @@ trap cleanup EXIT
 [ -x "$BIN/oxmgr" ] || { echo "SKIP  no oxmgr next to the host binary"; exit 2; }
 
 # ── 1. a directory with a space AND CJK: init + apply must succeed ─────────────────────────────
-D1="$TMP/中文 空格/host 实例"
+D1="$TMP/中文 空格/host 实例"  # c49:trigger
 "$HOST" init "$D1" >/dev/null 2>&1 && pass "init (space+CJK)" || fail "init (space+CJK)"
 
 if out="$("$HOST" apply "$D1" 2>&1)"; then
   pass "apply (space+CJK)"
 else
-  # The C40 token pre-check used to reject this: "missing /tmp/…/中文, /tmp/…/中文 …".
+  # The C40 token pre-check used to reject this: "missing /tmp/.../<CJK>, /tmp/.../<CJK> ...".
   fail "apply (space+CJK): $out"
 fi
 
@@ -164,7 +164,7 @@ fi
 # inside ExecStartPost), so only a real load proves the escaping. SKIP, not FAIL, without a user
 # systemd session (containers, CI).
 if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-  D4="$TMP/apos'trophe \"quoted\"/host 实例"
+  D4="$TMP/apos'trophe \"quoted\"/host 实例"  # c49:trigger
   if "$HOST" init "$D4" >/dev/null 2>&1 && "$HOST" startup on "$D4" >/dev/null 2>&1; then
     esc="$(systemd-escape --path "$D4")"
     unit_file="$HOME/.config/systemd/user/oxmgr-host-$esc.service"
@@ -198,7 +198,7 @@ fi
 # ── 7. server: init in a spaced+CJK tree renders a quoted command ───────────────────────────────
 SERVER="$BIN/mediaservo-server"
 if [ -x "$SERVER" ]; then
-  D3="$TMP/中文 空格/server 实例"
+  D3="$TMP/中文 空格/server 实例"  # c49:trigger
   if "$SERVER" init "$D3" >/dev/null 2>&1; then
     pass "server init (space+CJK)"
     # Every app must carry a quoted, complete --config path (parsed structurally, not by grep shape).

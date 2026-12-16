@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct DiagConfig {
     /// Is the diag app rendered into the roster? (ruling 23=A; default true —
-    /// ruling 2=C "默认开"). `false` = the diag `[[apps]]` entry is skipped at
+    /// ruling 2=C "enabled by default"). `false` = the diag `[[apps]]` entry is skipped at
     /// translate time, so the process never starts.
     #[serde(default = "default_enabled")]
     pub enabled: bool,

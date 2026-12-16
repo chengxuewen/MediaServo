@@ -14,7 +14,7 @@
 | **`link`** | On-device IPC: shared-memory **frame bus** + a signaling session | C · C++ · Python | iceoryx2 SHM (+ WS for signaling) | `bus_attach` → `subscribe`/`publish` → `close` / `Bus`+`Stream` | `sdk-cxx/link.md` |
 | **`deck`** | Local capture, record and playback (FFmpeg embedded) | C · C++ · Python | local files + FrameBus | `open` → start/record/play → `close` / `CameraSource`+`Recorder`+`Player` | `sdk-cxx/deck.md` |
 
-> **Web（浏览器/前端）**：独立 JS/TS 客户端包（`www/packages/client` 等），走 WS/REST，**不链接 native 核心**；不属于 SDK `complete`（PIT-279，`complete`=native/python/node）。树布局见 [`sdk-layout.md`](sdk-layout.md)。
+> **Web (browser/frontend)**: independent JS/TS client packages (e.g. `www/packages/client`), using WS/REST, **not linked against the native core**; not part of SDK `complete` (PIT-279; `complete`=native/python/node). See [`sdk-layout.md`](sdk-layout.md) for the tree layout.
 
 Decision rules, in order:
 

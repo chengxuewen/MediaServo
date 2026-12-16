@@ -9,7 +9,7 @@
 # of an archaeology session.
 #
 # Full-matrix assertion (N2 ruling A): host 7 bins av NEEDED = 0,
-# host-recorder = 0 (deck 禁用轮 2026-12-09 D1: the recorder no longer carries the
+# host-recorder = 0 (deck-disable round 2026-12-09 D1: the recorder no longer carries the
 # ffmpeg edge — it rides the bare package build and deck sits in its no-feature
 # state; the baseline was 6 before that round),
 # libmediaservo_deck.so = 7 (deck-c builds with backend-ffmpeg; the

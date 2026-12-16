@@ -1430,7 +1430,7 @@ impl webrtc_sys::data_channel::DataChannelObserver for DcObserver {
 
 // ── WebrtcSysTrack ──
 
-/// Shared slot for the send-side packet-trailer handler (msrtc-e2e-latency R2/T1.1):
+/// Shared slot for the send-side packet-trailer handler (e2e-latency R2/T1.1):
 /// created with the track, filled by WebrtcSysPc::register_track once add_track
 /// yields the RtpSender, read by push_frame (lazy source attach + metadata stamp).
 pub(crate) type TrailerSlot = std::sync::Arc<
@@ -1448,7 +1448,7 @@ pub(crate) struct WebrtcSysTrack {
     // a fake clock (+33333us/each) disagrees with libwebrtc's time domain (the PIT-61 experiment history).
     ts_base_us: i64,
     ts_anchor: std::time::Instant,
-    // msrtc-e2e-latency R2/T1.1: send-side packet-trailer (capture-timestamp pipeline).
+    // e2e-latency R2/T1.1: send-side packet-trailer (capture-timestamp pipeline).
     packet_trailer: TrailerSlot,
     packet_trailer_set: std::sync::atomic::AtomicBool,
     frame_seq: std::sync::atomic::AtomicU32,
@@ -1740,7 +1740,7 @@ pub(crate) struct ObserverCallbacks {
         Mutex<Option<Box<dyn Fn(crate::data_channel::RTCDataChannel) + Send + Sync + 'static>>>,
     /// Staged media tracks awaiting register_track consumption (webrtc-sys only).
     /// StagedMedia.trailer: the video track's packet-trailer slot
-    /// (msrtc-e2e-latency R2/T1.1 -- register_track binds a sender-bound handler
+    /// (e2e-latency R2/T1.1 -- register_track binds a sender-bound handler
     /// into it after add_track; audio stages None).
     pub staged_media_tracks: Mutex<Vec<StagedMedia>>,
     /// R2/T1.2: the receive-side packet-trailer handler (bound in on_add_track to

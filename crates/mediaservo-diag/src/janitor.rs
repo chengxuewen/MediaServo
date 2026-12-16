@@ -114,7 +114,7 @@ impl LogStat for FsLogStat {
 pub fn janitor_cycle(path: &Path, params: &JanitorParams, stat: &dyn LogStat) -> JanitorReport {
     let mut report = JanitorReport::default();
 
-    // 1) Trim first (so the shift has room — matches "修剪到保留份数").
+    // 1) Trim first (so the shift has room — matches "trim to the retained count").
     // J3: scan upward past max_generations+1 until a gap (with a safety cap), so
     // generations that piled up beyond the retained count are actually trimmed
     // instead of staying invisible forever.
@@ -162,8 +162,9 @@ mod tests {
     use super::*;
 
     /// Real-fs fixture: create a log file with a size, run a cycle, assert
-    /// the on-disk shape (the L6 acceptance: "把某个应用的日志写到超过上
-    /// 限后，出现 .1 且原文件从 0 重新长" and "保留份数按配置修剪").
+    /// the on-disk shape (the L6 acceptance: "write an app's log past the
+    /// limit, then .1 appears and the original file regrows from 0" and
+    /// "retained copies are trimmed per config").
     fn tmpdir() -> PathBuf {
         let d = std::env::temp_dir().join(format!(
             "janitor-{}-{}",

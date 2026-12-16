@@ -47,7 +47,7 @@ process.on('SIGTERM', () => { cleanup(); process.exit(1); });
 // without cleanup, orphaning the self-started server (the 11-24 port-9800 residue incident).
 process.on('SIGHUP', () => { cleanup(); process.exit(1); });
 // exit hook covers process.exit paths / normal termination (cleanup is sync-only).
-// SIGKILL cannot be hooked -- msrtc-server start's pid-level residue takeover is the backstop.
+// SIGKILL cannot be hooked -- the server start's pid-level residue takeover is the backstop.
 process.on('exit', cleanup);
 
 function fail(msg) {

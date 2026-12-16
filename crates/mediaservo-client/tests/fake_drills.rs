@@ -1018,7 +1018,7 @@ async fn drill_stream_not_found_grace_window_catches_late_producer() {
     );
 }
 
-// ================== G1-G3 harness self-checks (Phase 2 前置) ==================
+// ================== G1-G3 harness self-checks (Phase 2 prerequisite) ==================
 
 /// G2/G3 positive assertion: transport ids are generation-scoped and the mock refuses a
 /// stale generation loudly. Without this check, the reconnect drills could go green on a

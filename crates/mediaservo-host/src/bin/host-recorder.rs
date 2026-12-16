@@ -212,7 +212,7 @@ async fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    // deck 禁用轮 (2026-12-09 D8): with deck's ffmpeg backend off, Recorder::record()
+    // deck-disable round (2026-12-09 D8): with deck's ffmpeg backend off, Recorder::record()
     // would fail INSIDE its blocking worker, log one line, and still return Ok(()) —
     // a silent "recorded nothing". Refuse up front instead, before any Recorder exists.
     //
@@ -234,7 +234,7 @@ async fn main() -> ExitCode {
              [record] enabled=false."
         );
         tracing::error!(
-            "recorder: refusing to start — no FFmpeg backend (silent-failure guard, deck 禁用轮 D8)"
+            "recorder: refusing to start — no FFmpeg backend (silent-failure guard, deck-disable round D8)"
         );
         return ExitCode::from(0);
     }

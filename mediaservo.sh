@@ -1567,7 +1567,7 @@ _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
         # wrong-toolchain package must never reach users, and the sdk .so files
         # carry the same C++ bridge as the bins (ruling 38). `server` is the
         # documented exception — it ships inside its own container image
-        # (doc25 §10: "server 族 = 容器自含"), so the 20.04 ceiling does not apply.
+        # (doc25 §10: "server family = self-contained container"), so the 20.04 ceiling does not apply.
         # Falls through to the shared reap + non-zero exit below.
         if [ "$1" != server ] && ! bash "$ROOT/scripts/gate-abi-ceiling.sh" "$staging"; then
             echo "Error: package $1: ABI ceiling exceeded — the artifacts above cannot load on Ubuntu 20.04." >&2

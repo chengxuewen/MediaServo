@@ -145,7 +145,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install oxmgr 0.7.0 + python mcap (the two strict legs' prerequisites)
-        # Keep OXMGR_VER in sync with 3rdparty/oxmgr/README.md + msrtc.sh OXMGR_PKG
+        # Keep OXMGR_VER in sync with 3rdparty/oxmgr/README.md + the parent shell's OXMGR_PKG
         # (rulings 36=D / 43=B). No npm: download the same official musl tarball
         # + .sha256 that the local archive stores, so CI/local/vehicle run one binary.
         run: |

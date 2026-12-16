@@ -205,7 +205,7 @@ Run: `export MEDIASERVO_LIB_DIR=$PWD/target/debug && python3 app.py`
 # Python: pip install bindings/python/mediaservo (thin package; .so location at runtime: LD_LIBRARY_PATH or ldconfig)
 ```
 
-> **2026-12-07（D310 6/7 / D309）**：`out/bindings` 已由符号链接窗口改为**独立真实树**——由 `deploy bindings` 的 cmake install（含 `STALE_GLOB "libmediaservo_*.so.[0-9]*"` 清旧版本清扫）填充；`deploy sdk` **不再刷新**它。外部 `-I/-L out/bindings` 稳定路径不变。`package bindings` 是 `sdk-field` 的一周期弃用别名。
+> **2026-12-07 (D310 6/7 / D309)**: `out/bindings` changed from a symlink window to an **independent real tree** — populated by `deploy bindings`'s cmake install (with the `STALE_GLOB "libmediaservo_*.so.[0-9]*"` stale-version sweep); `deploy sdk` **no longer refreshes** it. External `-I/-L out/bindings` stable paths are unchanged. `package bindings` is a one-cycle deprecated alias for `sdk-field`.
 
 ## Node.js Bindings (napi-rs, isomorphic to livekit rtc-ffi-bindings, 2026-08-18)
 

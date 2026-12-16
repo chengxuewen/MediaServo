@@ -1,6 +1,6 @@
 ---
 name: plan-brief
-description: Compress one plan document into a browsable brief — a status card, a condensed ruling ledger, an ASCII task graph, acceptance progress, and every open item kept verbatim. Caller-named extras (e.g. 产出物/deliverables) become labeled blocks, never dropped. Handles checkbox plans and status-marker plans (✅/⏳/⛔) alike. Use when a plan is too long to re-read and the user asks for its outline, task graph, a diagram, deliverables, or a plain-language summary. Not an audit of the plan (doc-audit), not a repo scan (repo-audit), and not a decision walkthrough (adjudication-walkthrough).
+description: Compress one plan document into a browsable brief — a status card, a condensed ruling ledger, an ASCII task graph, acceptance progress, and every open item kept verbatim. Caller-named extras (e.g. 产出物/deliverables) become labeled blocks, never dropped. Handles checkbox plans and status-marker plans (✅/⏳/⛔) alike. Use when a plan is too long to re-read and the user asks for its outline, task graph, a diagram, deliverables, or a plain-language summary. Not an audit of the plan (doc-audit), not a repo scan (repo-audit), and not a decision walkthrough (adjudication-walkthrough). # c49:trigger
 metadata:
   source: mediaservo
 ---
@@ -11,7 +11,7 @@ metadata:
 > never hides a section the caller asked to see. It turns a long plan into the six
 > things a human actually reads: what it is, what was decided, what runs in what
 > order, one picture, how far along it is, and what is still open. When the caller
-> names an extra aspect (产出物/deliverables is the common one), it becomes a labeled
+> names an extra aspect (deliverables is the common one), it becomes a labeled
 > block after the six — never silently dropped, never compressed away.
 >
 > **Plain language is a hard requirement, not a style preference.** A brief that
@@ -25,7 +25,7 @@ metadata:
 - The user asks what the current state of a batch is, or wants the shape of the
   work before starting it.
 - The user points at a plan by slug (`<slug>`) instead of reading it.
-- The user names an extra aspect to include: 产出物 / deliverables / 交付物 / 风险清单
+- The user names an extra aspect to include: 产出物 / deliverables / 交付物 / 风险清单 <!-- c49:trigger -->
   — these become caller-requested blocks (see Output contract), not reasons to
   switch skills.
 
@@ -62,7 +62,7 @@ Emit these blocks in this order. Omit a block only when the plan has nothing for
 it, and say so in one line instead of silently dropping it.
 
 **Caller-requested additions**: when the caller names an aspect outside the six
-(产出物/deliverables is the common one), emit it as a labeled block after block 6,
+(deliverables is the common one), emit it as a labeled block after block 6,
 extracted from the plan's own wording per batch. It is never silently dropped and
 never compressed away to fit one screen (Rule 4). If the plan has no data for it,
 say so in one line.
@@ -83,13 +83,16 @@ One line per ruling: number, decision, and the *one* reason that decided it. Kee
 a rejected option only when one clause explains the choice; never re-argue it.
 Above 12 rulings, group by theme and give each group's count.
 
-**The reason must be plain words (Rule 9).** 「取证主体不能是被取证对象」 is a
-reason. 「L4=A 写归 oxmgr，tee 只回写不接管落盘」 is a term stack wearing a
-reason's clothes — rewrite it as 「日志由编排器写，诊断模块只抄一份，不自己落盘」.
+**The reason must be plain words (Rule 9).** "The evidence collector cannot be
+the subject under investigation" is a reason. "L4=A writes to oxmgr, tee only
+writes back and does not take over persistence" is a term stack wearing a
+reason's clothes — rewrite it as "the orchestrator writes the logs; the
+diagnostics module only copies one, it does not persist its own".
 
-**Scope and expiry conditions survive compression.** 「本轮仅离线 yaml」,
-「此决策在 X 恢复时失效」, 「占位值，待 B0」 are decision qualifiers, not prose —
-dropping them changes what was decided. Shrink the argument, never the boundary.
+**Scope and expiry conditions survive compression.** "this round is offline
+yaml only", "this decision expires when X recovers", "placeholder value,
+pending B0" are decision qualifiers, not prose — dropping them changes what was
+decided. Shrink the argument, never the boundary.
 
 **3. Task graph (ASCII)**
 
@@ -103,8 +106,9 @@ Draw ASCII only for a before/after, a signal path, or a layer stack. One diagram
 not three. If none applies, skip the block and write "no diagram earned".
 
 **Every node needs a plain label of what it DOES, not just its mechanism name.**
-「分流线程（把日志抄一份送去记录）」 beats a bare 「tee」; 「外部改名器（文件太大就
-换个名字，让写的人自动开新文件）」 beats 「janitor」. A diagram whose nodes are all
+"a tee thread (copy the log once and send it to the recorder)" beats a bare
+"tee"; "an external renamer (when the file is too large, rename it so the
+writer starts a new file automatically)" beats "janitor". A diagram whose nodes are all
 mechanism names is a second plan, not a picture.
 
 **5. Acceptance progress**
@@ -130,7 +134,7 @@ grep -n '^| [0-9] |' <plan-file>       # rulings ledger
 grep -o '✅\|⏳\|⛔\|⏸\|□\|☑' <plan-file> | sort | uniq -c   # marker vocabulary FIRST
 grep -c '□' <plan-file>; grep -c '✅' <plan-file>   # checkbox plans only
 grep -n '^| O[0-9]' <plan-file>        # open items
-grep -n '产出\|交付物\|新增 crate\|deliverable' <plan-file>   # caller-requested deliverables
+grep -n '产出\|交付物\|新增 crate\|deliverable' <plan-file>   # caller-requested deliverables (c49:trigger)
 ```
 
 ## Rules
@@ -160,12 +164,12 @@ grep -n '产出\|交付物\|新增 crate\|deliverable' <plan-file>   # caller-re
    aloud to a colleague who does not work on this subsystem. Concretely:
    - A term the reader cannot be expected to know (`tee`, `fd`, `mcap`, `janitor`,
      `MSRV`, `fail-closed`, `payload`, `crate`, `rlib`, `unification`) gets **one
-     plain-language gloss on first use** — e.g. 「tee（把日志同时写去两处的分流
-     器）」. After that the bare term is fine.
+     plain-language gloss on first use** — e.g. "tee (a splitter that writes the
+     log to two places at once)". After that the bare term is fine.
    - **Never stack three or more unglossed terms in one clause.**
-     「fd 接管 + tee 回写 + iceoryx2 发布」 is a failure;
-     「接管进程的输出句柄，一边照原样写回、一边发到共享内存」 is the same fact,
-     readable.
+     "fd takeover + tee write-back + iceoryx2 publish" is a failure;
+     "take over the process's output handle, write it back unchanged on one side
+     and publish it to shared memory on the other" is the same fact, readable.
    - Analogies are allowed and encouraged; jargon pileup is not.
    - **Plain words apply to explanations, never to obligations.** Paths, counts,
      thresholds, 「in a container」, 「= 30 runs」 stay exactly as the plan wrote
@@ -222,7 +226,7 @@ Before sending the brief:
 - `repo-audit` checks the repo the plan will touch; this skill checks nothing.
 - `adjudication-walkthrough` presents decisions for verdicts; this skill reports
   decisions already made. **The live loop**: a brief surfaces a gap -> the user
-  says 裁决 -> adjudication walks it -> write-back lands in the plan -> the next
+  says "ruling" -> adjudication walks it -> write-back lands in the plan -> the next
   brief reflects it. Both skills share the plain-language requirement; this one
   never adds its own rulings (Rule 10).
 - `incremental-implementation` turns a batch into commits; this skill turns a

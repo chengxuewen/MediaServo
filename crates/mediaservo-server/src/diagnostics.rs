@@ -98,7 +98,7 @@ fn item_times(entry: &ArtifactEntry) -> (u64, u64) {
 }
 
 fn status_text(e: &ArtifactEntry) -> &'static str {
-    if e.kind == ArtifactKind::Slice && e.locked { "已锁定" } else { "已封口" }
+    if e.kind == ArtifactKind::Slice && e.locked { "locked" } else { "sealed" }
 }
 
 #[allow(clippy::result_large_err)]
@@ -537,13 +537,13 @@ mod tests {
         let items = v["items"].as_array().unwrap();
         assert_eq!(items.len(), 2, "slice + bundle only; tmp/control excluded: {v}");
         let slice = items.iter().find(|x| x["kind"] == "slice").unwrap();
-        assert_eq!(slice["status"], "已锁定");
+        assert_eq!(slice["status"], "locked");
         assert_eq!(slice["can_download"], true);
         assert!(
             slice["download_url"].as_str().unwrap().contains("/api/admin/diagnostics/download/")
         );
         let bundle = items.iter().find(|x| x["kind"] == "bundle").unwrap();
-        assert_eq!(bundle["status"], "已封口");
+        assert_eq!(bundle["status"], "sealed");
         // dispatcher list 200 but can_download false
         let r = get(&app, "/api/admin/diagnostics", Some(&dispatcher)).await;
         assert_eq!(r.status(), StatusCode::OK);

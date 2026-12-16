@@ -1188,7 +1188,7 @@ pub fn record_enabled_raw(cfg: &str) -> Result<Option<bool>, String> {
     Ok(cfg.record.and_then(|r| r.enabled))
 }
 
-/// `diag.enabled` from host.yaml (ruling 23=A; default true = ruling 2=C "默认开").
+/// `diag.enabled` from host.yaml (ruling 23=A; default true = ruling 2=C "enabled by default").
 /// Absent `diag:` section or absent `enabled:` key means enabled.
 pub fn diag_enabled(cfg: &str) -> Result<bool, String> {
     let doc: serde_yaml::Value =

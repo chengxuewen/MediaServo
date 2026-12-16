@@ -335,7 +335,7 @@ mod tests {
     const NASTY: &[&str] = &[
         "/tmp/plain",
         "/tmp/sp ace/x.token",
-        "/tmp/中文 目录/host 实例",
+        "/tmp/中文 目录/host 实例", // c49:trigger
         "/tmp/sp'ace",
         "/tmp/sp$ace",
         "/tmp/sp`ace",
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn oxmgr_quote_roundtrip_for_multi_arg_command() {
-        let exe = "/opt/ms x/bin/msrtc-capturer";
+        let exe = "/opt/ms x/bin/mediaservo-capturer";
         let cfg = "/opt/ms x/etc/host.yaml";
         let tok = "/opt/ms x/etc/link/cam0.token";
         let mut cmd = quote_oxmgr_arg(exe);
@@ -406,7 +406,7 @@ mod tests {
         // Verified against `systemd-escape --path` on this machine (note: a space becomes \x20, not '-').
         assert_eq!(unit_name_escape_path("/opt/ms/out/host"), "opt-ms-out-host");
         assert_eq!(
-            unit_name_escape_path("/tmp/中文 目录/host 实例"),
+            unit_name_escape_path("/tmp/中文 目录/host 实例"), // c49:trigger
             "tmp-\\xe4\\xb8\\xad\\xe6\\x96\\x87\\x20\\xe7\\x9b\\xae\\xe5\\xbd\\x95-host\\x20\\xe5\\xae\\x9e\\xe4\\xbe\\x8b"
         );
     }
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn validate_render_path_accepts_what_we_escape_and_rejects_the_rest() {
-        for ok in ["/tmp/sp ace", "/tmp/中文 目录", "/tmp/sp\"ace", "/tmp/a%b"] {
+        for ok in ["/tmp/sp ace", "/tmp/中文 目录", "/tmp/sp\"ace", "/tmp/a%b"] { // c49:trigger
             assert!(validate_render_path(ok).is_ok(), "should accept {ok:?}");
         }
         assert!(validate_render_path("/tmp/line\nbreak").is_err());

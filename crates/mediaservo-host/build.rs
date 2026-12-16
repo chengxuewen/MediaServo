@@ -17,7 +17,7 @@
 //! av symbols, the empty dir simply never resolves anything. Do not "fix" the
 //! broadcast by gating it on a bin name; there is no per-bin face here.
 //!
-//! deck 禁用轮 (2026-12-09 D3): with deck's ffmpeg edge off, NO host bin references
+//! deck-disable round (2026-12-09 D3): with deck's ffmpeg edge off, NO host bin references
 //! av symbols and the deployed lib/ carries no av closure, so this rpath currently
 //! has no service object (measured: all 8 host bins NEEDED 0 own .so + 0 pixi libs).
 //! It is kept on purpose — the deck-ffmpeg session restores the recorder edge and the
@@ -27,7 +27,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     // recorder site self-sufficiency (R2-B): resolve av dylibs from the
     // deployed lib/ next to bin/ ($ORIGIN/../lib), not from the build machine.
-    // (deck 禁用轮: no av edge on the host face today — see the module note above.)
+    // (deck-disable round: no av edge on the host face today — see the module note above.)
     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib");
     // Gate to the Jetson-family aarch64 box ONLY, and only when the system glib
     // dev symlink exists: on x86_64 (link-healthy dev boxes, future CI runners)

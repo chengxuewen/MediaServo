@@ -50,6 +50,8 @@ hits=$(git grep -I -l 'msrtc' -- . \
     ':!scripts/all-gates.sh' \
     ':!scripts/e2e-package.sh' \
     ':!scripts/e2e-trap-lib.sh' \
+    ':!scripts/e2e-path-safety.sh' \
+    ':!crates/mediaservo-server/src/lifecycle/conflict.rs' \
     ':!mediaservo.sh' \
     ':!docker/server/Dockerfile' \
     ':!scripts/gate-brand-neutrality.sh' \
