@@ -168,15 +168,16 @@ Guidance only: hosts control model selection, so this is not a gate.
 One task or batch = one worktree + one branch + one session; full lifecycle is
 in `branch-isolation-and-closeout`.
 
-- **One integration lane:** the main checkout (currently parent
-  `chengxuewen/dev`, submodule `main`) merges one branch at a time and
-  re-runs the gates on the merged tree.
-- **Single writer for hot spots:** `.opencode/opencode.json`, both repos'
-  `.agents/memorys/*`, and `docs/plans/README.md` are written by closeout, not
-  by worker sessions. Worker sessions write branch-local plans/evidence only.
-- **Shared resources:** reuse the main checkout's
-  `3rdparty/MediaServo/target/` via `CARGO_TARGET_DIR` (or build only in the
-  integration lane); one runtime lane for Docker/SFU/weaknet/browser.
+- **One integration lane:** the main checkout merges one branch at a time and
+  re-runs the gates on the merged tree; the host workspace doc names the
+  integration branches.
+- **Single writer for hot spots:** host configuration (`.opencode/opencode.json`),
+  shared memory (`.agents/memorys/*`), and `docs/plans/README.md` are written by
+  closeout, not by worker sessions. Worker sessions write branch-local
+  plans/evidence only.
+- **Shared resources:** reuse the main checkout's product `target/` via
+  `CARGO_TARGET_DIR` (or build only in the integration lane); one runtime lane
+  for Docker/SFU/weaknet/browser.
 - **Two-repo merge:** merge submodule task branches serially into submodule
   `main`, then point the parent integration branch at the merged commit in the
   same parent commit; never merge a stale task gitlink.

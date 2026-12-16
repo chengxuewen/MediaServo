@@ -65,32 +65,28 @@ cannot manage.
 **1b. Git fallback** only when no native tool is reachable:
 
 ```bash
-mkdir -p ../ms_rtc-worktrees
-git worktree add ../ms_rtc-worktrees/<name> -b <branch>
+git worktree add <outside-repo-path>/<name> -b <branch>
 ```
 
-In this repo, both native tools and the Git fallback use the sibling directory
-`../ms_rtc-worktrees/<name>` (`.opencode/opencode.json` sets
-`worktree.directory`). Keep it outside the repo; if a worktree path inside the
-repo is ever used, `git check-ignore -q <path>` must pass before creation.
+Use the host workspace's configured worktree directory when nested, or a path
+outside the repository otherwise. If a worktree path inside the repo is ever
+used, `git check-ignore -q <path>` must pass before creation.
 
 **Sandbox fallback:** if creation is refused by permissions, say so and work in
 place. Do not silently pretend isolation exists.
 
-**1c. Initialize the worktree (this repo).** A fresh worktree has an empty
-submodule (this host's Git 2.25.1 has no `worktree add --recurse-submodules`):
+**1c. Initialize the worktree.** A fresh worktree is a bare checkout:
+dependencies, generated agent layers, and any nested submodule are absent
+(older Git has no `worktree add --recurse-submodules`).
 
-```bash
-test -f 3rdparty/MediaServo/mediaservo.sh || ./msrtc.sh init
-source bootstrap.sh          # submodule + pixi + agents sync (or: ./msrtc.sh agents sync)
-git -C 3rdparty/MediaServo switch -c wt/<name>   # linked worktree starts detached; main is checked out elsewhere
-```
-
-Generated host layers are untracked, so `./msrtc.sh agents sync` must run before
-using agent surfaces; `./msrtc.sh agents check` must pass. Native OpenCode
-worktree creation may or may not populate the submodule — run the `test -f`
-check rather than assuming. Native Windows (no WSL): verify these bash setup
-steps there before claiming worktree support.
+- If this repository is nested as a submodule, populate it from the host root
+  (`git submodule update --init --recursive`) or via the host's init verb.
+- Run the repository bootstrap/setup step, then `./mediaservo.sh agents sync`
+  (or the host wrapper equivalent) and `agents check` before using agent surfaces.
+- A linked worktree's submodule checkout starts detached: create the task branch
+  there with `git -C <submodule-path> switch -c wt/<name>`.
+- Native Windows (no WSL): verify the host's bash setup steps there before
+  claiming worktree support.
 
 ## Step 2: baseline
 
@@ -110,21 +106,20 @@ yours. Do not run the full gate chain here; it belongs to batch closeout.
 One task or batch = one worktree + one branch + one session. Within a session,
 `parallel-subagent-delivery` governs the worker/reviewer seats; across sessions:
 
-- **One integration lane.** The main checkout (currently parent
-  `chengxuewen/dev`, submodule `main`) does not host feature edits. It merges
-  one branch at a time and re-runs the gates on the merged tree.
+- **One integration lane.** The main checkout does not host feature edits. It
+  merges one branch at a time and re-runs the gates on the merged tree; the host
+  workspace doc names the integration branches.
 - **Small concurrency.** Keep active worktrees to what review capacity, CPU
   and disk can absorb (2-4); start only independent work with disjoint write
   sets.
-- **Single writer for hot spots.** `.opencode/opencode.json`, both repos'
-  `.agents/memorys/*`, and `docs/plans/README.md` belong to the
+- **Single writer for hot spots.** Host configuration (`.opencode/opencode.json`),
+  shared memory (`.agents/memorys/*`), and `docs/plans/README.md` belong to the
   integration/closeout session. Workers write only branch-local plans/evidence;
   closeout assigns IDs and updates memory/status, then runs
-  `3rdparty/MediaServo/scripts/agents/check_memory_index.py`,
-  `3rdparty/MediaServo/scripts/agents/check_numbering.py`, `agents sync`, and
-  `agents check`.
+  `python3 scripts/agents/check_memory_index.py`,
+  `python3 scripts/agents/check_numbering.py`, `agents sync`, and `agents check`.
 - **Shared cache, one runtime lane.** Point `CARGO_TARGET_DIR` at the main
-  checkout's `3rdparty/MediaServo/target/` (or run heavy builds only in the
+  checkout's product `target/` directory (or run heavy builds only in the
   integration lane); a private target re-downloads the webrtc cache and costs
   ~48G per worktree. Cargo's lock serializes concurrent builds. Only one session
   runs Docker, SFU, weaknet or browser tests at a time — worktrees isolate
@@ -182,7 +177,7 @@ When several worktrees carry submodule branches, merge those branches into the
 submodule's `main` **serially**. After each merge, point the parent integration
 branch at the merged submodule `main` commit; never merge a stale task gitlink
 from an older worktree. Verify with
-`git -C 3rdparty/MediaServo merge-base --is-ancestor <task-commit> HEAD` and
+`git -C <submodule-path> merge-base --is-ancestor <task-commit> HEAD` and
 re-run the gates on the merged tree. Memory/status/ID write-back happens here,
 not in worker sessions.
 
@@ -192,12 +187,11 @@ the worktree holds files that exist nowhere else — show them and ask; never
 `--force` on your own initiative. Worktrees this skill did not create belong to
 the host: leave them.
 
-This repo's worktrees contain the MediaServo submodule: Git 2.25.1 refuses
-plain removal (`working trees containing submodules cannot be moved or
-removed`). After confirming no uncommitted or untracked files remain and with
-the user's explicit consent, use `git worktree remove --force <path>` then
-`git worktree prune`. Never use `--force` to hide uncommitted work — show it
-and ask first.
+Worktrees that contain a submodule: Git 2.25.1 refuses plain removal
+(`working trees containing submodules cannot be moved or removed`). After
+confirming no uncommitted or untracked files remain and with the user's explicit
+consent, use `git worktree remove --force <path>` then `git worktree prune`.
+Never use `--force` to hide uncommitted work — show it and ask first.
 
 ## Forbidden
 
@@ -224,10 +218,10 @@ and ask first.
 - Post-merge (3.5): same suite, on the merged tree.
 - Before the pointer bump: `agents sync` then `agents check`, both repos; when
   memory changed, also
-  `python3 3rdparty/MediaServo/scripts/agents/check_memory_index.py` and
-  `python3 3rdparty/MediaServo/scripts/agents/check_numbering.py`.
-- Release gates (`./msrtc.sh check`, packaging, artifacts) belong to
-  `shipping-and-launch` — this skill hands off before them.
+  `python3 scripts/agents/check_memory_index.py` and
+  `python3 scripts/agents/check_numbering.py`.
+- Release gates (check, packaging, artifacts) belong to `shipping-and-launch` —
+  this skill hands off before them.
 
 ## Anti-excuses
 

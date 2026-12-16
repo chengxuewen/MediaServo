@@ -30,7 +30,7 @@ DEFAULT_ROOT = os.path.dirname(os.path.dirname(HERE))
 
 # Registered intentional gaps (each has a placeholder line in its registry).
 VOID_D = {191, 192, 193, 194, 195}
-VOID_PIT = {42}
+VOID_PIT = {42, 290, 291, 292, 293, 294, 295}
 ARCHIVED_D = range(1, 191)  # decisions.md:3 -- D1-D190 archived (cite-exempt)
 
 CORPUS_GLOBS = [

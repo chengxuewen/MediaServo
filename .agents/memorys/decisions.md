@@ -123,6 +123,7 @@
 | D311 | ffmpeg 边收窄到 host-recorder 单 bin；field 断 deck（D230 supersede） (2026-12-09, 用户逐项裁决 19 项) |
 | D312 | FrameBus topic 命名空间统一为 `video/<阶段>/<id>`；错误面就地加厚 + C 码修正 (2026-12-10~14, 用户逐项裁决 14 项) |
 | D313 | 多会话/多分支并行开发治理——一任务一 worktree + 单集成车道 (2026-12-16, 用户裁决 A) |
+| D314 | repo-audit Full #6 六项裁决落地口径 (2026-12-16, user-adjudicated one by one) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1237,3 +1238,15 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **Decision**: 用户选 A（最小增量治理，不新增技能/平台/门禁）：① 一任务/批次 = 一 worktree + 一分支 + 一会话；主工作区（父仓 `chengxuewen/dev` + 子仓 `main`）只做唯一集成线，一次只合一个分支并在合并后的树上重跑门；活跃 worktree 2–4 个；② 共享热点（`.opencode/opencode.json`、两仓 `.agents/memorys/*`、`docs/plans/README.md`）单写者归集成/收尾，worker 只写分支内 plan/evidence；③ 共享主 `3rdparty/MediaServo/target/`（`CARGO_TARGET_DIR`）或只在集成车道重构建，Docker/SFU/weaknet/浏览器只保留一个运行时车道；④ 子仓任务分支串行合入子仓 `main`，再把父仓指针指向合并后提交（同父提交，N39/3.6）；⑤ worktree 落 `../ms_rtc-worktrees`（`.opencode/opencode.json` 的 `worktree.directory`）；新 worktree 先 `./msrtc.sh init` + `bootstrap.sh`/`agents sync`，子仓建 `wt/<name>` 分支；⑥ 记忆索引/编号与 `agents sync/check` 由收尾会话跑。
 - **落点**: `branch-isolation-and-closeout/SKILL.md`（1b/1c、Multi-session、3.6/3.7、Gate boundary）、`parallel-subagent-delivery/SKILL.md`（跨会话路由、Forbidden 8、Relations）、`rules/common/development-workflow.md`（Multi-session parallel development）、`rules/common/lesson-memory.md`（单写者）、父仓 `.opencode/opencode.json`（`worktree.directory`）。
 - **验证**: `agents check` ✓、`skill_lint` ✓、`rules_lint` ✓、`MEMORY-INDEX` ✓、`NUMBERING` ✓、JSON parse ✓、`git diff --check` ✓。未做/未验：native Windows worktree 流程、OpenCode 原生 worktree 是否自动初始化子模块（skill 用 `test -f` 兜底）、实际冲突合并演练。
+
+## D314: repo-audit Full #6 六项裁决落地口径 (2026-12-16, user-adjudicated one by one)
+
+- **Context**: `2026-12-16 repo-audit Full #6` 列出 6 组需要裁决的治理收口项：NO-PARENT 回归、PIT-290..295 缺口、父仓 commit-lint 历史红、英文/品牌门、3 个 orphan 脚本、memory 的 2D 归属。用户按 Adjudication 1..6 逐项裁决，全部选 A。
+- **Decision**:
+  - **Adjudication 1 = A**: NO-PARENT 回归整改——子仓 skill/rule 写仓库根通用版；父仓特例（`../ms_rtc-worktrees`、`./msrtc.sh init` 等）移入父仓 `.agents/shell/entry.md`；不扩 `parent-literal-allow.txt`。
+  - **Adjudication 2 = A**: PIT-290..295——追加 6 个占位条目（引用 `d2bf8e9^` 历史摘要）并在 `VOID_PIT` 登记；不重造正文。
+  - **Adjudication 3 = A**: 父仓 `scripts/commit-anchor` 推进到当前 HEAD，历史 743 提交 grandfather、未来严格；同时无争议重拍 `msrtc-help.golden`。
+  - **Adjudication 4 = A**: 英文门 16 文件 / 品牌门 7 文件按 C49 与品牌政策逐文件修复；功能性测试数据、中文触发词、`msrtc-*` 清理识别才用 pragma/窄 allowlist。
+  - **Adjudication 5 = A**: 3 个 orphan 脚本按用途收编——能自动化的接门，确需手动的写文档/说明，确认被替代的删除。
+  - **Adjudication 6 = A**: memory 升为 2D 第九资产——`repo-audit` 2D 表加 memory 行、标题/描述 eight→nine、`report_2d.sh` 加 memory 门复用行。
+- **Status**: 2026-12-16 六项已实施并验证（NO-PARENT ✓、docs-numbers ✓、parent ci ✓、english/brand ✓、scripts_lint orphans 0、memory 9-asset ✓）；变更尚未提交。

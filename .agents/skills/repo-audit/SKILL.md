@@ -1,6 +1,6 @@
 ---
 name: repo-audit
-description: Whole-repo engineering audit across 11 domains (skills, rules, mcp, scripts, docs, book, cli, tests, structure, naming, agents/teams) + governance inventory (2D eight-asset, 3D increment table) + external scan: 2B adoptable skills/rules/MCP, 2C practice scan incl. P-5 product-form (pattern cards for workflows, doc systems, conventions, tooling, agent products).
+description: Whole-repo engineering audit across 11 domains (skills, rules, mcp, scripts, docs, book, cli, tests, structure, naming, agents/teams) + governance inventory (2D nine-asset, 3D increment table) + external scan: 2B adoptable skills/rules/MCP, 2C practice scan incl. P-5 product-form (pattern cards for workflows, doc systems, conventions, tooling, agent products).
 ---
 
 # repo-audit — Whole-Repo Engineering Audit + Ecosystem Scan
@@ -204,9 +204,9 @@ distilled into a `docs/reference/` profile -- repo-audit discovers and triages;
 the reference-library mechanism digests. **CSR guard**: client-rendered doc sites
 (e.g. WorkBuddy) return an empty shell to plain fetch -- render first, then extract.
 
-### 2D: Eight-Asset Governance Inventory (Full mode)
+### 2D: Nine-Asset Governance Inventory (Full mode)
 
-The 11 domains audit engineering health; 2D inventories the eight governance asset
+The 11 domains audit engineering health; 2D inventories the nine governance asset
 classes. Each class splits a **mechanical column** (proven by an existing gate --
 never re-implement) and a **judgment column** (give a conclusion). Mechanical cells
 cite the gate; a class with no gate is a coverage hole fed to 3D.
@@ -221,13 +221,14 @@ cite the gate; a class with no gate is a coverage hole fed to 3D.
 | config | targets.json / mcp-servers.json / opencode.json | single source + projection parity | over-configured? |
 | scripts | `scripts/**` | bash -n / ast.parse / orphan detection | merge? missing gate? |
 | MCP | mcp.json + pins | pin drift, per-host projection | worth installing? permission scope? |
+| memory | `.agents/memorys/*` + parent `child-refs.md` | check_memory_ownership.py, check_memory_index.py, check_numbering.py | bloat/staleness; ownership split with doc-audit (N38) |
 
 *Mechanical collection is scripted: `scripts/agents/report_2d.sh` prints the per-asset table by running each asset's gate.*
 
-**Substrate six-dimension lens** (judgment overlay): cross-map the eight assets onto
-tool / memory / reasoning / policy / context / coordination. `memory` has no 2D home
--> report the hole as a 3D candidate; widening to a ninth asset class is a design
-decision requiring user ruling -- do not self-expand the taxonomy.
+**Substrate six-dimension lens** (judgment overlay): cross-map the nine assets onto
+tool / memory / reasoning / policy / context / coordination. Memory is the explicit
+ninth 2D asset; widening the taxonomy further requires a user ruling -- do not
+self-expand the asset list.
 
 **Enforcement coverage**: classify each constraint prose-only vs mechanically enforced
 (gate / host permission); output the coverage ratio + the prose-only list (a local
@@ -376,7 +377,7 @@ Replace the variables:
 ## Boundary with doc-audit
 
 - **repo-audit** (this skill): audits the **whole engineering surface** (11 domains above), inventories the
-  eight governance assets (2D), and scans the **external** ecosystem for adoptable content (2B/2C).
+  nine governance assets (2D), and scans the **external** ecosystem for adoptable content (2B/2C).
 - **doc-audit**: audits **project documentation** consistency (architecture/design/decision records) in depth;
   it already carries the "Division of labor with repo-audit" table.
 - Rule of thumb: adopting/optimizing skills or rules, or a periodic whole-repo checkup -> this skill;

@@ -295,6 +295,12 @@
 | PIT-287 | 测试"测副本"而非生产实现 → 改坏生产代码测试仍绿（谓词副本 / id 生成器副本） (2026-12-08) |
 | PIT-288 | 未实测就写进记忆的"根因"会误导后人；写记忆前必须能复现 (2026-12-08) |
 | PIT-289 | 用 python/heredoc 做多行替换易整段吞错（删 typedef/丢声明/留孤儿注释）；改后必须立即编译 (2026-12-08) |
+| PIT-290 | （占位）旧摘要：编辑器缓冲区把标识符改回 gen——先核磁盘再诊断 (2026-12-16 有意空缺，摘要见 d2bf8e9^) |
+| PIT-291 | （占位）旧摘要：零回归须先 stash 对照基线——fake_drills 原有 2 红 (2026-12-16 有意空缺，摘要见 d2bf8e9^) |
+| PIT-292 | （占位）旧摘要：tail/head 截断致仍红误判——以干净重跑与 git log 为准 (2026-12-16 有意空缺，摘要见 d2bf8e9^) |
+| PIT-293 | （占位）旧摘要：裁决引用的 API 须先在代码证实——PcHandle::close 不存在 (2026-12-16 有意空缺，摘要见 d2bf8e9^) |
+| PIT-294 | （占位）旧摘要：父仓 commit-anchor 前向锁——历史改写 fail-closed (2026-12-16 有意空缺，摘要见 d2bf8e9^) |
+| PIT-295 | （占位）旧摘要：计数断言正则须容忍标题变体——`^## C45:` 漏无冒号 (2026-12-16 有意空缺，摘要见 d2bf8e9^) |
 | PIT-296 | CUDA_HOME 被 PATH 式冒号追加污染 → webrtc-sys 探针静默丢掉 NVIDIA 硬编腿 (2026-12-09) |
 | PIT-297 | dlopen 的依赖永不进 UND 符号——判"腿在不在"要看代码在场，不能用未定义符号计数否证 (2026-12-09) |
 | PIT-298 | `cargo build -p mediaservo-field` 不产出 `libmediaservo_field.so`——那是 field-c 绑定的 cdylib (2026-12-09) |
@@ -2913,3 +2919,15 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 创建后在 worktree 内先 `test -f 3rdparty/MediaServo/mediaservo.sh || ./msrtc.sh init`，再 `source bootstrap.sh`（或至少 `./msrtc.sh agents sync`），并在子仓建任务分支 `git -C 3rdparty/MediaServo switch -c wt/<name>`（linked worktree 子仓默认 detached）。清理时先确认无未提交/未跟踪文件并征得用户同意，再 `git worktree remove --force <path>`；严禁用 `--force` 掩盖未提交工作。linked worktree 内的子模块有独立 gitdir（`.git/worktrees/<name>/modules/...`），不会与主工作区共用子仓 index。
 - **验证**: 在 `/tmp/opencode/wtprobe` 临时仓实测：`git worktree add ../wt1 -b wt1` 后子模块为空 → 在 wt1 内 `git submodule update --init --recursive` 后 `3rdparty/sub/.git` 指向 `.git/worktrees/wt1/modules/3rdparty/sub`；`git worktree remove ../wt1` 报上述 fatal，`--force` 成功。本仓 worktree 同法。
 - **禁止**: 假设 OpenCode/Git 新建 worktree 已带子模块；对含子模块 worktree 未确认干净就 `--force`；把“普通 remove 失败”误判成目录有未提交改动而放弃清理。
+
+## PIT-290: （占位）旧摘要：编辑器缓冲区把标识符改回 gen——先核磁盘再诊断 (2026-12-16 有意空缺，摘要见 d2bf8e9^)
+
+## PIT-291: （占位）旧摘要：零回归须先 stash 对照基线——fake_drills 原有 2 红 (2026-12-16 有意空缺，摘要见 d2bf8e9^)
+
+## PIT-292: （占位）旧摘要：tail/head 截断致仍红误判——以干净重跑与 git log 为准 (2026-12-16 有意空缺，摘要见 d2bf8e9^)
+
+## PIT-293: （占位）旧摘要：裁决引用的 API 须先在代码证实——PcHandle::close 不存在 (2026-12-16 有意空缺，摘要见 d2bf8e9^)
+
+## PIT-294: （占位）旧摘要：父仓 commit-anchor 前向锁——历史改写 fail-closed (2026-12-16 有意空缺，摘要见 d2bf8e9^)
+
+## PIT-295: （占位）旧摘要：计数断言正则须容忍标题变体——`^## C45:` 漏无冒号 (2026-12-16 有意空缺，摘要见 d2bf8e9^)
