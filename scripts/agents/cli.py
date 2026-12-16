@@ -117,6 +117,7 @@ def host_mcp(servers, launcher, accepts_types=("stdio",)):
         if entry.get("type", "stdio") not in accepts_types:
             continue
         item = copy.deepcopy(entry)
+        item.pop("protocol", None)  # opencode-host-only protocol pin
         args = list(item.get("args", []))
         if args:
             args[0] = launcher
@@ -161,6 +162,8 @@ def opencode_mcp(servers, launcher, accepts_types=("stdio", "remote"),
             else:
                 out[name] = {"type": "local", "enabled": enabled,
                              "command": [entry.get("command", "bash")] + args}
+            if "protocol" in entry:
+                out[name]["protocol"] = entry["protocol"]
     return out
 
 

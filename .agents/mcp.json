@@ -13,7 +13,8 @@
     "local-serena": {
       "type": "stdio",
       "command": "bash",
-      "args": ["scripts/agents/mcp-launch.sh", "local-serena"]
+      "args": ["scripts/agents/mcp-launch.sh", "local-serena"],
+      "protocol": "2026-07-28"
     }
   }
 }

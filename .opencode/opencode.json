@@ -51,7 +51,8 @@
           "bash",
           "scripts/agents/mcp-launch.sh",
           "local-serena"
-        ]
+        ],
+        "protocol": "2026-07-28"
       }
     }
   },

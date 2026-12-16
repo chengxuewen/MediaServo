@@ -144,6 +144,13 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(out["remote"]["disabled"])
         self.assertNotIn("enabled", out["on"])
 
+    def test_opencode_mcp_v2_carries_protocol_pin(self):
+        servers = {"pinned": {"type": "stdio", "command": "bash", "args": ["x"],
+                              "protocol": "2026-07-28"}}
+        out = cli.opencode_mcp(servers, "L", dialect="v2")
+        self.assertEqual(out["pinned"]["protocol"], "2026-07-28")
+        self.assertNotIn("protocol", cli.host_mcp(servers, "L")["pinned"])
+
     def test_opencode_mcp_v1_unchanged(self):
         servers = {"on": {"type": "stdio", "command": "bash", "args": ["x"]}}
         out = cli.opencode_mcp(servers, "L", dialect="v1")
