@@ -5,21 +5,11 @@ Rules are part of the `.agents/` directory, organized into a **common** layer pl
 ```text
 .agents/rules/
 ├── common/          # Language-agnostic principles (always install)
-│   ├── coding-style.md
-│   ├── git-workflow.md
-│   ├── testing.md
-│   ├── performance.md
-│   ├── patterns.md
-│   ├── hooks.md
-│   ├── agents.md
-│   └── security.md
-├── typescript/      # TypeScript/JavaScript specific
-├── python/          # Python specific
-├── golang/          # Go specific
-├── web/             # Web and frontend specific
-├── swift/           # Swift specific
-└── php/             # PHP specific
+└── <language>/      # Language-specific extensions
 ```
+
+The complete, current list of rule files lives in the generated `Rule index` block in
+`AGENTS.md`; do not maintain a second static tree here.
 
 - **common/** contains universal principles — no language-specific code examples.
 - **Language directories** extend the common rules with framework-specific patterns, tools, and code examples. Each file references its common counterpart.
@@ -35,9 +25,9 @@ Language-specific rule files reference relevant skills where appropriate. Rules 
 
 ## Adding a New Language
 
-To add support for a new language (e.g., `rust/`):
+To add support for a new language:
 
-1. Create an `.agents/rules/rust/` directory
+1. Create an `.agents/rules/<language>/` directory
 2. Add files that extend the common rules:
    - `coding-style.md` — formatting tools, idioms, error handling patterns
    - `testing.md` — test framework, coverage tools, test organization
@@ -57,7 +47,7 @@ For non-language domains like `web/`, follow the same layered pattern when there
 When language-specific rules and common rules conflict, **language-specific rules take precedence** (specific overrides general). This follows the standard layered configuration pattern (similar to CSS specificity or `.gitignore` precedence).
 
 - `.agents/rules/common/` defines universal defaults applicable to all projects.
-- `.agents/rules/golang/`, `.agents/rules/python/`, `.agents/rules/swift/`, `.agents/rules/php/`, `.agents/rules/typescript/`, etc. override those defaults where language idioms differ.
+- Language-specific rule directories override those defaults where language idioms differ.
 
 ### Example
 

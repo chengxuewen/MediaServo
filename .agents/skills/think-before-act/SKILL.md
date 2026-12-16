@@ -138,10 +138,9 @@ CRITICAL items found in review must be fixed. LOW items may be logged as tech de
 
 | Skill | Relationship |
 |------|------|
-| `lesson-memory` (C9) | think-before-act consults past lessons; lesson-memory records new ones |
-| `lesson-review` | think-before-act is prevention; lesson-review is retrospection |
-| `systematic-debugging` | think-before-act governs "check before fixing"; debugging governs "how to fix" |
-| `verification-before-completion` | think-before-act governs "before acting"; verification governs "after finishing" |
+| `lesson-review` | think-before-act is prevention; lesson-review records and banks new lessons |
+| `debugging-and-error-recovery` | think-before-act governs "check before fixing"; debugging governs "how to fix" |
+| `code-review-and-quality` | think-before-act governs "before acting"; review governs "after finishing" |
 
 ## Multi-Ecosystem Examples
 

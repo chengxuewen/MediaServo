@@ -137,7 +137,7 @@ Let the user choose spec files (single or multi-select).
 
 #### Step 2: Phase-Aware Filtering
 
-Read `docs/plans/p0-milestone-roadmap.md`, determine the current Phase:
+Read `.agents/memorys/status.md` and determine the current phase from its active status entries:
 
 | Phase | Available specs |
 |-------|---------|
@@ -330,7 +330,7 @@ Identify changes from `git diff` → run only the affected tests (not a gate —
 | `crates/hal-flatbuffers/` | `cargo test -p hal-flatbuffers` (Phase 1, stub only) |
 | `*.fbs` (FlatBuffers schema) | `cargo test -p hal-flatbuffers` |
 | `Cargo.toml` or `Cargo.lock` | `cargo test --workspace` |
-| cross-crate (3+ crates) | `./scripts/qa-fast.sh` |
+| cross-crate (3+ crates) | `bash scripts/all-gates.sh` |
 
 3. run tests (one layer at a time, avoid cargo lock contention)
 4. report: layer / command / test count / passed / failed / duration
@@ -428,7 +428,7 @@ Execute? [Y/n]
 
 ## Phase-Awareness Rules
 
-Auto-read `docs/plans/p0-milestone-roadmap.md` to confirm the current milestone.
+Auto-read `.agents/memorys/status.md` to confirm the current milestone.
 
 | Checkpoint | Behavior |
 |--------|------|

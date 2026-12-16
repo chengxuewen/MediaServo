@@ -220,6 +220,10 @@ def memory_block(source):
             # memorys are exempt from C49, but this hub is not: keep the digest
             # English-only so AGENTS.md stays inside the English gate.
             if re.search(r"[\u4e00-\u9fff]", title):
+                match = re.match(r"(D\d+|PIT-\d+|C\d+|\d{4}-\d{2}-\d{2})\b", title)
+                label = match.group(1) if match else "entry"
+                lines.append("- %s: (non-English title omitted; see memorys/%s.md)"
+                             % (label, name))
                 continue
             lines.append("- " + title)
         lines.append("")
@@ -296,7 +300,7 @@ def hub_text(source):
         "- `./msrtc.sh agents check` -- generated layers vs source\n"
         "- `source bootstrap.sh` -- first-time setup\n\n"
         "## Memory\n"
-        "- Shell facts: `.agents/memorys/` (active <=58 KiB; legacy `*-archived.md`).\n"
+        "- Shell facts: `.agents/memorys/` (active <=96 KiB; legacy `*-archived.md`).\n"
         "- Child memory index: `.agents/memorys/child-refs.md`; cite as `child:<id>`, never copy the body.\n\n"
         "## Skills\n"
         "- %d skill(s) come from the submodule; `.agents/skills` is a symlink to the submodule.\n\n"
@@ -356,7 +360,7 @@ STRUCTURE_TERRITORIES = {"build", "target", ".pixi", ".pixi-cache", ".cache",
 STRUCTURE_NOTES = {
     ".agents": "agent system (rules / skills / agents / teams / memorys)",
     ".opencode": "OpenCode configuration (plugins, MCP, LSP, instructions)",
-    "bindings": "FFI bindings (python / c)",
+    "bindings": "FFI bindings (c / cxx / node)",
     "book": "documentation build (toc + vendored web assets)",
     "cmake": "CMake modules (app tree assembly)",
     "config": "configuration presets",
@@ -742,6 +746,33 @@ def _fmt_tally(tally):
     return " · ".join("%s %d" % (label, n) for label, n in seen.items()) or "no writes"
 
 
+def inherited_instructions_missing(source, target_root, cfg):
+    """Parent opencode instructions must cover the inherited repo's rule set."""
+    if not cfg.get("inherit"):
+        return []
+    child_repo = repo_of(source)
+    child_cfg = os.path.join(child_repo, ".opencode", "opencode.json")
+    if not os.path.isfile(child_cfg):
+        return []
+    try:
+        child_instructions = common.load_json(child_cfg).get("instructions", [])
+    except ValueError:
+        return []
+    hosts = [h for h in cfg.get("hosts", [])
+             if h.get("enabled", True) and h.get("kind") == "opencode"]
+    parent_instructions = set()
+    for host in hosts:
+        parent_instructions.update(host.get("instructions", []))
+    if not hosts:
+        return []
+    missing = []
+    for item in child_instructions:
+        expected = os.path.relpath(os.path.join(child_repo, item), target_root).replace(os.sep, "/")
+        if expected not in parent_instructions and item not in parent_instructions:
+            missing.append(expected)
+    return missing
+
+
 def _rule_description(rule_body, stem):
     for line in rule_body.splitlines():
         if line.startswith("# "):
@@ -927,6 +958,10 @@ def _run_pass(command, source, target_root, targets_path, summary=True, total=No
         for host in missing_hosts:
             print(" [ FIX ] host %s: promised in expected_hosts but not declared" % host)
         worst = common.EXIT_FINDINGS
+    if command == "check":
+        for item in inherited_instructions_missing(source, target_root, cfg):
+            print(" [ FIX ] instructions: missing inherited rule %s" % item)
+            worst = common.EXIT_FINDINGS
 
     wrote = 0
     tally = {}

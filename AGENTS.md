@@ -1,8 +1,8 @@
 # AGENTS.md — MediaServo Project Knowledge Base
 
-**Generated:** 2026-07-23
+**Generated:** 2026-12-16
 
-MediaServo — Real-Time Media Servo Platform. A standalone video/media service platform covering surveillance camera ingest and recording/playback (NVR), video conferencing, remote desktop, teleoperation, live streaming push/pull, and more. Current state: Phase 3 complete, 7-crate workspace, webrtc triple-backend (webrtc-rs video pipeline fully aligned), mediaservo-codec three backends (stub+FFmpeg+GStreamer), 343 commits on main.
+MediaServo — Real-Time Media Servo Platform. A standalone video/media service platform covering surveillance camera ingest and recording/playback (NVR), video conferencing, remote desktop, teleoperation, live streaming push/pull, and more. Current state: 12-crate workspace (23 workspace members including bindings, examples and tools), WebRTC backends webrtc-sys / webrtc-rs / stub (str0m planned), mediaservo-codec three backends (stub+FFmpeg+GStreamer); see `docs/modules/README.md` for per-module status.
 
 ## STRUCTURE
 
@@ -19,7 +19,7 @@ MediaServo/
 ├── .qoder/
 ├── .vscode/
 ├── PolyOrch/  # product-surface submodule (orchestration UI)
-├── bindings/  # FFI bindings (python / c)
+├── bindings/  # FFI bindings (c / cxx / node)
 ├── book/  # documentation build (toc + vendored web assets)
 ├── cmake/  # CMake modules (app tree assembly)
 ├── config/  # configuration presets
@@ -55,42 +55,14 @@ MediaServo/
 | Language rules | `.agents/rules/{lang}/` | Per-language rules |
 | Common rules | `.agents/rules/common/` | Security, coding style, testing, Git workflow |
 | Architecture doc | `docs/architecture.md` | Overall architecture design |
-| Module docs | `docs/modules/` | Detailed per-domain designs (27 docs) |
+| Module docs | `docs/modules/` | Detailed per-domain designs (index in `docs/modules/README.md`) |
 | Operational scripts | `scripts/` | `build-server.sh` (docker dev compose), `e2e-prod-smoke.sh` (prod smoke suite), `e2e-compat.sh` + `e2e-compat-probe.mjs` (legacy dialect probe) |
 | Project memory | `.agents/memorys/` | Decision records (decisions.md), status tracking (status.md) |
-| Rust source | `crates/` | Seven crates: mediaservo-host/mediaservo-client/mediaservo-server/mediaservo-common/mediaservo-webrtc/mediaservo-media/mediaservo-codec
+| Rust source | `crates/` | 12 crates: mediaservo-{host,client,server,common,webrtc,media,codec,link,deck,field,diag,weaknet} (see `Cargo.toml`)
 
 ## SKILL DIRECTORY
 
-When facing these scenarios, use the `skill` tool to load the corresponding skill:
-
-| Scenario | Skill | When to trigger |
-|------|------|---------|
-| **Developing new features** | `incremental-implementation` | Multi-file changes, cross-crate modifications |
-| **Fixing bugs** | `systematic-debugging` (built-in) | Test failures, runtime errors |
-| **Looking up external library usage** | `source-driven-development` | Using mediasoup/webrtc-rs/GStreamer and other external libs |
-| **Writing tests** | `test-driven-development` (built-in) | Before any new feature or bug fix |
-| **Testing browser UI** | `browser-testing` | Admin Dashboard changes, Playwright |
-| **Security audit** | `security-hardening` | Secret management, auth code, mediasoup transport security |
-| **Code review** | `code-review-and-quality` (skill) | After completing any code modification |
-| **Performance analysis** | `performance-optimization` | WebRTC latency, React rendering, cargo bench |
-| **Architecture/API design** | `api-interface-design` | Rust trait design, WS protocol, REST contracts |
-| **Context switching** | `context-engineering` | Switching tasks across Rust/TS/DevOps |
-| **CI/CD changes** | `ci-cd-automation` | Dockerfile, pixi.toml, GitHub Actions |
-| **Code simplification** | `code-simplification` | Refactoring, reducing complexity |
-| **Optimizing agent ecosystem** | `repo-audit` | Auditing .agents/, finding new skills |
-| **Session end** | `lesson-review` | Summarize lessons learned |
-| **Before acting** | `think-before-act` | Before any non-trivial action (auto-triggers) |
-| **Uncertain which skill** | `skill-router` | Ambiguous intent or needs combined recommendations |
-| **Doc audit** | `doc-audit` | Check consistency across docs/decisions/agent ecosystem |
-| **Batch changes** | `openspec-propose` | Propose a standardized change |
-| **Implementing changes** | `openspec-apply-change` | Implement step by step per proposal |
-| **Archiving changes** | `openspec-archive-change` | Archive after completion |
-| **Exploring options** | `openspec-explore` | Explore ideas during research phase |
-| **Test tooling** | `test-harness` | Generate test skeletons |
-| **Hardcode scan** | `security-hardening` | Check for hardcoded secrets/ports/URLs (Phase 1 quick scan) |
-| **Docs to skill** | `book-to-skill` | Convert documents/books into AI skills |
-| **Sync specs** | `openspec-sync-specs` | Sync delta specs into main specs |
+For skill routing, use the single matrix in `.agents/skills/TRIGGERS.md`; the generated skill registry block appears below (search `BEGIN:agents-skills`). Do not maintain a second routing table here.
 
 ## CODE MAP
 
@@ -98,14 +70,18 @@ _Project has entered the code implementation phase. Current state:_
 
 | Module | Status | Notes |
 |------|------|------|
-| mediaservo-host | 🟡 skeleton done | Host app: capture, encode, push, signaling, config |
-| mediaservo-client | 🟡 skeleton done | Remote app: pull, decode, render, control |
-| mediaservo-server | 🟡 skeleton done | Server app: signaling relay, monitoring, session management |
-│ mediaservo-common | ✅ implemented | Shared foundation: config, error, metrics, protocol, auth (72 tests)
-│ mediaservo-media | ✅ implemented | Media pipeline: pipeline, broadcast, engine, transform (107 tests)
-│ mediaservo-webrtc | ✅ triple-backend | WebRTC abstraction layer (stub/webrtc-rs/webrtc-sys), 118+ tests, webrtc-rs video pipeline fully aligned
-│ mediaservo-codec | ✅ three backends | Codec: stub + FFmpeg (static) + GStreamer (dynamic, pixi)
-| Phase 2+ crates | 🔲 planned | See `docs/architecture.md`
+| mediaservo-host | ✅ implemented | Host app: capture, encode, push, signaling, config |
+| mediaservo-client | ✅ implemented | Remote app: pull, decode, render, control |
+| mediaservo-server | ✅ implemented | Server app: signaling relay, monitoring, session management |
+| mediaservo-common | ✅ implemented | Shared foundation: config, error, metrics, protocol, auth |
+| mediaservo-media | ✅ implemented | Media pipeline: pipeline, broadcast, engine, transform |
+| mediaservo-webrtc | ✅ three backends | WebRTC abstraction layer (webrtc-sys / webrtc-rs / stub; str0m planned) |
+| mediaservo-codec | ✅ three backends | Codec: stub + FFmpeg (static) + GStreamer (dynamic, pixi) |
+| mediaservo-link | ✅ implemented | Device-side SDK: FrameBus / Registry / ACL / tokens |
+| mediaservo-deck | ✅ implemented | Capture / record / playback domains |
+| mediaservo-field | ✅ implemented | Push/pull session SDK (link + webrtc) |
+| mediaservo-diag | ✅ implemented | Diagnostic black-box pipeline (Phase S) |
+| mediaservo-weaknet | ✅ implemented | Weak-network simulation and measurement |
 
 ## CONVENTIONS
 
@@ -148,9 +124,9 @@ _Project has entered the code implementation phase. Current state:_
 
 ## NOTES
 
-- **Phase 3 complete** — Docker/CI/DevContainer in place, SFU connect_transport implemented, 343 commits on main
-- **Skeleton code created** — `crates/mediaservo-{host,client,server}` three crates with module skeletons
-- **Ecosystem shared dependency** — third-party platforms consume this repo via statically linked Rust crates or napi bindings
+- **Implementation active** — Docker/CI/DevContainer in place, SFU connect_transport implemented (per-module status in `docs/modules/README.md`)
+- **Workspace** — 12 crates under `crates/` plus bindings, examples and tools members (see `Cargo.toml`)
+- **Ecosystem shared dependency** — third-party platforms consume this repo via statically linked Rust crates or node napi bindings
 
 <!-- BEGIN:agents-skills -->
 ## SKILL DIRECTORY (generated -- edit .agents/skills/*, not this block)
@@ -165,7 +141,7 @@ _Project has entered the code implementation phase. Current state:_
 | `ci-cd-automation` | MediaServo CI/CD pipeline management: Docker compose (server + SFU), GitHub Actions (fmt/check/clippy/test/mediasoup/benchmark), pixi tasks  |
 | `code-review-and-quality` | Review MediaServo changes on five axes (correctness, security, maintainability, tests, docs/ops), label findings Nit/Optional/FYI/Blocking,  |
 | `code-simplification` | Reduce complexity in MediaServo Rust/TS code. |
-| `context-engineering` | Feed MediaServo agents the right context for a 7-crate polyglot workspace. |
+| `context-engineering` | Feed MediaServo agents the right context for its multi-crate polyglot workspace. |
 | `debugging-and-error-recovery` | Systematic debugging for MediaServo: reproduce, capture evidence, localize the layer, narrow with bisect or a minimal input, fix minimally,  |
 | `decision-lenses` | Three lenses are ALWAYS ON whenever options are presented for a choice: community/mainstream practice (with an evidence-caliber column), lon |
 | `deprecation-and-migration` | Deprecate and migrate MediaServo surfaces safely: mark the old surface, publish a migration path, keep an alias until consumers move, then r |
@@ -179,8 +155,8 @@ _Project has entered the code implementation phase. Current state:_
 | `lsp-code-analysis` | Semantic pre-change impact analysis for MediaServo: find definitions, implementors, references, and call paths across Rust crates, C ABI/FFI |
 | `mechanism-porting` | Execute a USER-RULED adoption of an external mechanism (agent-subagent-layer B11, N31). |
 | `observability-and-instrumentation` | Instrument MediaServo with useful logs, metrics, and traces: structured fields, RED metrics, spans across signaling/media, symptom-based ale |
-| `openspec-explore` | > |
-| `openspec-propose` | > |
+| `openspec-explore` | Enter explore mode — a thinking partner for exploring ideas, investigating problems, and clarifying requirements for MediaServo (Rust + HAL  |
+| `openspec-propose` | Propose a new change for MediaServo with structured artifacts (proposal, design, tasks). |
 | `parallel-subagent-delivery` | Dispatch work to subagents inside one session: one fresh implementer per task, a spec-and-quality review after each, a bounded fix loop, and |
 | `performance-optimization` | MediaServo performance profiling and optimization. |
 | `plan-brief` | Compress one plan document into a browsable brief — a status card, a condensed ruling ledger, an ASCII task graph, acceptance progress, and  |
@@ -203,16 +179,68 @@ _Project has entered the code implementation phase. Current state:_
 ## MEMORY DIGEST (generated -- titles only; full text in .agents/memorys/)
 
 ### decisions (last 25)
+- D291: (non-English title omitted; see memorys/decisions.md)
 - D292: wire-compat-governance — four-plane compatibility governance (2026-10-14, user-ratified; codified as C50)
 - D293: SDK artifact ABI compatibility baseline (doc 25; 2026-10-15, rulings #1-#11 user-ratified)
 - D294: ABI recipe + decode-sink contract shipped in-tree (2026-10-15, consumer-side session; commits 721f47c..9c6745a)
+- D295: (non-English title omitted; see memorys/decisions.md)
+- D296: (non-English title omitted; see memorys/decisions.md)
+- D290: (non-English title omitted; see memorys/decisions.md)
+- D297: (non-English title omitted; see memorys/decisions.md)
+- D298: (non-English title omitted; see memorys/decisions.md)
+- D299: (non-English title omitted; see memorys/decisions.md)
+- D300: (non-English title omitted; see memorys/decisions.md)
+- D301: (non-English title omitted; see memorys/decisions.md)
+- D302: (non-English title omitted; see memorys/decisions.md)
+- D303: (non-English title omitted; see memorys/decisions.md)
+- D304: (non-English title omitted; see memorys/decisions.md)
+- D305: (non-English title omitted; see memorys/decisions.md)
+- D306: (non-English title omitted; see memorys/decisions.md)
+- D307: (non-English title omitted; see memorys/decisions.md)
+- D308: (non-English title omitted; see memorys/decisions.md)
+- D309: (non-English title omitted; see memorys/decisions.md)
+- D310: (non-English title omitted; see memorys/decisions.md)
+- D311: (non-English title omitted; see memorys/decisions.md)
+- D312: (non-English title omitted; see memorys/decisions.md)
+- D313: (non-English title omitted; see memorys/decisions.md)
+- D314: (non-English title omitted; see memorys/decisions.md)
 
 ### pitfalls (last 15)
+- PIT-310: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-311: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-312: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-313: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-314: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-315: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-316: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-317: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-318: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-290: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-291: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-292: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-293: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-294: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-295: (non-English title omitted; see memorys/pitfalls.md)
 
 ### conventions (last 10)
+- C70: (non-English title omitted; see memorys/conventions.md)
+- C71: (non-English title omitted; see memorys/conventions.md)
+- C72: (non-English title omitted; see memorys/conventions.md)
+- C73: (non-English title omitted; see memorys/conventions.md)
+- C74: (non-English title omitted; see memorys/conventions.md)
+- C75: (non-English title omitted; see memorys/conventions.md)
+- C76: (non-English title omitted; see memorys/conventions.md)
+- C77: (non-English title omitted; see memorys/conventions.md)
+- C78: (non-English title omitted; see memorys/conventions.md)
+- C79: (non-English title omitted; see memorys/conventions.md)
 
 ### status (last 6)
+- 2026-12-09: (non-English title omitted; see memorys/status.md)
+- 2026-12-09: (non-English title omitted; see memorys/status.md)
+- 2026-12-14: (non-English title omitted; see memorys/status.md)
+- 2026-12-16: (non-English title omitted; see memorys/status.md)
 - 2026-12-16: repo-audit Full #6
+- 2026-12-16: (non-English title omitted; see memorys/status.md)
 <!-- END:agents-memory -->
 
 <!-- BEGIN:rules-index -->

@@ -615,6 +615,7 @@ ff_.*_muxer` 应为 0（demuxer-only 实证）。
 **检查**: `MEDIASERVO_BRAND=cp ./target/debug/mediaservo-host version` → 应输出 `cp 0.1.0`；`git diff --stat bindings/` → 应为空；`grep -n '{ns}' crates/mediaservo-host/src/translate.rs` → 应为 0（PIT-118 禁）。**禁止**: 品牌化进 bindings/wire/crate 名；模板字符串用 replace 自指（PIT-118）。
 
 **来源**: D252 (2026-08-21)，Momus 计划审核后实施
+> Revised by: C44 (device admission credential surface).
 
 ## C34: WebRTC 黑帧排查链 — announced → 订阅 → 房间 → producer (2026-08-25)
 
@@ -637,6 +638,7 @@ ff_.*_muxer` 应为 0（demuxer-only 实证）。
 **检查**: `grep -rn "p2p_owner\|RoomType::P2P" crates/` 应为 0；`grep -n "Sdp.*按房间\|全 SFU" crates/mediaservo-host/src/gateway.rs` 存在。
 
 **来源**: 用户显式要求（2026-08-25 P2P 不可达 → 全 SFU）；替代 D 系列 P2P DC 决策（decisions.md 修正）。
+> Revised by: C44 (device admission credential surface).
 
 ## C43: crate 版本单一源——workspace.package 统一（2026-09-10, 用户裁决方案 A）
 
@@ -756,7 +758,7 @@ Constraint:
    - 4003/4010/4012/4013 = auth plane, NOT compat (only 4101 is P1).
    - Signaling green + ICE connected + no media / black frames = NOT a compat plane - run
      the C38 five-layer chain (announced IP -> subscription -> room -> producer -> ICE
-     state) before touching any tuple.
+     state; C38 is an archived convention, summarized inline here) before touching any tuple.
    -> treat (P1: negotiated cross-check + escape switch + order correction; P2: caps
    cross-check; P3: stop -> clear runtime -> whole-tree redeploy; P4: manifest pairing) ->
    close out (compat matrix + vectors + CHANGELOG + PIT entry).

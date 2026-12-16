@@ -83,10 +83,35 @@ def skill_description(path):
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return ""
-    for line in lines[1:]:
+    for index, line in enumerate(lines[1:], 1):
         if line.strip() == "---":
             break
-        if line.startswith("description:"):
-            value = line.split(":", 1)[1].strip()
+        if not line.startswith("description:"):
+            continue
+        value = line.split(":", 1)[1].strip()
+        if value not in (">", ">-", ">+", "|", "|-", "|+"):
             return value.strip('"').strip("'")
+        # YAML block scalar (folded '>' or literal '|'): collect indented lines.
+        folded = value.startswith(">")
+        block = []
+        for follow in lines[index + 1:]:
+            if follow.strip() == "---":
+                break
+            if follow.strip() and not follow.startswith((" ", "\t")):
+                break
+            block.append(follow.strip())
+        while block and not block[-1]:
+            block.pop()
+        if folded:
+            paragraphs, current = [], []
+            for item in block:
+                if item:
+                    current.append(item)
+                elif current:
+                    paragraphs.append(" ".join(current))
+                    current = []
+            if current:
+                paragraphs.append(" ".join(current))
+            return " ".join(paragraphs).strip()
+        return "\n".join(block).strip()
     return ""

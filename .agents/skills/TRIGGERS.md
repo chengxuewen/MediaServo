@@ -34,6 +34,19 @@
 | Batch-review a session and bank the lessons | `lesson-review` | One concrete failure -> `debugging-and-error-recovery`; durable decision -> `documentation-and-adrs` |
 | Quick hardcoded secrets/ports/URLs scan | `security-hardening` | Phase 1 covers the quick scan (absorbed `review-hardcode`, B11); the full audit is the same skill |
 | Reproduce/measure under network impairment | `weaknet-testing` | Latency/bitrate tracing -> `performance-optimization`; reproduce-first discipline -> `debugging-and-error-recovery` |
+| Present a decision point one at a time for a verdict | `adjudication-walkthrough` | Three-lens content -> `decision-lenses`; whether to convene a panel -> `think-before-act` |
+| Design a Rust trait, WS message or REST contract first | `api-interface-design` | Layer/files -> `repo-triage`; upstream docs -> `source-driven-development` |
+| Change CI, Docker, pixi or release pipeline mechanics | `ci-cd-automation` | Release decision -> `shipping-and-launch`; whole-repo health -> `repo-audit` |
+| Simplify complex Rust/TS code | `code-simplification` | Code review -> `code-review-and-quality`; route/layering -> `repo-triage` |
+| Audit documentation consistency and gaps | `doc-audit` | External scan -> `repo-audit`; plan summary -> `plan-brief` |
+| Deliver a multi-file change as thin slices | `incremental-implementation` | Task DAG/worker dispatch -> `parallel-subagent-delivery`; review -> `code-review-and-quality` |
+| Explore an idea or requirement before proposing a change | `openspec-explore` | Structured proposal -> `openspec-propose`; act gate -> `think-before-act` |
+| Propose a structured change with design and tasks | `openspec-propose` | Exploration -> `openspec-explore`; implementation slices -> `incremental-implementation` |
+| Profile and optimize latency/throughput | `performance-optimization` | Failure debugging -> `debugging-and-error-recovery`; metrics -> `observability-and-instrumentation` |
+| Route an ambiguous ask to the right skill | `skill-router` | Codebase area -> `repo-triage`; act gate -> `think-before-act` |
+| Ground a dependency decision in official docs | `source-driven-development` | Build-vs-borrow -> `reuse-first`; act gate -> `think-before-act` |
+| Generate test skeletons/coverage scaffolds from specs | `test-harness` | Red-green-refactor -> `test-driven-development`; code changes -> `incremental-implementation` |
+| Check whether to act before a non-trivial change | `think-before-act` | Debugging a failure -> `debugging-and-error-recovery`; panel convene gate -> `expert-panel-review` |
 
 ## Trigger Boundaries
 

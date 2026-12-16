@@ -36,7 +36,7 @@ Skills are auto-activated by AI agents based on task context. No manual invocati
 | `ci-cd-automation` | MediaServo CI/CD pipeline management: Docker compose (server + SFU), GitHub Actions (fmt/check/clippy/test/mediasoup/benchmark), pixi tasks  |
 | `code-review-and-quality` | Review MediaServo changes on five axes (correctness, security, maintainability, tests, docs/ops), label findings Nit/Optional/FYI/Blocking,  |
 | `code-simplification` | Reduce complexity in MediaServo Rust/TS code. |
-| `context-engineering` | Feed MediaServo agents the right context for a 7-crate polyglot workspace. |
+| `context-engineering` | Feed MediaServo agents the right context for its multi-crate polyglot workspace. |
 | `debugging-and-error-recovery` | Systematic debugging for MediaServo: reproduce, capture evidence, localize the layer, narrow with bisect or a minimal input, fix minimally,  |
 | `decision-lenses` | Three lenses are ALWAYS ON whenever options are presented for a choice: community/mainstream practice (with an evidence-caliber column), lon |
 | `deprecation-and-migration` | Deprecate and migrate MediaServo surfaces safely: mark the old surface, publish a migration path, keep an alias until consumers move, then r |
@@ -50,8 +50,8 @@ Skills are auto-activated by AI agents based on task context. No manual invocati
 | `lsp-code-analysis` | Semantic pre-change impact analysis for MediaServo: find definitions, implementors, references, and call paths across Rust crates, C ABI/FFI |
 | `mechanism-porting` | Execute a USER-RULED adoption of an external mechanism (agent-subagent-layer B11, N31). |
 | `observability-and-instrumentation` | Instrument MediaServo with useful logs, metrics, and traces: structured fields, RED metrics, spans across signaling/media, symptom-based ale |
-| `openspec-explore` | > |
-| `openspec-propose` | > |
+| `openspec-explore` | Enter explore mode — a thinking partner for exploring ideas, investigating problems, and clarifying requirements for MediaServo (Rust + HAL  |
+| `openspec-propose` | Propose a new change for MediaServo with structured artifacts (proposal, design, tasks). |
 | `parallel-subagent-delivery` | Dispatch work to subagents inside one session: one fresh implementer per task, a spec-and-quality review after each, a bounded fix loop, and |
 | `performance-optimization` | MediaServo performance profiling and optimization. |
 | `plan-brief` | Compress one plan document into a browsable brief — a status card, a condensed ruling ledger, an ASCII task graph, acceptance progress, and  |

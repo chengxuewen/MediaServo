@@ -26,6 +26,10 @@ FM = re.compile(r"^---\n(.*?)\n---\n", re.S)
 MAX_LINES = 800
 MAX_DESC = 1024
 ALLOWED_STATUS = {"inoperative"}
+CONCRETE_PATH = re.compile(r"`((?:\./)?(?:scripts|docs)/[^`\s]+)`")
+FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+# Plans live in the shell workspace, not in the product repo.
+EXTERNAL_PREFIXES = ("docs/plans/",)
 
 
 def fail(msg, state):
@@ -41,6 +45,19 @@ def main():
     seen = {}
     inoperative = []
     names = sorted(name for name in os.listdir(SKILLS) if os.path.isdir(os.path.join(SKILLS, name)))
+    skill_set = set(names)
+    owners = set()
+    for line in triggers_text.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) >= 2:
+            match = re.match(r"`([^`]+)`", cells[1])
+            if match:
+                owners.add(match.group(1))
+    for owner in sorted(owners):
+        if owner not in skill_set:
+            fail("TRIGGERS.md owns unknown skill: %s" % owner, state)
     for name in names:
         path = os.path.join(SKILLS, name, "SKILL.md")
         if not os.path.isfile(path):
@@ -77,11 +94,24 @@ def main():
                     break
             else:
                 fail("%s: @%s does not resolve" % (name, ref), state)
+        for ref in CONCRETE_PATH.findall(text):
+            if any(ch in ref for ch in "<>*{}"):
+                continue
+            path = ref[2:] if ref.startswith("./") else ref
+            if path.startswith(EXTERNAL_PREFIXES):
+                continue
+            if not FILE_EXT.search(os.path.basename(path)):
+                continue
+            if not any(os.path.exists(os.path.join(base, path))
+                       for base in (ROOT, os.path.join(SKILLS, name))):
+                fail("%s: path %s does not resolve" % (name, ref), state)
         if name in seen:
             fail("duplicate skill name: %s" % name, state)
         seen[name] = True
         if triggers_text and name not in triggers_text:
             fail("%s: not mentioned in TRIGGERS.md (registry must cover every skill)" % name, state)
+        if triggers_text and name not in owners:
+            fail("%s: no owning row in TRIGGERS.md" % name, state)
     # An inoperative skill must say so in the registry too, so no agent picks
     # it up from TRIGGERS without the warning.
     for name in inoperative:

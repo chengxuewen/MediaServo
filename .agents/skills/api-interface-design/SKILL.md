@@ -15,7 +15,7 @@ MediaServo has three distinct API contract surfaces:
 |----------|------|----------|----------|
 | **Component/Plugin traits** | Rust traits | `mediaservo-media` (engine/), `mediaservo-host` (host/) | Trait signature stability |
 | **WebSocket signaling** | JSON enum | `mediaservo-common/src/protocol.rs` | `#[serde(tag = "type")]` discipline |
-| **REST API** | OpenAPI 3.0.3 | `docs/openapi.yaml` | Schema + validation |
+| **REST API** | OpenAPI 3.0.3 | `docs/reference/openapi.yaml` | Schema + validation |
 
 ## Design Protocol
 
@@ -86,7 +86,7 @@ Rules:
 **REST API Contract (OpenAPI 3.0.3):**
 
 ```yaml
-# docs/openapi.yaml
+# docs/reference/openapi.yaml
 paths:
   /api/health:
     get:
@@ -163,7 +163,7 @@ No circular dependencies. The protocol crate has zero internal deps.
 ```
 [ ] Rust trait:  cargo doc --no-deps -p mediaservo-media  (check docs compile)
 [ ] WS protocol: cargo test -p mediaservo-common           (serde roundtrip tests)
-[ ] REST API:    python3 -c "import yaml; yaml.safe_load(open('docs/openapi.yaml'))"
+[ ] REST API:    python3 -c "import yaml; yaml.safe_load(open('docs/reference/openapi.yaml'))"
 [ ] E2E:         Host → WS → Server → WS → Client test scripts pass
 ```
 
@@ -181,10 +181,10 @@ No circular dependencies. The protocol crate has zero internal deps.
 
 ### Breaking Change Protocol (IF UNAVOIDABLE)
 
-1. Draft the breaking change in `docs/modules/protocol/`
+1. Draft the breaking change in `docs/modules/07-protocols.md`
 2. Version the WS endpoint: `/ws/v2` alongside `/ws`
 3. Deprecation window: 1 release cycle
-4. Migration guide in `docs/modules/protocol/migration-v1-to-v2.md`
+4. Migration guide in `docs/modules/31-upgrade-migration.md`
 
 ## Common Pitfalls
 
@@ -232,7 +232,7 @@ No circular dependencies. The protocol crate has zero internal deps.
 
 ### Project constraints
 
-MediaServo is a 7-crate workspace:
+MediaServo is a multi-crate workspace (see `Cargo.toml`):
 
 ```
 mediaservo-common  ← leaf, no workspace deps

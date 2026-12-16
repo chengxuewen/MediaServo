@@ -60,7 +60,7 @@ docker compose logs -f server
 docker compose exec server cargo check -p mediaservo-server --features sfu-mediasoup
 
 # SFU E2E test inside container
-docker compose exec server bash scripts/test-sfu-e2e.sh
+docker compose exec server bash scripts/run-e2e-sfu.sh
 
 # Stop
 docker compose down
@@ -196,7 +196,7 @@ rm -rf target/debug/build/mediasoup-sys-*
 # Validate locally:
 python3 -c "
 import yaml
-with open('docs/openapi.yaml') as f:
+with open('docs/reference/openapi.yaml') as f:
     spec = yaml.safe_load(f)
 assert spec.get('openapi') == '3.0.3', 'Not OpenAPI 3.0.3'
 for path, methods in spec['paths'].items():

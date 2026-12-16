@@ -1,5 +1,8 @@
 # AUDEMSP Pitfalls & Gotchas
 
+<!-- duplicate-id-allow: PIT-140, PIT-189 -->
+> Duplicate-ID aliases: PIT-140a (placeholder) / PIT-140b (semantic upgrade note), PIT-189a (process-signal test note) / PIT-189b (deploy stale-artifact note). Existing "PIT-189 家族" citations refer to the whole family; use suffixed labels in new citations.
+
 <!-- BEGIN:memory-index (generated; row count must equal the section count) -->
 | ID | Section |
 |---|---|
@@ -1635,6 +1638,7 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 ## PIT-138: （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现）
 ## PIT-139: （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现）
 ## PIT-140: （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现）
+> Alias: PIT-140a (placeholder; cite this entry as PIT-140a).
 ## PIT-141: （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现）
 ## PIT-142: （占位）原条目从未写入、无引用、内容不可考——编号保留不重排（2026-11-13 登记为有意空缺，r43 编号门首跑发现）
 ## PIT-143: 多 announced 每 IP 一个 ListenInfo（listen 0.0.0.0 同端口）→ bind 冲突 panic（2026-08-25）
@@ -1909,12 +1913,14 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **根因**: tokio::signal（底层 signal_hook）注册的 handler 是**进程级**资源，process-directed 信号广播给所有 listener；libtest 多线程同进程 → 真信号案与任何持 listener 的案天然互斥。
 - **解法**: 等价替换——单测只验 handler 的**效应**（request_stop 写旗标 + 幂等案），handler 本体按 tokio 公共 API 细包装处理不做 e2e；确需真信号 e2e 必须放独立进程（专用测试二进制/子进程 harness），进程内 killer 一律禁止。
 - **验证**: 测试集内无 self-kill（`grep -rn 'kill.*\$\$\|SignalKind' tests/ src/*/tests* 设计用例评审`）；`cargo test -p mediaservo-weaknet` 连跑 3 次稳定全绿。
+> Alias: PIT-189a (process-signal test note; cite this entry as PIT-189a).
 
 ## PIT-189: deploy host 重渲染可能由 bin 替换前的旧件执行——oxfile 静默出旧参数 (2026-09-10)
 - **症状**：改 translate 渲染逻辑后 `build host && deploy host`，新 oxfile 不含新 flag（grep=0），无报错。
 - **根因**：deploy 内部 init/渲染所用二进制与拷贝顺序存在旧件窗口（本次 deploy 首渲 = 旧 bin 产物；随后手动 apply 即正确=8 flags）。同族先例=「部署新鲜度教训：部署后行为断言勿信 mtime」。
 - **解法**：验证渲染参数变更时，deploy 后**必须再 `msrtc-host apply <dir>` 一次**并以 apply 后的 oxfile 为断言对象；根治（deploy 尾部自校重渲）另案。
 - **验证**：`grep -c -- "--degradation" run/oxfile.toml` 等新 flag 计数与预期流数一致后才可下"功能未生效"结论。
+> Alias: PIT-189b (deploy stale-artifact note; cite this entry as PIT-189b).
 
 ## PIT-190: `host apply` = 受管动作（reconcile+拉起），不是纯渲染 (2026-09-10)
 - **症状**：等价性测试连跑三次 `msrtc-host apply <dir>` 比对 oxfile——实例实际被整簇拉起（20 进程在跑），后续 start 反被端口守卫拒。
@@ -2067,6 +2073,7 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **事故**: psk-discover 与 viewer 把底层房形直接漏到 UI——8 路流显示为 8 个独立房间（含去重丢失 video 项的次生 bug，已修 rooms.rs 去重钉）；第三方集成方照 wire 平铺形消费会复刻同一误解。
 - **规则**: ①发现层（/api/rooms 及后续 wire 演进）必须表达**归属关系**（streams 内嵌或 parent 字段——wire additive 批在册）；②UI/树按 base 房分组、流为子项；③新写消费端不得把 room_id 平铺当房间列表语义；④底层（join/produce/ACL/令牌）per-stream 粒度**不动**。
 - **修复锚**: rooms.rs psk_discover 去重钉（同日）；wire streams 内嵌=开放项（O5）。
+> Alias: PIT-140b (semantic upgrade note; cite this entry as PIT-140b).
 
 ## PIT-210: bindings 构建产物就地写源码树（2026-09-29，观感+卫生债清偿）
 - **症状**: `build bindings` 过程中 `bindings/node/mediaservo.node`、`bindings/python/mediaservo/{build,_libs,*.egg-info}` 在 **git 源码树**里生成/变新（node 树 180MB 大半是构建物）——`git status` 噪音、误提交风险、跨机 clone 体感差；且与 server/host 的 `target/→out/` 两段形态不一致。

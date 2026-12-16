@@ -25,6 +25,8 @@ MEM = os.path.join(ROOT, ".agents", "memorys")
 BEGIN = "<!-- BEGIN:memory-index"
 END = "<!-- END:memory-index -->"
 LIMIT = 100 * 1024
+SECTION_ID = re.compile(r"^## (PIT-\d+|D\d+|C\d+)\b", re.M)
+DUP_ALLOW = re.compile(r"<!--\s*duplicate-id-allow:\s*([^>]+?)-->")
 
 
 def main():
@@ -40,6 +42,14 @@ def main():
         text = open(path, encoding="utf-8").read()
         size = len(text.encode())
         has_block = BEGIN in text and END in text
+        allowed = set()
+        for match in DUP_ALLOW.finditer(text):
+            allowed.update(item.strip() for item in match.group(1).split(",") if item.strip())
+        ids = SECTION_ID.findall(text)
+        dups = sorted({item for item in ids if ids.count(item) > 1 and item not in allowed})
+        if dups:
+            fails.append("%s: duplicate section IDs %s (declare explicit alias with "
+                         "<!-- duplicate-id-allow: ... -->)" % (name, ", ".join(dups)))
         if size > LIMIT and not has_block:
             fails.append("%s: %d B over %d and no memory-index block" % (name, size, LIMIT))
             continue

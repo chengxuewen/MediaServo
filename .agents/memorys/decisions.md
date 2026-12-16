@@ -1,4 +1,4 @@
-# AUDEMSP 架构决策记录
+# MediaServo 架构决策记录
 
 > **说明**: 本文件包含活跃决策（D196+）。历史决策（D1-D190）已归档后于 2026-09-03 按裁决移出工作区；恢复命令 `git cat-file -p 16ce9bb1664d`（blob 永久留存于 git 对象库）。
 > 决策格式: `## D{N}: 标题` — 决策 + 日期 + 原因 + 影响
@@ -767,12 +767,14 @@ EmergencyCommand 转发（H 阶段 host-emergency）; 状态/告警的 operator 
 - **参考**: mediasoup-rs（原生 meson wrap runner）、livekit-server（原生构建）、Deno/Bun（原生编译优先）、Zed（原生 Rust 构建）
 - **影响**: ① 开发者可用原生编译快速迭代（秒级 check vs 分钟级 Docker）；② 多 IP 公告在 run 阶段生效（sfu.rs bind 全具体 IP）；③ CI 保持 Docker 兜底（依赖一致性）；④ meson wrap 首次需联网（离线前提是首次构建成功后缓存命中）
 - **来源**: 用户显式批准（2026-08-26 three-mode-build T6）+ mediasoup/livekit/Deno/Bun/Zed 调研 + T5 实证
+> Duplicate-topic note: D255 records the same 2026-08-26 native + Docker dual-track policy; keep both for history, cite either.
 
 ## D255: C13 双轨化——原生主路径 + Docker 发布/CI 兜底 (2026-08-26)
 - **决策**: C13 "server 统一 Docker 编译"放宽为"原生 + Docker 双轨"——`build/check/test server --native`（pixi 工具链）为主路径；Docker 保留发布镜像（`--image runtime`）与 CI 兜底（`docker-cargo.sh`）
 - **理由**: 主流生态惯例（mediasoup 官方 Rust 绑定即原生 runner 进程内 meson；livekit/Deno/Bun/Zed 原生优先）+ 本机已实证（target 有 mediasoup-sys 产物；wrap .wrap 文件指向外部 URL 首次需联网，非 vendored）
 - **影响**: 裸机多 IP 公告可用（多 ListenInfo 仅裸机生效）；dev 同机 host hairpin 可解；Docker 构建路径保持作为发布/CI 兜底
 - **来源**: Librarian 调研（media-server 生态 + Rust 混合项目）；Momus 团队审核吸收 6 项 HIGH
+> Duplicate-topic note: D254 records the same 2026-08-26 policy; keep both for history, cite either.
 
 ## D256: 默认 native 命令模式（不带模式=原生）(2026-08-27)
 - **决策**: 用户裁决 B——"不带 mode 默认 native"；进程族命令（run/start/stop/status/logs/clean/restart）默认 native，容器/镜像全显式（--mode compose/--env/--image）
@@ -944,6 +946,7 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 - **决策**：package staging 装配调 `_write_changes_file()`（host/server/sdk 单点接线），git log subject 机械分节 breaking/feat/fix；**chore/docs/refactor/test/ci 全丢弃**（裁决：消费方只看行为变化，全量去 git——不养第二份噪音文档）；空节省略、三节全空不写文件；任何降级 WARN 不阻断打包（宁缺勿断）。
 - **否决 A**：手写 CHANGELOG.md 腐烂率高（tag=0 + v0.1.8.2 漂浮号实证"人肉记得"链已漏，C43 同类漂移面禁再养）。
 - **配套**：e2e-package host/sdk 清单断言 +README 包内容注记；D-H13 version.txt 管机器配对、CHANGES 管人读面，不重叠。
+> Superseded by: D280 (maintained CHANGELOG.md replaces mechanical extraction).
 
 ## D280: CHANGELOG.md 维护式人读日志（用户裁决，改判 D279 机械提取）
 - **决策**：仓根 `CHANGELOG.md`（最新版节最前，中文消费视角）为发布日志唯一内容源；package 直拷为包内 CHANGES.md（全文不裁剪）；bump 提交必同笔补版本节（**AI 起草、人过目**），CI fmt job 门禁「workspace 版本 ∈ CHANGELOG」焊死腐烂点；git log 机械分类器退役（_git_out 留守堡守卫）。
@@ -1142,8 +1145,8 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
 
 ## D303: 版本统一列车（unified train）+ 契约平面独立 + 产物身份派生 (2026-12-02, 用户逐项裁定 Q1–Q8 + 四席面板 P1–P11)
 
-- **Context**: 0.1.4 交付集出现"包名 0.1.4 / 包内 `TAG=0.1.3`"，镜像 OCI label 自述 0.1.3。根因不是一次手滑，而是仓内同时存在两个版本真源：工作区版本（`Cargo.toml:27`，CMake/changelog/打包目录用）与四个交付 crate 的字面量（`crates/mediaservo-{host,server,field,client}/Cargo.toml:3`，镜像 tag 用），两者相等纯属手工同步；另有 label / `.env` 模板 / e2e 默认值三处手抄，均无门。
-- **Decision (设计 1)**: 版本分四平面，只有 ③ 统一、其余独立——① 信令方言 = `protocol.rs` 的整数（4，min 1），单调递增、永不与 semver 绑定；② ABI = soname MAJOR + CMake `ConfigVersion`；③ 包版本 = **唯一权威源 `Cargo.toml:27`**，四个交付 crate 改 `version.workspace = true`；④ 产物身份全部派生：镜像 tag 取自 ③，OCI label 由 `--build-arg MEDIASERVO_VERSION` 注入（Dockerfile 默认值仅兜底，由门校验），包内 `MANIFEST` 记 tag + tar sha256 + 镜像 Id + 子模块 sha/dirty + 父层 `parent_sha`/`parent_dirty`/`builder_image_id` + build_time。
+- **Context**: 0.1.4 交付集出现"包名 0.1.4 / 包内 `TAG=0.1.3`"，镜像 OCI label 自述 0.1.3。根因不是一次手滑，而是仓内同时存在两个版本真源：工作区版本（`Cargo.toml:28`，CMake/changelog/打包目录用）与四个交付 crate 的字面量（`crates/mediaservo-{host,server,field,client}/Cargo.toml:3`，镜像 tag 用），两者相等纯属手工同步；另有 label / `.env` 模板 / e2e 默认值三处手抄，均无门。
+- **Decision (设计 1)**: 版本分四平面，只有 ③ 统一、其余独立——① 信令方言 = `protocol.rs` 的整数（4，min 1），单调递增、永不与 semver 绑定；② ABI = soname MAJOR + CMake `ConfigVersion`；③ 包版本 = **唯一权威源 `Cargo.toml:28`**，四个交付 crate 改 `version.workspace = true`；④ 产物身份全部派生：镜像 tag 取自 ③，OCI label 由 `--build-arg MEDIASERVO_VERSION` 注入（Dockerfile 默认值仅兜底，由门校验），包内 `MANIFEST` 记 tag + tar sha256 + 镜像 Id + 子模块 sha/dirty + 父层 `parent_sha`/`parent_dirty`/`builder_image_id` + build_time。
 - **Supersedes**: F12/N1"交付面独立版本源"（四个 crate 的独立字面量 + `parity` 门"真源 = `mediaservo-field`"的规则，见 `parity.rs` 模块文档与 `ci.yml` parity 注释）。`parity` 门保留，真值改为工作区版本；bindings 三处副本仍由它钉住。
 - **Unchanged**: ① 方言整数与特性地板；② soname MAJOR；workspace 继承本身（内部 crate 早已继承）。兼容性判断继续由 ① 与 ② 承载，不由 semver 承载。
 - **Consequences**: 只改一个交付面也要 bump 全仓版本（`host` 未改则 bindings 版本同样跟随；因全仓无 `cargo publish`、无外部消费者按 crate 版本选依赖，无实际影响）；"本次只发 server"靠 CHANGELOG 段落声明，而不是靠版本号差异表达。每次 bump 仍需手改两处**有门覆盖**的字面量（`.env.example` 的 `TAG` 模板、Dockerfile 的 ARG 兜底），漏改即门红，但门不能免除这次编辑。
@@ -1215,6 +1218,7 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
   - **站点自足（R2-B）**：build.rs rpath `$ORIGIN/../lib`（广播全包无害注明）+ deploy 腿 ldd **闭包**拷贝（禁手写清单——5 个的手写猜测实测漏 40+ 传递依赖）。
 - **关键实测**: recorder NEEDED=6（非 5——PLAN 原记漏 libavformat，闭包问题的同源）；`--help` rc=2 非 0（无该子命令，判据改「非 127」）；G1 的 compile_fail doctest 在本机恒绿（rustdoc 把链接失败记作编译失败）→ 换 `gate-no-deck.sh`（cargo tree + git grep 双判据）。
 - **Consequences**: 7 bin 链接线零 av；部署树跨机自足（`env -i` 裸跑过 loader 层）；回潮四闸拦截（连坐/依赖回潮/注册表漂移/静默缺件）。G4 闸（example registry cargo↔磁盘比对）同刀挂 quick。
+- **Amended (2026-12-09 deck-disable round D1, user paused)**: the host ffmpeg narrowing implementation above is paused in the deck-disable round — `host-recorder` no longer requires `backend-ffmpeg`, `backend-ffmpeg` is an empty feature, and `gate-ffmpeg-isolation.sh` requires `host-recorder` NEEDED=0 (baseline was 6). Current legal build command: the plain workspace package (recorder ships without ffmpeg). The deck-disable semantics remain an open user ruling (`status.md:394`); do not restore the D311 recorder=6 state without a new ruling.
 
 ## D312: FrameBus topic 命名空间统一为 `video/<阶段>/<id>`；错误面就地加厚 + C 码修正 (2026-12-10~14, 用户逐项裁决 14 项)
 - **Context**: `camera/` 树实际装的是**所有原始帧源**（已签发 token 里就有 `camera/generator`；桌面/合成在即），名不副实。用户同时报 `attach`/`subscribe` 被拒只回 `acl denied: <topic>`——不带允许列表/角色/话题存活，把"未授权"与"打错字/旧名"混成一档，迁移期会大量误诊。计划 `docs/plans/framebus-topic-namespace/`，五轮评审（零冲突）。
@@ -1249,4 +1253,4 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
   - **Adjudication 4 = A**: 英文门 16 文件 / 品牌门 7 文件按 C49 与品牌政策逐文件修复；功能性测试数据、中文触发词、`msrtc-*` 清理识别才用 pragma/窄 allowlist。
   - **Adjudication 5 = A**: 3 个 orphan 脚本按用途收编——能自动化的接门，确需手动的写文档/说明，确认被替代的删除。
   - **Adjudication 6 = A**: memory 升为 2D 第九资产——`repo-audit` 2D 表加 memory 行、标题/描述 eight→nine、`report_2d.sh` 加 memory 门复用行。
-- **Status**: 2026-12-16 六项已实施并验证（NO-PARENT ✓、docs-numbers ✓、parent ci ✓、english/brand ✓、scripts_lint orphans 0、memory 9-asset ✓）；变更尚未提交。
+- **Status**: 2026-12-16 六项已实施并验证（NO-PARENT ✓、docs-numbers ✓、parent ci ✓、english/brand ✓、scripts_lint orphans 0、memory 9-asset ✓）；已提交：child `c837fce` + `0b189fa` + `a2e1c6c`，parent `4bac7a0`（工作区干净）。

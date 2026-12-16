@@ -1,6 +1,6 @@
 ---
 name: context-engineering
-description: "Feed MediaServo agents the right context for a 7-crate polyglot workspace. Routes Rust rules to .rs tasks, C++/FFI rules to webrtc-sys/mediasoup boundaries, protocol rules to WS contract work. Prevents wrong-language lint violations and out-of-scope analysis. Use BEFORE any cross-crate or multi-language MediaServo task."
+description: "Feed MediaServo agents the right context for its multi-crate polyglot workspace. Routes Rust rules to .rs tasks, C++/FFI rules to webrtc-sys/mediasoup boundaries, protocol rules to WS contract work. Prevents wrong-language lint violations and out-of-scope analysis. Use BEFORE any cross-crate or multi-language MediaServo task."
 ---
 
 # context-engineering — Right Context, Right Language
@@ -120,7 +120,7 @@ Before submitting work touching multiple crates:
 | `think-before-act` | Context selection IS part of "check first, then act" |
 | `api-interface-design` | Context-engineering informs protocol contracts |
 | `test-harness` | Cross-crate testing needs correct per-crate context |
-| `lesson-memory` (C9) | New multi-language pitfalls → write to `pitfalls.md` |
+| `lesson-review` | New multi-language pitfalls → write to `pitfalls.md` |
 
 ## Task → skill routing
 
@@ -129,7 +129,7 @@ The routing table lives in ONE place: `.agents/skills/TRIGGERS.md`
 
 ## Proactive suggestion mechanism
 
-When the agent detects one of the keywords above but the matching skill is **not** loaded:
+When the agent detects an intent matching a skill in `.agents/skills/TRIGGERS.md` but that skill is **not** loaded:
 1. Brief prompt: "This task may need the `X` skill — want me to load it?"
 2. **Not forced** — the user may skip
 3. **No repeats** — suggest each skill at most once per session

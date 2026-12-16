@@ -19,7 +19,7 @@ metadata:
 Create a structured change proposal for MediaServo. Produce three artifacts that together answer
 "what are we building, how does it fit, and what's the plan?"
 
-When ready to implement, follow with `/openspec-apply`.
+When ready to implement, use the `incremental-implementation` skill (the old `openspec-apply-change` skill is retired).
 
 ---
 
@@ -99,7 +99,7 @@ Create `docs/plans/<change-name>/design.md` with these sections:
 - **Integration Points** — HAL trait boundary, amw boundary, FlatBuffers boundary, Studio boundary
 - **Rust/HAL Specifics** — new traits/structs, Signal/StreamChannel wiring (D10), thread safety (Send+Sync, Config Barrier D17), YAML→FlatBuffers config (D24)
 - **Error Handling** — HAL 5-layer error model (D46): type/transport/resource/discovery/scheduling
-- **Testing Strategy** — checklist: Rust unit, integration, FlatBuffers round-trip, mediaservo E2E, qa-fast gate (`./scripts/qa/qa-fast.sh`)
+- **Testing Strategy** — checklist: Rust unit, integration, FlatBuffers round-trip, mediaservo E2E, repo gates (`bash scripts/all-gates.sh`)
 - **Dependencies** — new cargo deps, FlatBuffers schema changes (or "None")
 
 ### 6. Write tasks.md
@@ -135,8 +135,8 @@ Create `docs/plans/<change-name>/tasks.md`. Tasks must be **atomic, ordered, ind
   - File: `tests/<name>_test.rs`
   - Verify: `cargo test --test <name>_test`
 
-- [ ] **Run qa-fast gate**
-  - Verify: `./scripts/qa/qa-fast.sh` (5 gates: test/clippy/fmt/deny/unwrap)
+- [ ] **Run repo gates**
+  - Verify: `bash scripts/all-gates.sh` (quick gate suite; `--full` for the full suite)
 
 ## Phase 4: Documentation & Cleanup
 
@@ -186,7 +186,7 @@ Display summary — change name, artifact list, line counts. Let user request ch
 cargo build                                    # Full build
 cargo build --package mediaservo-common --package mediaservo  # HAL-only
 cargo test                                     # Debug build + tests
-./scripts/qa/qa-fast.sh                        # QA fast gate (5 checks)
+bash scripts/all-gates.sh                      # repo gate suite (quick)
 ```
 
 ### Rust conventions

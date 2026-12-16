@@ -1,6 +1,8 @@
 # MediaServo Status
 
-**生成**: 2026-08-26 | 决策: 53 条目 (D196-D254, 含跳号) | Phase: 3 完成 + deck 三域 + field
+**生成**: 2026-12-16 | 决策: 119 条目 (D196-D314, 含跳号) | Phase: 3 完成 + deck 三域 + field + diag/weaknet
+
+> Archived convention references C36-C42 (cited below) are defined in the shell memory archive; they are historical references, not active child conventions.
 
 | Crate | 单元测试 | e2e | 备注 |
 |-------|:---------:|:------------:|------|
@@ -18,7 +20,9 @@
 | mediaservo-link | 32 | 跨进程 e2e 4 | 设备侧 SDK: FrameBus/Registry/ACL/令牌 + SignalClient |
 | mediaservo-deck | 10 | — | source(采集 stub)+record(MP4 mux)+playback(回放) 三域 + 闭环 e2e |
 | mediaservo-field | 8 | push_e2e 6 | 推流链路完成: 信令/协商/帧发布 + C ABI (field-c) |
-| mediaservo-field-c | 4 | — | C ABI 绑定 (bindings/c, 11th member) |
+| mediaservo-field-c | 4 | — | C ABI 绑定 (bindings/c) |
+| mediaservo-diag | — | — | 诊断黑盒：采集/切片/触发/上传 (Phase S) |
+| mediaservo-weaknet | — | — | 弱网模拟/测量工具 |
 
 
 > Archived: 7-9 月条目已按 archive exception 移入 `status-archived.md`（2026-11-27，原文逐字保留）。
@@ -378,7 +382,7 @@
 
 ## 2026-12-09: deploy-ffmpeg-chain 全刀落地（T1–T7 完成）
 
-- deploy host 四层连环修全绿：T1 examples 注册表问 cargo（qoe_probe FATAL 根修）、T2 四 bindings build.rs 删 version-script 行（ABI 零泄漏 19/8/34 全 public）、T3 deploy init 注入 LD_LIBRARY_PATH（RUNTIME_LIB_DIR）、T5 ffmpeg 收窄到 host-recorder 单 bin（7 bin NEEDED=0、recorder=6）。
+- deploy host 四层连环修全绿：T1 examples 注册表问 cargo（qoe_probe FATAL 根修）、T2 四 bindings build.rs 删 version-script 行（ABI 零泄漏 19/8/34 全 public）、T3 deploy init 注入 LD_LIBRARY_PATH（RUNTIME_LIB_DIR）、T5 ffmpeg 收窄到 host-recorder 单 bin 的初版（7 bin NEEDED=0、recorder=6；随后 deck 禁用轮 D1 暂停：required-features 移除、recorder NEEDED=0、`backend-ffmpeg` 空定义——当前合法构建命令为裸 workspace 包，见 D311 amendment）。
 - D311 十九项裁决全落地：field 断 deck（裁决 B，D230 supersede 注记在案）+ 双构建面 + 三级断言 + rpath `$ORIGIN/../lib` + ldd 闭包 bundle（禁手写清单）。
 - 四个常驻闸挂 all-gates：`gate-ffmpeg-isolation.sh`（全矩阵，quick+full 双档，12 产物缺=SKIP）、`gate-no-deck.sh`（G1 执行时修订：compile_fail doctest 实测恒绿假守卫→换 cargo tree+git grep 双判据）、`gate-example-registry.sh`（G4）+ e2e-deploy-host 闸 3（env -i 实跑，非 127 判据）。三闸全双向证伪。
 - e2e-deploy-host 全链 RC=0（含顺手修 PIT-283 欠的同步账：identity.json 断言翻转，用户裁决）。
@@ -416,3 +420,10 @@
 - 2D: agent_lint/check_quotas/skill_lint/rules_lint/gate_mcp all PASS; 40 skills, 10+1 roles, 4 teams + router, 3 MCP; memory has no 2D asset home -> 3D candidate (needs user ruling).
 - Dismissal log: (1) openspec skill descriptions "duplicate" = YAML folded parse artifact, full text distinct; (2) 48 repeated rule headings = per-language template sections, rules_lint/rule_ref pass; (3) build/out/target absent from STRUCTURE tree = generated territories; (4) non-exec helper/test scripts = invoked explicitly, scripts_lint pass.
 - 3D candidates: NO-PARENT repair; PIT-290..295 VOID/restore; parent golden re-shot; commit-lint debt; 16 English + 7 brand repairs; 3 orphans wire/delete; memory ninth-asset ruling; no new skill install this round.
+
+## 2026-12-16: doc-audit full（20 项裁决全部 A 实施）
+
+- 4 条并行 lane（决策验证、文档一致性、agent 系统、缺口优化）+ 复审修订后合并 20 项；全部按 A 修复，未新增裁决编号。
+- 主要落点：认证/安全/TLS/运维/错误码/CI/升级/SDK/版本/路线图/索引/归档文档；agent 生成器（memory digest 非英文标题保留 ID、YAML folded description、TRIGGERS 单一路由、父仓 instructions 覆盖校验）；记忆账本消歧与重复 ID 门禁。
+- 验证：tools-check（ruff + guards + 87 tests）、parent ci、父子 agents check（0 drift）、doc links/promises/numbers/english/brand/book、`cargo check -p mediaservo-webrtc` 全绿；未跑 `all-gates --full` 全量重门。
+- 待办：本轮改动尚未提交；deck 禁用语义仍挂账（用户喊停）；AUTH-1 安全债（12h TTL、无盐 SHA-256、全局限流）与 TLS min-version 配置为 backlog。

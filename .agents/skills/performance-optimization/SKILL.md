@@ -97,14 +97,14 @@ grep -rn 'metrics::record\|latency\|Instant::now' crates/mediaservo-media/src/ -
 
 ```rust
 // DataChannel echo test
-// ponytail: reuse the existing E2E test script
-// scripts/e2e/macos-e2e.sh already verifies DataChannel relay
+// ponytail: reuse the SFU E2E test script
+// scripts/run-e2e-sfu.sh verifies the SFU relay path (old macOS-only script retired)
 // latency: 574 bytes, <1ms localhost
 ```
 
 ```bash
-# run E2E DataChannel latency test
-bash scripts/e2e/macos-e2e.sh  # macOS
+# run the SFU E2E latency test
+bash scripts/run-e2e-sfu.sh
 pixi run test-sfu               # Linux/Docker SFU
 ```
 
