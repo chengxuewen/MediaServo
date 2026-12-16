@@ -317,6 +317,7 @@
 | PIT-315 | 配置项"有定义/解析/校验/单测、零消费者"=静默失效——`slice_size_bytes`/`log_level`/`dropped`/`LOG_ROLES` 一次四个 (2026-12-15) |
 | PIT-316 | e2e 脚本不进 CI 等于不存在；SKIP 分支让"进了 CI"变空壳——退出码 0 的三段跳过 (2026-12-15) |
 | PIT-317 | 用户问"为什么这么久"——审计前没说清要花多久、为什么；长工具链必须先报预算与目的 (2026-12-15) |
+| PIT-318 | Git 2.25.1 子模块 worktree 两坑——无 `--recurse-submodules`，普通 remove 拒删 (2026-12-16) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2904,3 +2905,11 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 预计 ≥5 次工具调用的任务，**开头一句话报预算与目的**（"我要核对 X/Y/Z 三块，预计 10 分钟，先跑测试再对计划"）；每完成一块报一行。不是要用户确认，是让用户知道沉默里在发生什么。
 - **验证**: 回看本会话：审计任务的首条助手消息是否含"预计/目的"；中途是否有分段进度行。
 - **禁止**: 长任务全程静默；把"工具调用很多"当成"用户知道我在干活"。
+
+## PIT-318: Git 2.25.1 子模块 worktree 两坑——无 `--recurse-submodules`，普通 remove 拒删 (2026-12-16)
+
+- **症状**: `git worktree add --recurse-submodules` 在 Git 2.25.1 不存在；新建 linked worktree 的 `3rdparty/MediaServo` 为空。清理时 `git worktree remove <path>` 报 `fatal: working trees containing submodules cannot be moved or removed`，即使工作区干净。
+- **根因**: 本机 Git 版本较旧（不支持 worktree add 的递归子模块参数）；Git 对含 submodule 的 linked worktree 的 remove 保护要求显式 `--force`（本机实测普通 remove 拒绝、`--force` 才移除）。
+- **解法**: 创建后在 worktree 内先 `test -f 3rdparty/MediaServo/mediaservo.sh || ./msrtc.sh init`，再 `source bootstrap.sh`（或至少 `./msrtc.sh agents sync`），并在子仓建任务分支 `git -C 3rdparty/MediaServo switch -c wt/<name>`（linked worktree 子仓默认 detached）。清理时先确认无未提交/未跟踪文件并征得用户同意，再 `git worktree remove --force <path>`；严禁用 `--force` 掩盖未提交工作。linked worktree 内的子模块有独立 gitdir（`.git/worktrees/<name>/modules/...`），不会与主工作区共用子仓 index。
+- **验证**: 在 `/tmp/opencode/wtprobe` 临时仓实测：`git worktree add ../wt1 -b wt1` 后子模块为空 → 在 wt1 内 `git submodule update --init --recursive` 后 `3rdparty/sub/.git` 指向 `.git/worktrees/wt1/modules/3rdparty/sub`；`git worktree remove ../wt1` 报上述 fatal，`--force` 成功。本仓 worktree 同法。
+- **禁止**: 假设 OpenCode/Git 新建 worktree 已带子模块；对含子模块 worktree 未确认干净就 `--force`；把“普通 remove 失败”误判成目录有未提交改动而放弃清理。

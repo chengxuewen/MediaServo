@@ -212,7 +212,6 @@ _Project has entered the code implementation phase. Current state:_
 ### conventions (last 10)
 
 ### status (last 6)
-- repo-audit
 <!-- END:agents-memory -->
 
 <!-- BEGIN:rules-index -->

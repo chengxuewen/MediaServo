@@ -74,6 +74,7 @@
 | C76 | 删 Cargo feature 定义会让 cfg!(feature=...) 触发 unexpected_cfgs——保留空定义 `X = []` (2026-12-09) |
 | C77 | 发布包流程——`package` 不构建、`deploy/package` 都要 `--release`、改 SDK 文档必须重 deploy (2026-12-14) |
 | C78 | 计划状态汇报先对账 git——`git log -- <计划的 crate>` 与计划头并排；提交>0 而计划写零代码 = 计划是错源 (2026-12-15) |
+| C79 | 多会话并行默认一任务一 worktree；热点单写者；子仓先合后更新父指针 (2026-12-16) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -966,3 +967,9 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - 判定：提交 >0 且计划写"零改动 / 未开工" → 计划是错源，汇报首行标 `STALE:`，以 git 为准；提交 =0 → 计划可信。
 - 落账纪律：每轮实现收口**当场**回写 §0 状态看板与 Phase 表（C45 的"交付记录单源"要求的是记录**真实**，不只是存在）。
 - **检查**: brief / 状态汇报里必须能找到对账行（提交数 + 与计划头的对照）；`grep -c "代码零改动" PLAN.md` 与 `git log` 并排出现。
+
+## C79: 多会话并行默认一任务一 worktree；热点单写者；子仓先合后更新父指针 (2026-12-16)
+
+- **约束**: 多会话并行默认一任务/批次 = 一 worktree + 一分支 + 一会话；主工作区（父 `chengxuewen/dev` + 子仓 `main`）只做唯一集成线，一次合一个分支并在合并后重跑门；`.opencode/opencode.json`、两仓 `.agents/memorys/*`、`docs/plans/README.md` 只由集成/收尾会话写，worker 只写分支内 plan/evidence；共享主 `3rdparty/MediaServo/target/`（`CARGO_TARGET_DIR`）或只在集成车道重构建；Docker/SFU/weaknet/浏览器单运行时车道；子仓任务分支串行合入子仓 `main` 后再把父仓指针指向合并后提交，禁止把旧 worktree 的 gitlink 直接合回覆盖（N39）。
+- **检查**: `grep -n "Multi-session parallel work" .agents/skills/branch-isolation-and-closeout/SKILL.md`；`grep -n '"worktree"' ../.opencode/opencode.json`（父仓根配置）；合并后 `git -C 3rdparty/MediaServo merge-base --is-ancestor <task-commit> HEAD`；记忆变更后跑 `scripts/agents/check_memory_index.py` + `scripts/agents/check_numbering.py` + `agents sync/check`。
+- **来源**: 2026-12-16 用户裁决 A（D313）；既有事故 PIT-246（并行会话 git 礼仪）、PIT-248（裸提交卷入他会话 staged）、PIT-98（仓级操作冲掉子代理）、PIT-318（Git 2.25.1 子模块 worktree 两坑）。

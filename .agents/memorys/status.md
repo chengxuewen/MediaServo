@@ -400,3 +400,9 @@
 - 验证：英文门对本轮 4 个文件无新增 CJK（门本身红是既存：`23-binding-guide.md` / `fake_drills.rs`）；新技能引用的 5 个技能目录均存在；`agents check` 识别到新技能（需 sync 生成层）。
 - 开放项（非本轮范围，user-ruled A 登记）：`CONSTRAINTS.md` 门清单计数由 `cli.py sync` 生成，当前输出 61，而 `all-gates.sh` 的 `gate "` 字面站点为 60（HEAD 与工作树一致），HEAD 中旧值 57 三者互不一致——生成器计数口径与字面不同（疑含内联/条件调用）。生成层按纪律随 sync 提交；口径核对另立。
 - 适配面复核（用户质询后）：子仓自身生成层（`SKILL.md` 目录块 / `AGENTS.md` / `.codebuddy`+`.qoder` 链接）此前**漏 sync**，已补齐（`cli.py check` 5 处漂移→clean，二次 sync 0 写入）。`PolyOrch/.agents/skills/` 是独立仓库的冻结分叉（10 技能，2026-10-16 后未动，无生成器同步），**不镜像**新技能，留给其所有者。
+
+## 2026-12-16: 多会话/多分支并行开发治理（裁决 A 最小增量）
+
+- 用户选 A：不新增技能/平台/门禁；补 2 个现有 skill（`branch-isolation-and-closeout`、`parallel-subagent-delivery`）+ 2 条 common rule（`development-workflow`、`lesson-memory`）+ 父仓 `.opencode/opencode.json` 的 `worktree.directory=../ms_rtc-worktrees`。D313/C79/PIT-318 入册。
+- 要点：一任务一 worktree + 一分支 + 一会话；主工作区唯一集成线；热点单写者；共享 `3rdparty/MediaServo/target/` 与单运行时车道；子仓任务分支串行合入 `main` 后父指针指向合并后提交；子模块 worktree 在 Git 2.25.1 需 `./msrtc.sh init` 和清理 `--force`（确认干净 + 用户同意）。
+- 验证：`agents check` / `skill_lint` / `rules_lint` / `MEMORY-INDEX` / `NUMBERING` / JSON / `git diff --check` 全绿；`ci` 剩余红项为既存 G1 golden 漂移、commit-lint 历史提交、child-refs 高水位（本笔记同步更新）和 16 个既存英文门文件；native Windows 与 OpenCode 原生 worktree 子模块自动初始化未实测。

@@ -122,6 +122,7 @@
 | D310 | package 产出机制统一裁决（七项：image 分家+带 arch 包、sdk 看齐 cmake、brand env 优先、bindings 独立真实树退窗口、不版本化） (2026-12-05 裁决；2026-12-07 修订 A) |
 | D311 | ffmpeg 边收窄到 host-recorder 单 bin；field 断 deck（D230 supersede） (2026-12-09, 用户逐项裁决 19 项) |
 | D312 | FrameBus topic 命名空间统一为 `video/<阶段>/<id>`；错误面就地加厚 + C 码修正 (2026-12-10~14, 用户逐项裁决 14 项) |
+| D313 | 多会话/多分支并行开发治理——一任务一 worktree + 单集成车道 (2026-12-16, 用户裁决 A) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1229,3 +1230,10 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
   - **14=A** `attach_open` 拒绝时 node 未建 → 只给 `role`+`allowed`+建议名，**不探测**（拒绝路径不建资源）；它拒的是名字族不匹配，与存在性无关。
 - **关键实测**: ① 旧 `renew` 改了 `stats/*` 却报 "unchanged/0 renamed"（chg 未计入）——本次修；② C++ `is_source_topic()` 硬编码 `camera/` 前缀，导致 stats/top 找不到话题——本次修；③ `Role` 缺 `Display`，补上（与 token 拼写一致）。
 - **Consequences**: link 95/0、host 零回归（vs 干净树基线；36 个既存环境失败不计）、C 绑定 33/0、Python link 12/0、`e2e-framebus-tools` 通过。**未做**：外部 ROS 节点须同窗升级（发布门）；`perception/*` 与 `vision/*` 双根、`stream/<id>` 无人发布、幻影服务（`open_or_create`）留作后续轮。
+
+## D313: 多会话/多分支并行开发治理——一任务一 worktree + 单集成车道 (2026-12-16, 用户裁决 A)
+
+- **Context**: 多会话共享主工作区已发生过 `index.lock` 冲突与子仓指针被并发越过（PIT-246），以及裸提交/amend 卷入他会话 staged 文件（PIT-248）；社区主流（Claude Code / VS Code / OpenCode / Codex / Copilot / Conductor）都以“每任务独立 worktree/workspace + 独立分支 + 单合并入口”为主线。本仓特有约束：父仓 + MediaServo 子模块、生成层不入库、本机 Git 2.25.1 无 `worktree add --recurse-submodules` 且含子模块 worktree 普通 remove 被拒、主 `target/` 约 48G、webrtc 缓存绑 `target` 路径。
+- **Decision**: 用户选 A（最小增量治理，不新增技能/平台/门禁）：① 一任务/批次 = 一 worktree + 一分支 + 一会话；主工作区（父仓 `chengxuewen/dev` + 子仓 `main`）只做唯一集成线，一次只合一个分支并在合并后的树上重跑门；活跃 worktree 2–4 个；② 共享热点（`.opencode/opencode.json`、两仓 `.agents/memorys/*`、`docs/plans/README.md`）单写者归集成/收尾，worker 只写分支内 plan/evidence；③ 共享主 `3rdparty/MediaServo/target/`（`CARGO_TARGET_DIR`）或只在集成车道重构建，Docker/SFU/weaknet/浏览器只保留一个运行时车道；④ 子仓任务分支串行合入子仓 `main`，再把父仓指针指向合并后提交（同父提交，N39/3.6）；⑤ worktree 落 `../ms_rtc-worktrees`（`.opencode/opencode.json` 的 `worktree.directory`）；新 worktree 先 `./msrtc.sh init` + `bootstrap.sh`/`agents sync`，子仓建 `wt/<name>` 分支；⑥ 记忆索引/编号与 `agents sync/check` 由收尾会话跑。
+- **落点**: `branch-isolation-and-closeout/SKILL.md`（1b/1c、Multi-session、3.6/3.7、Gate boundary）、`parallel-subagent-delivery/SKILL.md`（跨会话路由、Forbidden 8、Relations）、`rules/common/development-workflow.md`（Multi-session parallel development）、`rules/common/lesson-memory.md`（单写者）、父仓 `.opencode/opencode.json`（`worktree.directory`）。
+- **验证**: `agents check` ✓、`skill_lint` ✓、`rules_lint` ✓、`MEMORY-INDEX` ✓、`NUMBERING` ✓、JSON parse ✓、`git diff --check` ✓。未做/未验：native Windows worktree 流程、OpenCode 原生 worktree 是否自动初始化子模块（skill 用 `test -f` 兜底）、实际冲突合并演练。
