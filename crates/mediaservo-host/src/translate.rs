@@ -1531,6 +1531,10 @@ security:
         let ox = to_oxfile(CFG_V0).unwrap();
         assert!(ox.contains("restart_delay_secs = 5"), "missing S0 restart delay: {ox}");
         assert!(!ox.contains("max_restarts"), "S2 ruling forbids max_restarts: {ox}");
+        assert!(
+            ox.contains("nice -n 10"),
+            "S5/failure:B7 requires capturer/streamer nice -n 10: {ox}"
+        );
         assert_eq!(
             ox.matches("restart_delay_secs = 5").count(),
             ox.matches("[[apps]]").count(),

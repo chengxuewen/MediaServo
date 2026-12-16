@@ -486,6 +486,19 @@ mod tests {
     }
 
     #[test]
+    fn effective_encoder_backend_preserves_explicit_and_falls_back_auto() {
+        assert_eq!(effective_encoder_backend("h264", "software"), "software");
+        assert_eq!(effective_encoder_backend("h264", "hardware"), "hardware");
+        assert_eq!(effective_encoder_backend("vp8", "auto"), "auto");
+        let auto_h264 = effective_encoder_backend("h264", "auto");
+        if available_encoder_backends().is_empty() {
+            assert_eq!(auto_h264, "software", "no probe → software fallback");
+        } else {
+            assert!(!auto_h264.is_empty());
+        }
+    }
+
+    #[test]
     fn degradation_preference_from_str_illegal() {
         assert!("cuda".parse::<RTCDegradationPreference>().is_err());
         assert!("".parse::<RTCDegradationPreference>().is_err());
