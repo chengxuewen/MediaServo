@@ -74,6 +74,7 @@
 | C76 | 删 Cargo feature 定义会让 cfg!(feature=...) 触发 unexpected_cfgs——保留空定义 `X = []` (2026-12-09) |
 | C77 | 发布包流程——`package` 不构建、`deploy/package` 都要 `--release`、改 SDK 文档必须重 deploy (2026-12-14) |
 | C78 | 计划状态汇报先对账 git——`git log -- <计划的 crate>` 与计划头并排；提交>0 而计划写零代码 = 计划是错源 (2026-12-15) |
+| C79 | 零分配/零拷贝结论必须由生产路径计数器 + 稳态复用测试支撑，池类单测不等于接入 (2026-12-16) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -966,3 +967,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - 判定：提交 >0 且计划写"零改动 / 未开工" → 计划是错源，汇报首行标 `STALE:`，以 git 为准；提交 =0 → 计划可信。
 - 落账纪律：每轮实现收口**当场**回写 §0 状态看板与 Phase 表（C45 的"交付记录单源"要求的是记录**真实**，不只是存在）。
 - **检查**: brief / 状态汇报里必须能找到对账行（提交数 + 与计划头的对照）；`grep -c "代码零改动" PLAN.md` 与 `git log` 并排出现。
+
+## C79: 零分配/零拷贝结论必须由生产路径计数器 + 稳态复用测试支撑 (2026-12-16)
+- **约束**: 声称“每帧分配归零/零拷贝”时，不能只靠存在一个 pool 类或池单测；转换/发布生产路径必须实际使用池槽/借用路径，并有分配计数（池空分配次数）与稳态循环断言（warm-up 后计数不增长、槽位指针复用）；写次数用计数器夹具记录，不凭估算。
+- **检查**: `cargo test -p mediaservo-media conversion_into_pool_reuses_slot_with_zero_new_allocs`；`cargo test -p mediaservo-link --test framebus publish_write_passes_match_frame_shape`；代码核对 `crates/mediaservo-media/src/pipeline/capture/v4l2.rs` 的 `read_frame` 调 `frame_pool.acquire` + `convert_to_compact_i420_into`，生产路径无输出 `Vec` 分配。
+- **来源**: camera-chain CC38（2026-12-16）：`FramePool` 已有单测却未接入 V4L2 转换，路径仍每帧 `vec!` 分配；接入后加 `alloc_count` 与 write-pass 夹具。

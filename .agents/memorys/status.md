@@ -400,3 +400,9 @@
 - 验证：英文门对本轮 4 个文件无新增 CJK（门本身红是既存：`23-binding-guide.md` / `fake_drills.rs`）；新技能引用的 5 个技能目录均存在；`agents check` 识别到新技能（需 sync 生成层）。
 - 开放项（非本轮范围，user-ruled A 登记）：`CONSTRAINTS.md` 门清单计数由 `cli.py sync` 生成，当前输出 61，而 `all-gates.sh` 的 `gate "` 字面站点为 60（HEAD 与工作树一致），HEAD 中旧值 57 三者互不一致——生成器计数口径与字面不同（疑含内联/条件调用）。生成层按纪律随 sync 提交；口径核对另立。
 - 适配面复核（用户质询后）：子仓自身生成层（`SKILL.md` 目录块 / `AGENTS.md` / `.codebuddy`+`.qoder` 链接）此前**漏 sync**，已补齐（`cli.py check` 5 处漂移→clean，二次 sync 0 写入）。`PolyOrch/.agents/skills/` 是独立仓库的冻结分叉（10 技能，2026-10-16 后未动，无生成器同步），**不镜像**新技能，留给其所有者。
+
+## 2026-12-16: camera-chain CC37–CC41 实施与复审修复
+- 子仓 `88c661ab` / 外仓 `69dd2169`：S5 硬门恢复 h264 auto→software（B6-0 未闭不得改 auto）；CC38 V4L2 转码接 `FramePool` + `alloc_count`/write-pass 夹具 + MJPG scratch 复用；CC39/CC40 `source backend` 默认 auto→resolved v4l2、非法值 validate 拒绝、显式不改写、启动/`capture stats` 打印；CC41 状态竖切片（monitor `telemetry/video/<id>` → 协议 additive state/reason/message + `last_apply_error` + 一次性 `stopped` → server 透传 → admin 展示），`last_apply_error` 实例根脱敏+256B 截断；复审修复 FrameBus probe builder 与 `topic_service` 统一、DeviceLock `/tmp` 回退 0700、streamer 订阅状态主题、S-4 tee 字段测试。
+- 验证：media 28、link acl 10/framebus 8、common protocol 72、host lib 153、host-capturer 7、host-agent 2、token_cli 21、capturer_framebus 5、diag_tee 4、status_report_e2e 1、flow_e2e camera_status 1、webrtc rtp 7、server no-default status 4；`cargo check -p mediaservo-media -p mediaservo-link -p mediaservo-host --all-targets` 通过；DOC-LINKS ✓。
+- 记忆四笔：PIT-318（S5 硬门）、PIT-319（FrameBus 静态配置/probe）、PIT-320（spawn 测试残留+高负载 timing 假失败）、C79（零分配计数/稳态复用证明）。
+- 仍挂账：CC37 真机/硬件/人工项（V4L2 D-state、F3/F5、E2/E3、B6-0/30min 黑屏、MJPG CPU、真机 systemd、E1 书面确认）；旧 SHM service Incompatible 残留风险（apply step4 可清）；`www` 缺 pnpm/node_modules 未做 TS typecheck/build；完整 workspace 与默认特性 server 测试未跑；`flow_e2e::real_capturer_flow_then_stall` 在当前高负载下失败（18 帧 vs >20，PIT-320）。

@@ -317,6 +317,9 @@
 | PIT-315 | 配置项"有定义/解析/校验/单测、零消费者"=静默失效——`slice_size_bytes`/`log_level`/`dropped`/`LOG_ROLES` 一次四个 (2026-12-15) |
 | PIT-316 | e2e 脚本不进 CI 等于不存在；SKIP 分支让"进了 CI"变空壳——退出码 0 的三段跳过 (2026-12-15) |
 | PIT-317 | 用户问"为什么这么久"——审计前没说清要花多久、为什么；长工具链必须先报预算与目的 (2026-12-15) |
+| PIT-318 | 计划写死"硬门"但代码提前改 auto——FFI 能力探测成功不等于 B6-0 闭环；h264 auto 固定 software (2026-12-16) |
+| PIT-319 | iceoryx2 service 静态配置冻结在创建时刻——改 buffer/borrowed 后 probe 与自己服务不兼容、旧残留报 Incompatible (2026-12-16) |
+| PIT-320 | spawn 测试 panic 留下 host-capturer 子进程 + 机器高负载 → timing 帧数测试假失败 (2026-12-16) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2904,3 +2907,24 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 预计 ≥5 次工具调用的任务，**开头一句话报预算与目的**（"我要核对 X/Y/Z 三块，预计 10 分钟，先跑测试再对计划"）；每完成一块报一行。不是要用户确认，是让用户知道沉默里在发生什么。
 - **验证**: 回看本会话：审计任务的首条助手消息是否含"预计/目的"；中途是否有分段进度行。
 - **禁止**: 长任务全程静默；把"工具调用很多"当成"用户知道我在干活"。
+
+## PIT-318: 计划写死"硬门"但代码提前改 auto——能力探测通过不等于关闭前置闭环 (2026-12-16)
+- **症状**: S5 实现把 `resolved_encoder_backend` 的 h264 `None/auto` 从 `software` 改成 `auto`，本机 FFI 探测报告 Jetson MMAPI supported，streamer 运行时直接走硬件；但 PLAN §2.8 关闭条件 4 明写“硬门：B6-0 未闭环不得进「改 auto」”，B6-0 黑屏根因尚未闭。复审才发现。
+- **根因**: 把“探测到硬件能力”当成“硬门已解除”；S5 测试只覆盖 auto 探测/回落路径，没有把计划前置条件写成断言；实施证据又把 auto 探测记为已完成项。
+- **解法**: B6-0 闭环前 h264 auto 固定 `software`（显式 hardware/software 仍透传）；模板/注释对齐硬门；证据文档区分“探测可用”与“允许启用”。以后改这一格前先检查 B6-0 关闭证据。
+- **验证**: `cargo test -p mediaservo-host --lib h264_backend_truth_table_auto_probed_at_runtime` 与 `codec_default_h264_flows_into_backend_pin` 断言 `--encoder-backend software`；`resolved_encoder_backend("h264", Some("auto")) == Some("software")`；`grep -n '硬门' docs/plans/camera-chain/PLAN.md` 核对前置条件。
+- **禁止**: 用 `available_encoder_backends()`/FFI 探测成功作为硬门解除证据；跳过“前置未闭不得启用”的关闭条件。
+
+## PIT-319: iceoryx2 service 静态配置冻结在创建时刻——probe 与 create builder 漂移、旧残留报 Incompatible (2026-12-16)
+- **症状**: S3 把 `topic_service` 的 `subscriber_max_buffer_size`/`subscriber_max_borrowed_samples` 改成 2，但 `probe_topic_live` 仍用 buffer_size=1 的 builder，自己的服务被 probe 成 Incompatible；旧版本遗留的 `/tmp/iceoryx2` 服务也可能因静态配置不同拒绝 `open_or_create`。
+- **根因**: iceoryx2 service static config 在创建时冻结且跨重启残留；probe 和 create 两份 builder 手写配置漂移；升级路径没有把 SHM 残留清理当成迁移步骤。
+- **解法**: probe builder 与 `topic_service` 保持完全同配置并加测试；旧残留由 `config-core` step4 在 apply 时清 `/tmp/iceoryx2` + `/dev/shm/iox2_*`（或人工清理，C25）；不得静默把 Incompatible 折叠或随意删活跃服务；若要自动重建必须先证明无 live node。
+- **验证**: `cargo test -p mediaservo-link --test framebus probe_matches_own_service_builder_config`；`grep -n 'subscriber_max_buffer_size(2)\|subscriber_max_borrowed_samples(2)' crates/mediaservo-link/src/bus/framebus.rs` 在 probe 与 topic_service 两处一致。
+- **禁止**: 只改 create builder 不改 probe；没有活跃节点检查就删除旧 service 目录。
+
+## PIT-320: spawn 测试 panic 留下子进程 + 机器高负载——timing 帧数集成测试假失败 (2026-12-16)
+- **症状**: `flow_e2e::real_capturer_flow_then_stall` 在 3 秒内只看到 18 帧（断言 >20）并连续失败；`ps` 发现多个残留 `target/debug/host-capturer --config /tmp/.tmp...`（部分约 99% CPU），机器 load average 约 33（同时有本机 msrtc-capturer 负载）。
+- **根因**: 测试在 `child.kill()` 前断言失败 panic，spawn 的 host-capturer 无 Drop guard 继续运行；失败重跑叠加多个残留进程，高负载下启动/收帧窗口缩水，帧数阈值测试随机红。
+- **解法**: 先查机器负载与测试残留，按 PID 精确清理仅属测试路径的 host-capturer（不用 `pkill -f` 自匹配）；spawn 测试用 Drop guard 保证 panic 也 kill；负载正常后再复跑，若仅该测试红应在证据中记录环境负载而非代码回归。
+- **验证**: `ps -eo pid,pcpu,args | grep 'target/debug/host-capturer' | grep '/tmp/.tmp'` 应为空；`uptime` 记录 load；清残留后单跑 `cargo test -p mediaservo-host --test flow_e2e real_capturer_flow_then_stall`（本轮高负载下仍红，需负载正常机器复验）。
+- **禁止**: 把 timing/帧率阈值测试的红直接归因于代码改动；从包含 `host-capturer` 字样的 shell 命令里跑 `pkill -f` 导致自匹配。
