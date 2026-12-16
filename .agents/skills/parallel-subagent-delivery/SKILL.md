@@ -32,6 +32,8 @@ rulings, and the ledger that survives compaction.
 - Landing an already-ruled external mechanism -> `mechanism-porting`.
 - One failure, one root cause -> `debugging-and-error-recovery`.
 - Deciding whether to act at all -> `think-before-act`.
+- Across sessions or worktrees -> `branch-isolation-and-closeout` (multi-session
+  section); this skill's workers stay inside one session.
 
 ## Position: controller, worker, reviewer
 
@@ -65,6 +67,9 @@ surface means the task is mis-triaged: go to `repo-triage` first.
    every file and change; review the resulting diff as one unit.
 7. **No "fix all the tests" brief.** A task with no acceptance command is not
    ready to dispatch.
+8. **No worker writes shared hot spots** (`.opencode/opencode.json`,
+   `.agents/memorys/*`, `docs/plans/README.md`) — branch-local reports only;
+   closeout owns write-back.
 
 ## Positive handoff (what every dispatch carries)
 
@@ -178,8 +183,9 @@ batch gate chain yourself. Parallel green is not integrated green.
 
 - `incremental-implementation` slices work in one context; this skill decides who
   executes each slice.
-- `branch-isolation-and-closeout` owns the workspace and the merge menu; this
-  skill ends at its final review.
+- `branch-isolation-and-closeout` owns the workspace, the multi-session rules
+  (one session = one worktree + branch; integration lane and hot-spot writers)
+  and the merge menu; this skill ends at its final review.
 - `expert-panel-review` adjudicates one artifact across roles; this skill reviews
   one task's diff at a time.
 - `code-review-and-quality` is the method the task reviewer follows;

@@ -31,6 +31,11 @@
 1. **Immediate write**: record the lesson at the moment the problem is found, don't wait for session end
 2. **Verify after fixing**: after writing, verify the rule is executable (has concrete commands, not empty talk)
 3. **Dedup check**: `grep` the target file before writing to confirm no duplicate
+4. **Single writer under parallel sessions**: workers write only branch-local
+   reports/evidence; the integration/closeout session writes shared memory,
+   assigns new PIT/D/C numbers, and updates indexes. After write-back run
+   `scripts/agents/check_memory_index.py` and
+   `scripts/agents/check_numbering.py`.
 
 ## Rule quality standard
 

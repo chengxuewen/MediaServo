@@ -65,16 +65,32 @@ cannot manage.
 **1b. Git fallback** only when no native tool is reachable:
 
 ```bash
-git check-ignore -q .worktrees || echo "NOT IGNORED -- fix .gitignore first"
-git worktree add .worktrees/<branch> -b <branch>
+mkdir -p ../ms_rtc-worktrees
+git worktree add ../ms_rtc-worktrees/<name> -b <branch>
 ```
 
-The ignore check is mandatory: an unignored worktree directory commits the whole
-tree into the repo. This repo has no `.worktrees/` convention yet, so verify
-before assuming.
+In this repo, both native tools and the Git fallback use the sibling directory
+`../ms_rtc-worktrees/<name>` (`.opencode/opencode.json` sets
+`worktree.directory`). Keep it outside the repo; if a worktree path inside the
+repo is ever used, `git check-ignore -q <path>` must pass before creation.
 
 **Sandbox fallback:** if creation is refused by permissions, say so and work in
 place. Do not silently pretend isolation exists.
+
+**1c. Initialize the worktree (this repo).** A fresh worktree has an empty
+submodule (this host's Git 2.25.1 has no `worktree add --recurse-submodules`):
+
+```bash
+test -f 3rdparty/MediaServo/mediaservo.sh || ./msrtc.sh init
+source bootstrap.sh          # submodule + pixi + agents sync (or: ./msrtc.sh agents sync)
+git -C 3rdparty/MediaServo switch -c wt/<name>   # linked worktree starts detached; main is checked out elsewhere
+```
+
+Generated host layers are untracked, so `./msrtc.sh agents sync` must run before
+using agent surfaces; `./msrtc.sh agents check` must pass. Native OpenCode
+worktree creation may or may not populate the submodule — run the `test -f`
+check rather than assuming. Native Windows (no WSL): verify these bash setup
+steps there before claiming worktree support.
 
 ## Step 2: baseline
 
@@ -88,6 +104,34 @@ cargo check -p <touched crate> # or: npx tsc --noEmit
 A dirty baseline makes every later failure ambiguous. If the baseline is red,
 report it and ask — proceeding past a red baseline is the user's call, not
 yours. Do not run the full gate chain here; it belongs to batch closeout.
+
+## Multi-session parallel work (this repo)
+
+One task or batch = one worktree + one branch + one session. Within a session,
+`parallel-subagent-delivery` governs the worker/reviewer seats; across sessions:
+
+- **One integration lane.** The main checkout (currently parent
+  `chengxuewen/dev`, submodule `main`) does not host feature edits. It merges
+  one branch at a time and re-runs the gates on the merged tree.
+- **Small concurrency.** Keep active worktrees to what review capacity, CPU
+  and disk can absorb (2-4); start only independent work with disjoint write
+  sets.
+- **Single writer for hot spots.** `.opencode/opencode.json`, both repos'
+  `.agents/memorys/*`, and `docs/plans/README.md` belong to the
+  integration/closeout session. Workers write only branch-local plans/evidence;
+  closeout assigns IDs and updates memory/status, then runs
+  `3rdparty/MediaServo/scripts/agents/check_memory_index.py`,
+  `3rdparty/MediaServo/scripts/agents/check_numbering.py`, `agents sync`, and
+  `agents check`.
+- **Shared cache, one runtime lane.** Point `CARGO_TARGET_DIR` at the main
+  checkout's `3rdparty/MediaServo/target/` (or run heavy builds only in the
+  integration lane); a private target re-downloads the webrtc cache and costs
+  ~48G per worktree. Cargo's lock serializes concurrent builds. Only one session
+  runs Docker, SFU, weaknet or browser tests at a time — worktrees isolate
+  files, not ports, containers or devices.
+- **Git safety.** Stage and commit path-scoped; never delete `index.lock`
+  (wait and retry, PIT-246); no repo-wide rename, bulk replace or
+  `git checkout/restore` while another agent runs (PIT-98).
 
 ## Step 3: closeout
 
@@ -134,11 +178,26 @@ the **same** parent commit, and generated layers re-synced (`agents sync`)
 before the pointer moves. A parent commit that bumps the pointer without the
 matching submodule commit is a broken checkout for everyone else.
 
+When several worktrees carry submodule branches, merge those branches into the
+submodule's `main` **serially**. After each merge, point the parent integration
+branch at the merged submodule `main` commit; never merge a stale task gitlink
+from an older worktree. Verify with
+`git -C 3rdparty/MediaServo merge-base --is-ancestor <task-commit> HEAD` and
+re-run the gates on the merged tree. Memory/status/ID write-back happens here,
+not in worker sessions.
+
 **3.7 Clean up only your own.** If this skill created the worktree:
 `git worktree remove <path>` then `git worktree prune`. If removal is refused,
 the worktree holds files that exist nowhere else — show them and ask; never
 `--force` on your own initiative. Worktrees this skill did not create belong to
 the host: leave them.
+
+This repo's worktrees contain the MediaServo submodule: Git 2.25.1 refuses
+plain removal (`working trees containing submodules cannot be moved or
+removed`). After confirming no uncommitted or untracked files remain and with
+the user's explicit consent, use `git worktree remove --force <path>` then
+`git worktree prune`. Never use `--force` to hide uncommitted work — show it
+and ask first.
 
 ## Forbidden
 
@@ -163,7 +222,10 @@ the host: leave them.
 - Baseline (Step 2): cheap gates only.
 - Pre-merge (3.1): the touched surface's real gate.
 - Post-merge (3.5): same suite, on the merged tree.
-- Before the pointer bump: `agents sync` then `agents check`, both repos.
+- Before the pointer bump: `agents sync` then `agents check`, both repos; when
+  memory changed, also
+  `python3 3rdparty/MediaServo/scripts/agents/check_memory_index.py` and
+  `python3 3rdparty/MediaServo/scripts/agents/check_numbering.py`.
 - Release gates (`./msrtc.sh check`, packaging, artifacts) belong to
   `shipping-and-launch` — this skill hands off before them.
 
