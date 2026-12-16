@@ -1,55 +1,63 @@
 # CI/CD Pipeline — Continuous Integration/Deployment
 
-> Status: pre-Phase 2 design | Related decisions: D-CI-01, D112 | Created per doc-audit M8
+> Status: current implementation notes (updated 2026-12-16) | Related decisions: D-CI-01, D112, D280, D303 | Created per doc-audit M8
 
-## 3-Stage Pipeline (D-CI-01)
+## Current GitHub Actions Workflows
 
-A single GitHub Actions workflow, three chained stages, artifacts handed between stages:
+There is no single three-stage workflow. CI is split across two workflow files:
 
-```
-Check → Test → Build (Package)
-```
+- `.github/workflows/ci.yml` — test/build/validation jobs for pushes and pull requests to `main`
+- `.github/workflows/docker.yml` — compose config validation and toolchain image sanity build (also `push`/`pull_request` to `main`; PR path filter: docker/compose/manifest/crates changes)
 
-### Stage 1 — Check
+### `ci.yml` job map
 
-Fast, no external dependencies, fail-early feedback:
+Triggers: `push` to `main` and `pull_request` to `main`. Environment sets `RUSTFLAGS: "-D warnings"`.
 
-- **rustfmt**: `cargo fmt --all -- --check`
-- **clippy**: `cargo clippy --workspace --all-targets -- -D warnings`
-- **cargo deny**: `cargo deny check bans licenses sources`
+| Job | What it runs |
+|-----|--------------|
+| `fmt` | `cargo fmt --all --check` plus repo gates via `cargo run -p mediaservo-gates -- ...`: changelog scope markers, bindings version parity, version uniformity, release pins, changelog currency, Python retirement closure |
+| `check` | `cargo check --workspace` |
+| `clippy` | `cargo clippy --workspace -- -D warnings` |
+| `test` | `cargo test --workspace` |
+| `v1-fuzz` | deterministic Frame v1 extension fuzz tests |
+| `test-server-stub` | `cargo test -p mediaservo-server --no-default-features --all-targets` |
+| `test-delivery` | delivery smoke, SDK console examples, SDK tree, link compat matrix, cross-user auth matrix |
+| `test-diag-e2e` | diag I-layer tests and strict diag e2e (`scripts/e2e-diag.sh`) |
+| `test-cxx` | C ABI cdylibs, C++ header tests, ABI drift/client gates |
+| `test-gui` | GUI examples + viewer Xvfb smoke, viewer UI layout, FrameBus debug tools |
+| `test-gui-x11` | X11 compile-path gate and headless viewer core tests |
+| `test-gstreamer` | GStreamer test suite via pixi |
+| `test-mediasoup` | `cargo test -p mediaservo-server --features sfu-mediasoup` |
+| `test-weaknet` | weak-network tests and tooling |
+| `benchmark` | benchmark job |
+| `openapi-validate` | OpenAPI specification validation |
 
-Toolchain versions pinned by `rust-toolchain.toml`; no matrix needed.
+There is no `cargo deny`, `cargo tarpaulin`, or Codecov upload in the current workflows.
 
-### Stage 2 — Test
+### `docker.yml` job map
 
-Parallel matrix covering the whole workspace:
+- Validates `docker-compose.yml` with dummy environment values (`TAG`, `MEDIASERVO_SFU_ANNOUNCED_IP`, `MEDIASERVO_ADMIN_PASSWORD`) and rejects a `build:` block in the production compose (`PIT-32` guard).
+- Builds the toolchain image (`docker/builder/Dockerfile`) as a PR sanity check (`push: false`).
+- The production tree-packaged image is built through the parent shell (`build image prod`), not by this submodule workflow; registry publishing is a deferred later batch.
 
-- `cargo test --workspace` (default target)
-- Coverage collection: `cargo tarpaulin --workspace --out xml`
-- Coverage report uploaded to Codecov, gate at 80%
+## Local gate chain
 
-### Stage 3 — Build & Package
+The authoritative local gate runner is `scripts/all-gates.sh` (quick by default, `--full` for the full suite); `CONSTRAINTS.md` carries the generated gate list. `ci.yml` mirrors the CI-facing subset for the hosted runner.
 
-- `cargo build --workspace --release`
-- The 3 crates packaged into tarballs individually:
-  - `mediaservo-host-{version}-{target}.tar.gz`
-  - `mediaservo-client-{version}-{target}.tar.gz`
-  - `mediaservo-server-{version}-{target}.tar.gz`
-- Artifacts uploaded as workflow run attachments
+## Packaging artifacts
 
-## Phase 2 Extensions
+Release packaging is driven by `mediaservo.sh package` (see `README.md`); the main host/SDK artifacts are `mediaservo-host-<ver>.tar.gz` and `mediaservo-sdk-<ver>.tar.gz` (plus the per-leg SDK output layout), not three per-crate tarballs for host/client/server.
 
-- **Cross-compile**: aarch64-unknown-linux-gnu (Jetson Orin) matrix
-- **Docker**: `mediaservo-server` builds multi-arch images (linux/amd64 + linux/arm64)
-- **Integration test**: boots docker-compose (server + 2 mock hosts) and runs E2E scenarios
-- **Release automation**: tag push → publishes a GitHub Release + crates.io automatically
+## Trigger Rules (current)
 
-## Trigger Rules
+| Trigger | ci.yml | docker.yml |
+|---------|--------|------------|
+| PR → main | runs all ci jobs | runs compose/toolchain checks (path-filtered) |
+| push → main | runs all ci jobs | runs compose/toolchain checks |
+| tag `v*` | not configured | not configured |
 
-| Trigger | Stages 1-2 | Stage 3 |
-|--------|-----------|---------|
-| PR → main | ✅ | ❌ |
-| push → main | ✅ | ✅ |
-| tag v* | ✅ | ✅ (release mode) |
+## Not present today
 
-> See `.github/workflows/ci.yml` for details
+Cross-compile release matrix, multi-arch registry publish, tag-triggered GitHub Release automation, coverage collection (tarpaulin/Codecov), and `cargo deny` remain future work rather than current pipeline behavior.
+
+> See `.github/workflows/ci.yml`, `.github/workflows/docker.yml`, and `scripts/all-gates.sh` for the executable source of truth.

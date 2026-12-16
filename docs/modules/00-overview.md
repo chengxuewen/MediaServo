@@ -1,6 +1,7 @@
 # MediaServo Product Reference Documentation
 
-> Phase 0 → Phase 5 planned | 2026-07-20 | Active decisions D196+ (D1-D190 archived)
+> Updated 2026-12-16 | Active decisions D196+ (D1-D190 archived)
+> Canonical status vocabulary: **implemented / design-state / planned**. Historical numeric plan phases (Phase 0-5) appear only as roadmap labels and are not a readiness guarantee.
 > MVP v2 relay model (D118) · Host single process (D155) · Based on the [architecture design doc](../architecture.md)
 
 ---
@@ -47,7 +48,7 @@
 
 ## Overview
 
-MediaServo is independently deployable multimedia infrastructure offering seven product capabilities. Core crates: mediaservo-host (capture+encode+push), mediaservo-client (pull+decode+control), mediaservo-server (signaling+relay+monitoring). Phase 1-2 use the Host single-process form (D155); the overall Phase 0-5 plan is in the architecture doc.
+MediaServo is independently deployable multimedia infrastructure offering seven product capabilities. The current 12-crate workspace (23 Cargo members including bindings/examples/tools) covers host/client/server plus common/media/webrtc/codec/link/deck/field/diag/weaknet; Phase 1-2 use the Host single-process form (D155). See [`docs/modules/README.md`](README.md) for the complete module index and per-module status labels.
 
 ```
 Industrial control end    ──┐              ┌── Host platform (enterprise app)
@@ -55,6 +56,6 @@ Industrial control end    ──┐              ┌── Host platform (enterp
    references native crates │  media core   │ Docker module
 ```
 
-- **Standalone deployment**: complete backend with its own user/permission system
-- **Platform module**: Docker container delegating to platform RBAC/LDAP
+- **Standalone deployment**: complete backend with its own user/permission system (`accounts.yaml` + HS256 JWT)
+- **Platform module**: Docker container delegating to an external OIDC identity provider (D298; supersedes the D57 gRPC/LDAP design)
 - **Third-party platform embedding**: statically linked Rust crates, remote desktop + teleoperation only

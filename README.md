@@ -18,7 +18,7 @@ MediaServo — Real-Time Media Servo Platform (MediaServo Platform). A standalon
 │           MediaServo Backend Services        │
 │   User mgmt · Access control · License · Signaling │
 └──────────────────┬───────────────────────────┘
-                   │ gRPC / REST
+                   │ REST / WebSocket
     ┌──────────────┼──────────────┐
     ▼              ▼              ▼
 ┌──────────┐ ┌──────────┐ ┌──────────────┐
@@ -31,21 +31,21 @@ MediaServo — Real-Time Media Servo Platform (MediaServo Platform). A standalon
 - **Client**: full-featured desktop GUI application (Tauri v2); can control others and be controlled
 - **Host**: headless daemon, suited for edge devices/servers/vehicles; purely produces media streams
 - **Microkernel + plugins**: mediaservo-common as the microkernel; domain features loaded as plugins
-- **Auth dual mode**: standalone deployment ships its own account system; as a third-party platform module, delegates to platform RBAC/LDAP
+- **Auth dual mode**: standalone deployment uses file-based `accounts.yaml` + HS256 JWT; as a third-party platform module, delegates to an external OIDC provider (D298 supersedes the D57 gRPC/LDAP design; platform mode is design-state)
 
 See [`docs/architecture.md`](docs/architecture.md).
 
 ## Tech Stack
 
-- **Native layer**: Rust (edition 2024), libwebrtc (primary) / str0m / webrtc-rs three backends
-- **Bindings layer**: napi-rs (Node.js), C FFI (statically linked into the host app)
-- **Signaling**: WebSocket (Phase 1) + MQTT 5.0 (Phase 2+)
+- **Native layer**: Rust (edition 2024), WebRTC backends webrtc-sys (libwebrtc primary) / webrtc-rs / stub; str0m is planned for Phase 2+
+- **Bindings layer**: napi-rs (Node.js), C/C++ FFI (statically linked into the host app)
+- **Signaling**: WebSocket (Phase 1); MQTT 5.0 is an evaluation trigger clause only (D289/F13 revising D74), not a default dual-track
 - **Transport**: RTP/RTCP, SRT, WebRTC DataChannel
 - **Internal protocol**: FlatBuffers (zero-copy, multi-language)
 
 ## Development Status
 
-Phase 3 complete. 7-crate workspace, webrtc triple-backend, codec three backends (stub+FFmpeg+GStreamer), 400+ tests all passing, Docker/CI/DevContainer in place.
+12-crate workspace (23 workspace members including bindings/examples/tools), WebRTC backends webrtc-sys / webrtc-rs / stub (str0m planned), codec three backends (stub+FFmpeg+GStreamer), Docker/CI/DevContainer in place. Per-module status and design-state notes are indexed in [`docs/modules/README.md`](docs/modules/README.md).
 
 ## Build & Development
 

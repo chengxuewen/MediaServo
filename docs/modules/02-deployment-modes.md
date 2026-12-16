@@ -59,11 +59,11 @@ docker run -d --name mediaservo-sidecar mediaservo/sidecar:latest
 - Complete backend services (user management, permission control, License, signaling)
 - Web UI (Tauri v2 desktop app)
 - All plugins available
-- Ships with SQLite + JWT auth
+- Ships with file-based `accounts.yaml` + HS256 JWT auth (no SQL database)
 
 **Startup**:
 ```bash
-mediaservo-server --config /etc/mediaservo/config.toml
+mediaservo-server --config /etc/mediaservo/server.yaml
 mediaservo-client  # Starts the desktop GUI
 ```
 
@@ -84,7 +84,7 @@ mediaservo-client  # Starts the desktop GUI
 - Communicates with the provider via the standard OIDC provider contract
   (D298, supersedes the D57 gRPC design; see `05-auth-permissions.md` §6)
 - LDAP/AD, when present, stays behind the provider as user federation — never direct
-- Config: `auth.mode: "aude"` (design-state; naming finalized at implementation)
+- Config: `auth.mode: "aude"` (legacy placeholder name; design-state, naming finalized at implementation)
 - Orchestration template ships in `docker/` fully env-driven; the provider image is
   customer-supplied and never distributed with the product
 

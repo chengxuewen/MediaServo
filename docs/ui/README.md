@@ -4,7 +4,7 @@
 > rulings P1/P2/P8). Design assets follow the product: they live in the submodule so an independent
 > MediaServo clone is self-sufficient (P2). English-only per C49; UI copy is English (U2, zh deferred to i18n).
 
-> **★ Single iteration baseline: `prototypes/portal-unified.html` (v1.116).** One single page integrating
+> **★ Single iteration baseline: `prototypes/portal-unified.html` (v1.131).** One single page integrating
 > all UI — unified navigation taxonomy, one design system, all 18 pages, consistent operations. It resolves
 > the earlier fragmentation/conflict. **Iterate only on this file.** The older `w1-portal-shell`,
 > `w2-live-wall`, `port-web-shell`, `port-admin-console` are reference/history only. See `boards/portal-unified.md`.
@@ -14,7 +14,7 @@
 | Path | Layer | What |
 |---|---|---|
 | `prototypes/*.html` | appearance | single-file offline HTML prototypes (P1 exploration carrier). No CDN / webfont / build; open directly in a browser. |
-| `prototypes/port-*.html` | appearance (ported) | **workbudy H5 consoles ported faithfully** (already MediaServo + our P8 tokens): `port-web-shell.html` = 14-page operations console; `port-admin-console.html` = rooms & fleet admin. Adapted `Cockpit→Tower` (P5). Reference-complete, distinct from the focused per-board artifacts. |
+| `prototypes/archive/` ported pages | history (ported) | Earlier workbudy H5 console ports (`port-web-shell.html`, `port-admin-console.html`) are kept under `prototypes/archive/` as reference/history only; the live prototype is `prototypes/portal-unified.html`. |
 | `prototypes/archive/` | history | superseded versions, kept not deleted (workbudy version discipline). |
 | `prototypes/CHANGELOG.md` | history | per-version change log. |
 | `boards/*.md` | structure | character/SVG wireframes + region annotations (the "what is on screen, in what order" layer). |

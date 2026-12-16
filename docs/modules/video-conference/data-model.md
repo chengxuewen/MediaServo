@@ -1,5 +1,7 @@
 # Data Model
 
+> **Historical snapshot (pre-D126, 2026-07-16)**: early design, not current data-model guidance. See [../README.md](../README.md) and [../26-room-model.md](../26-room-model.md) for the current room model.
+
 ## 1. Room
 
 ```typescript

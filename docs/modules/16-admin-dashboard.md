@@ -1,10 +1,10 @@
 # 16. Admin Dashboard
 
-> Status: Phase 4 design | Related decisions: D87, D136 Phase 1b | Phase label: plan.md Phase 4 (formerly D136 Phase 1b)
+> Status: implementation notes + design-state details (updated 2026-12-16) | Related decisions: D197 (supersedes D87 scope for Server admin), D136 Phase 1b | Phase label: plan.md Phase 4 (formerly D136 Phase 1b)
 
 ## Architecture Overview
 
-React 19 + Ant Design 5 SPA, embedded into the Server binary via rust-embed.
+React 18 + internal `@mediaservo/ui` + lucide-react + CSS Modules SPA (Vite; `www/apps/admin`), embedded into the Server binary via rust-embed. D197 limits D87's React + Ant Design choice to the client GUI; the Server admin panel is zero-dependency lightweight.
 
 ```
 ┌──────────────────────────────────────┐
@@ -26,13 +26,13 @@ React 19 + Ant Design 5 SPA, embedded into the Server binary via rust-embed.
 
 | Layer | Choice | Notes |
 |-------|--------|-------|
-| Framework | React 19 | Confirmed by D87 |
-| Component library | Ant Design 5 | Enterprise admin-console standard |
+| Framework | React 18 | D197; verified in `www/apps/admin/package.json` |
+| Component library | `@mediaservo/ui` + lucide-react + CSS Modules | Internal design system; no Ant Design dependency |
 | Build | Vite | Fast HMR + tree-shaking |
-| State management | React Query (TanStack) | SWR pattern, automatic cache invalidation |
-| Routing | React Router v7 | SPA routing |
+| State management | React state + workspace packages (no TanStack Query dependency currently) | See `www/apps/admin/package.json` |
+| Routing | react-router-dom v6 | SPA routing |
 | Embedding | rust-embed | Compile-time embedding of dist/ |
-| Auth | JWT Bearer + Basic Auth fallback | D88 RBAC |
+| Auth | JWT Bearer (HS256; no Basic Auth fallback implemented) | D88 RBAC/roles |
 
 ## Route Design
 
@@ -57,7 +57,7 @@ React 19 + Ant Design 5 SPA, embedded into the Server binary via rust-embed.
 { "rooms": [{ "id": "...", "name": "Vehicle-01", "peers": 2, "status": "active" }] }
 ```
 
-### POST /admin/api/auth/login
+### POST /api/auth/login
 ```json
 { "username": "admin", "password": "..." }
 → { "token": "eyJ...", "expires_at": "..." }
@@ -66,7 +66,7 @@ React 19 + Ant Design 5 SPA, embedded into the Server binary via rust-embed.
 ## Auth Guard Flow
 
 ```
-User → LoginPage → POST /admin/api/auth/login → JWT token
+User → LoginPage → POST /api/auth/login → JWT token (12h hardcoded TTL)
      → Dashboard → React Router guard → validate JWT → render
      → 401 → redirect to /login
 ```
@@ -81,16 +81,16 @@ User → LoginPage → POST /admin/api/auth/login → JWT token
 
 | Dependency | Phase | Notes |
 |------------|-------|-------|
-| Gateway Component (C7) | Phase 3 | Routing + JWT middleware |
-| AuthComponent (C8) | Phase 3 | login/validate API |
-| MonitorComponent | Phase 3 | /health + stats |
-| SQLite (D89) | Phase 3 | User/session persistence |
+| Gateway Component (C7) | Implemented surface | Routing + JWT middleware |
+| AuthComponent (C8) | Implemented surface (not a separate crate) | login/validate API (`/api/auth/login`, `/api/auth/exchange`) |
+| MonitorComponent | Implemented | /health + /ready + /stats + /metrics |
+| User persistence | Implemented file-based | `accounts.yaml` (no SQLite; D89 database design not implemented) |
 
 ## Implementation Plan (plan.md Phase 4)
 
 - A1: Vite + React scaffolding
 - A2: Routing + Auth Guard
-- A3: Ant Design layout
+- A3: UI layout using internal `@mediaservo/ui` package (not Ant Design; D197)
 - A4: Dashboard API
 - A5: Rooms page
 - A6: Sessions page

@@ -32,7 +32,7 @@ Two planned implementations (design-state):
 | **User storage** | Embedded account store | Delegated to the OIDC provider (PDP) |
 | **Authentication** | Local JWT | Provider-issued OIDC tokens, validated locally (JWKS) |
 | **Permissions** | Local role matrix | claims → 4 roles + device scope via configurable mapping dictionary (PEP stays in MediaServo) |
-| **Config** | `auth.mode: "local"` | `auth.mode: "aude"` |
+| **Config** | `auth.mode: "local"` | `auth.mode: "aude"` (legacy placeholder name; design-state) |
 | **Scenario** | Standalone deployment | Docker platform module |
 
 Config field names/values above are design-state; final naming lands at implementation time.

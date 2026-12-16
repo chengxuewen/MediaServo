@@ -37,9 +37,9 @@ oxmgr shepherds the server/web processes; caddy serves browsers on 8080, while
 9800 is the direct host-agent face. **No separate proxy container.** Runtime
 base: debian:bookworm-slim.
 
-**Rollback boundary = image + configuration level** (volume-level restore is a
-tracked follow-up): rollback = re-load the old tar + re-pin `TAG` in `.env`;
-data volumes are untouched.
+**Rollback boundary = image + configuration level**: rollback = re-load the old
+tar + re-pin `TAG` in `.env`; data volumes are untouched. The volume-level
+backup and restore procedure is documented in module 35 §7.1.
 
 ## 1. Prerequisite: docker-ce (any mainstream Linux)
 

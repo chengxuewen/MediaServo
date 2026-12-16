@@ -1,6 +1,6 @@
 # Error Model
 
-> Status: pre-Phase 3 design | Related decisions: D-ERR-01, D-ERR-02 | Created per doc-audit M7
+> Status: current wire error codes + design-state layers (updated 2026-12-16) | Related decisions: D-ERR-01, D-ERR-02 | Created per doc-audit M7
 
 ## Error Propagation
 
@@ -34,36 +34,48 @@ pub enum ComponentError {
 }
 ```
 
-## Error Code Layering (D-ERR-02)
+## Error Code Layering (D-ERR-02, design-state)
 
-| Range | Layer | Examples |
-|-------|-------|----------|
+The historical layer ranges below are design guidance; the **wire code table** is authoritative for codes actually emitted by the Server today. `4xxx` currently mixes signaling, authz and discovery codes; `5xxx` is occupied by SFU internal errors (5000), not auth codes.
+
+| Range | Design layer | Examples |
+|-------|--------------|----------|
 | 1xxx | Generic/Component | 1001 NotFound, 1002 InitFailed |
 | 2xxx | Transport | 2001 ConnectionRefused, 2002 Timeout |
 | 3xxx | Resources | 3001 StreamNotFound, 3002 RoomFull |
-| 4xxx | Discovery | 4101 CameraNotFound, 4102 ONVIFAuthFailed, 4103 DiscoveryTimeout |
-| 5xxx | Auth/authz | 5001 TokenExpired, 5002 PermissionDenied |
+| 4xxx | Signaling / authz / discovery (wire range) | see wire table below |
+| 5xxx | SFU internal errors (currently 5000) | 5000 SFU transport/consumer failure |
 | 6xxx | Media | 6001 CodecUnsupported, 6002 EncoderFailed |
 
-### SFU Media-Plane Errors (40xx, real-time protocol)
+### Wire Signaling Error Codes (generated from code, authoritative)
 
-> Created per doc-audit L6 (merging three conflicting error-code semantics). The SFU code range is what the **wire signaling protocol actually uses** (signaling.rs); the discovery range has already shifted to 41xx.
+`SignalingMessage::Error { code, message }` codes emitted by `crates/mediaservo-server/src/signaling.rs` and `admin.rs`:
 
 | Code | Meaning | Code location |
 |------|---------|---------------|
-| 4000 | Transport connection failed / Produce requires a send transport | signaling.rs:675 |
-| 4001 | Room join failed | signaling.rs:308 |
-| 4002 | Room full | signaling.rs:295 |
-| 4003 | Auth failure (PSK) — semantically auth-layer; [planned] migrate to 5003 | signaling.rs:215/232 |
-| 4032 | Floor requires dialect 4, an account session, and a `talk` room (P2 floor gate) | signaling.rs (P2) |
-| 4099 | SFU internal error — [planned] migrated in from 5000 | signaling.rs:629/636/661/703/726 |
+| 4000 | Transport connection failed / Produce requires a send transport | signaling.rs (RoomJoin/Produce/transport paths) |
+| 4001 | Room join failed | signaling.rs (join error) |
+| 4002 | Room full | signaling.rs (CoreError::RoomFull) |
+| 4003 | PSK authentication failed / authentication required | signaling.rs (WS connect) |
+| 4010 | Device authentication failure (bad device secret / auth envelope) | signaling.rs (device auth) |
+| 4012 | Control DataProducer denied (role/dialect gate; terminal authorization) | signaling.rs (CreateDataProducer) |
+| 4013 | JWT invalid or expired (terminal) | signaling.rs (WS JWT check) |
+| 4031 | RoomJoin authorization denied (account Host-role join, viewer/non-control Remote slot, vehicle allowlist) | signaling.rs (RoomJoin) |
+| 4032 | Floor command requires dialect 4 + account session and a `talk` room | signaling.rs / admin.rs (floor gates) |
+| 4033 | Queue clear requires a dispatch account | signaling.rs (queue clear) |
+| 4040 | Media-plane keyframe/consumer rejection (retryable, not auth family) | signaling.rs (consumer/keyframe path) |
+| 4101 | Signaling protocol version unsupported (below `SIGNALING_PROTOCOL_MIN_SUPPORTED`) | signaling.rs (RoomJoin) |
+| 5000 | SFU internal/transport error (transport create/connect/consumer failure) | signaling.rs + admin.rs SFU routes |
 
-> ⚠️ The 5xxx range note: **5000 is already occupied by SFU internal errors** (5 sites in signaling.rs), conflicting with 5xxx=auth/authz semantics; the migration plan is in the table above (5000→4099, 4003→5003) and needs a signaling-protocol compatibility assessment (browsers route by the type field, PIT-06, so code migration risk is low).
+Notes:
+
+- `4101` is **ProtocolVersionUnsupported** on the wire, not CameraNotFound. `CameraNotFound` is not emitted today; reserve a free non-colliding code when discovery errors are implemented. `4102`/`4103` in older design tables are likewise unassigned placeholders.
+- `4099` is **not present** in current code; migrating `5000` → `4099` and `4003` → `5003` remains a separate signaling-protocol compatibility task (browsers route by the message `type` field, PIT-06).
 
 ## HTTP Status Mapping
 
 ```
-ComponentError → gRPC status / HTTP status
+ComponentError → HTTP status
 
 NotFound         → 404
 InitFailed       → 500
@@ -83,6 +95,8 @@ ConfigInvalid(_) → 400
 - **Must include**: `component_id`, `request_id`, context
 
 ## Runtime Error Scenarios
+
+> The codes in this section are design-level examples (2004/2005/2006/3005/4103/9004); the wire table above is authoritative for codes actually emitted today.
 
 ### Signal disconnect
 - After a WebSocket disconnect, existing WebRTC connections are kept; ICE restart attempts to recover signaling.

@@ -104,7 +104,7 @@ pub trait SignalHandler: Send {
 
 ## 10.4 Phase 1 Implementation: Pairing Relay
 
-The Phase 1 remote cockpit is 1:1 P2P. The simplest implementation:
+The Phase 1 remote cockpit is a 1:1 **relay** through mediaservo-server (Host→Server→Remote, D118); the earlier Host↔Remote P2P direct-connect design is retired for Phase 1. The simplified pairing-relay sketch below illustrates the relay bookkeeping:
 
 ```rust
 pub struct PairingRelay {
@@ -391,7 +391,7 @@ The server uses the same `SignalHandler` for both client types, distinguishing t
 
 > **Status revision (D289 / F13, finalized in the 2026-09-14 team review)**: MQTT is no longer the default Phase 2+ dual-track item — WS signaling hardening has already landed via S0.5 (v3 heartbeat/session resume/priority queues); MQTT is only evaluated when the "offline command delivery / large-scale presence" scenario actually appears, **with the precondition gate = completing the externalized-session-state assessment first** (this repo's "connection = session" model and the broker bus model cannot be mixed; the dual-presence-source = dual-stack same-session option was rejected in option D). The original design below is archived (unimplemented).
 
-Phase 2+ introduces MQTT 5.0 as the Vehicle-to-Cloud signaling channel. Phase 1 uses WebSocket only. MQTT 5.0's core features (session persistence, shared subscriptions, request-response pattern) suit large-scale vehicle-connection scenarios (D74).
+Historical note (superseded by D289/F13): the original Phase 2+ MQTT 5.0 proposal (D74) is archived and not on the current roadmap; Phase 1 uses WebSocket only and MQTT is evaluated only under the trigger clause above.
 
 ## 10.12 Room kinds & floor delivery (P2)
 

@@ -11,10 +11,10 @@
 | **Internal IPC** | FlatBuffers | Zero-copy communication between plugins |
 | **Third-party platforms** | C FFI | Rust → C static linking |
 | **Host platform** | napi-rs | Rust → Node.js native module |
-| **Backend services** | gRPC (protobuf) | Control-plane API |
+| **Backend services** | REST + WebSocket | Control-plane API; platform auth OIDC (D298) |
 | **Signaling** | WebSocket | SDP negotiation, ICE exchange |
 | **Media transport** | RTP/RTCP, SRT, WebRTC | Data plane |
-| **Client ⇄ backend** | gRPC + REST | Auth, permission pull, config sync |
+| **Client ⇄ backend** | REST + WebSocket | Auth, permission pull, config sync |
 
 ---
 
@@ -78,29 +78,30 @@ Total overhead: 37 bytes
 
 ---
 
-### MQTT 5.0 (Phase 2+)
+### MQTT 5.0 (evaluation trigger clause)
 
-MQTT 5.0 is planned for Phase 2+ vehicle-to-cloud signaling scenarios. Phase 1 uses WebSocket exclusively. Key features: session persistence, shared subscriptions, request-response pattern. See decision D74.
+MQTT 5.0 is **not** a default dual-track promise. It is evaluated only when an offline-command-delivery or large-scale-presence scenario appears, with the precondition gate of externalized session state (the "connection = session" model cannot be mixed with a broker bus model). Phase 1 signaling uses WebSocket exclusively. Verdict = F13/D289 (revising D74).
 
 ---
 
 ## 4. WebRTC Backends
 
-MediaServo supports three WebRTC backends, switched via Cargo feature gates:
+MediaServo has three WebRTC backends, switched via Cargo feature gates (str0m is planned, not yet a feature):
 
 | Backend | Feature Gate | Use | Phase |
 |---------|--------------|-----|-------|
-| **webrtc-sys** (libwebrtc FFI) | `webrtc-libwebrtc` | Default backend, full WebRTC support | Phase 1+ |
-| **str0m** | `webrtc-str0m` | sans-I/O, lightweight pure Rust | Phase 1 (LAN) |
-| **mediasoup-sys** | `webrtc-mediasoup` | SFU multi-party conferencing | Phase 2 |
+| **webrtc-sys** (libwebrtc FFI) | `backend-webrtc-sys` | Primary backend, full WebRTC support | Phase 1+ |
+| **webrtc-rs** | `backend-webrtc-rs` | Pure-Rust W3C WebRTC, video pipeline aligned | Phase 1+ |
+| **stub** | no backend feature enabled | Compile-time fallback when neither backend feature is selected | Phase 0+ |
+| **str0m** (planned) | not yet a Cargo feature | sans-I/O, lightweight pure Rust | Phase 2+ |
 
-Decision basis: D137 (libwebrtc FFI selection), D139 (webrtc-sys crate definition), D118 (mediasoup SFU plan).
+Decision basis: D137 (libwebrtc FFI selection), D139-D140 (multi-backend feature gates), D144-D151, D118 (mediasoup SFU plan).
 
-### 4.1 webrtc-sys (default backend)
+### 4.1 webrtc-sys (primary backend)
 
 webrtc-sys binds Google libwebrtc via FFI, providing the full RTCPeerConnection + RTP track API.
-Compiled as the default Cargo feature (`default = ["webrtc-libwebrtc"]`).
-See `crates/webrtc-sys/`.
+It is selected by the `backend-webrtc-sys` feature (the `mediaservo-webrtc` crate default is `[]`, which selects the stub backend unless a backend feature is enabled).
+See `crates/mediaservo-webrtc/` and `vendored`/submodule webrtc-sys sources.
 
 ## 5. Room kinds & signaling dialect 4 (P2)
 

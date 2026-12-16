@@ -23,7 +23,7 @@
 | Component | Choice | Rationale |
 |-----------|--------|-----------|
 | **Core language** | Rust (edition 2024) | Zero-cost abstractions, memory safety, cross-platform |
-| **WebRTC stack** | webrtc-sys (libwebrtc FFI, default) / str0m (LAN) / mediasoup-sys (Phase 2, D118) | MVP Phase 1: libwebrtc P2P + RTP track-level API |
+| **WebRTC stack** | webrtc-sys (libwebrtc FFI, primary) / webrtc-rs / stub; str0m planned (Phase 2+) | MVP Phase 1: 1:1 relay (Host→Server→Remote, D118) + RTP track-level API; str0m is not a current feature |
 | **GPU encoding** | libloading bridging NVENC/VAAPI/VT | Avoids compile-time binding to GPU SDKs |
 | **Codec** | GStreamer (gst-plugins-rs) | Broad coverage, mature ecosystem |
 | **Signaling** | WebSocket (long-term; MQTT = trigger clause — D289/F13 revision of D74's dual-track promise) | D74→D289 |

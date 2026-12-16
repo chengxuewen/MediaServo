@@ -1,5 +1,7 @@
 # MediaServo Video-Conference Module — Reference Docs
 
+> **Historical snapshot (pre-D126, 2026-07-16)**: this set describes an early design and is not current API/deployment guidance. It references retired crate/package names and protocols (e.g. gRPC). See [../README.md](../README.md) and [../../architecture.md](../../architecture.md) for current contracts.
+>
 > Phase 0 architecture definition | 2026-07-16
 
 > **Doc version**: written 2026-07-16 (before the D126-D155 decisions). Later D126 (three-layer model), D137-D139 (WebRTC backends), and D142 (integration plan) may affect this document's content; read against the latest decisions.

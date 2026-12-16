@@ -1,5 +1,7 @@
 # Video Conference Signaling Protocol
 
+> **Historical snapshot (pre-D126, 2026-07-16)**: early design, not current protocol guidance; the current signaling contract is WebSocket-only ([../10-signaling-architecture.md](../10-signaling-architecture.md)). See [../README.md](../README.md) for the current module index.
+
 ## 1. Overview
 
 The signaling protocol uses WebSocket as the real-time transport layer and gRPC for inter-service communication.

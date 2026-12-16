@@ -1,10 +1,12 @@
 # Conference SDK API Reference
 
+> **Historical snapshot (pre-D126, 2026-07-16)**: early design, not current API guidance. The packages, crates and import paths below do not exist in the current workspace; see [../README.md](../README.md) and [../../architecture.md](../../architecture.md) for current contracts.
+
 ## 1. Overview
 
-The Conference SDK provides a complete API for creating and managing video conferences. It is exposed to TypeScript/JavaScript via napi-rs bindings and also offers a native Rust crate interface.
+The Conference SDK design below describes an early API for creating and managing video conferences. It is retained as a historical example only.
 
-### Installation
+### Installation (historical — packages do not exist in the current workspace)
 
 ```bash
 # npm (through the host platform)

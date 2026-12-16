@@ -1,6 +1,6 @@
 # MediaServo Architecture Design
 
-> Phase 0 — architecture definition | 2026-07-16 | Last synced with decisions.md: D205 (2026-07-31)
+> Phase 0 architecture baseline (2026-07-16) | Last synced with decisions.md: D314 (2026-12-16)
 
 > **⚠️ MVP v2 architecture change (D118, 2026-07-17)**: the Phase 1 MVP uses the Host→Server→Remote relay three-component model (formerly Host↔Remote P2P). Both the signaling relay and the media relay are carried by mediaservo-server. The full P2P / Host↔Remote direct-connect mode is retained as a Phase 2+ architectural goal.
 
@@ -12,17 +12,17 @@ MediaServo is independently deployable multimedia infrastructure offering remote
 
 | Capability | Phase | Description | Typical scenarios |
 |------------|-------|-------------|-------------------|
-| Remote desktop (Phase 1) | Phase 1 | Screen capture, GPU encoding, input injection | IT ops, remote work |
-| Video conferencing (Phase 2+) | Phase 2+ | Multi-party audio/video, SFU/MCU, screen sharing | Team collaboration |
-| Streaming push/pull (Phase 2+) | Phase 1 | RTMP/HLS/SRT ingest and distribution | Live streaming, content distribution |
-| Surveillance cameras (Phase 2+) | Phase 2+ | ONVIF/GB28181 discovery and stream management | Security, inspection |
-| WebRTC teleoperation (Phase 1) | Phase 1 | Low-latency video + RTCDataChannel control | Vehicle teleoperation, robotics |
-| Vehicle push (Phase 1) | Phase 1 | Vehicle cameras streaming to the cloud | Connected vehicles |
-| Recording & playback (Phase 2+) | Phase 2+ | Recording management, storage and playback (D61: deferred to Phase 2) | Compliance, audit |
+| Remote desktop | Phase 1 | Screen capture, GPU encoding, input injection | IT ops, remote work |
+| Video conferencing | Phase 2+ | Multi-party audio/video, SFU/MCU, screen sharing | Team collaboration |
+| Streaming push/pull | Phase 1 | RTMP/HLS/SRT ingest and distribution | Live streaming, content distribution |
+| Surveillance cameras | Phase 2+ | ONVIF/GB28181 discovery and stream management | Security, inspection |
+| WebRTC teleoperation | Phase 1 | Low-latency video + RTCDataChannel control | Vehicle teleoperation, robotics |
+| Vehicle push | Phase 1 | Vehicle cameras streaming to the cloud | Connected vehicles |
+| Recording & playback | Phase 2+ | Recording management, storage and playback (D61: deferred to Phase 2) | Compliance, audit |
 
 > Note: WebRTC teleoperation, vehicle push, and cockpit pull — three sub-capabilities — all belong to the teleop domain, carried by SDKs such as field/client (see §7).
 
-> 🔄 **The D126-D155 increment (2026-07-19)**: the three-layer logical abstraction model (D126), the Component architecture (D127-D134), the WebRTC architecture upgrade to webrtc-sys RTP tracks (D137), mediasoup SFU (D138), the unified Gateway (D128), multi-backend feature gates (D139-D140: webrtc-sys/webrtc-rs/stub, str0m Phase 2+), webrtc-kit design borrowing (D144-D151), and the Host monolith confirmation (D155). Implemented (Phase 3).
+> 🔄 **The D126-D155 increment (2026-07-19)**: the three-layer logical abstraction model (D126), the Component architecture (D127-D134), the WebRTC architecture upgrade to webrtc-sys RTP tracks (D137), mediasoup SFU (D138), the unified Gateway (D128), multi-backend feature gates (D139-D140: webrtc-sys/webrtc-rs/stub, str0m Phase 2+), webrtc-kit design borrowing (D144-D151), and the Host monolith confirmation (D155). Implemented surface.
 
 > ⚠️ **The D15/D118 scope change**: Phase 1 was originally Host↔Remote P2P direct connection and has changed to the Host→Server→Remote relay three-component model. See the [module doc](modules/03-client-host.md) and §2 for details.
 
@@ -39,7 +39,7 @@ Industrial control end    ──┐              ┌── Host platform (enterp
 ```
 
 - **With third-party platforms**: optional embedding via statically linked Rust crates, using only remote desktop and teleoperation capabilities
-- **With host platforms**: zero hard dependency. A host platform can run MediaServo as a Docker module (analogous to Synology Surveillance Station); users/permissions are then delegated to the platform's RBAC/LDAP
+- **With host platforms**: zero hard dependency. A host platform can run MediaServo as a Docker module (analogous to Synology Surveillance Station); users/permissions are then delegated to the platform's identity provider (OIDC; D298 supersedes the D57 gRPC/LDAP design)
 - **Standalone deployment**: can run fully independently of third-party platforms, shipping a complete backend
 
 ### 1.3 Design Principles
@@ -54,7 +54,7 @@ Industrial control end    ──┐              ┌── Host platform (enterp
 
 > 📄 See [modules/03-client-host.md](modules/03-client-host.md) for details
 
-MediaServo adopts a three-layer architecture separating the control plane from the data plane: the backend centrally manages users, devices, permissions, licenses, and signaling; the Client/Host data planes communicate with the control plane over gRPC/REST. The dual Client/Host application design comes from decision D2 — the Host must run on platforms without a desktop environment (Linux servers, vehicle edge devices), and the split reduces the Host's size.
+MediaServo adopts a three-layer architecture separating the control plane from the data plane: the backend centrally manages users, devices, permissions, licenses, and signaling; the Client/Host data planes communicate with the control plane over REST and WebSocket (platform auth uses OIDC; D298 supersedes the retired D57 gRPC design). The dual Client/Host application design comes from decision D2 — the Host must run on platforms without a desktop environment (Linux servers, vehicle edge devices), and the split reduces the Host's size.
 
 > 🔄 **The D128 Gateway routing**: a single port :9800 exposed externally, routed internally by the Gateway Component: `/ws` → SignalingComponent, `/admin/api/*` → AdminComponent, `/admin/*` → SPA static files, `/health` → MonitorComponent.
 
@@ -67,12 +67,12 @@ MediaServo adopts a three-layer architecture separating the control plane from t
 │  │  mgmt    │ │ ion ctrl │ │ mgmt     │ │ mgmt     │ │ ing    │  │
 │  └──────────┘ └──────────┘ └──────────┘ └──────────┘ └────────┘  │
 │                                                                  │
-│  Auth Provider (trait): Local mode | platform mode | future LDAP │
+│  Auth: local accounts.yaml + JWT | platform OIDC provider         │
 │                                                                  │
 │  Control plane: auth / authorization / feature flags / stream    │
 │  caps / resolution caps / expiry                                 │
 └────────────────────────────┬─────────────────────────────────────┘
-                             │ gRPC / REST
+                             │ REST / WebSocket
         ┌────────────────────┼────────────────────┐
         ▼                    ▼                    ▼
 ┌───────────────────┐ ┌───────────────────┐ ┌───────────────────┐
@@ -98,7 +98,7 @@ MediaServo adopts a three-layer architecture separating the control plane from t
 
 | Layer | Responsibility | Technology |
 |-------|----------------|------------|
-| **Backend** | Control plane: users, devices, permissions, licenses, signaling | Rust (axum/tonic) |
+| **Backend** | Control plane: users, devices, permissions, licenses, signaling | Rust (axum) |
 | **Client** | Desktop GUI, the full-featured operations end | Tauri v2 + mediaservo-common |
 | **Host** | Headless remote end, producing media streams only | mediaservo-common (no GUI dependency) |
 | **SDK** | Core pipelines + domain plugins | The Rust crate family |
@@ -122,7 +122,7 @@ Why two applications rather than one: the Host must run on platforms without a d
 
 > 📄 See [modules/05-auth-permissions.md](modules/05-auth-permissions.md) for details
 
-The Auth Provider trait implements dual-mode authentication: Local mode (embedded SQLite + JWT) for standalone deployment; platform mode delegates to the platform's RBAC/LDAP for the Docker-module scenario. The permission model covers feature flags, quota limits (stream count/bitrate/resolution/duration), and license control (trial/standard/enterprise). At startup the client SDK pulls the permission config from the backend, caches it locally, and the License Manager validates before every pipeline operation.
+Authentication is dual-mode by design: standalone Local mode is implemented with file-based `accounts.yaml` storage, HS256 JWTs and API-key exchange, and the Server roles `viewer`/`operator`/`admin`/`dispatcher`; platform mode delegates identity to an external OIDC provider (D298 supersedes the retired D57 gRPC/LDAP design; design-state contract in `modules/05-auth-permissions.md`). The permission model below covers feature flags, quota limits (stream count/bitrate/resolution/duration), and license control (trial/standard/enterprise); it is a design-state contract, not the implemented admin API surface.
 
 ### 3.1 The Auth Provider Modes
 
@@ -140,7 +140,8 @@ The Auth Provider trait implements dual-mode authentication: Local mode (embedde
                     │    ┌───────┴───────┐     │
                     │    ▼               ▼     │
                     │  Local         Platform  │
-                    │  (SQLite+JWT)  (gRPC LDAP)│
+                    │  accounts     OIDC       │
+│  .yaml+JWT    provider   │
                     └──────────────────────────┘
 ```
 
@@ -153,14 +154,16 @@ trait AuthProvider: Send + Sync {
 }
 ```
 
+The `AuthProvider` trait is the design-state interface; the implemented server uses `accounts.yaml` + HS256 JWT and the admin/discovery routes documented in `modules/28-security-architecture.md`.
+
 ### 3.2 The Two Modes
 
-| | Local (standalone) | Platform mode |
+| | Local (standalone) | Platform mode (design-state) |
 |---|---|---|
-| **User storage** | Embedded SQLite | Delegated to platform RBAC |
-| **Authentication** | Local JWT | A host-platform-issued token |
-| **Permissions** | A local RBAC table | Host-platform LDAP group mapping |
-| **Config** | `auth.mode: "local"` | `auth.mode: "aude"` |
+| **User storage** | `accounts.yaml` (file-based, atomic write-back) | Delegated to an external OIDC provider (D298) |
+| **Authentication** | HS256 JWT (`/api/auth/login`, API-key `/api/auth/exchange`) + device pubkey enrollment | OIDC / JWKS claims translation (D298) |
+| **Permissions** | Server roles `viewer`/`operator`/`admin`/`dispatcher` + ACLs | OIDC claims mapping to the same roles/ACLs |
+| **Config** | `auth.mode: "local"` (config design surface) | `auth.mode: "aude"` (legacy placeholder name; design-state only) |
 | **Scenario** | Standalone deployment | The Docker platform module |
 
 ### 3.3 The Permission Model
@@ -197,7 +200,7 @@ The permission flow: at startup the client SDK pulls the permission config from 
 
 ### 3.4 The Reference Model
 
-Analogous to Synology DSM: MediaServo installed as a Docker module on a host platform, using the host platform's user/permission system (like Jira installed on a Synology using DSM's LDAP accounts).
+Analogous to Synology DSM: MediaServo installed as a Docker module on a host platform, using the host platform's identity provider and permission system (like Jira installed on a Synology using DSM accounts).
 
 ## 4. The Plugin System
 
@@ -229,7 +232,7 @@ Distinct from D1's deployment-topology three layers, D126 defines a three-layer 
 | **Component layer** | Host / Server / Remote processes | SignalingComponent, RelayComponent, GatewayComponent |
 | **Process layer** | OS processes (systemd/K8s) | hostd, mediaservo-server, mediaservo-client |
 
-The Component trait lives in its own crate `mediaservo-component` (D127) with an init→run→shutdown three-stage lifecycle (D131); ComponentBus supports dual-mode RPC + Event routing (D132-D133); ComponentManager provides single-level supervision + crash-loop protection (D134).
+The Component trait was designed for its own crate `mediaservo-component` (D127; not extracted in the current 12-crate workspace) with an init→run→shutdown three-stage lifecycle (D131); ComponentBus supports dual-mode RPC + Event routing (D132-D133); ComponentManager provides single-level supervision + crash-loop protection (D134).
 
 ### 4.1 The Microkernel Architecture
 
@@ -305,20 +308,19 @@ trait MediaSink: Plugin {
     fn input_port(&self) -> &MediaPort;
     async fn consume(&mut self, frame: MediaFrame) -> Result<()>;
 }
-```
 
-/// The multi-backend transport abstraction (ponytail: mediaservo-common defines this trait, with mediaservo-webrtc's RTCPeerConnection as the implementation layer. The MediaTransport trait migrates into mediaservo-common in Phase 2+ to decouple from the webrtc crate. See docs/modules/17-webrtc-crate.md)
-/// mediaservo-common depends on no WebRTC crate, guaranteeing independent compilation and testing
+/// The multi-backend transport abstraction: mediaservo-common has zero WebRTC
+/// dependency (D150); mediaservo-webrtc implements the abstraction over the
+/// selected WebRTC backend (see docs/modules/17-webrtc-crate.md).
 #[async_trait]
 pub trait MediaTransport: Send + Sync {
     async fn create_video_track(&self, source_id: &str) -> Result<TrackLocal, TransportError>;
     async fn create_audio_track(&self) -> Result<TrackLocal, TransportError>;
     async fn on_remote_track(&self, callback: Box<dyn Fn(TrackRemote) + Send + Sync>);
 }
+```
 
-# ponytail: MediaTransport trait — Phase 0 has webrtc-sys as the main backend, webrtc-rs has struct skeletons, str0m in Phase 2+. The full multi-backend trait system lands Phase 2+.
-
-# mediaservo-common has zero WebRTC dependency (D150).
+> Backends: webrtc-sys (default), webrtc-rs, and stub; str0m is planned for Phase 2+.
 
 ### 4.3 Plugin Loading Modes
 
@@ -424,29 +426,29 @@ Four deployment forms cover everything from embedded linking to standalone deplo
 The four-SDK master architecture (D222-D232): **link** (connection) / **field** (composed sessions) / **client** (cockpit-side consumption orchestration) / **deck** (media data). It replaces the early field/remote dual-facade model (D65-D69/D82 repealed).
 
 - **link** (the connection face, pure Rust): the frame_bus frame bus, the signal WS signaling client, auth integration (reusing common PSK/JWT), dc (Phase 2, webrtc-rs)
-- **field** (the composed SDK): push/pull (webrtc-sys, C12) + re-export link (signaling/bus/auth) + re-export deck (capture: MediaDevices/VideoSource) — a one-line dependency, complete closed loop; field→deck **static direct-link by default** (D231; FFmpeg verified openssl-free)
+- **field** (the session SDK, D311 ruling B): push/pull (webrtc-sys, C12) + re-export link (signaling/bus/auth); capture/record/playback stay in mediaservo-deck directly. field depends on `mediaservo-link`, `mediaservo-webrtc` (plus `common`/`media`/`codec` runtime deps); the deck dependency/re-export is cut and `gate-no-deck.sh` enforces it.
 - **client** (cockpit-side consumption orchestration): VideoRenderer rendering, multi-session orchestration, Input Forward/telemetry, deck playback integration; depends on field (D232)
-- **deck** (the media data face, dual form): source capture (GStreamer) / codec (FFmpeg static) / record / playback
+- **deck** (the media data face): source capture (GStreamer) / codec (FFmpeg static) / record / playback
 
-Dependencies are strictly one-way and acyclic: `field→(webrtc, link, deck)`; `client→field`; `deck→(codec, media, common)`. mediaservo-common/webrtc/media/codec are the underlying foundations.
+Dependencies are strictly one-way and acyclic: `field→(webrtc, link)`; `client→(common, link, webrtc)` (no field/deck dependency yet); `deck→(codec, media, common)`. mediaservo-common/webrtc/media/codec are the underlying foundations.
 
 ```
-mediaservo-link (connection face, pure Rust)        mediaservo-deck (media data face, dual form)
+mediaservo-link (connection face, pure Rust)        mediaservo-deck (media data face)
   ▲ rlib                                              ├─ rlib: standalone app use
-  │                                                   ├─ rlib full: field's static dep (default)
-mediaservo-webrtc (abstraction layer, C12)            └─ cdylib: deck-full.so (optional dlopen, OTA)
+  │                                                   └─ cdylib: deck-full.so (optional dlopen, OTA)
+mediaservo-webrtc (abstraction layer, C12)
   ▲ backend-webrtc-sys / backend-webrtc-rs
   │
-mediaservo-field (composed SDK = webrtc + link + deck)
+mediaservo-field (session SDK = webrtc + link, D311 ruling B)
   ├─ Media: push/pull (backend-webrtc-sys)
   ├─ Comms: signal/frame_bus/auth (re-export link)
-  └─ Capture: MediaDevices/VideoSource (re-export deck[source])
-      │ static dependency (merged at build time, self-contained at runtime)
+  └─ no deck dependency (capture/record/playback live in mediaservo-deck)
+      │
       ▼
 mediaservo-client (cockpit consumption orchestration) ── depends on field ── (+ deck playback integration)
 ```
 
-Phase 2+: video-conference / live / surveillance sub-scenarios layer scenario APIs over the field session face; the binding system c/cxx/py dual backend (see modules/04-sdk-layers.md §8).
+Phase 2+: video-conference / live / surveillance sub-scenarios layer scenario APIs over the field session face; the binding system covers c / cxx / node (see modules/04-sdk-layers.md §8).
 
 ### 7.1 The Client's UI Modules
 
@@ -469,36 +471,41 @@ if (permissions.surveillance) modules.push(SurveillanceModule); // the surveilla
 
 > 📄 See [modules/07-protocols.md](modules/07-protocols.md) for details
 
-The protocol stack has five layers: internal IPC (FlatBuffers zero-copy), third-party platform integration (C FFI static linking), host-platform integration (napi-rs native modules), the backend control plane (gRPC + REST), and the media data plane (RTP/SRT/WebRTC). Signaling uses in-house WebSocket with long-term evolution (v2 = the control domain, v3 = session resume; S0/S0.5 landed); the MQTT 5.0 channel **is no longer a default dual-track promise** — evaluation triggers only when an offline-command-delivery/large-scale-presence scenario appears, with the precondition gate = the "externalized session state" rework (this repo's "connection = session" model and the broker bus model cannot be mixed). Verdict = F13/D289 (booked as reserved).
+The protocol stack has five layers: internal IPC (FlatBuffers zero-copy), third-party platform integration (C FFI static linking), host-platform integration (napi-rs native modules), the backend control plane (REST + WebSocket; platform auth OIDC per D298), and the media data plane (RTP/SRT/WebRTC). Signaling uses in-house WebSocket with long-term evolution (v2 = the control domain, v3 = session resume; S0/S0.5 landed); the MQTT 5.0 channel **is no longer a default dual-track promise** — evaluation triggers only when an offline-command-delivery/large-scale-presence scenario appears, with the precondition gate = the "externalized session state" rework (this repo's "connection = session" model and the broker bus model cannot be mixed). Verdict = F13/D289 (booked as reserved).
 
 | Layer | Protocol | Description |
 |-------|----------|-------------|
 | **Internal IPC** | FlatBuffers | Zero-copy communication between plugins |
 | **Third-party platforms** | C FFI | Rust → C static linking |
 | **Host platform** | napi-rs | Rust → Node.js native module |
-| **Backend services** | gRPC (protobuf) | Control-plane API |
+| **Backend services** | REST + WebSocket | Control-plane API; platform auth OIDC (D298) |
 | **Signaling** | In-house WebSocket (long-term; MQTT = a trigger clause, D289 revising D74's dual-track promise) | Room management, SDP/ICE exchange; see the [signaling architecture doc](modules/10-signaling-architecture.md) |
 | **Media transport** | RTP/RTCP, SRT, WebRTC | The data plane |
-| **Client ⇄ backend** | gRPC + REST | Auth, permission pull, config sync |
+| **Client ⇄ backend** | REST + WebSocket | Auth, permission pull, config sync |
 | **Future exploration** | MoQ (Media-over-QUIC) | Phase 3 evaluation: low-latency media transport, WebTransport |
 
 
 ## 9. The Cargo Workspace Structure
 
-The current workspace contains 7 Cargo member crates (the D126-D155 increment): mediaservo-common (the microkernel), mediaservo-host, mediaservo-client, mediaservo-server, mediaservo-webrtc (added by D137, the RTP track API), mediaservo-media (the media pipeline engine), mediaservo-codec (the three codec backends: stub+FFmpeg+GStreamer).
+The workspace currently has 12 Cargo crate directories and 23 workspace members in total (the 12 crates below plus bindings/c, bindings/cxx, bindings/node `mediaservo-node`, examples/rs and tools/mediaservo-gates).
 
 ```
 crates/
-├── mediaservo-common/       the microkernel (PluginManager, LicenseManager, PipelineEngine, AuthProvider trait)
+├── mediaservo-common/       shared foundation: config, error, metrics, protocol, auth
 ├── mediaservo-host/         the Host app (headless; capture+encode+push+signaling+config; the D155 monolith)
 ├── mediaservo-client/       the Remote app (pull+decode+render+control)
 ├── mediaservo-server/       the Server app (signaling relay+monitoring+session management, mediasoup SFU; C21: mediasoup only in this crate's dependency tree — host/client must not depend on it)
-├── mediaservo-webrtc/       the WebRTC wrapper (the W3C API; the webrtc-sys default backend/libwebrtc; multi-backend feature gates; C12: all client crates use WebRTC only through this layer, never linked with mediasoup)
+├── mediaservo-webrtc/       the WebRTC wrapper (multi-backend feature gates: webrtc-sys / webrtc-rs / stub; C12: all client crates use WebRTC only through this layer, never linked with mediasoup)
 ├── mediaservo-media/        the media pipeline (PipelineEngine, BroadcastEngine, Transform interfaces)
-└── mediaservo-codec/        codec (stub + FFmpeg statically linked + GStreamer via pixi)
-  
-Phase 2+ planned crates: mediaservo-component, mediaservo-transport, mediaservo-signaling, mediaservo-pipeline, mediaservo-auth, mediaservo-field, mediaservo-field-c, mediaservo-client-c, mediaservo-napi
+├── mediaservo-codec/        codec (stub + FFmpeg statically linked + GStreamer via pixi)
+├── mediaservo-link/         connection face (FrameBus, registry, ACL, tokens, signal WS client)
+├── mediaservo-deck/         media data face (capture / record / playback)
+├── mediaservo-field/        session SDK (link + webrtc; deck dependency cut by D311)
+├── mediaservo-diag/         diagnostic black-box pipeline (Phase S)
+└── mediaservo-weaknet/      weak-network simulation and measurement
 ```
+
+Planned/not-yet-existing items named by older designs (`mediaservo-component`, `mediaservo-transport`, `mediaservo-signaling`, `mediaservo-pipeline`, `mediaservo-auth`, `mediaservo-field-c`, `mediaservo-client-c`, `mediaservo-napi`) are not current workspace members; the node binding crate is `mediaservo-node` under `bindings/node/rust/`.
 
 ## 10. Technology Choices
 
@@ -513,11 +520,11 @@ Phase 2+ planned crates: mediaservo-component, mediaservo-transport, mediaservo-
 | **Desktop GUI** | Tauri v2 + React | Lightweight, Rust backend, cross-platform |
 | **Embedded Web** | axum + static HTML | The Host config page, no framework dependency |
 | **Build** | Cargo workspace | Unified dependency management |
-| **Web UI** | React 19 + Ant Design 5 | The server admin panel; reuses the host-platform ecosystem (D87) |
-| **Database** | sqlx + SQLite (D101) | Compile-time SQL validation, async, lightweight |
+| **Web UI** | React 18 + internal `@mediaservo/ui` + lucide-react + CSS Modules (D197; D87 only applies to the client GUI) | The server admin panel; zero-dependency lightweight panel |
+| **Database** | None — file-based YAML state (`accounts.yaml`, `devices.yaml`, `server.yaml`) | No SQL database in the current server |
 | **Config** | serde_yaml + env vars (D101) | Sensitive values overridden via env (JWT_SECRET etc.) |
-| **Observability** | tracing JSON stdout + prometheus-client (D99) | Docker logs collection + the /metrics endpoint |
-| **CI/CD** | GitHub Actions three stages (D-CI-01, D101) | check → test → build+docker push |
+| **Observability** | tracing JSON logs + `mediaservo_*` metrics at `/metrics`, plus `/health` / `/ready` / `/stats` | Host also exposes health/readiness/metrics endpoints |
+| **CI/CD** | GitHub Actions multi-job workflow (`.github/workflows/ci.yml` + `docker.yml`) and `scripts/all-gates.sh` | fmt/check/clippy/test/domain matrices/benchmark/openapi |
 | **Deployment** | tarball + install.sh (Phase 1, D104) → Docker Compose (Phase 2, D110) | A progressive deployment strategy |
 | **Host IPC** | tokio::mpsc (Phase 1) → iceoryx2 SHM (Phase 2, D102) | Phase 1 single-process internal communication |
 | **SDK build** | cbindgen + hand-written CMake/pc (D109; Phase 2: cargo-c) | .a + .so + .h (cbindgen) + .pc (pkg-config) |
@@ -532,7 +539,7 @@ Phase 2+ planned crates: mediaservo-component, mediaservo-transport, mediaservo-
 |---|-------|--------|
 | 1 | Plugin loading — compile-time inventory + runtime dlopen | ✅ D13, D29 |
 | 2 | The signaling service — a single axum HTTP+WS in-process | ✅ D12, D52 |
-| 3 | The Cargo workspace structure — 7 crates (now) → 10+ crates (Phase 2+) | ✅ D16, D82, D127, D142 |
+| 3 | The Cargo workspace structure — 12 crate directories (23 workspace members including bindings/examples/tools) | ✅ D16, D82, D127, D142, D311 |
 | 4 | Inter-plugin communication — the FlatBuffers schema design | ✅ D10 |
 | 5 | Record/playback — fMP4 + splitmuxsink as a first-class pipeline path in Phase 2+ (D34-D40) | ✅ D34-D40 |
 | 6 | Host packaging — a tarball + a cargo-c SDK tarball + CMake | ✅ D102-D106 |

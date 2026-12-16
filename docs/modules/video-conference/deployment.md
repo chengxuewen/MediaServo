@@ -1,8 +1,10 @@
 # Video Conference Deployment Reference
 
-## 1. Deployment Forms
+> **Historical snapshot (pre-D126, 2026-07-16)**: early design, not current deployment guidance. The crate/binary names below (`mediaservo-core`, `mediaservo-service`, `mediaservo-conference`) do not exist in the current workspace; see [../34-site-deployment.md](../34-site-deployment.md) and [../35-container-ops-manual.md](../35-container-ops-manual.md) for current deployment.
 
-The video-conference module supports four deployment forms, consistent with MediaServo's overall architecture:
+## 1. Deployment Forms (historical)
+
+The historical video-conference module sketch below lists four deployment forms:
 
 ### 1.1 Embed (Rust crate)
 

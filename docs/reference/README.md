@@ -1,6 +1,6 @@
 # MediaServo Reference Docs Index
 
-> Updated: 2026-09-23 | Organizing principle: the **Diátaxis framework** (living reference / research archive separation)
+> Updated: 2026-12-16 | Organizing principle: the **Diátaxis framework** (living reference / research archive separation)
 > Living references are organized to **mirror the product modules** (reference mirrors product structure); research archives sit separately under `research/` (historical research, inert)
 
 ## Living Reference (Reference — for lookup, by product module)
@@ -31,19 +31,19 @@
 | Document | Content |
 |----------|---------|
 | `sdk-cxx/link.md` | Device-side IPC: signaling + frame bus (cxx RAII over the 12-function C face; reconnect/resume/ACK pump semantics) |
-| `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 | `sdk-cxx/deck.md` | Capture / record / playback (FFmpeg statically embedded; warning: capture MVP=stub; FrameBus is reached through the link face, not deck) |
-| `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 | `sdk-cxx/field.md` | Device-side push closed loop (PushSession/built-in frame source; two warnings: **no external frame-feed entry**, pull is not on this face) |
-| `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 | `sdk-cxx/client.md` | Cockpit/consumer side (stable C ABI (count in client.h); Consumer RAII, negotiation/control DC/e-stop signing surface) |
-| `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the four sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 
 ### 🧭 SDK selection & contracts — root
 
 | Document | Content |
 |----------|---------|
+| `auth-guide.md` | Client auth master guide (four-credential selection/timing/four-language snippets/ops notes; single source of truth — the sdk-cxx volumes keep only pointers) | viewer-auth-matrix T6 |
 | `sdk-selection.md` | **Start here for SDK work** — which family to use (field/client/link/deck), language coverage (Python `client` = `login`/`exchange` only), the buffer contract (`needed` for data, truncation allowed for strings), frame ownership idioms, per-thread error channel, C++/Python ergonomics |
+| `sdk-layout.md` | SDK delivery layout, manifest and leg contract |
+| `design-library.md` | Design intelligence library reference (ported design patterns/palettes/typography guidance) |
+| `openapi.yaml` | REST API contract (OpenAPI 3.0.3) |
 
 ### 🧪 Verification scripts (manual / gate-wired)
 
@@ -56,7 +56,6 @@
 ### Other living references (root)
 | Document | Content |
 |----------|---------|
-|  `research/video-conference/janus-gateway.md` | Janus Gateway (WebRTC conferencing gateway) reference |
 | `oxmgr-upstream-feedback.md` | **oxmgr vendor feedback letter** — service/startup gaps, daemon liveness truth + auto-spawn parasitism, SIGTERM orphaning (filed from the 2026-10-19 vehicle round; workarounds cross-ref k12/k14) |
 | `visiaengine.md` | **VisiaEngine donor-attribution ledger** — agent-toolchain port donor→destination table (MIT attribution surface; not-ported items pending P5) |
 
@@ -69,7 +68,7 @@
 |--------------|---------|
 | `research/remote-desktop/` | anydesk / parsec / rustdesk / moonlight-sunshine / teamviewer |
 | `research/streaming/` | mediamtx / srs / zlmediakit / nginx-rtmp-module / pion / obs-studio / lvqr / xiu |
-| `research/video-conference/` | mediasoup* / openvidu-* / livekit / jitsi / kurento / zoom |
+| `research/video-conference/` | mediasoup* / openvidu-* / livekit / jitsi / kurento / zoom / janus-gateway.md |
 | `research/teleoperation/` | comma-ai-openpilot / tether-rally / tum-teleoperated-driving / vay |
 | `research/network-emulation/` | Weak-network emulation tool landscape (tc/netem family / clumsy / ATC·toxiproxy verified corrections / webrtc test-network·Pion vnet / quick-selection table · pitfall list) |
 | `research/ptt/` | Nanshan PTT mobile intercom dossier (feature inventory / ultra-low-bitrate + background-audio inferences / floor-model mapping) |

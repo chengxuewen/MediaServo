@@ -1,7 +1,8 @@
 # 13. Server Architecture
 
-> Phase 0 — architecture definition | 2026-07-17
-> Related decisions: D86-D91, D98-D101, D118 + main doc reference: [architecture doc](../architecture.md) §2, §10
+> Status: implemented surface + design-state notes (updated 2026-12-16)
+> Related decisions: D86-D91, D98-D101, D118, D197, D298 + main doc reference: [architecture doc](../architecture.md) §2, §10
+> Canonical status vocabulary: implemented / design-state / planned.
 
 ## 13.1 Overview
 
@@ -27,13 +28,13 @@ mediaservo-server
   │  /health /ready /metrics             │
   │  session stats, rate limiting        │
   ├──────────────────────────────────────┤
-  │  Web UI (React + Ant Design)         │
+  │  Web UI (React 18 + @mediaservo/ui)  │
   │  Ops panel: device list, session     │
   │  monitoring                          │
   ├──────────────────────────────────────┤
-  │  Auth (JWT + role RBAC)              │
-  │  SQLite users table, PSK pre-shared  │
-  │  key                                 │
+  │  Auth (HS256 JWT + role RBAC)        │
+  │  accounts.yaml users, PSK pre-shared │
+  │  key, device pubkey enrollment       │
   └──────────────────────────────────────┘
   │ WebRTC forward (RTP/SRTP)
   │ Signaling (WS /ws, JSON SDP/ICE)
@@ -49,15 +50,15 @@ Remote (macOS/Linux/Windows)
 | Signaling Relay | WebSocket /ws; relays SDP/ICE between Host and Remote, never modifying content | D52, D118 |
 | Relay Engine | WebRTC track bridging: Host push ingest → Remote pull forward | D86, D118 |
 | Room Manager | Single-room create/join/leave, room state management (DashMap) | D86 design |
-| Auth | PSK auth + JWT issuance + role RBAC (admin/operator/auditor) | D88, D100 |
-| Monitoring | /health + /ready + /metrics + session stats | D86, D99 |
-| Web UI | React 19 + Ant Design 5, ops management panel | D87 |
+| Auth | PSK auth (hot-rotatable admin API) + HS256 JWT issuance + roles (viewer/operator/admin/dispatcher) + device pubkey enrollment | D88, D100, D298 |
+| Monitoring | /health + /ready (503 when worker unhealthy) + /stats + /metrics + session stats | D86, D99 |
+| Web UI | React 18 + internal `@mediaservo/ui` + lucide-react + CSS Modules, ops management panel (D197; D87 only applies to client GUI) | D197 |
 
 **Relay Engine core principle** (Phase 1): the Server never decodes or re-encodes video frames. The relay engine does track bridging at the RTP level, forwarding RTP packets directly between two RTCPeerConnections. Latency overhead ≤30ms.
 
-### 13.2.1 mediasoup SFU Integration (Phase 2)
+### 13.2.1 mediasoup SFU Integration (Phase 3 implemented)
 
-Phase 2 introduces the mediasoup SFU to replace Phase 1's same-process RTCPeerConnection bridge, improving media forwarding efficiency for multi-participant scenarios.
+The mediasoup SFU replaces the Phase 1 same-process RTCPeerConnection bridge, improving media forwarding efficiency for multi-participant scenarios (see [module 33](33-sfu-mediasoup-integration.md)).
 
 **Architecture**:
 
@@ -80,7 +81,7 @@ mediaservo-server (Rust)
   │     └── Consumer (created by Remote)
   │           └── Subscribes to a specified Producer in the Router
   │
-  └── Monitoring (Prometheus + Grafana)
+  └── Monitoring (`/health`, `/ready`, `/stats`, `/metrics`; no bundled Prometheus/Grafana stack)
 ```
 
 **Key entity flow**:
@@ -105,14 +106,14 @@ Remote pull:
 | Component | Choice | Rationale |
 |-----------|--------|-----------|
 | HTTP/WS framework | axum 0.7 | WS in-process; JWT middleware shared |
-| Database | sqlx + SQLite (compile-time SQL validation) | Lightweight, users table only, no separate DB service |
+| Database | None — file-based YAML state (`accounts.yaml`, `devices.yaml`, `server.yaml`) | No SQL database or migration framework in the current server |
 | Config | serde_yaml + env-var override | Sensitive values (JWT_SECRET) injected via env |
-| Logging | tracing + tracing-subscriber (JSON stdout) | Collected via Docker logs |
-| Metrics | prometheus-client (GET /metrics) | Prometheus format, Grafana panels |
-| SFU metrics | prometheus-client + mediasoup observer | SFU Worker/Router/Transport/Producer/Consumer metrics |
-| Middleware | tower-http (CORS, rate-limit, trace) | Production-grade HTTP middleware |
-| Auth | jsonwebtoken (JWT) + argon2 (password hashing) | Self-contained tokens, no external auth service |
-| Web UI | React 19 + Ant Design 5 + recharts | Shares the component ecosystem with mediaservo-client |
+| Logging | tracing + tracing-subscriber (JSON stdout); oxmgr `run/logs/*.{out,err}.log` | Retention handled by the server-diag janitor (see module 35) |
+| Metrics | `mediaservo_*` counters/gauges via GET /metrics | Prometheus text format; no bundled Grafana stack |
+| SFU metrics | mediaservo metrics + mediasoup observer | SFU Worker/Router/Transport/Producer/Consumer metrics |
+| Middleware | tower-http (trace; CORS via reverse proxy; rate-limit on login/exchange only) | Production-grade HTTP middleware |
+| Auth | jsonwebtoken HS256 + `accounts.yaml` (SHA-256 hash currently; security debt) | Self-contained tokens, no external auth service; OIDC platform mode is design-state (D298) |
+| Web UI | React 18 + internal `@mediaservo/ui` + lucide-react + CSS Modules | See D197 and `www/apps/admin/package.json` |
 
 ## 13.4 Rooms & Relay
 
@@ -134,19 +135,20 @@ Host joins → Waiting. A Remote joins → Relaying. The Remote leaves → Waiti
 
 Two layers of auth:
 
-1. **PSK (Pre-Shared Key)**: validated at WebSocket upgrade; all clients (Host/Remote) share one PSK. Stored in server.conf, configured at deployment.
+1. **PSK (Pre-Shared Key)**: validated at WebSocket connect; all clients (Host/Remote) share one PSK. Persisted in `server.yaml` (seeded from deployment config/env); an admin-only `GET/POST /api/admin/psk` endpoint performs a hot rotation and writes back `server.yaml` (8-128 characters, no whitespace).
 
-2. **JWT (optional in Phase 1)**: SQLite users table stores users; argon2-hashed passwords. The JWT carries a role field (admin/operator/auditor); axum middleware extracts it into Extensions\<CurrentUser\>.
+2. **JWT**: `accounts.yaml` stores accounts (SHA-256 hash currently — security debt); HS256 JWTs with roles `viewer`/`operator`/`admin`/`dispatcher`. Routes are `/api/auth/login` (12h hardcoded TTL) and `/api/auth/exchange` (API-key exchange, `api_token_ttl_secs`); there is no refresh/revoke endpoint — revoking an API key blocks future exchanges while issued JWTs expire naturally. `jwt_secret` and `admin_jwt_secret` must match for account auth to take effect. Platform mode is OIDC design-state (D298).
 
 ## 13.6 Observability
 
 | Endpoint | Purpose | Notes |
 |----------|---------|-------|
 | GET /health | Liveness probe | Lightweight, returns 200 OK only |
-| GET /ready | Readiness probe | Checks signaling and relay state |
-| GET /metrics | Prometheus endpoint | HTTP request counts/latency, WS connection count, forwarding bandwidth, session duration |
+| GET /ready | Readiness probe | Returns 503 when the SFU worker is unhealthy |
+| GET /stats | Runtime stats summary | Connection/relay/session snapshot |
+| GET /metrics | Prometheus endpoint | `mediaservo_*` series from `crates/mediaservo-common/src/metrics.rs` |
 
-All logs output JSON to stdout/stderr, collected by the Docker logs driver. tower-http TraceLayer injects a traceId into every request.
+Logs are written as JSON to stdout/stderr and captured by oxmgr into `run/logs/*.{out,err}.log` (not docker logs); the server-diag janitor applies retention caps. tower-http TraceLayer injects a traceId into every request. Host also exposes `/health`, `/ready` and `/metrics`.
 
 ## 13.7 State Machine
 
@@ -158,16 +160,14 @@ INIT → WAITING (awaiting Host+Remote join) → RELAYING (forwarding) → WAITI
 
 ## 13.8 Deployment
 
-Phase 1: single binary + Docker Compose (server + monitoring stack).
+Current shipped topology: one deploy-tree container running `mediaservo-server` + caddy + oxmgr (see module 34 `docker-compose.yml`); there are no Prometheus/Grafana services in the compose file.
 
 ```
 docker-compose.yml:
-  mediaservo-server   # main service
-  prometheus          # metrics collection
-  grafana             # monitoring dashboards
+  mediaservo-server   # deploy tree: server + caddy + oxmgr PID1
 ```
 
-server.conf configures ports, PSK, and the database path. Sensitive values are injected via env vars in Docker deployment.
+`server.yaml` configures ports, PSK, JWT secrets and TLS; sensitive values are injected via env vars at deployment. Persistent state lives in four named volumes (data, recordings, logs, diag; exact names in module 35).
 
 ## 13.9 Phase Evolution
 

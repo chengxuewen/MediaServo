@@ -1,6 +1,6 @@
 # 18. Codec Crate — mediaservo-codec
 
-> Status: Phase 2 planned | Related decisions: D43, D46, D70, D71, D82, C5
+> Status: implemented (stub / FFmpeg / GStreamer backends; feature-gated) | Related decisions: D43, D46, D70, D71, D82, C5
 
 ## Positioning
 
@@ -250,15 +250,15 @@ See docs/reference/codec/ffmpeg-static-build-strategy.md.
 
 | Capability | Status |
 |------------|--------|
-| VideoEncoder trait definition | 🔲 Planned |
-| VideoDecoder trait definition | 🔲 Planned |
-| CodecFactory | 🔲 Planned |
-| FFmpeg backend | 🔲 Planned |
-| GStreamer backend | 🔲 Planned |
-| Stub backend | 🔲 Planned |
-| TDD tests | 🔲 69 tests planned |
-| E2E acceptance | 🔲 8 scenarios planned |
-| Static FFmpeg build | 🔲 Strategy designed |
+| VideoEncoder trait definition | ✅ Implemented |
+| VideoDecoder trait definition | ✅ Implemented |
+| CodecFactory | ✅ Implemented |
+| FFmpeg backend (`backend-ffmpeg`) | ✅ Implemented |
+| GStreamer backend (`backend-gstreamer`) | ✅ Implemented |
+| Stub backend | ✅ Implemented |
+| TDD tests | see `scripts/all-gates.sh` / crate tests (historical count not maintained here) |
+| E2E acceptance | see `scripts/all-gates.sh` / crate tests |
+| Static FFmpeg build | see build scripts / gates |
 
 ## Related Documents
 

@@ -1,73 +1,72 @@
 # Operations — Ops Design
 
-> Status: Phase 3 design | Consolidates: D99 + D-OPS-01~10 + D111 | Created per doc-audit CR4
+> Status: current implementation notes + future design labels (updated 2026-12-16) | Consolidates: D99 + D-OPS-01~10 + D111 | Created per doc-audit CR4
 
-## Logging Strategy
+## Logging Strategy (current implementation)
 
 | Component | Format | Output | Level |
 |-----------|--------|--------|-------|
-| Host | JSON (tracing-subscriber) | stdout + journald | info |
-| Server | JSON (tracing-subscriber) | stdout + journald | info |
+| Host | JSON (tracing-subscriber) | stdout/stderr; oxmgr writes `run/logs/*.{out,err}.log` | info |
+| Server | JSON (tracing-subscriber) | stdout/stderr; oxmgr writes `run/logs/*.{out,err}.log` | info |
 | Remote | JSON (tracing-subscriber) | stdout | info |
 
 - tracing span: one span per request/WS connection, trace_id threading through
-- Production logs: 30-day rotation, compressed archive
+- Logs are oxmgr-managed files (`run/logs/*.{out,err}.log`), **not** collected by the Docker logs driver. Retention is capped by the in-container server-diag janitor/config (bytes/generations/quota/TTL; see module 35).
+- Future (not implemented): OpenTelemetry OTLP collector, Loki/Promtail, Docker-log aggregation.
 
-- Phase 1 bare-metal deployment: systemd-journald + the tracing-journald crate. Log format JSON. Phase 2 migrates to opentelemetry-otlp → collector.
-## Metrics (Prometheus + /metrics endpoint)
+## Metrics (current implementation)
+
+The Server exposes `/health`, `/ready` (503 when the SFU worker is unhealthy), `/stats`, and `/metrics`; the Host exposes `/health`, `/ready`, and `/metrics`. The `/metrics` endpoint serves the `mediaservo_*` series defined in `crates/mediaservo-common/src/metrics.rs`:
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `omsp_rooms_active` | gauge | Active room count |
-| `omsp_peers_connected` | gauge | Connected peer count |
-| `omsp_fps_current` | gauge | Current frame rate |
-| `omsp_latency_ms` | histogram | End-to-end latency |
-| `omsp_component_status` | gauge | Component status (0=stopped,1=running,2=degraded) |
-| `omsp_cpu_pct` | gauge | CPU usage |
-| `omsp_mem_mb` | gauge | Memory usage |
+| `mediaservo_active_connections` | gauge | Active connections |
+| `mediaservo_relayed_bytes` | counter | Relayed media bytes |
+| `mediaservo_signaling_latency_us` | histogram | Signaling latency in microseconds |
+| `mediaservo_error_count` | counter | Error count |
+| `mediaservo_rooms_active` | gauge | Active room count |
+| `mediaservo_component_status` | gauge | Component status (0=stopped, 1=running, 2=degraded) |
 
-## Alerts (Alertmanager)
+There are no `mediaservo_fps_current`, `mediaservo_cpu_pct`, or `mediaservo_mem_mb` series today; CPU/memory/fps are not exported by the server metrics surface. Whether `/metrics` is exposed beyond localhost must be controlled by the reverse proxy/firewall.
 
-| Alert | Condition | Severity |
-|-------|-----------|----------|
-| ComponentCrashed | omsp_component_status=0 | critical |
-| HighLatency | omsp_latency_ms > 200ms (5min) | warning |
-| NoPeers | omsp_peers_connected=0 (1min) | warning |
-| HighCPU | omsp_cpu_pct > 90 (5min) | warning |
+## Alerts (current status + proposed rules)
+
+No Prometheus/Alertmanager deployment or alert configuration is shipped in `deploy/` or `docker/`; dashboards/alerts are not part of the current container stack. Proposed rules to build against the real series above:
+
+| Proposed alert | Condition | Severity |
+|----------------|-----------|----------|
+| ComponentUnhealthy | `mediaservo_component_status == 0` | critical |
+| NoActiveRooms | `mediaservo_rooms_active == 0` (1min) | warning |
+| SignalingLatencyHigh | `mediaservo_signaling_latency_us` high (5min) | warning |
+| ErrorRateHigh | `mediaservo_error_count` increasing | warning |
 
 ## Alert Notification
 
-Phase 1 alert notification channels:
+Not implemented in the current repository (no Slack webhook or SMTP configuration exists in `deploy/`/`docker/`). Future design may add Slack/email/PagerDuty channels; until then operators poll `/health`/`/ready` or their own monitoring.
 
-| Channel | Method | Priority |
-|---------|--------|----------|
-| Slack webhook | Direct Incoming Webhook call | Primary |
-| Email | smtplib (plain text/HTML) | Backup |
-
-Phase 2: PagerDuty integration (on-call scheduling).
-
-Alert routing:
-- ComponentCrashed / HighLatency / NoPeers → on-call
-- HighCPU / HighMemory → infra team
 ## TLS
 
-- Phase 1: systemd socket activation + external TLS termination (nginx/Caddy)
-- Phase 2: built-in rustls + Let's Encrypt ACME
-- Certificate rotation: 30-day auto-renewal
+- Shipped container stack: Caddy terminates HTTPS in front of `mediaservo-server:9800` (see module 34).
+- Built-in TLS: set `tls.cert_path`/`tls.key_path` in `server.yaml`; the Server binds `axum-server` + `rustls` directly (detailed in module 19).
+- Certificate rotation/ACME is operator/proxy-managed; built-in automatic ACME is not implemented.
 
-## Backup
+## Backup (current implementation)
 
-- SQLite: `sqlite3 .backup` daily + WAL checkpoint
-- session_state.json: file rotation, keeping the most recent 100
-- Backup targets: local + remote (Phase 2)
+There is no SQL database or `session_state.json` backup path. Persistent state is file/volume-based:
+
+- Four named Docker volumes: data, recordings, logs and diag (exact brand-prefixed names and mapping in module 35).
+- Backup: tar the volume data (or run the image's volume backup flow); restore follows module 35 §7.1 (roles/PSK/JWT roll back to the snapshot; later changes are lost).
+- Also back up deployment secrets/config (`server.yaml`, signing keys/identity) per module 35.
 
 ## Capacity Planning
 
 | Deployment size | Rooms | Peers | CPU | RAM | Disk |
 |-----------------|-------|-------|-----|-----|------|
-| Small | 10 | 20 | 2 cores | 2GB | 10GB |
-| Medium | 50 | 100 | 4 cores | 4GB | 50GB |
-| Large | 200 | 500 | 8 cores | 8GB | 200GB |
+| Small (memory measured) | 10 | 20 | 2 cores (estimate) | 512 MiB `mem_limit` (measured peak 56.81 MiB) | 20 GiB preflight minimum (module 35) |
+| Medium (estimated, unmeasured) | 50 | 100 | 4 cores | 4 GB | 50 GB |
+| Large (estimated, unmeasured) | 200 | 500 | 8 cores | 8 GB | 200 GB |
+
+> Small-tier memory is measured; CPU and Medium/Large rows are unmeasured estimates. Re-run the load harness before quoting larger tiers. Preflight in module 35 requires a data volume of at least 20 GiB.
 
 ## Resource Budget
 
@@ -89,10 +88,12 @@ Port allocation:
 
 | Service | Port | Notes |
 |---------|------|-------|
-| Host signaling WS | configurable, default 8080 | WebSocket signaling |
-| Server relay | configurable | Media relay port |
-| TURN/STUN | 3478-3480 UDP+TCP | coturn defaults |
-| WebRTC media | 49152-65535 UDP | ephemeral port range |
+| Server API/WS | 9800 TCP | HTTP/WS; shipped stack publishes 443 via Caddy |
+| Host signaling WS | configurable | WebSocket signaling / local host config page |
+| SFU media | 20000 UDP | mediasoup WebRtcServer single port |
+| Legacy PlainTransport | 40000-40100 UDP | rollback/legacy path only |
+
+> TURN/STUN and a wide 49152-65535 ephemeral range are not part of the current shipped SFU topology; open only `20000/udp` for media forwarding (plus legacy 40000-40100 if needed for rollback).
 
 Bandwidth reference:
 - 720p@30 H.264: ~2-4 Mbps
@@ -176,22 +177,13 @@ with larger ROOMS/PER_ROOM to measure medium/large peaks.
 - Structured JSON, fields: timestamp/level/msg + business fields
 - Uses the `tracing-subscriber` JSON formatter (integrated in Phase 2)
 
-### Export
+### Export (current implementation)
 
-| Phase | Approach | Notes |
-|-------|----------|-------|
-| Phase 1 | File + stdout | `tracing-subscriber` JSON to file, Docker stdout to `docker logs` |
-| Phase 2 | OpenTelemetry OTLP | the `opentelemetry-otlp` crate, exporting to an OTel Collector |
-| Phase 3 | Loki/Promtail | Lightweight; integrates with the existing Prometheus stack |
+Logs are captured by oxmgr into `run/logs/*.{out,err}.log` inside the deployment tree/container; they are not exported through the Docker logs driver and there is no OpenTelemetry/Loki pipeline in the current stack. Access/audit records use the server's structured JSON log lines and application audit events.
 
-### Retention Policy
+### Retention Policy (current implementation)
 
-| Log type | Retention | Notes |
-|----------|-----------|-------|
-| Application logs | 30 days | SFU operations, signaling, errors |
-| Access logs | 90 days | API request audit |
-| Alert logs | 180 days | Incident tracing |
-| System logs | 7 days | systemd/journald auto-rotation |
+Retention is enforced by the in-container server-diag janitor and its configuration (byte caps, generation count, quota/TTL); see module 35 for the volume layout and janitor settings. The historical 30/90/180/7-day table is not configured in the current stack.
 
 ### Key Log Points
 
@@ -205,6 +197,6 @@ with larger ROOMS/PER_ROOM to measure medium/large peaks.
 
 ## Phase Dependencies
 
-- Phase 3 Component framework: /metrics endpoint, tracing span integration
-- Phase 4 Admin Dashboard: ops panel (Dashboard, Rooms)
-- Phase 2 mediasoup SFU: media quality metrics (loss rate, jitter, RTT)
+- Core observability endpoints (`/metrics`, `/health`, `/ready`, `/stats`) are implemented; tracing span integration exists in logging.
+- Admin Dashboard: ops panel (Dashboard, Rooms) — see module 16.
+- mediasoup SFU quality metrics (loss rate, jitter, RTT) — proposed additions, not yet exported.

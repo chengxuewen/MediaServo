@@ -30,7 +30,7 @@ session.rs:133-137), control DataChannels (in the `mediaservo::client` / host co
 
 Three layers: the C++ RAII thin layer (header-only, zero compilation) → the stable C ABI face (opaque
 handles + int error codes + the struct_size gate) → the Rust `mediaservo-field` crate (dependency direction
-`field → webrtc + link + deck`, lib.rs:8, C21 one-way acyclic). Each handle embeds a shared multi-thread
+`field → webrtc + link` (D311 ruling B cut the deck dependency and re-export; `gate-no-deck.sh` guards it), lib.rs:8, C21 one-way acyclic). Each handle embeds a shared multi-thread
 tokio runtime (worker_threads=2, lib.rs:129-135); every C call `block_on`s the same instance — the WS read
 loop and other background tasks live on it (review R1: a per-call runtime would cancel tasks on return,
 killing the session).

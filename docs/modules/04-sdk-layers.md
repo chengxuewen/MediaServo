@@ -1,7 +1,7 @@
 # SDK Layers & Architecture
 
 > MediaServo's third-party integration SDK uses the **four-SDK master architecture**: link (connection) / field (composed sessions) / client (cockpit-side consumption orchestration) / deck (media data).
-> Related decisions: D222-D234 (2026-08-13/14, superseding the D65-D69/D82 dual-facade model; D230-232 revised to static direct-link/composed SDK/consumer positioning; D233 single-layer session-style API; D234 calling conventions)
+> Related decisions: D222-D234 (2026-08-14, superseding the D65-D69/D82 dual-facade model; D233 single-layer session-style API; D234 calling conventions); **D311 (2026-12-09, ruling B) supersedes D230 and cuts the field→deck dependency/re-export** — field = session SDK (webrtc + link)
 > **Public API contract**: [20-sdk-api-contract.md](20-sdk-api-contract.md) (link/field/client/deck interface signatures + C ABI binding forms)
 
 ---
@@ -9,30 +9,31 @@
 ## Architecture Overview
 
 ```
-mediaservo-link (connection surface, pure Rust)      mediaservo-deck (media data surface, dual form)
+mediaservo-link (connection surface, pure Rust)      mediaservo-deck (media data surface)
   ▲ rlib                                               ├─ rlib: standalone app use
-  │                                                    ├─ rlib full: field static dep (**default**)
-mediaservo-webrtc (abstraction layer, C12)             └─ cdylib: deck-full.so (optional dlopen, OTA)
+  │                                                    └─ cdylib: deck-full.so (optional dlopen, OTA)
+mediaservo-webrtc (abstraction layer, C12)
   ▲ backend-webrtc-sys / backend-webrtc-rs
   │
-mediaservo-field (composed SDK = webrtc + link + deck)
+mediaservo-field (session SDK = webrtc + link, D311)
   ├─ Media: push/pull (backend-webrtc-sys)
   ├─ Comms: signal/frame_bus/auth (re-export link)
-  └─ Capture: MediaDevices/VideoSource (re-export deck[source])
-      │ static dependency (merged at build time, self-contained at runtime)
+  └─ no deck dependency / no deck re-export (gate-no-deck enforces this)
+      │
       ▼
-mediaservo-client (cockpit-side consumption orchestration) ── depends on field ── (+ deck playback integration)
+mediaservo-client (cockpit-side consumption orchestration)
+  current Cargo deps: common + link + webrtc (no field/deck dependency yet)
 ```
 
-Dependency direction is strictly one-way and acyclic: `field → webrtc + link + deck`; `client → field`; deck independent in dual form.
+Dependency direction is strictly one-way and acyclic: `field → webrtc + link` (plus common/media/codec runtime deps; no deck); `deck` is independent; `client` currently depends on common + link + webrtc.
 
 ## 1. Responsibilities of the Four SDKs
 
 | SDK | crate | Responsibility | C ABI Prefix |
 |-----|-------|----------------|--------------|
 | **link** | `mediaservo-link` | frame_bus (two-sided frame bus + Registry), signal (WS signaling client), auth integration (reuses common PSK/JWT), dc (Phase 2, webrtc backend) | `mediaservo_link_*` |
-| **field** | `mediaservo-field` | **Composed SDK**: push/pull (webrtc via mediaservo-webrtc, C12) + re-export link (SignalClient/FrameBus/auth) + re-export deck (MediaDevices/VideoSource/CameraSource) — one-line dependency, complete closed loop | `mediaservo_field_*` |
-| **client** | `mediaservo-client` | **Consumption orchestration**: VideoRenderer (GPU interop), multi-session orchestration, Input Forward/telemetry bindings, deck playback integration | `mediaservo_client_*` (batch-1b final form, 28 symbols, see note below) |
+| **field** | `mediaservo-field` | **Session SDK (D311 ruling B)**: push/pull (webrtc via mediaservo-webrtc, C12) + re-export link (SignalClient/FrameBus/auth); capture/record/playback live in mediaservo-deck directly — no deck dependency or re-export | `mediaservo_field_*` |
+| **client** | `mediaservo-client` | **Consumption orchestration**: VideoRenderer (GPU interop), multi-session orchestration, Input Forward/telemetry bindings; current Cargo deps are common + link + webrtc (deck playback integration is design-state, not a current Cargo dependency) | `mediaservo_client_*` (batch-1b final form, 28 symbols, see note below) |
 | **deck** | `mediaservo-deck` | source (camera/mic/desktop, GStreamer), codec (FFmpeg static), record (mux to disk), playback (replay/fast-forward) | `mediaservo_deck_*` |
 
 > **client C ABI batch-1b final-form note (S6)**: the prefix was fully renamed `ms_client_*` → `mediaservo_client_*` (⚠ breaking,
@@ -51,20 +52,19 @@ Dependency direction is strictly one-way and acyclic: `field → webrtc + link +
 | Form | Delivery | Usage |
 |------|----------|-------|
 | **rlib static** | `mediaservo-deck` (full) | Standalone app use (capture+record+playback closed loop, no WebRTC) |
-| **rlib static full** | field static dependency (**default**) | Embedded in the field composed SDK (FFmpeg without OpenSSL → no BoringSSL conflict) |
-| **cdylib plugin** | `deck-full.so` (built separately in CI) | Optional dlopen (only if standalone OTA upgrade / swappable implementation needs arise) |
+| **cdylib plugin** | `deck-full.so` (built separately) | Optional dlopen (only if standalone OTA upgrade / swappable implementation needs arise) |
 
-field→deck **static direct-link is the default** (D231 revising D224): FFmpeg's default features exclude `build-lib-openssl` (verified) → zero overlap with libwebrtc(BoringSSL) → the primary dlopen motivation (static symbol isolation) disappears; dlopen remains an optional OTA evolution (D13 PluginManager carrier, same pattern as Janus; interface reserved, not implemented in MVP).
+D311 ruling B **cut the field→deck dependency and re-export**: field is the session SDK (webrtc + link); consumers needing capture/record/playback depend on `mediaservo-deck` directly. FFmpeg's default features still exclude `build-lib-openssl`, keeping deck compatible with BoringSSL-based WebRTC when both are linked by an application; `gate-no-deck.sh` guards that the dependency edge does not return.
 
 ## 3. Consumption Matrix
 
 | Consumer | Dependency | Capabilities |
 |----------|------------|--------------|
-| Vehicle push integrator | `field` | Push + capture (deck[source]) + signaling + frame bus, one-line dependency |
+| Vehicle push integrator | `field` (+ `deck` if capture needed) | Push + signaling + frame bus; capture comes from deck directly (no deck re-export through field) |
 | ROS nodes / frame subscription / pure control | `link` | Frame subscription, signaling, DC (zero media dependency) |
 | Capture + record (local surveillance) | `deck` | Direct capture and record, no WebRTC |
-| Push + record (same process) | `field` + deck (static full) | Sessions + codec/record-playback (static direct link) |
-| Cockpit app / tablet | `client` | Pull + render + playback (deck playback statically integrated) |
+| Push + record (same process) | `field` + `deck` (two direct deps) | Sessions (field) + codec/record-playback (deck); no field→deck edge |
+| Cockpit app / tablet | `client` | Pull + render + control; deck playback integration is design-state |
 
 ## 4. Process Topology
 
@@ -79,11 +79,11 @@ field→deck **static direct-link is the default** (D231 revising D224): FFmpeg'
 
 ## 6. Conflict Discipline (continuing PIT-71, updated 2026-08-13)
 
-1. FFmpeg static symbol isolation: deck's FFmpeg must not enable `build-lib-openssl`/`build-zlib` (verified: openssl absent by default → zero overlap with BoringSSL); field→deck is a **static default dependency** (not a plugin)
+1. FFmpeg static symbol isolation: deck's FFmpeg must not enable `build-lib-openssl`/`build-zlib` (verified: openssl absent by default → zero overlap with BoringSSL); field no longer depends on or re-exports deck (D311 ruling B; `gate-no-deck.sh`)
 2. zlib/third-party: FFmpeg uses the system dynamic zlib; x264/openh264/opus intersections with the libwebrtc dependency set verified item by item
 3. Capture goes GStreamer dynamic (D64 v4l2src) + Rust doesn't export symbols by default → zero overlap with BoringSSL
 4. Plugin loading RTLD_LOCAL (GLOBAL forbidden); the main process exports no symbols (no -rdynamic); version handshake (dlopen/OTA mode only)
-5. Link-conflict matrix in CI: field standalone / deck standalone / field+deck[source] static / **field+deck-full static (new default)** / (future) field+deck-full plugin
+5. Link-conflict matrix in CI: field standalone / deck standalone / field + deck as separate direct dependencies (application links both) / field + webrtc; there is no field+deck-full static edge after D311
 
 ## 7. Application-Layer Consumers
 
@@ -98,9 +98,10 @@ field→deck **static direct-link is the default** (D231 revising D224): FFmpeg'
 **Binding naming family** (D227): C=`-c`, C++=`-cxx`, Python=`-py` (dual backend: plain ctypes + pyo3 bottleneck), future Android=`-jni`. Bindings are created as each SDK lands (YAGNI).
 
 ```
-crates/      → core+SDK+apps (link/field/deck/client SDK cores + the existing 7)
+crates/      → core+SDK+apps (link/field/deck/client SDK cores + the other 8 crates)
 bindings/c/  → mediaservo-{link,field,deck,client}-c    (workspace member)
 bindings/cxx/→ mediaservo-{link,field,deck,client}-cxx  (workspace member)
+bindings/node/→ mediaservo-node                          (workspace member, napi-rs)
 bindings/python/ → mediaservo_{link,field,deck,client}/ (not a cargo member, pure py)
 ```
 
@@ -129,20 +130,20 @@ For the link-conflict discipline and cross-language comparison tests (c/cxx/py/p
 
 | Phase | Scope |
 |-------|-------|
-| **MVP** | link + field + deck[source] (push chain: capture→FrameBus→webrtc-sys→SFU); no deck codec/record-playback; host single-process composed chain proven |
-| **Phase 2** | deck lands (source/codec/record/playback) static direct-link; recorder-worker (dual encode); link matrix in CI |
-| **Phase 3** | client SDK consumer delivery (rendering/multi-session); cockpit FrameBus publishing; binding system lands (c/cxx crates + py dual backend); Android JNI |
+| **MVP** | link + field + deck[source] (push chain: capture→FrameBus→webrtc-sys→SFU); host single-process composed chain proven |
+| **Phase 2** | deck lands (source/codec/record/playback) as an independent crate; recorder-worker (dual encode); link matrix in CI; field remains session-only per D311 |
+| **Phase 3** | client SDK consumer delivery (rendering/multi-session); cockpit FrameBus publishing; binding system lands (c/cxx + node; Python wrapper); Android JNI |
 
 ## 12. Dependency-Era Semantics (build time vs runtime)
 
 | Dependency | Build time | Runtime |
 |------------|-----------|---------|
 | link (rlib) | Statically merged into the field binary | Self-contained (zero extra .so, pure Rust) |
-| deck (rlib) | Statically merged into the field binary | Rust code self-contained; **GStreamer system libraries are a runtime environment dependency** (not a crate) |
+| deck (rlib) | Linked only when the application depends on mediaservo-deck directly (no field→deck edge) | Rust code self-contained; **GStreamer system libraries are a runtime environment dependency** (not a crate) |
 | webrtc (.a + BoringSSL) | Statically merged | Self-contained |
 | deck-full.so (optional plugin/OTA) | Not linked | Loaded at runtime in OTA mode only |
 
-**Deployment form**: vehicle-side field = a single executable (containing all link+deck+libwebrtc code) + the GStreamer system environment. **The only dynamic dependency entry point = GStreamer**; everything else is static.
+**Deployment form**: field is a session SDK (link + webrtc); applications that also need capture/record/playback link mediaservo-deck directly. Where deck is linked, **GStreamer system libraries are a runtime environment dependency**; the field+libwebrtc path itself has no GStreamer dependency.
 
 ## 13. deck vs codec (not a replacement, D229)
 

@@ -1,6 +1,6 @@
 # Security Architecture
 
-> Status: pre-Phase 4 design | Consolidates: D116 (STRIDE-Lite) + D-SEC-01 (mTLS+TLS+audit) + D117 (E-Stop) + D130 (AuthProvider) | Created per doc-audit CR5
+> Status: current implementation notes + planned hardening (updated 2026-12-16) | Consolidates: D116 (STRIDE-Lite) + D-SEC-01 (mTLS+TLS+audit) + D117 (E-Stop) + D130 (AuthProvider, design-state) + D298 (platform OIDC)
 
 ## Threat Model (STRIDE-Lite, D116)
 
@@ -16,25 +16,31 @@
 ## Authentication Architecture
 
 ```
-Client → JWT (from AuthProvider login) → WebSocket upgrade
-       → Token in HTTP header: Authorization: Bearer <jwt>
-       → AuthComponent validate(token) → User + Permissions
+Client → /api/auth/login (accounts.yaml) or /api/auth/exchange (API key) → HS256 JWT
+       → REST protected routes: Authorization: Bearer <jwt>
+       → WebSocket connect: PSK (server.yaml / MEDIASERVO_PSK) + device auth envelope
+Platform mode: external OIDC provider contract (D298; design-state)
 ```
 
-## JWT Token Lifecycle
+The implemented server does not use an embedded database or the `AuthProvider` trait; those are design-state abstractions (`modules/05-auth-permissions.md`).
+
+## JWT Token Lifecycle (current implementation)
 
 | Stage | Description | Config |
 |-------|-------------|--------|
-| Issuance | AuthComponent.login() → JWT | exp: 24h |
-| Validation | validate() on every API/WS request | — |
-| Refresh | POST /admin/api/auth/refresh → new token | exp: 24h |
-| Revocation | DELETE /admin/api/auth/revoke → blacklist (SQLite) | Effective immediately |
-| Rotation | JWT_SECRET rotated periodically → all tokens invalidated | 30 days |
+| Issuance (login) | `POST /api/auth/login` verifies `accounts.yaml` → HS256 JWT | exp is hardcoded to 12h (`admin.rs` `ttl = 12 * 3600`) |
+| Issuance (API key) | `POST /api/auth/exchange` trades an API key for a JWT | `api_token_ttl_secs` (default 43200s = 12h) |
+| Validation | HS256 verification on protected API requests; WS connect uses PSK + device auth | — |
+| Refresh | **Not implemented** (no `/api/auth/refresh` route) | — |
+| Revocation | **Not implemented for issued JWTs**; revoking an API key blocks future exchanges, while issued JWTs expire naturally | — |
+| Rotation | JWT secret is changed in `server.yaml` + restart; no `kid`/dual-key coexistence is implemented yet | Manual |
+| Password storage | `accounts.yaml` stores `sha256(username:password)` (unsalted SHA-256 — security debt; argon2 is planned, not implemented) | — |
+| Secret constraint | `jwt_secret` and `admin_jwt_secret` must be equal for account auth to take effect; otherwise account auth silently falls back to PSK | — |
 
-## mTLS (Phase 2)
+## mTLS (planned Phase 2)
 
-- Phase 1: Server-side TLS (rustls) + HTTP Basic Auth as an alternative
-- Phase 2: bidirectional mTLS, encrypted peer-to-peer communication
+- Current: TLS termination via Caddy in the shipped container stack or built-in rustls when `tls.cert_path`/`tls.key_path` are configured (see module 19); no HTTP Basic Auth is implemented
+- Planned Phase 2: bidirectional mTLS, encrypted peer-to-peer communication
 - Certificates: X.509, ECDSA P-256, 90-day validity
 
 ## Certificate Lifecycle Management
@@ -49,10 +55,11 @@ Key rotation policy:
 
 | Key type | Rotation period | Coexistence window | Trigger |
 |----------|-----------------|--------------------|---------|
-| WS PSK | 30 days | 24h | Manual/config reload |
-| JWT signing key | 90 days | 24h (kid header) | Manual |
-| TLS private key | 90 days | 0 (instant switch) | Manual/ACME |
-| HMAC control-command key | 30 days | 1h (old-frame replay window) | Manual |
+| WS PSK | On demand | None (existing connections keep the PSK they connected with; no dual-key window) | Admin `POST /api/admin/psk` hot rotation (writes `server.yaml`) |
+| JWT signing key | Manual | None implemented (kid coexistence planned) | Edit `server.yaml` + restart |
+| TLS private key | 90 days recommended | 0 (instant switch) | Manual/ACME; see module 19 |
+| HMAC control-command key | 30 days recommended | Planned 1h replay window | Manual |
+| Device admission | Per-device pubkey (no shared secret) | n/a | Device pubkey enrollment / revocation |
 ## Audit Event Schema
 
 ```json
@@ -67,26 +74,29 @@ Key rotation policy:
 }
 ```
 
-- Phase 1: audit logs → stdout (journald)
-- Phase 2: audit logs → SQLite (admin queryable)
+- Current: audit logs → stdout/stderr (captured in oxmgr `run/logs/*.log`)
+- Future: queryable audit store (no SQLite database exists currently)
 
 ## WebSocket PSK Rotation
 
-- Phase 1: static PSK (env var), changed on service restart
-- Phase 2: dynamic rotation, negotiating a new PSK every 24h
+Current implementation:
 
-### PSK Rotation Runbook (doc-audit L5)
+- Seed: `MEDIASERVO_PSK` env value (or lifecycle bootstrap) is validated against 16-256 chars matching `[A-Za-z0-9_-]`; the runtime PSK is persisted in `server.yaml` and read at WS connect.
+- Hot rotation: admin-only `GET/POST /api/admin/psk` validates the new value (8-128 chars, no whitespace) and updates memory via an `Arc<RwLock>`, writing back `server.yaml` first (disk-first, memory-second), then emits `AuditEvent::PskRotated` and warns that all hosts must sync the new PSK. Existing connections are not dropped; new connections use the new value.
+- Planned (not implemented): dual-key coexistence (`MEDIASERVO_PSK_OLD`/24h overlap) and automatic periodic rotation.
 
-> Current state [verified]: signaling.rs:173-177 reads a **single** `MEDIASERVO_PSK` env at connection time; the **dual-key coexistence mechanism is not implemented** (Phase 2 design); rotation today = restart with a new key.
+### PSK Rotation Runbook
 
 | Step | Action | Verification |
 |------|--------|--------------|
-| 0. Precondition | Confirm the server log shows AuditEvent (AuthSuccess/AuthFailure) | `grep AuthSuccess` in logs |
-| 1. Generate | `openssl rand -hex 32` generates the new PSK | Length 64 hex |
-| 2. Switch | Set the new `MEDIASERVO_PSK` → restart the server (Phase 1 semantics) | Old connections drop, new connections AuthSuccess |
-| 3. Coexistence window | [Planned] `MEDIASERVO_PSK_OLD` dual-HMAC validation (change point at signaling.rs:174-176), tolerating un-reconnected clients for 24h | No AuthFailure growth within the window |
-| 4. Cleanup | After the window remove OLD; production compose drops the hardcoded psk → `env_file`/secret (docker-compose.yml:10) | `grep -rn "mediaservo-dev"` matches only test files |
-| 5. Rollback | On failure restore the old env and restart (Phase 1 has no in-window rollback; step 3's OLD mechanism is the key enabler) | Connections recover |
+| 0. Precondition | Confirm admin credentials and current PSK work | `GET /api/admin/psk` (admin only) |
+| 1. Generate | `openssl rand -hex 32` (recommended 16-256 `[A-Za-z0-9_-]` chars to satisfy both seed and API rules) | Length 64 hex |
+| 2. Rotate | Call `POST /api/admin/psk` as admin; `server.yaml` is written before memory updates | Response success + `PskRotated` audit event |
+| 3. Sync hosts | Update each host's stored PSK and reconnect; existing connections are not dropped automatically | New connections authenticate; old ones fail on reconnect |
+| 4. Rollback | Rotate back to the previous value through the same endpoint (no in-window dual-key rollback) | Connections recover after hosts sync |
+| 5. Deployment seed | Production compose/env must not keep a default dev PSK; use `env_file`/secret injection | No committed default in production config |
+
+> Length note: lifecycle env validation accepts 16-256 chars, while the hot-rotation API currently accepts 8-128; use 16-256 chars to satisfy both until the limits are unified.
 
 ## SFU Media-Plane Security (doc-audit M7)
 
@@ -129,16 +139,21 @@ STRIDE-Lite table extension (media-plane rows):
 - [Verified] The existing AuditEvent (audit.rs:32-34) covers the signaling layer.
 - [Planned] Audit events for SFU actions (produce/consume/connect).
 
-## Rate Limiting
+## Rate Limiting (current implementation)
 
-| Endpoint | Limit | Window |
-|----------|-------|--------|
-| /admin/api/auth/login | 5 req | 1min |
-| /admin/api/* | 100 req | 1min |
-| /api/* | unlimited | — |
+Only `/api/auth/login` and `/api/auth/exchange` are rate-limited: a tower-governor token bucket with 2 req/s refill and burst 5, using `GlobalKeyExtractor` (one global bucket for the whole service, not per-IP). There is no governor on `/admin/api/*` or general `/api/*`; the config `rate_limit` per-IP governor is currently commented out/disabled in `main.rs`.
 
-## Phase Dependencies
+| Surface | Limit | Scope |
+|---------|-------|-------|
+| `/api/auth/login` | 2 req/s refill, burst 5 | Global single bucket |
+| `/api/auth/exchange` | 2 req/s refill, burst 5 | Global single bucket |
+| `/admin/api/*` | Not rate-limited | — |
+| Other `/api/*` | Not rate-limited | — |
 
-- Phase 3 Component framework: AuthComponent (JWT + rate limiting)
-- Phase 4 Admin Dashboard: login/logout/session-expiry UX
-- Phase 2 mediasoup SFU: signaling-layer mTLS
+> Security debt: a global bucket lets one client exhaust login capacity for everyone; per-IP limiting and admin-API throttling are backlog items.
+
+## Phase Dependencies (backlog)
+
+- Component framework `AuthComponent` (JWT + rate limiting): design-state, not implemented as a separate crate
+- Admin Dashboard: login/logout/session-expiry UX
+- mediasoup SFU: signaling-layer mTLS (planned)

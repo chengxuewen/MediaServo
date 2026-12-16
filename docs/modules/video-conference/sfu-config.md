@@ -1,5 +1,7 @@
 # SFU Configuration & Tuning
 
+> **Historical snapshot (pre-D126, 2026-07-16)**: early design, not current SFU configuration guidance; see [../33-sfu-mediasoup-integration.md](../33-sfu-mediasoup-integration.md) and [../35-container-ops-manual.md](../35-container-ops-manual.md) for current deployment/configuration.
+
 ## 1. mediasoup Worker Configuration
 
 ```javascript

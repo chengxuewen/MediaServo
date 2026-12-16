@@ -1,5 +1,7 @@
 # Video Conference Architecture
 
+> **Historical snapshot (pre-D126, 2026-07-16)**: early design, not current API/deployment guidance; references retired crate names/protocols. See [../README.md](../README.md) and [../../architecture.md](../../architecture.md) for current contracts.
+
 ## 1. Component Architecture
 
 ```

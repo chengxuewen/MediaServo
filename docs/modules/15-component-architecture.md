@@ -1,6 +1,6 @@
 # 15. Component Architecture
 
-> Status: Phase 1 design | Related decisions: D126–D134 | **Phase numbering note**: this document uses the phase numbering of phase3-production/plan.md. The Component framework = Phase 3, Plugin = Phase 5.
+> Status: design-state (D126–D134) | Canonical status vocabulary: implemented / design-state / planned. The Component trait is not extracted into a separate crate in the current 12-crate workspace (historical `phase3-production/plan.md` labels are not readiness guarantees).
 
 ## The Three-Layer Logical Abstraction Model
 
@@ -163,7 +163,7 @@ pub trait AuthProvider: Send + Sync {
 | Deployment | Multiprocess (systemd/K8s outer supervision) |
 | Serialization | Decided by the ZenohBus implementation |
 | Route registration | mount_routes() API |
-| Admin UI | React 19 + Ant Design 5 SPA |
+| Admin UI | React 18 + `@mediaservo/ui` + lucide-react SPA (D197; no Ant Design) |
 
 ## Related Decisions
 

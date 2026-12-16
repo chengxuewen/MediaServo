@@ -1,11 +1,11 @@
 # SFU — mediasoup Integration
 
- Status: Phase 3 implemented | Related decisions: D138, D198 | Updated: 2026-07-31
+ Status: implemented (Phase 3 surface) | Related decisions: D138, D198 | Updated: 2026-12-16
 
  Design evolution: Phase 2 once designed the Host to use PlainRtp (RTP/UDP direct, see below); Phase 3 unified on WebRtcTransport.
 ## Overview
 
-mediasoup-sys v0.22 serves as the MediaServo SFU server, forwarding media streams Host→Server→Remote within a Room. All operations are encapsulated in `SfuComponent`.
+mediasoup-sys 0.14.1 (mediasoup 0.24.1) serves as the MediaServo SFU server, forwarding media streams Host→Server→Remote within a Room. All operations are encapsulated in `SfuComponent`.
 
 ## Core Concept Mapping
 
@@ -24,7 +24,7 @@ mediasoup-sys v0.22 serves as the MediaServo SFU server, forwarding media stream
 ```
 SfuComponent::init()
   ├─ WorkerPool (one Worker per CPU core)
-  ├─ Worker::create({ rtcMinPort: 40000, rtcMaxPort: 49999 })
+  ├─ Worker::create (WorkerSettings::default(); WebRtcServer single port 20000/udp; legacy PlainTransport 40000-40100/udp)
   └─ Listen on "died" → auto restart
 ```
 Crash recovery: mark the Router dead → RoomManager notifies Remotes to reconnect → WorkerPool::respawn → Remotes rebuild Transport + Consumer.

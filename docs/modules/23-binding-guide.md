@@ -1,6 +1,6 @@
-# Binding Matrix Usage Guide (link / deck / field × C / C++ / Python)
+# Binding Matrix Usage Guide (link / deck / field / client × C / C++ / Python / Node)
 
-> **Positioning**: the multi-language consumption layer of MediaServo's three SDKs (link device-side IPC, deck media data surface, field composed push surface). **The C ABI is the contract foundation**; C++/Python are thin wrappers on top (D227).
+> **Positioning**: the multi-language consumption layer of MediaServo's four SDKs (link device-side IPC, deck media data surface, field session push/pull surface, client cockpit consumption surface). **The C ABI is the contract foundation**; C++/Python/Node are thin wrappers on top (D227).
 >
 > **Related**: [20-sdk-api-contract.md](../modules/20-sdk-api-contract.md) §7, [22-field-guide.md](../modules/22-field-guide.md),
 > D227 (binding family c/cxx/py), D240 (single dynamic library), D241 (soname + ABI stability), D247 (mediaservo_ prefix), D248 (header strategy)
@@ -15,12 +15,15 @@ bindings/
 │   │   └── include/mediaservo/field.h     #   headers (hand-maintained, D248)
 │   ├── mediaservo-link-c/                 # → libmediaservo_link.so (signal + bus)
 │   │   └── include/mediaservo/link.h
-│   └── mediaservo-deck-c/                 # → libmediaservo_deck.so (camera/recorder/player)
-│       └── include/mediaservo/deck.h
+│   ├── mediaservo-deck-c/                 # → libmediaservo_deck.so (camera/recorder/player)
+│   │   └── include/mediaservo/deck.h
+│   └── mediaservo-client-c/               # → libmediaservo_client.so (cockpit consumption)
+│       └── include/mediaservo/client.h
 ├── cxx/
 │   ├── include/mediaservo/detail/result.hpp     # Shared Result (alias tl::expected, C++11 baseline)
 │   ├── include/mediaservo/3rdparty/tl/expected.hpp + NOTICE  # vendored (CC0, do not modify)
-│   └── mediaservo-{field,link,deck}-cxx/  # header-only RAII (namespace mediaservo::{field,link,deck})
+│   └── mediaservo-{field,link,deck,client}-cxx/  # header-only RAII (namespace mediaservo::{field,link,deck,client})
+├── node/rust/mediaservo-node/             # napi-rs binding crate (workspace member)
 └── python/mediaservo/                     # ctypes package (not a cargo member, D228)
     └── mediaservo/{_ffi,field,link,deck}.py
 ```
@@ -28,10 +31,10 @@ bindings/
 ## Build & Test (pixi tasks)
 
 ```bash
-pixi run build-c          # Three cdylibs + dev .so.<MAJOR> symlinks (D241 DT_NEEDED)
-pixi run test-cxx         # C++ three-SDK tests (g++ compile + assertions)
+pixi run build-c          # C ABI cdylibs + dev .so.<MAJOR> symlinks (D241 DT_NEEDED)
+pixi run test-cxx         # C++ SDK tests (g++ compile + assertions)
 pixi run test-py          # Python unittest (needs MEDIASERVO_LIB_DIR or env inheritance)
-pixi run parity-bindings  # Cross-language consistency (version/error-path assertions across all three)
+pixi run parity-bindings  # Cross-language consistency (version/error-path assertions across SDK bindings)
 pixi run abi-drift        # ABI drift gate (header declarations ↔ .so exports cross-check, D248)
 ```
 

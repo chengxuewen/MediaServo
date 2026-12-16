@@ -6,15 +6,19 @@
 
 ## 19.1 Overview
 
-MediaServo Phase 1 uses an **external TLS termination** strategy: the service process itself listens on plain HTTP/WS only; TLS is handled by a fronting reverse proxy (nginx/Caddy/Traefik). This follows 29-operations.md's design decision: "Phase 1: systemd socket activation + external TLS termination (nginx/Caddy)".
+MediaServo supports two TLS termination shapes:
+
+- **External termination (shipped container stack)**: the published container runs `mediaservo-server` + Caddy + oxmgr; Caddy terminates HTTPS in front of the plain-HTTP server on port 9800 (see modules 34 and 35).
+- **Built-in TLS (optional native path)**: when `ServerConfig.tls` (`cert_path` / `key_path`) is configured, the Server binds with `axum-server` + `rustls` and serves TLS directly; if no `tls` block is set it listens on plain TCP. Certificate/key loading is fail-fast at startup.
 
 This document provides:
-- Reverse proxy configuration examples (nginx / Caddy / Traefik)
+- Reverse proxy configuration examples (nginx / Caddy / Traefik) for external termination
+- Built-in TLS configuration notes
 - Correct CORS middleware configuration in axum
 - Notes on WebSocket proxying
 - Certificate management (self-signed dev vs Let's Encrypt production)
 
-**Current code status**: `tower-http`'s `cors` feature is declared in Cargo.toml but **not used in any .rs file**. The CORS middleware must be configured explicitly in `main.rs`. The server has no TLS dependency (no rustls/openssl) and listens on plain TCP.
+**Current code status**: `tower-http`'s `cors` feature is declared in Cargo.toml but **not used in any .rs file**; CORS middleware is not yet wired (`CorsLayer` is planned). The server has `rustls` + `tls-rustls` dependencies and a `tls.rs` config builder; `main.rs` selects `bind_rustls` when `config.tls` is set and plain TCP otherwise. Explicit TLS min-version/cipher configuration is not implemented (backlog).
 
 ## 19.2 Architecture Overview
 
@@ -35,11 +39,20 @@ Client (browser/GUI)
 ┌─────────────────────────────┐
 │  mediaservo-server (port 9800)│
 │  - axum HTTP + WS           │
-│  - CORS via CorsLayer       │
-│  - GovernorLayer (rate lim) │
-│  - No TLS built-in          │
+│  - CORS: CorsLayer planned  │
+│    (not wired yet)          │
+│  - login/exchange rate limit│
+│  - built-in rustls when     │
+│    tls.cert_path/key_path   │
+│    is configured            │
 └─────────────────────────────┘
 ```
+
+### 19.2.1 Built-in TLS Configuration
+
+Set `tls.cert_path` and `tls.key_path` in `server.yaml` to serve HTTPS directly from the Server (no fronting proxy required). The process fails fast at startup if either file cannot be loaded. When the fields are absent, the Server listens on plain TCP as shown above.
+
+Choose external termination (Caddy) for the shipped single-container stack and automatic certificate management; choose built-in TLS for native deployments that want one process and already manage certificates. Per-connection TLS min-version/cipher settings are not configurable yet.
 
 ## 19.3 CORS Configuration
 
@@ -142,9 +155,9 @@ CORS can be handled at **two layers**:
 
 **Recommended strategy**: handle CORS at the application layer (axum); the reverse proxy does only TLS termination + WebSocket proxying, adding no CORS headers. Double CORS headers cause browser errors.
 
-### 19.3.5 Configurable
+### 19.3.5 Configurable (proposed — not implemented)
 
-Add the CORS config to `ServerConfig`:
+Proposed CORS config for `ServerConfig` (the `CorsConfig` struct and `CorsLayer` wiring do not exist in code yet):
 
 ```rust
 // crates/mediaservo-common/src/config.rs
@@ -173,11 +186,11 @@ fn default_cors_allowed_origins() -> Vec<String> {
 
 | Service | Internal port | External port | Protocol | Notes |
 |---------|---------------|---------------|----------|-------|
-| Server API | `9800` | `443` (HTTPS) | HTTP/1.1 + WS upgrade | TLS terminated by the proxy |
+| Server API | `9800` | `443` (HTTPS) | HTTP/1.1 + WS upgrade | TLS by the proxy (shipped stack) or built-in rustls on 9800 |
 | Host signaling | `9801` | `9801` (direct) | WS | Host-side, usually not browser-facing |
 | Client UI | `9101` | not exposed | HTTP | Local GUI |
-| TURN/STUN | `3478-3480` | `3478-3480` | UDP+TCP | coturn |
-| WebRTC media | `49152-65535` | `49152-65535` | UDP | ephemeral |
+| SFU media | `20000` | `20000` | UDP | mediasoup WebRtcServer single port |
+| Legacy PlainTransport | `40000-40100` | `40000-40100` | UDP | rollback/legacy path only |
 
 ### 19.4.2 Nginx
 
@@ -486,12 +499,10 @@ mediaservo.example.com {
 
 ## 19.7 Phase Evolution
 
-| Phase | TLS strategy | CORS strategy | Certificate management |
+| Stage | TLS strategy | CORS strategy | Certificate management |
 |-------|--------------|---------------|------------------------|
-| Phase 1 | External termination (nginx/Caddy) | axum CorsLayer | Self-signed / manual Let's Encrypt |
-| Phase 2 | External termination + SFU DTLS | axum CorsLayer + config | certbot/Caddy auto-renewal |
-| Phase 3 | Built-in rustls (optional) | axum CorsLayer (kept) | rustls-acme integration |
-| Phase 4 | mTLS + built-in rustls | Kept | Built-in ACME client |
+| Current | External termination (Caddy in shipped stack) or built-in rustls (`tls.cert_path/key_path`) | Not wired (`CorsLayer` declared but unused) | Manual / proxy-managed |
+| Planned | TLS min-version/cipher config; mTLS | axum CorsLayer + config | ACME automation (e.g. rustls-acme/Caddy) |
 
 ## 19.8 Checklist
 
