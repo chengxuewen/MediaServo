@@ -198,11 +198,9 @@ pub fn admin_router(state: AdminState) -> Router {
         .route("/api/admin/events", get(ws_events));
     // H3: SFU management endpoints (exist only in the sfu-mediasoup build -- the native build has no SfuManager).
     #[cfg(feature = "sfu-mediasoup")]
-    {
-        router = router
-            .route("/api/admin/sfu/rooms", get(sfu_rooms))
-            .route("/api/admin/sfu/stats", get(sfu_stats));
-    }
+    let router = router
+        .route("/api/admin/sfu/rooms", get(sfu_rooms))
+        .route("/api/admin/sfu/stats", get(sfu_stats));
     router
         .with_state(state.clone())
         // PIT-103 (G2 side fix): the admin API previously had no auth at all (check_auth dead code) --

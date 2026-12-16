@@ -12,7 +12,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use mediaservo_diag::metadata::derived_fingerprint;
 use mediaservo_link::{FrameBus, FrameMeta, FrameTopic};
-use sha2::{Digest, Sha256};
 
 static DIAG_BUS: OnceLock<std::sync::Arc<FrameBus>> = OnceLock::new();
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -203,12 +202,6 @@ pub fn emit_exchange(
     publish(v)
 }
 
-/// Derived fingerprint of a raw token string (public helper for tests).
-pub fn fingerprint(raw: &str) -> String {
-    let d = Sha256::digest(raw.as_bytes());
-    d[..8].iter().map(|b| format!("{b:02x}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,7 +224,7 @@ mod tests {
         assert_eq!(v["key_fingerprint"], "keyfp");
         assert_eq!(v["result"], "success");
         let fp = &v["fingerprint"];
-        assert_eq!(fp.as_str().unwrap(), super::fingerprint(&token));
+        assert_eq!(fp.as_str().unwrap(), derived_fingerprint(&token));
     }
 
     #[test]

@@ -76,6 +76,10 @@ fn next_slice_path(out_dir: &Path, seq: &mut u64) -> PathBuf {
     }
 }
 
+fn room_replay_topic(room: &str) -> String {
+    format!("diag/room/{room}")
+}
+
 fn parse_manual_room(note: &str) -> Option<String> {
     let t = note.trim();
     if t.is_empty() {
@@ -104,7 +108,6 @@ struct DiagLoop<'a> {
     last_sample: Instant,
     last_seal: Instant,
     size_exceeded: bool,
-    _started: Instant,
     janitor_paths: &'a [PathBuf],
     last_janitor: Instant,
     rotated_last: Vec<(PathBuf, u64)>,
@@ -207,7 +210,6 @@ impl DiagLoop<'_> {
             TriggerSource::Manual(note) => (parse_manual_room(note), true),
             _ => (None, false),
         };
-        let ts = wall_ns();
         let flush: Vec<(String, Vec<mediaservo_diag::room_ring::RoomRingSample>)> = if is_manual {
             match room {
                 Some(r) if r != "all" && self.ring.room_len(&r) > 0 => {
@@ -220,7 +222,7 @@ impl DiagLoop<'_> {
             self.ring.flush_all()
         };
         for (rid, samples) in flush {
-            let topic = format!("mcap://room/{rid}");
+            let topic = room_replay_topic(&rid);
             let Ok(ch) = self.chan(&topic) else { continue };
             for s in samples {
                 let _ = self.writer.write_message(
@@ -230,7 +232,6 @@ impl DiagLoop<'_> {
                 );
             }
         }
-        let _ = (ts, rec);
     }
 
     fn on_frame(&mut self, frame: mediaservo_diag::bus_sink::LogFrame) {
@@ -372,6 +373,10 @@ fn run() -> Result<(), String> {
             0
         }
     };
+    let removed_tmp = mediaservo_diag::artifacts::cleanup_stale_slice_temps(&out_dir);
+    if removed_tmp > 0 {
+        println!("server-diag: removed {removed_tmp} stale slice temp file(s)");
+    }
     let safe_snapshot = safe_config_snapshot(&config_raw, SnapshotProfile::Server)?;
     println!(
         "server-diag: out={} slice={}s quota={}B floor={}B budget={}B({}) ring_est={}B",
@@ -414,7 +419,7 @@ fn run() -> Result<(), String> {
     println!("server-diag: subscribed {} restricted topics", topics.len());
 
     let mut seq = 1u64;
-    for _ in 0..1000 {
+    loop {
         let slice_start = Instant::now();
         let rt_cfg = watch.effective().clone();
         let slice_path = next_slice_path(&out_dir, &mut seq);
@@ -443,7 +448,6 @@ fn run() -> Result<(), String> {
             sys: &mut sys,
             proc_sampler: &mut proc_sampler,
             proc_cfg: &proc_cfg,
-            _started: slice_start,
             last_sample: Instant::now() - Duration::from_secs(10),
             last_seal: Instant::now(),
             size_exceeded: false,
@@ -460,8 +464,6 @@ fn run() -> Result<(), String> {
             watch.poll_once();
             loop_ctx.tick(&streams, &rt);
             std::thread::sleep(Duration::from_millis(50));
-            // Drain queued trigger records to /diag/event.
-            let _ = &loop_ctx.trigger;
         }
         let jan_stats =
             (loop_ctx.janitor_rotations, loop_ctx.janitor_failures, loop_ctx.janitor_degraded);
@@ -539,12 +541,22 @@ fn run() -> Result<(), String> {
             rt.block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
         }
     }
-    let _ = (_bus, config_path, out_dir);
-    Ok(())
 }
 
 fn main() {
     if let Err(e) = run() {
         fail(&e, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_replay_topic_maps_to_diag_room_channel() {
+        let topic = room_replay_topic("r1");
+        assert_eq!(topic, "diag/room/r1");
+        assert_eq!(mediaservo_diag::bus_sink::mcap_channel_for_topic(&topic), "/diag/room/r1");
     }
 }

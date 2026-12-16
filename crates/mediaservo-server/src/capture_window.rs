@@ -35,6 +35,28 @@ struct CaptureState {
 
 static STATE: OnceLock<Mutex<CaptureState>> = OnceLock::new();
 
+impl CaptureState {
+    fn new(out_dir: &Path, capture_dir: PathBuf, key: Result<CaptureKey, String>) -> Self {
+        Self {
+            out_dir: out_dir.to_path_buf(),
+            capture_dir,
+            key,
+            active: None,
+            opened: 0,
+            closed: 0,
+            rejected: 0,
+            failures: 0,
+            last_sweep: Instant::now(),
+        }
+    }
+}
+
+fn capture_paths(config_path: &Path) -> (PathBuf, PathBuf) {
+    let inst =
+        mediaservo_diag::paths::instance_root(config_path).unwrap_or_else(|| PathBuf::from("."));
+    (inst.join("var").join("diag-capture"), inst.join("etc").join("diag-capture.key"))
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -73,10 +95,7 @@ fn audit_capture(action: &str, detail: String) {
 /// (bad/missing key => capture fail-closed later, auth unaffected), create
 /// dir 0700, startup-sweep stale temp files.
 pub fn init(config_path: &Path, out_dir: &Path) {
-    let inst =
-        mediaservo_diag::paths::instance_root(config_path).unwrap_or_else(|| PathBuf::from("."));
-    let capture_dir = inst.join("var").join("diag-capture");
-    let key_path = inst.join("etc").join("diag-capture.key");
+    let (capture_dir, key_path) = capture_paths(config_path);
     let key = CaptureKey::load(&key_path);
     if let Err(e) = &key {
         tracing::warn!(path = %key_path.display(), "diag capture key unavailable (capture fail-closed): {e}");
@@ -88,17 +107,7 @@ pub fn init(config_path: &Path, out_dir: &Path) {
         let _ = std::fs::set_permissions(&capture_dir, std::fs::Permissions::from_mode(0o700));
     }
     let _ = sweep_capture_dir(&capture_dir, now_secs(), true);
-    let _ = STATE.set(Mutex::new(CaptureState {
-        out_dir: out_dir.to_path_buf(),
-        capture_dir,
-        key,
-        active: None,
-        opened: 0,
-        closed: 0,
-        rejected: 0,
-        failures: 0,
-        last_sweep: Instant::now(),
-    }));
+    let _ = STATE.set(Mutex::new(CaptureState::new(out_dir, capture_dir, key)));
 }
 
 fn close_active(st: &mut CaptureState, reason: &str) {
@@ -227,21 +236,9 @@ pub fn stats() -> Option<(u64, u64, u64, u64)> {
 /// Test-only/ops reset between tests in same process.
 #[cfg(test)]
 pub fn reset_for_test(config_path: &Path, out_dir: &Path) {
-    let inst =
-        mediaservo_diag::paths::instance_root(config_path).unwrap_or_else(|| PathBuf::from("."));
-    let capture_dir = inst.join("var").join("diag-capture");
-    let key = CaptureKey::load(&inst.join("etc").join("diag-capture.key"));
-    let _ = STATE.set(Mutex::new(CaptureState {
-        out_dir: out_dir.to_path_buf(),
-        capture_dir,
-        key,
-        active: None,
-        opened: 0,
-        closed: 0,
-        rejected: 0,
-        failures: 0,
-        last_sweep: Instant::now(),
-    }));
+    let (capture_dir, key_path) = capture_paths(config_path);
+    let key = CaptureKey::load(&key_path);
+    let _ = STATE.set(Mutex::new(CaptureState::new(out_dir, capture_dir, key)));
 }
 
 #[cfg(test)]

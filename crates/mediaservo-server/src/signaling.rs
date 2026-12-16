@@ -2791,6 +2791,9 @@ pub(crate) async fn apply_floor_event(
     // announce the base state (grants/mode) instead of relying on signals.
 
     let mut out_signals: Vec<FloorSignal> = Vec::new();
+    #[cfg(feature = "sfu-mediasoup")]
+    let mut no_media_peers: Vec<String> = Vec::new();
+    #[cfg(not(feature = "sfu-mediasoup"))]
     let no_media_peers: Vec<String> = Vec::new();
     let mut superseded = false;
     let mut rounds = 0usize;
@@ -2804,12 +2807,17 @@ pub(crate) async fn apply_floor_event(
             break;
         };
         // (1)-(3): pure decision; the borrow lives only inside this block.
-        let (round_signals, _grants) = {
+        let (round_signals, grants) = {
             let mut g = room.lock().await;
             let signals = g.apply(ev);
             let grants = g.state().grants().to_vec();
             (signals, grants)
         };
+        #[cfg(not(feature = "sfu-mediasoup"))]
+        let _ = grants;
+        #[cfg(feature = "sfu-mediasoup")]
+        let mut rolled_back = false;
+        #[cfg(not(feature = "sfu-mediasoup"))]
         let rolled_back = false;
         // (4): media plane, no state borrow held.
         #[cfg(feature = "sfu-mediasoup")]

@@ -101,8 +101,15 @@ fn status_text(e: &ArtifactEntry) -> &'static str {
     if e.kind == ArtifactKind::Slice && e.locked { "已锁定" } else { "已封口" }
 }
 
-fn role_of(claims: &JwtClaims) -> Option<CockpitRole> {
-    claims.role.as_deref().and_then(CockpitRole::parse)
+#[allow(clippy::result_large_err)]
+fn require_list_role(claims: &JwtClaims) -> Result<CockpitRole, Response> {
+    let Some(role) = claims.role.as_deref().and_then(CockpitRole::parse) else {
+        return Err(err(StatusCode::UNAUTHORIZED, "valid role required"));
+    };
+    if !role.can_list_diag() {
+        return Err(err(StatusCode::UNAUTHORIZED, "admin or dispatcher role required"));
+    }
+    Ok(role)
 }
 
 /// GET /api/admin/diagnostics (admin + dispatcher via middleware).
@@ -110,12 +117,10 @@ pub(crate) async fn list_diagnostics(
     State(state): State<AdminState>,
     Extension(claims): Extension<JwtClaims>,
 ) -> Response {
-    let Some(role) = role_of(&claims) else {
-        return err(StatusCode::UNAUTHORIZED, "valid role required");
+    let role = match require_list_role(&claims) {
+        Ok(r) => r,
+        Err(r) => return r,
     };
-    if !role.can_list_diag() {
-        return err(StatusCode::UNAUTHORIZED, "admin or dispatcher role required");
-    }
     let c = match ctx(&state) {
         Ok(c) => c,
         Err(r) => return r,
@@ -166,11 +171,8 @@ pub(crate) async fn diagnostics_status(
     State(state): State<AdminState>,
     Extension(claims): Extension<JwtClaims>,
 ) -> Response {
-    let Some(role) = role_of(&claims) else {
-        return err(StatusCode::UNAUTHORIZED, "valid role required");
-    };
-    if !role.can_list_diag() {
-        return err(StatusCode::UNAUTHORIZED, "admin or dispatcher role required");
+    if let Err(r) = require_list_role(&claims) {
+        return r;
     }
     let c = match ctx(&state) {
         Ok(c) => c,
@@ -255,6 +257,29 @@ fn tar_header(name: &str, size: u64, mtime: u64) -> [u8; 512] {
     h
 }
 
+fn stream_response(
+    content_type: &'static str,
+    filename: String,
+    rx: tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+) -> Response {
+    let stream =
+        futures_util::stream::unfold(
+            rx,
+            |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
+        );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"", filename.replace('"', "_")),
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("Referrer-Policy", "no-referrer")
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "response build failed"))
+}
+
 fn stream_file_response(
     std_file: std::fs::File,
     filename: String,
@@ -279,25 +304,7 @@ fn stream_file_response(
             }
         }
     });
-    let stream =
-        futures_util::stream::unfold(
-            rx,
-            |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
-        );
-    let mut resp = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{}\"", filename.replace('"', "_")),
-        )
-        .header(header::CACHE_CONTROL, "no-store")
-        .header("Referrer-Policy", "no-referrer")
-        .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "response build failed"));
-    let headers = resp.headers_mut();
-    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    resp
+    stream_response(content_type, filename, rx)
 }
 
 fn collect_bundle_files(dir: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>, String> {
@@ -358,22 +365,7 @@ fn stream_bundle_tar_response(bundle_dir: PathBuf, filename: String) -> Response
         }
         if tx.send(Ok(vec![0u8; 1024])).await.is_err() {}
     });
-    let stream =
-        futures_util::stream::unfold(
-            rx,
-            |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
-        );
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/x-tar")
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{}\"", filename.replace('"', "_")),
-        )
-        .header(header::CACHE_CONTROL, "no-store")
-        .header("Referrer-Policy", "no-referrer")
-        .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "response build failed"))
+    stream_response("application/x-tar", filename, rx)
 }
 
 /// GET /api/admin/diagnostics/download/:id?ticket=...

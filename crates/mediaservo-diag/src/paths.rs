@@ -5,7 +5,7 @@
 //! never the process cwd. `default_out_dir` is a caller parameter so host
 //! (`run/diag`) and server (`var/diag`) share one implementation.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Instance root for a config path. A parent directory named `etc` means
 /// `<inst>/etc/<cfg>` -> `<inst>`; any other layout resolves against the
@@ -67,26 +67,24 @@ pub fn resolve_for_compare(path: &Path) -> PathBuf {
     } else {
         std::env::current_dir().map(|c| c.join(path)).unwrap_or_else(|_| path.to_path_buf())
     };
-    let mut suffix = Vec::new();
-    let mut cur = abs.as_path();
-    loop {
-        if let Ok(canon) = std::fs::canonicalize(cur) {
-            let mut out = canon;
-            for part in suffix.iter().rev() {
-                out.push(part);
+    // Walk left-to-right so `..` is applied to the real path already resolved
+    // (including symlink targets), while missing components remain a lexical tail.
+    let mut out = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
             }
-            return out;
-        }
-        match cur.parent() {
-            Some(p) => {
-                if let Some(name) = cur.file_name() {
-                    suffix.push(name.to_os_string());
-                }
-                cur = p;
+            Component::Normal(name) => {
+                let candidate = out.join(name);
+                out = std::fs::canonicalize(&candidate).unwrap_or(candidate);
             }
-            None => return abs,
         }
     }
+    out
 }
 
 /// True when `a` equals or is nested under `b` (canonical/real path aware).
@@ -191,5 +189,28 @@ mod tests {
         let alias = tmp.path().join("alias");
         symlink(&diag, &alias).unwrap();
         assert!(check_diag_evidence_isolation(&alias.join("child"), &diag).is_err());
+    }
+
+    #[test]
+    fn dotdot_resolves_missing_intermediate_and_symlink_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        std::fs::create_dir_all(base.join("var/evidence")).unwrap();
+        let diag = base.join("var/diag/../evidence");
+        let ev = base.join("var/evidence");
+        // `var/diag` does not exist yet; `..` must still resolve to the real evidence dir.
+        assert_eq!(resolve_for_compare(&diag), resolve_for_compare(&ev));
+        assert!(paths_nested(&diag, &ev));
+        assert!(check_diag_evidence_isolation(&diag, &ev).is_err());
+
+        // POSIX: `alias` -> `real/sub`, so `alias/../evidence` is `real/evidence`.
+        let real = base.join("real");
+        std::fs::create_dir_all(real.join("sub")).unwrap();
+        let alias = base.join("alias");
+        symlink(real.join("sub"), &alias).unwrap();
+        assert_eq!(
+            resolve_for_compare(&alias.join("../evidence")),
+            resolve_for_compare(&real.join("evidence"))
+        );
     }
 }

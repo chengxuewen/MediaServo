@@ -44,18 +44,53 @@ sed -i 's/port: 9800/port: 19876/' "$OUT/etc/server.yaml"
 ./target/debug/server-diag run --config "$OUT/etc/server.yaml" --runtime "$OUT/etc/diag.runtime.yaml" \
     >"$TMP/diag.log" 2>&1 &
 DIAG_PID=$!
+DIAG_READY=0
 for _ in $(seq 1 80); do
-    grep -q "subscribed" "$TMP/diag.log" 2>/dev/null && break
+    if grep -q "subscribed" "$TMP/diag.log" 2>/dev/null; then
+        DIAG_READY=1
+        break
+    fi
     sleep 0.1
 done
+if [ "$DIAG_READY" -ne 1 ]; then
+    echo "FAIL: server-diag did not subscribe within timeout" >&2
+    tail -20 "$TMP/diag.log" >&2 || true
+    exit 1
+fi
 ./target/debug/mediaservo-server run --config "$OUT/etc/server.yaml" --token "$OUT/etc/link/server.token" \
     >"$TMP/server.log" 2>&1 &
 SERVER_PID=$!
+HEALTHY=0
 for _ in $(seq 1 40); do
-    curl --noproxy '*' -sf http://127.0.0.1:19876/health >/dev/null 2>&1 && break
+    if curl --noproxy '*' -sf http://127.0.0.1:19876/health >/dev/null 2>&1; then
+        HEALTHY=1
+        break
+    fi
     sleep 0.25
 done
-sleep 0.5
+if [ "$HEALTHY" -ne 1 ]; then
+    echo "FAIL: server health timeout" >&2
+    tail -20 "$TMP/server.log" >&2 || true
+    exit 1
+fi
+
+latest_slice() {
+    ls -1t "$OUT/var/diag"/*.mcap 2>/dev/null | head -1 || true
+}
+
+# Barrier: wait for one closed slice before sending requests; the requests
+# then fall into the following slice, independent of startup timing.
+FIRST_SLICE=""
+for _ in $(seq 1 120); do
+    FIRST_SLICE=$(latest_slice)
+    [ -n "$FIRST_SLICE" ] && break
+    sleep 0.25
+done
+if [ -z "$FIRST_SLICE" ]; then
+    echo "FAIL: no barrier closed mcap slice produced" >&2
+    tail -20 "$TMP/diag.log" >&2 || true
+    exit 1
+fi
 
 # synthetic disconnect/reconnect: failed login (audit auth_failure) then success (auth_success)
 curl --noproxy '*' -s -o /dev/null -X POST http://127.0.0.1:19876/api/auth/login \
@@ -63,32 +98,47 @@ curl --noproxy '*' -s -o /dev/null -X POST http://127.0.0.1:19876/api/auth/login
 sleep 0.3
 curl --noproxy '*' -s -o /dev/null -X POST http://127.0.0.1:19876/api/auth/login \
     -H 'content-type: application/json' -d '{"username":"admin","password":"drillpass"}' || true
-sleep 4
 
-# wait for a closed slice
+# Wait for the slice after the barrier (must contain the post-request events).
 SLICE=""
-for _ in $(seq 1 80); do
-    SLICE=$(find "$OUT/var/diag" -maxdepth 1 -name '*.mcap' -type f 2>/dev/null | head -1 || true)
-    [ -n "$SLICE" ] && break
+for _ in $(seq 1 120); do
+    CANDIDATE=$(latest_slice)
+    if [ -n "$CANDIDATE" ] && [ "$CANDIDATE" != "$FIRST_SLICE" ]; then
+        SLICE="$CANDIDATE"
+        break
+    fi
     sleep 0.25
 done
 if [ -z "$SLICE" ]; then
-    echo "FAIL: no closed mcap slice produced"; tail -20 "$TMP/diag.log" >&2; exit 1
+    echo "FAIL: no post-request closed mcap slice produced" >&2
+    tail -20 "$TMP/diag.log" >&2 || true
+    exit 1
 fi
 
-"$PY" - "$SLICE" <<'PYEOF'
+"$PY" - "$SLICE" "$FIRST_SLICE" <<'PYEOF'
 import sys
 from mcap.reader import make_reader
-path = sys.argv[1]
-topics = {}
-with open(path, "rb") as f:
-    r = make_reader(f)
-    for schema, channel, msg in r.iter_messages():
-        topics.setdefault(channel.topic, 0)
-        topics[channel.topic] += 1
+
+def read_topics(path):
+    topics = {}
+    with open(path, "rb") as f:
+        r = make_reader(f)
+        for schema, channel, msg in r.iter_messages():
+            topics.setdefault(channel.topic, 0)
+            topics[channel.topic] += 1
+    return topics
+
+path, first_path = sys.argv[1], sys.argv[2]
+topics = read_topics(path)
+first_topics = read_topics(first_path)
 print("slice channels:", sorted(topics))
-required = ["/diag/system", "/diag/audit", "/diag/sfu", "/diag/log/server"]
+print("barrier slice channels:", sorted(first_topics))
+# Post-request events must be on the post-request slice; /diag/sfu is 0.1 Hz
+# (initial publish only), so accept it on either the barrier or the selected slice.
+required = ["/diag/system", "/diag/audit", "/diag/log/server"]
 missing = [t for t in required if t not in topics]
+if "/diag/sfu" not in topics and "/diag/sfu" not in first_topics:
+    missing.append("/diag/sfu")
 if missing:
     print("FAIL: missing channels:", missing)
     sys.exit(1)

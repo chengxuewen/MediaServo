@@ -60,6 +60,9 @@ async fn tick(server: &SignalingServer, empty_since: &mut HashMap<String, Instan
 
     // Pass 2: classify rooms (locks are per-room; no map guard held).
     let mut due_timeout: Vec<String> = Vec::new();
+    #[cfg(feature = "sfu-mediasoup")]
+    let mut due_media: Vec<(String, String)> = Vec::new();
+    #[cfg(not(feature = "sfu-mediasoup"))]
     let due_media: Vec<(String, String)> = Vec::new();
     let mut empty_now: HashSet<String> = HashSet::new();
     for (room_id, room) in &rooms {

@@ -536,7 +536,8 @@ pub fn merge_manual_env(old_text: &str, new_text: &str) -> String {
             None => {
                 let anchor =
                     (start..end).find(|&i| lines[i].trim() == "[apps.logs]").unwrap_or(end);
-                lines.insert(anchor, format!("[apps.env]\n{line}"));
+                lines.insert(anchor, "[apps.env]".to_string());
+                lines.insert(anchor + 1, line);
             }
         }
     }
@@ -1158,6 +1159,26 @@ mod tests {
             !merged.contains("system=new"),
             "after the old value wins, the new render value must not linger"
         );
+    }
+
+    #[test]
+    fn t4c_multiple_manual_keys_render_single_env_table() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        let new = t4_render(dir, &[]);
+        let anchor = t4_logs_anchor(dir);
+        let old = new.replace(
+            &anchor,
+            &format!("[apps.env]\nALLOW_X = \"1\"\nMEDIASERVO_FLOOR_ROOMS = \"a,b\"\n{anchor}"),
+        );
+        let merged = merge_manual_env(&old, &new);
+        assert_eq!(
+            merged.matches("[apps.env]").count(),
+            1,
+            "multiple manual keys must share one env table:\n{merged}"
+        );
+        assert!(merged.contains("ALLOW_X = \"1\""), "{merged}");
+        assert!(merged.contains("MEDIASERVO_FLOOR_ROOMS = \"a,b\""), "{merged}");
     }
 
     #[test]

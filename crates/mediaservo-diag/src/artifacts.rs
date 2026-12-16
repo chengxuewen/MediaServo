@@ -98,6 +98,25 @@ pub fn is_owned_regular_file(path: &Path) -> bool {
     }
 }
 
+/// Remove leftover in-progress slice temps (`*.mcap.tmp`) from a crashed or
+/// restarted process. Only owned regular files are removed; symlinks, foreign
+/// owners, and unrelated files are left untouched.
+pub fn cleanup_stale_slice_temps(out_dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(out_dir) else { return 0 };
+    let mut removed = 0;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".mcap.tmp")
+            && is_owned_regular_file(&path)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn is_owned_dir(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
@@ -341,5 +360,27 @@ mod tests {
             std::os::unix::fs::symlink(&p, &link).unwrap();
             assert!(read_control_file(&link, false).is_err());
         }
+    }
+
+    #[test]
+    fn cleanup_stale_slice_temps_removes_only_owned_regular_temps() {
+        let d = tmp();
+        let root = d.path();
+        std::fs::write(root.join("keep.mcap"), b"sealed").unwrap();
+        std::fs::write(root.join("stale.mcap.tmp"), b"partial").unwrap();
+        std::fs::write(root.join("unrelated.tmp"), b"keep").unwrap();
+        #[cfg(unix)]
+        let link = root.join("link.mcap.tmp");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("keep.mcap"), &link).unwrap();
+        }
+        assert_eq!(cleanup_stale_slice_temps(root), 1);
+        assert!(!root.join("stale.mcap.tmp").exists());
+        assert!(root.join("keep.mcap").exists());
+        assert!(root.join("unrelated.tmp").exists());
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(cleanup_stale_slice_temps(&root.join("missing")), 0);
     }
 }
