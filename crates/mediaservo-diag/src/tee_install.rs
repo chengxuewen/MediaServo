@@ -18,6 +18,13 @@ pub struct TeeHandle {
 
 struct PublishSlot {
     sink: crate::bus_sink::FrameBusSink,
+    instance_dir: String,
+}
+
+static MONO_START: OnceLock<std::time::Instant> = OnceLock::new();
+
+fn ts_mono_ns() -> u64 {
+    MONO_START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
 }
 
 impl TeeHandle {
@@ -31,8 +38,17 @@ impl TeeHandle {
             mediaservo_link::TokenFile::decode(&bytes).map_err(|e| e.to_string())?;
         let bus = mediaservo_link::FrameBus::attach("", &token, &verifying_key)
             .map_err(|e| e.to_string())?;
-        let slot =
-            PublishSlot { sink: crate::bus_sink::FrameBusSink::new(Arc::new(bus), &self.role) };
+        let abs = std::path::absolute(token_path).unwrap_or_else(|_| token_path.to_path_buf());
+        let instance_dir = abs
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let slot = PublishSlot {
+            sink: crate::bus_sink::FrameBusSink::new(Arc::new(bus), &self.role),
+            instance_dir,
+        };
         let _ = self.publish.set(slot);
         Ok(())
     }
@@ -101,10 +117,15 @@ struct StreamSink {
 
 impl crate::tee::LineSink for StreamSink {
     fn accept(&mut self, line: &[u8]) {
-        if let Some(PublishSlot { sink }) = self.publish.get() {
+        if let Some(PublishSlot { sink, instance_dir }) = self.publish.get() {
+            // CC26 / diag-blackbox §1.9.3: shared-layer required fields for all
+            // 7 init_logging processes (never per-process field names).
             let payload = serde_json::json!({
                 "role": self.role,
                 "stream": self.stream,
+                "pid": std::process::id(),
+                "instance_dir": instance_dir,
+                "ts_mono_ns": ts_mono_ns(),
                 "line": String::from_utf8_lossy(line).trim_end(),
             })
             .to_string();
@@ -126,6 +147,7 @@ fn stream_sink(
 pub fn install_tee(role: &str) -> Option<TeeHandle> {
     use std::os::fd::AsRawFd;
     use std::os::fd::FromRawFd;
+    let _ = MONO_START.get_or_init(std::time::Instant::now);
 
     let fd1 = unsafe { libc::dup(1) };
     let fd2 = unsafe { libc::dup(2) };

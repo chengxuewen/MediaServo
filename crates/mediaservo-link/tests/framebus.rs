@@ -1,5 +1,6 @@
 //! Task 5: FrameBus single-process tests (roundtrip / ACL negatives / single publisher).
 
+use mediaservo_link::error::TopicLive;
 use mediaservo_link::{
     CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, FrameBus, FrameMeta, FrameTopic,
     LinkError, NodeAcl, NodeId, Role,
@@ -91,6 +92,33 @@ async fn same_node_republish_allowed() {
     let topic = FrameTopic::new("video/raw/fb4");
     bus.publish(&topic, &[1], &FrameMeta::default()).unwrap();
     bus.publish(&topic, &[2], &FrameMeta::default()).unwrap(); // republishing from the same node must be allowed
+}
+
+#[test]
+fn probe_matches_own_service_builder_config() {
+    // Review fix: probe used buffer=1 while topic_service used buffer=2, making our own
+    // services look Incompatible. Both must share the same builder settings now.
+    let (tok, vk) = token(Role::Capture, "capture-probe");
+    let bus = FrameBus::attach("", &tok, &vk).unwrap();
+    let topic = FrameTopic::new(format!("video/raw/probe-{}", std::process::id()));
+    bus.publish(&topic, &[1, 2, 3], &FrameMeta::default()).unwrap();
+    assert_eq!(bus.probe_topic_live(&topic), TopicLive::Publishers(1));
+}
+
+#[test]
+fn publish_write_passes_match_frame_shape() {
+    // CC38/S-9 write-count fixture: one SHM write pass per publish call.
+    // legacy_v0 on = v0 publish + v1 publish_segments = 2 passes/frame;
+    // legacy_v0 off (v1 only) = 1 pass/frame.
+    let (tok, vk) = token(Role::Capture, "capture-writepass");
+    let bus = FrameBus::attach("", &tok, &vk).unwrap();
+    let topic = FrameTopic::new(format!("video/raw/writepass-{}", std::process::id()));
+    let meta = FrameMeta::default();
+    bus.publish(&topic, &[1, 2, 3], &meta).unwrap();
+    bus.publish_segments(&topic, &[&[4, 5], &[6, 7]], &meta).unwrap();
+    assert_eq!(bus.publish_write_passes(), 2, "v0+v1 frame = two SHM write passes");
+    bus.publish_segments(&topic, &[&[8, 9], &[10, 11]], &meta).unwrap();
+    assert_eq!(bus.publish_write_passes(), 3, "v1-only frame = one SHM write pass per frame");
 }
 
 #[tokio::test]

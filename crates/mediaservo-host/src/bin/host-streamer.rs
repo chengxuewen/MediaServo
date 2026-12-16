@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
 use mediaservo_field::{PublishOptions, PushConfig, PushSession, SessionEvent};
+use mediaservo_host::camera_policy::capturer_process_alive;
 use mediaservo_host::monitor::flow::StreamerStats;
+use mediaservo_host::perf_stats::{CaptureStats, ProcSampler};
 use mediaservo_link::{
     FrameBus, FrameMeta, FrameRef, FrameStream, FrameTopic, SignalClient, SignalEvent,
     SignalSession, TokenFile,
@@ -625,6 +627,44 @@ async fn main() -> ExitCode {
     };
     tracing::info!(topic = %topic.as_str(), "FrameBus subscribed");
 
+    // S2/S6 CC27+CC41: streamer reads camera state from telemetry/video/<id> (Pusher ACL allows
+    // telemetry/video/* and forbids telemetry/stream/*). Keeps the last state for diagnostics.
+    let status_topic = FrameTopic::new(format!("telemetry/video/{}", cam.id));
+    let camera_status: std::sync::Arc<
+        std::sync::Mutex<Option<mediaservo_common::protocol::CameraStatus>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    match bus.subscribe(&status_topic) {
+        Ok(status_stream) => {
+            tracing::info!(topic = %status_topic.as_str(), "camera status FrameBus subscribed");
+            let slot = camera_status.clone();
+            tokio::spawn(async move {
+                while let Some(f) = status_stream.recv().await {
+                    match serde_json::from_slice::<mediaservo_common::protocol::CameraStatus>(
+                        f.payload(),
+                    ) {
+                        Ok(status) => {
+                            let changed = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                                != Some(&status);
+                            if changed {
+                                tracing::info!(
+                                    state = ?status.state,
+                                    reason = ?status.reason,
+                                    message = ?status.message,
+                                    "camera status update"
+                                );
+                            }
+                            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+                        }
+                        Err(e) => tracing::warn!("camera status payload parse failed: {e}"),
+                    }
+                }
+            });
+        }
+        Err(e) => tracing::warn!(
+            topic = %status_topic.as_str(),
+            "camera status subscribe failed (streamer keeps working without status): {e}"
+        ),
+    }
     // F3 (D-H7/D-H8): subscribe to vision results vision/<camera-id> (published by the ROS vision node;
     // external node attach uses the Perception role + capability token, see acl.rs). Failure degrades (vision optional).
     let vision_topic = FrameTopic::new(vision_topic(&cam.id));
@@ -719,17 +759,26 @@ async fn main() -> ExitCode {
     }
 
     // first frame decides resolution (capturer fixed 1280x720; adapting per meta is steadier) → publish
-    let first = match tokio::time::timeout(NO_FRAME_TIMEOUT, frames.recv()).await {
-        Ok(Some(f)) => f,
-        Ok(None) => {
-            eprintln!("streamer: frame stream closed (capturer not running?)");
-            return ExitCode::from(1);
-        }
-        Err(_) => {
-            eprintln!(
-                "streamer: no frames for {NO_FRAME_TIMEOUT:?} — capturer not started or exited"
-            );
-            return ExitCode::from(1);
+    let first = loop {
+        match tokio::time::timeout(NO_FRAME_TIMEOUT, frames.recv()).await {
+            Ok(Some(f)) => break f,
+            Ok(None) => {
+                eprintln!("streamer: frame stream closed (capturer not running?)");
+                return ExitCode::from(1);
+            }
+            Err(_) => {
+                if capturer_process_alive(&cam.id) {
+                    tracing::warn!(
+                        source = %cam.id,
+                        "no frames for {NO_FRAME_TIMEOUT:?} but capturer process is alive — waiting (not exiting)"
+                    );
+                    continue;
+                }
+                eprintln!(
+                    "streamer: no frames for {NO_FRAME_TIMEOUT:?} — capturer not started or exited"
+                );
+                return ExitCode::from(1);
+            }
         }
     };
     if !valid_i420(first.meta(), first.payload().len()) {
@@ -744,9 +793,13 @@ async fn main() -> ExitCode {
     }
     cfg.width = first.meta().width;
     cfg.height = first.meta().height;
+    // S5: `auto` probes runtime encoder capability; falls back to software if no hardware
+    // backend is reported. Explicit backend values are never rewritten.
+    let effective_backend =
+        mediaservo_webrtc::rtp::effective_encoder_backend(&stream.codec, &args.encoder_backend);
     let opts = PublishOptions {
         codec: stream.codec.clone(),
-        encoder_backend: args.encoder_backend.clone(),
+        encoder_backend: effective_backend.clone(),
         label: Some(stream.id.clone()), // producer-label T3: the stream id is the label
     };
     if let Err(e) = session.publish_video(&cfg, &opts).await {
@@ -777,7 +830,12 @@ async fn main() -> ExitCode {
     let started = Instant::now();
     let mut exit_code: u8 = 0;
     let mut last_stats = Instant::now();
+    let streamer_stats = CaptureStats::default();
+    let mut proc_sampler = ProcSampler::new();
+    let mut last_capture_stats = Instant::now();
+    let streamer_extra = format!("role=streamer stream={} topic={}", stream.id, topic.as_str());
     'run: loop {
+        let wait_start = Instant::now();
         tokio::select! {
             sig = shutdown_signal() => match sig {
                 Ok(()) => break 'run,
@@ -825,19 +883,35 @@ async fn main() -> ExitCode {
                     }
                     // C17: timestamp passthrough — the capturer already anchors a monotonic clock (ts_mono_ns)
                     let ts_us = (meta.ts_mono_ns / 1000) as i64;
-                    if let Err(e) = sender
+                    let encode_start = Instant::now();
+                    let write_result = sender
                         .write_raw_i420_with_ts(
                             f.payload(),
                             meta.width,
                             meta.height,
                             Some(ts_us),
                         )
-                        .await
-                    {
+                        .await;
+                    let encode_entry_ns = encode_start.elapsed().as_nanos() as u64;
+                    let subscribe_wait_ns = wait_start.elapsed().as_nanos() as u64;
+                    streamer_stats.record_streamer_frame(subscribe_wait_ns, encode_entry_ns);
+                    if let Err(e) = write_result {
                         tracing::warn!(seq = meta.seq, "write frame: {e}");
                     }
+                    if last_capture_stats.elapsed() >= Duration::from_secs(5) {
+                        println!(
+                            "{}",
+                            streamer_stats.format_capture_stats(
+                                Duration::from_secs(5),
+                                &mut proc_sampler,
+                                &streamer_extra
+                            )
+                        );
+                        streamer_stats.reset_window();
+                        last_capture_stats = Instant::now();
+                    }
                     if last_stats.elapsed() >= STATS_INTERVAL {
-                        log_stats(&session, &bus, &stats_topic, started, &stream.codec, &args.encoder_backend).await;
+                        log_stats(&session, &bus, &stats_topic, started, &stream.codec, &effective_backend).await;
                         last_stats = Instant::now();
                         // zombie fallback: when the signaling WS is half-dead, events deliver nothing at all;
                         // only the send-failure streak is visible — exit and re-produce after 3 consecutive (≈6s).
@@ -854,9 +928,23 @@ async fn main() -> ExitCode {
                     break 'run;
                 }
                 Err(_) => {
-                    tracing::error!("no frames for {NO_FRAME_TIMEOUT:?} — capturer stopped, exiting for restart");
-                    exit_code = 1;
-                    break 'run;
+                    if capturer_process_alive(&cam.id) {
+                        let status = camera_status
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        tracing::warn!(
+                            source = %cam.id,
+                            state = ?status.as_ref().map(|s| s.state),
+                            reason = ?status.as_ref().and_then(|s| s.reason),
+                            message = ?status.as_ref().and_then(|s| s.message.clone()),
+                            "no frames for {NO_FRAME_TIMEOUT:?} but capturer process is alive — keeping session/producer (stop sending)"
+                        );
+                    } else {
+                        tracing::error!("no frames for {NO_FRAME_TIMEOUT:?} — capturer stopped, exiting for restart");
+                        exit_code = 1;
+                        break 'run;
+                    }
                 }
             },
             // F3: transport B events (vision DC; hangs harmlessly when disabled, not disturbing video)

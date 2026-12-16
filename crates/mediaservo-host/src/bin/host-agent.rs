@@ -13,18 +13,21 @@
 //! [`mediaservo_host::config_core`] -- the file write is the bell, the core is the executor.
 
 use mediaservo_common::path_safe;
+use mediaservo_common::protocol::{CameraState, CameraStatusJson};
 use mediaservo_host::config_core::{
     self, ExecuteOpts, Outcome, Topology, WatchAction, file_hash, short12, watch_tick,
 };
 use mediaservo_host::gateway::{GatewayConfig, GatewayHandle, run_gateway};
 use mediaservo_host::init_logging;
-use mediaservo_host::monitor::signal::{STATUS_INTERVAL, spawn_status_reporter};
+use mediaservo_host::monitor::signal::{
+    STATUS_INTERVAL, sanitize_apply_error, spawn_status_reporter,
+};
 use mediaservo_link::{CapabilityToken, Ed25519VerifyingKey};
 #[cfg(target_os = "linux")]
 use mediaservo_link::{ConsumerPolicy, Ed25519SigningKey, LocalAuthPolicy, LocalAuthServer};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 const USAGE: &str = "Usage: host-agent [--port <local port>] [--remote <ws url>] [--psk <psk>] [--room <room>] [--config <host.yaml>] [--token <token file>]";
 fn parse_args() -> Result<(GatewayConfig, Option<String>, Option<String>), String> {
@@ -270,12 +273,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config_version = Arc::new(AtomicU64::new(
         config_dir.as_deref().map(mediaservo_host::translate::recover_config_version).unwrap_or(0),
     ));
+    // CC41/CC15: in-memory apply outcome (no persistence) + one-shot stopped roster diff.
+    let apply_state = Arc::new(ApplyState::new(config_dir.as_deref()));
     // T1b3 (EX-3): boot config pass BEFORE the bells go live -- pending-commit fast path first,
     // full core only when the ledger disagrees with the on-disk fingerprint. Blocking (subprocess +
     // flock waits) => spawn_blocking even though startup is serial by construction.
     if let Some(dir) = &config_dir {
         let d = dir.clone();
-        if let Err(e) = tokio::task::spawn_blocking(move || boot_config_pass(&d)).await {
+        let state = apply_state.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || boot_config_pass(&d, &state)).await {
             tracing::error!("boot config pass join failed: {e}");
         }
     }
@@ -283,8 +289,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // T1b3 (k2): plus the agent-owned file-watch bell for local edits (2s sampling, debounce).
     match &config_dir {
         Some(dir) => {
-            spawn_config_applier(gateway.clone(), dir.clone(), config_version.clone());
-            spawn_config_watcher(dir.clone());
+            spawn_config_applier(
+                gateway.clone(),
+                dir.clone(),
+                config_version.clone(),
+                apply_state.clone(),
+            );
+            spawn_config_watcher(dir.clone(), apply_state.clone());
         }
         None => tracing::warn!(
             "--config not provided (<dir>/etc/host.yaml cannot be derived) -- cloud config push disabled"
@@ -298,6 +309,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         STATUS_INTERVAL,
         config_version,
         config_dir,
+        apply_state.last_apply_error.clone(),
+        apply_state.stopped_events.clone(),
     );
     wait_shutdown().await;
     Ok(())
@@ -328,45 +341,137 @@ fn log_core_outcome(bell: &str, o: &Outcome) {
 /// the core is the EXECUTOR (teardown gate, staging, ledger). ConfigVersion advances ONLY on
 /// Applied/NoOp -- a Refused/Residue keeps the old version in StatusReport so the cloud sees the
 /// push did not land (honest reporting; ConfigPush stays one-way: the ack is the heartbeat echo).
-fn spawn_config_applier(handle: GatewayHandle, dir: PathBuf, config_version: Arc<AtomicU64>) {
+/// camera-chain S6 CC41: in-memory apply outcome + old-roster diff (zero persistence).
+struct ApplyState {
+    last_apply_error: Arc<Mutex<Option<String>>>,
+    stopped_events: Arc<Mutex<Vec<CameraStatusJson>>>,
+    last_roster: Mutex<Vec<String>>,
+}
+
+impl ApplyState {
+    fn new(dir: Option<&Path>) -> Self {
+        let roster = dir.and_then(|d| read_source_roster(d).ok()).unwrap_or_default();
+        Self {
+            last_apply_error: Arc::new(Mutex::new(None)),
+            stopped_events: Arc::new(Mutex::new(Vec::new())),
+            last_roster: Mutex::new(roster),
+        }
+    }
+
+    /// Apply success clears last_apply_error; apply failure records the redacted/truncated reason.
+    fn note(&self, dir: &Path, result: &Result<Outcome, String>) {
+        match result {
+            Ok(Outcome::Applied { .. }) | Ok(Outcome::NoOp { .. }) => {
+                *self.last_apply_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                match read_source_roster(dir) {
+                    Ok(new_roster) => {
+                        let old =
+                            self.last_roster.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let removed = removed_sources(&old, &new_roster);
+                        if !removed.is_empty() {
+                            self.stopped_events
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .extend(removed);
+                        }
+                        *self.last_roster.lock().unwrap_or_else(|e| e.into_inner()) = new_roster;
+                    }
+                    Err(e) => tracing::warn!("apply roster diff skipped: {e}"),
+                }
+            }
+            Ok(Outcome::Refused { reason }) => self.note_failure(dir, reason),
+            Ok(Outcome::Residue { survivors }) => {
+                let detail =
+                    format!("refused-residue: {} survivor(s) still alive", survivors.len());
+                self.note_failure(dir, &detail);
+            }
+            Err(e) => self.note_failure(dir, e),
+        }
+    }
+
+    fn note_failure(&self, dir: &Path, raw: &str) {
+        let clean = sanitize_apply_error(dir, raw);
+        *self.last_apply_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(clean);
+    }
+}
+
+fn read_source_roster(dir: &Path) -> Result<Vec<String>, String> {
+    let cfg = std::fs::read_to_string(dir.join("etc").join("host.yaml"))
+        .map_err(|e| format!("read host.yaml failed: {e}"))?;
+    Ok(mediaservo_host::translate::camera_configs(&cfg)?.into_iter().map(|c| c.id).collect())
+}
+
+fn removed_sources(old: &[String], new: &[String]) -> Vec<CameraStatusJson> {
+    old.iter()
+        .filter(|id| !new.contains(id))
+        .map(|id| CameraStatusJson {
+            id: id.clone(),
+            state: CameraState::Stopped,
+            reason: None,
+            message: Some("removed from config".into()),
+        })
+        .collect()
+}
+
+fn spawn_config_applier(
+    handle: GatewayHandle,
+    dir: PathBuf,
+    config_version: Arc<AtomicU64>,
+    state: Arc<ApplyState>,
+) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
             tick.tick().await;
             let Some(push) = handle.take_config_push() else { continue };
-            if let Ok(v) = mediaservo_host::translate::handle_config_push(
+            let v = match mediaservo_host::translate::handle_config_push(
                 &dir,
                 config_version.load(Ordering::Relaxed),
                 &push,
             ) {
-                let dir2 = dir.clone();
-                let res = tokio::task::spawn_blocking(move || {
-                    config_core::execute(
-                        &dir2,
-                        Topology::AgentRun,
-                        false,
-                        &ExecuteOpts { origin: "push", actor: None },
-                    )
-                })
-                .await;
-                match res {
-                    Ok(Ok(o)) => {
-                        if matches!(o, Outcome::Applied { .. } | Outcome::NoOp { .. }) {
-                            config_version.store(v, Ordering::Relaxed);
-                            // T1b5 (k8): the cloud belief lands only when the push went live;
-                            // refused pushes keep the previous last_push (honest conflict lamp).
-                            if let Err(e) = config_core::record_push(&dir, None) {
-                                tracing::error!("config-core (push): last_push record failed: {e}");
-                            }
-                        }
-                        log_core_outcome("push", &o);
-                    }
-                    Ok(Err(e)) => tracing::error!(version = v, "config-core (push) failed: {e}"),
-                    Err(e) => {
-                        tracing::error!(version = v, "config-core (push) join failed: {e}")
-                    }
+                Ok(v) => v,
+                Err(reason) => {
+                    state.note_failure(&dir, &reason);
+                    let version = match &push {
+                        mediaservo_common::protocol::SignalingMessage::ConfigPush {
+                            version,
+                            ..
+                        } => *version,
+                        _ => 0,
+                    };
+                    tracing::warn!(version, "ConfigPush rejected: {reason}");
+                    continue;
                 }
-            } // the rejection reason is already logged as a warn audit by handle_config_push
+            };
+            let dir2 = dir.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                config_core::execute(
+                    &dir2,
+                    Topology::AgentRun,
+                    false,
+                    &ExecuteOpts { origin: "push", actor: None },
+                )
+            })
+            .await;
+            let outcome = match res {
+                Ok(r) => r,
+                Err(e) => Err(format!("join failed: {e}")),
+            };
+            state.note(&dir, &outcome);
+            match &outcome {
+                Ok(o) => {
+                    if matches!(o, Outcome::Applied { .. } | Outcome::NoOp { .. }) {
+                        config_version.store(v, Ordering::Relaxed);
+                        // T1b5 (k8): the cloud belief lands only when the push went live;
+                        // refused pushes keep the previous last_push (honest conflict lamp).
+                        if let Err(e) = config_core::record_push(&dir, None) {
+                            tracing::error!("config-core (push): last_push record failed: {e}");
+                        }
+                    }
+                    log_core_outcome("push", o);
+                }
+                Err(e) => tracing::error!(version = v, "config-core (push) failed: {e}"),
+            }
         }
     });
 }
@@ -377,7 +482,7 @@ fn spawn_config_applier(handle: GatewayHandle, dir: PathBuf, config_version: Arc
 /// against the push bell. This is the agent side of "edit the file on the vehicle, then apply": with the
 /// vendor oxmgr watch retired (T1b7), this bell is the sole local-edit path — the core owns every change
 /// class (content and roster) via fingerprint-gated teardown+fresh.
-fn spawn_config_watcher(dir: PathBuf) {
+fn spawn_config_watcher(dir: PathBuf, state: Arc<ApplyState>) {
     tokio::spawn(async move {
         let cfg_path = dir.join("etc").join("host.yaml");
         let mut baseline = std::fs::read(&cfg_path).map(|b| file_hash(&b)).unwrap_or_default();
@@ -415,10 +520,14 @@ fn spawn_config_watcher(dir: PathBuf) {
                     )
                 })
                 .await;
-                match res {
-                    Ok(Ok(o)) => log_core_outcome("local", &o),
-                    Ok(Err(e)) => tracing::error!("config-core (local) failed: {e}"),
-                    Err(e) => tracing::error!("config-core (local) join failed: {e}"),
+                let outcome = match res {
+                    Ok(r) => r,
+                    Err(e) => Err(format!("join failed: {e}")),
+                };
+                state.note(&dir, &outcome);
+                match &outcome {
+                    Ok(o) => log_core_outcome("local", o),
+                    Err(e) => tracing::error!("config-core (local) failed: {e}"),
                 }
             }
         }
@@ -430,8 +539,10 @@ fn spawn_config_watcher(dir: PathBuf) {
 /// the gate tolerates the agent-only registry, and the declarative apply swaps it last).
 /// Fast path, fingerprint gate and the full core all live on the shared side -- the same
 /// decision table the CLI startup wake uses, zero duplication.
-fn boot_config_pass(dir: &Path) {
-    match config_core::startup_reconcile_with(dir, Topology::AgentRun, "boot") {
+fn boot_config_pass(dir: &Path, state: &ApplyState) {
+    let outcome = config_core::startup_reconcile_with(dir, Topology::AgentRun, "boot");
+    state.note(dir, &outcome);
+    match outcome {
         Ok(o) => log_core_outcome("boot", &o),
         Err(e) => tracing::warn!("config-core (boot) unavailable: {e}"),
     }
@@ -458,4 +569,63 @@ async fn wait_shutdown() {
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_cfg(dir: &Path, ids: &[&str]) {
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        let sources = ids
+            .iter()
+            .map(|id| format!("  - id: \"{id}\"\n    mode: \"generator\"\n"))
+            .collect::<String>();
+        std::fs::write(
+            dir.join("etc").join("host.yaml"),
+            format!("sources:\n{sources}streams: []\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn apply_state_reports_removed_source_once_and_clears_error() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cfg(dir.path(), &["cam0", "cam1"]);
+        let state = ApplyState::new(Some(dir.path()));
+        assert!(state.stopped_events.lock().unwrap().is_empty());
+
+        // Apply fails with an instance-root path -> redacted error, no roster event yet.
+        state.note(
+            dir.path(),
+            &Ok(Outcome::Refused {
+                reason: format!("{} etc/host.yaml: bad format", dir.path().display()),
+            }),
+        );
+        let err = state.last_apply_error.lock().unwrap().clone().unwrap();
+        assert!(err.contains("<instance>"), "{err}");
+        assert!(!err.contains(&dir.path().display().to_string()));
+
+        // Successful apply removing cam1 -> exactly one stopped event + error cleared.
+        write_cfg(dir.path(), &["cam0"]);
+        state.note(dir.path(), &Ok(Outcome::Applied { hash: "h".into() }));
+        assert_eq!(*state.last_apply_error.lock().unwrap(), None);
+        let events = state.stopped_events.lock().unwrap().clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, "cam1");
+        assert_eq!(events[0].state, CameraState::Stopped);
+
+        // Reporter drains once; a later NoOp apply must not re-emit stopped.
+        state.stopped_events.lock().unwrap().clear();
+        state.note(dir.path(), &Ok(Outcome::NoOp { hash: "h".into() }));
+        assert!(state.stopped_events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn removed_sources_returns_only_old_ids_missing_from_new() {
+        let old = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let new = vec!["b".to_string(), "d".to_string()];
+        let removed: Vec<String> = removed_sources(&old, &new).into_iter().map(|e| e.id).collect();
+        assert_eq!(removed, vec!["a".to_string(), "c".to_string()]);
+    }
 }

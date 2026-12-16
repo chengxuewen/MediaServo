@@ -75,6 +75,7 @@
 | C77 | 发布包流程——`package` 不构建、`deploy/package` 都要 `--release`、改 SDK 文档必须重 deploy (2026-12-14) |
 | C78 | 计划状态汇报先对账 git——`git log -- <计划的 crate>` 与计划头并排；提交>0 而计划写零代码 = 计划是错源 (2026-12-15) |
 | C79 | 多会话并行默认一任务一 worktree；热点单写者；子仓先合后更新父指针 (2026-12-16) |
+| C80 | 零分配/零拷贝结论必须由生产路径计数器 + 稳态复用测试支撑，池类单测不等于接入 (2026-12-16) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -975,3 +976,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 多会话并行默认一任务/批次 = 一 worktree + 一分支 + 一会话；主工作区（父 `chengxuewen/dev` + 子仓 `main`）只做唯一集成线，一次合一个分支并在合并后重跑门；`.opencode/opencode.json`、两仓 `.agents/memorys/*`、`docs/plans/README.md` 只由集成/收尾会话写，worker 只写分支内 plan/evidence；共享主 `3rdparty/MediaServo/target/`（`CARGO_TARGET_DIR`）或只在集成车道重构建；Docker/SFU/weaknet/浏览器单运行时车道；子仓任务分支串行合入子仓 `main` 后再把父仓指针指向合并后提交，禁止把旧 worktree 的 gitlink 直接合回覆盖（N39）。
 - **检查**: `grep -n "Multi-session parallel work" .agents/skills/branch-isolation-and-closeout/SKILL.md`；`grep -n '"worktree"' ../.opencode/opencode.json`（父仓根配置）；合并后 `git -C 3rdparty/MediaServo merge-base --is-ancestor <task-commit> HEAD`；记忆变更后跑 `scripts/agents/check_memory_index.py` + `scripts/agents/check_numbering.py` + `agents sync/check`。
 - **来源**: 2026-12-16 用户裁决 A（D313）；既有事故 PIT-246（并行会话 git 礼仪）、PIT-248（裸提交卷入他会话 staged）、PIT-98（仓级操作冲掉子代理）、PIT-318（Git 2.25.1 子模块 worktree 两坑）。
+
+## C80: 零分配/零拷贝结论必须由生产路径计数器 + 稳态复用测试支撑 (2026-12-16)
+- **约束**: 声称“每帧分配归零/零拷贝”时，不能只靠存在一个 pool 类或池单测；转换/发布生产路径必须实际使用池槽/借用路径，并有分配计数（池空分配次数）与稳态循环断言（warm-up 后计数不增长、槽位指针复用）；写次数用计数器夹具记录，不凭估算。
+- **检查**: `cargo test -p mediaservo-media conversion_into_pool_reuses_slot_with_zero_new_allocs`；`cargo test -p mediaservo-link --test framebus publish_write_passes_match_frame_shape`；代码核对 `crates/mediaservo-media/src/pipeline/capture/v4l2.rs` 的 `read_frame` 调 `frame_pool.acquire` + `convert_to_compact_i420_into`，生产路径无输出 `Vec` 分配。
+- **来源**: camera-chain CC38（2026-12-16）：`FramePool` 已有单测却未接入 V4L2 转换，路径仍每帧 `vec!` 分配；接入后加 `alloc_count` 与 write-pass 夹具。

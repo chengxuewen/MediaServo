@@ -14,9 +14,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[allow(unused_imports)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use mediaservo_common::protocol::{CameraReason, CameraState, CameraStatus};
+use mediaservo_host::camera_policy::{
+    Backoff, DeviceLock, DeviceLockError, KeyframeSignal, StatusPublisher, classify_capture_error,
+};
+use mediaservo_host::perf_stats::{CaptureStats, ProcSampler};
 use mediaservo_host::translate::SourceMode;
 use mediaservo_link::{FrameBus, FrameMeta, FrameTopic, TokenFile};
 use mediaservo_media::base::buffer::VideoBuffer;
@@ -31,7 +35,7 @@ use mediaservo_media::pipeline::sink::{VideoSink, VideoSinkWants};
 use mediaservo_media::pipeline::source::VideoSource;
 
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
-use mediaservo_media::pipeline::capture::v4l2::V4l2Backend;
+use mediaservo_media::pipeline::capture::v4l2::{CaptureFormat, V4l2Backend};
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
 use mediaservo_media::pipeline::capture::{CaptureBackend, CaptureError};
 
@@ -40,6 +44,8 @@ const FORMAT_I420: u8 = 1;
 
 /// Default reconnect interval after capture failure (ms; applies when host.yaml `reconnect_ms` is unset).
 const DEFAULT_RECONNECT_MS: u64 = 5000;
+/// S2 ⑪ default open/negotiation timeout (ms).
+const DEFAULT_OPEN_TIMEOUT_MS: u64 = 10_000;
 
 const USAGE: &str = "Usage: host-capturer --camera <id> --config <host.yaml> --token <token file> [--reconnect-ms <ms>]";
 
@@ -50,6 +56,12 @@ struct Args {
     /// Reconnect interval ms after capture failure (backoff on open failure / stream error; default 5000).
     #[allow(dead_code)]
     reconnect_ms: u64,
+    /// Open/negotiation timeout ms (S2 ⑪; default 10000).
+    open_timeout_ms: u64,
+    /// S4 explicit capture pixel format (auto/yuyv/nv12/mjpg).
+    format: String,
+    /// S4 mmap buffer count (default 4).
+    buffers: u32,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -61,6 +73,9 @@ fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Args, Stri
     let mut config: Option<PathBuf> = None;
     let mut token: Option<PathBuf> = None;
     let mut reconnect_ms: Option<u64> = None;
+    let mut open_timeout_ms: Option<u64> = None;
+    let mut format: Option<String> = None;
+    let mut buffers: Option<u32> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--camera" => camera = Some(args.next().ok_or("--camera missing value")?),
@@ -73,6 +88,18 @@ fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Args, Stri
                 reconnect_ms =
                     Some(v.parse().map_err(|e| format!("--reconnect-ms parse failed: {e}"))?);
             }
+            "--open-timeout-ms" => {
+                let v = args.next().ok_or("--open-timeout-ms missing value")?;
+                open_timeout_ms =
+                    Some(v.parse().map_err(|e| format!("--open-timeout-ms parse failed: {e}"))?);
+            }
+            "--format" => {
+                format = Some(args.next().ok_or("--format missing value")?);
+            }
+            "--buffers" => {
+                let v = args.next().ok_or("--buffers missing value")?;
+                buffers = Some(v.parse().map_err(|e| format!("--buffers parse failed: {e}"))?);
+            }
             _ => return Err(format!("unknown arg: {arg}")),
         }
     }
@@ -81,6 +108,9 @@ fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Args, Stri
         config: config.ok_or("missing --config")?,
         token: token.ok_or("missing --token")?,
         reconnect_ms: reconnect_ms.unwrap_or(DEFAULT_RECONNECT_MS),
+        open_timeout_ms: open_timeout_ms.unwrap_or(DEFAULT_OPEN_TIMEOUT_MS),
+        format: format.unwrap_or_else(|| "auto".to_string()),
+        buffers: buffers.unwrap_or(4),
     })
 }
 
@@ -129,7 +159,13 @@ struct FrameBusSink {
     /// Publish v0 alongside the v1 dialect topic (`wire.legacy_v0`).
     legacy_v0: bool,
     seq: AtomicU64,
-    fps: u32,
+    /// S0 T0 stage timings (capture cadence / pack-convert / publish).
+    stats: Arc<CaptureStats>,
+    last_frame_at: std::sync::Mutex<Option<Instant>>,
+    keyframe_signal: Arc<KeyframeSignal>,
+    first_frame: std::sync::atomic::AtomicBool,
+    /// S3: reusable packed-I420 staging buffer (no per-frame allocation after warm-up).
+    pack_buf: std::sync::Mutex<Vec<u8>>,
 }
 
 /// Publish one packed I420 frame: v0 (`video/raw/<id>`) and v1 (`video/raw/v1/<id>`, MSF1 extension).
@@ -141,14 +177,13 @@ fn publish_i420(
     base_topic: &FrameTopic,
     legacy_v0: bool,
     seq: &AtomicU64,
-    fps: u32,
+    keyframe: bool,
     width: u32,
     height: u32,
     ts_mono_ns: u64,
     data: &[u8],
 ) {
     let seq = seq.fetch_add(1, Ordering::Relaxed);
-    let keyframe = seq.is_multiple_of(u64::from(fps));
     if legacy_v0 {
         let meta = FrameMeta {
             seq,
@@ -169,8 +204,10 @@ fn publish_i420(
         tracing::error!(topic = %base_topic.as_str(), "v1 topic dialect unavailable (no '/')");
         return;
     };
-    let Some(ext) = mediaservo_link::frame_v1::ext_for_packed_i420(width, height, data.len())
-    else {
+    let mut ext = [0u8; mediaservo_link::frame_v1::PACKED_I420_EXT_LEN];
+    if mediaservo_link::frame_v1::write_packed_i420_ext(width, height, data.len(), &mut ext)
+        .is_none()
+    {
         tracing::error!(
             width,
             height,
@@ -178,10 +215,7 @@ fn publish_i420(
             "v1 extension unavailable (bad I420 shape)"
         );
         return;
-    };
-    let mut payload = Vec::with_capacity(ext.len() + data.len());
-    payload.extend_from_slice(&ext);
-    payload.extend_from_slice(data);
+    }
     let meta = FrameMeta {
         seq,
         width,
@@ -193,13 +227,19 @@ fn publish_i420(
         ts_epoch_ns: 0,
     };
     let v1_topic = FrameTopic::new(v1_topic_name);
-    if let Err(e) = bus.publish(&v1_topic, &payload, &meta) {
+    // S3 v1 three-segment write: meta + MSF1 extension + payload, no join allocation.
+    if let Err(e) = bus.publish_segments(&v1_topic, &[&ext, data], &meta) {
         tracing::error!(topic = %v1_topic.as_str(), seq, "publish v1 failed: {e}");
     }
 }
 
 impl VideoSink<BoxVideoFrame> for FrameBusSink {
     fn on_frame(&self, frame: &BoxVideoFrame) -> Result<VideoSinkWants, MediaError> {
+        let now = Instant::now();
+        let capture_wait_ns = {
+            let mut last = self.last_frame_at.lock().unwrap_or_else(|e| e.into_inner());
+            last.replace(now).map(|prev| now.duration_since(prev).as_nanos() as u64).unwrap_or(0)
+        };
         let buf = frame
             .buffer
             .as_i420()
@@ -209,41 +249,30 @@ impl VideoSink<BoxVideoFrame> for FrameBusSink {
             buf.width(),
             "generator buffer must use packed layout (payload wire-format assumption)"
         );
-        let mut payload =
-            Vec::with_capacity(buf.data_y.len() + buf.data_u.len() + buf.data_v.len());
+        let pack_start = Instant::now();
+        let mut payload = self.pack_buf.lock().unwrap_or_else(|e| e.into_inner());
+        payload.clear();
         payload.extend_from_slice(&buf.data_y);
         payload.extend_from_slice(&buf.data_u);
         payload.extend_from_slice(&buf.data_v);
+        let convert_ns = pack_start.elapsed().as_nanos() as u64;
+        let keyframe = self.first_frame.swap(false, std::sync::atomic::Ordering::AcqRel)
+            || self.keyframe_signal.take_request();
+        let publish_start = Instant::now();
         publish_i420(
             &self.bus,
             &self.topic,
             self.legacy_v0,
             &self.seq,
-            self.fps,
+            keyframe,
             buf.width(),
             buf.height(),
             (frame.timestamp_us.max(0) as u64) * 1000,
             &payload,
         );
+        let publish_ns = publish_start.elapsed().as_nanos() as u64;
+        self.stats.record_frame(capture_wait_ns, convert_ns, publish_ns);
         Ok(VideoSinkWants::default())
-    }
-}
-
-/// Idempotent reconnect loop for open(): failure → C15 log (with /dev/v4l/by-id/ and one-camera-per-instance hints) → backoff retry.
-#[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
-fn reconnect_with_backoff(backend: &mut V4l2Backend, reconnect_ms: u64) {
-    loop {
-        match backend.open() {
-            Ok(()) => return,
-            Err(e) => {
-                tracing::warn!(
-                    path = %backend.path(),
-                    error = %e,
-                    "capture open failed — retrying in {reconnect_ms}ms; check the stable /dev/v4l/by-id/ path; one camera per instance (multi-instance contention gives EBUSY, C32)"
-                );
-                std::thread::sleep(Duration::from_millis(reconnect_ms));
-            }
-        }
     }
 }
 
@@ -251,42 +280,194 @@ fn reconnect_with_backoff(backend: &mut V4l2Backend, reconnect_ms: u64) {
 /// read failures: Convert errors drop the frame without exiting (transient errors must not kill the process);
 /// others (Stream/Open/Format/Unsupported) → reconnect backoff (open() is idempotent, timestamp anchoring is
 /// not re-sampled — ts stays continuous across reconnects, Momus H1).
+fn publish_camera_status(status_pub: &StatusPublisher, status: CameraStatus) {
+    if let Err(e) = status_pub.publish_if_changed(&status) {
+        tracing::warn!("camera status publish failed: {e}");
+    }
+}
+
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
+fn reopen_with_backoff(
+    backend: &mut V4l2Backend,
+    backoff: &mut Backoff,
+    stats: &CaptureStats,
+    status_pub: &StatusPublisher,
+) {
+    loop {
+        match backend.open() {
+            Ok(()) => return,
+            Err(e) => {
+                stats.record_reconnect();
+                let c = classify_capture_error(&e);
+                tracing::warn!(
+                    path = %backend.path(),
+                    error = %e,
+                    state = ?c.state,
+                    reason = ?c.reason,
+                    "capture open failed — retrying in backoff"
+                );
+                publish_camera_status(
+                    status_pub,
+                    CameraStatus::new(c.state, Some(c.reason), c.message),
+                );
+                std::thread::sleep(backoff.next_delay());
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
 fn run_v4l2_capture(
     mut backend: V4l2Backend,
     bus: Arc<FrameBus>,
     topic: FrameTopic,
     legacy_v0: bool,
-    reconnect_ms: u64,
+    _reconnect_ms: u64,
+    stats: Arc<CaptureStats>,
+    status_pub: Arc<StatusPublisher>,
+    keyframe_signal: Arc<KeyframeSignal>,
+    open_tx: tokio::sync::oneshot::Sender<()>,
 ) {
-    reconnect_with_backoff(&mut backend, reconnect_ms);
+    let mut backoff = Backoff::new();
+    let device_path = backend.path().to_string();
+    let _device_lock = loop {
+        match DeviceLock::acquire(&device_path) {
+            Ok(lock) => break lock,
+            Err(DeviceLockError::Busy { holder_pid }) => {
+                stats.record_reconnect();
+                let message = match holder_pid {
+                    Some(pid) => format!("device busy: held by pid {pid}"),
+                    None => "device busy: held by another process".to_string(),
+                };
+                tracing::warn!(path = %device_path, %message, "device lock busy — retrying in backoff");
+                publish_camera_status(
+                    &status_pub,
+                    CameraStatus::new(CameraState::Failed, Some(CameraReason::Busy), message),
+                );
+                std::thread::sleep(backoff.next_delay());
+            }
+            Err(DeviceLockError::Io(e)) => {
+                stats.record_reconnect();
+                tracing::warn!(path = %device_path, error = %e, "device lock/stat failed — retrying in backoff");
+                publish_camera_status(
+                    &status_pub,
+                    CameraStatus::new(CameraState::Failed, Some(CameraReason::NotFound), e),
+                );
+                std::thread::sleep(backoff.next_delay());
+            }
+        }
+    };
+    reopen_with_backoff(&mut backend, &mut backoff, &stats, &status_pub);
+    let _ = open_tx.send(());
+    publish_camera_status(
+        &status_pub,
+        CameraStatus::new(CameraState::Running, None, "capture device open"),
+    );
     let seq = AtomicU64::new(0);
+    let mut healthy_since = Instant::now();
+    let mut first_after_reconnect = true;
     loop {
         match backend.read_frame() {
-            Ok(frame) => publish_i420(
-                &bus,
-                &topic,
-                legacy_v0,
-                &seq,
-                frame.fps,
-                frame.width,
-                frame.height,
-                frame.ts_mono_ns,
-                &frame.data,
-            ),
-            Err(e) => match &e {
-                CaptureError::Convert(_) => {
+            Ok(frame) => {
+                if healthy_since.elapsed() >= Duration::from_secs(10) {
+                    backoff.reset();
+                }
+                let keyframe = first_after_reconnect || keyframe_signal.take_request();
+                first_after_reconnect = false;
+                let publish_start = Instant::now();
+                publish_i420(
+                    &bus,
+                    &topic,
+                    legacy_v0,
+                    &seq,
+                    keyframe,
+                    frame.width,
+                    frame.height,
+                    frame.ts_mono_ns,
+                    &frame.data(),
+                );
+                let publish_ns = publish_start.elapsed().as_nanos() as u64;
+                stats.record_frame(frame.capture_wait_ns, frame.convert_ns, publish_ns);
+                publish_camera_status(
+                    &status_pub,
+                    CameraStatus::new(CameraState::Running, None, "capture frames flowing"),
+                );
+            }
+            Err(e) => {
+                if matches!(e, CaptureError::Convert { .. }) {
+                    stats.record_drop();
                     tracing::warn!(
                         path = %backend.path(),
                         error = %e,
                         "frame convert failed — frame dropped (transient error must not kill the process)"
                     );
+                } else {
+                    stats.record_reconnect();
+                    healthy_since = Instant::now();
+                    first_after_reconnect = true;
+                    let c = classify_capture_error(&e);
+                    tracing::warn!(
+                        path = %backend.path(),
+                        error = %e,
+                        state = ?c.state,
+                        reason = ?c.reason,
+                        "capture error — reconnecting with backoff"
+                    );
+                    publish_camera_status(
+                        &status_pub,
+                        CameraStatus::new(c.state, Some(c.reason), c.message),
+                    );
+                    std::thread::sleep(backoff.next_delay());
+                    reopen_with_backoff(&mut backend, &mut backoff, &stats, &status_pub);
+                    publish_camera_status(
+                        &status_pub,
+                        CameraStatus::new(
+                            CameraState::Degraded,
+                            Some(CameraReason::Io),
+                            "reconnected; waiting for frames",
+                        ),
+                    );
                 }
-                _ => {
-                    tracing::warn!(path = %backend.path(), error = %e, "capture error — reconnecting");
-                    reconnect_with_backoff(&mut backend, reconnect_ms);
+            }
+        }
+    }
+}
+
+/// S2 ④: on config/token/startup error stay alive (blocked), print once, and wait for
+/// SIGTERM or a config/token change (then re-exec ourselves with the same args).
+async fn await_config_fix_or_shutdown(config: &PathBuf, token: &PathBuf) -> ExitCode {
+    fn stamp(p: &PathBuf) -> Option<std::time::SystemTime> {
+        std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
+    }
+    let initial = (stamp(config), stamp(token));
+    loop {
+        tokio::select! {
+            _ = wait_for_shutdown() => return ExitCode::from(0),
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                if (stamp(config), stamp(token)) != initial {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::CommandExt;
+                        let exe = match std::env::current_exe() {
+                            Ok(e) => e,
+                            Err(e) => {
+                                eprintln!("capturer: current_exe failed on config retry: {e}");
+                                return ExitCode::from(1);
+                            }
+                        };
+                        let err = std::process::Command::new(exe)
+                            .args(std::env::args_os().skip(1))
+                            .exec();
+                        eprintln!("capturer: re-exec after config fix failed: {err}");
+                        return ExitCode::from(1);
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        return ExitCode::from(1);
+                    }
                 }
-            },
+            }
         }
     }
 }
@@ -339,21 +520,21 @@ async fn main() -> ExitCode {
         Ok(c) => c,
         Err(e) => {
             eprintln!("capturer: read config {} failed: {e}", args.config.display());
-            return ExitCode::from(1);
+            return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
     let cam = match mediaservo_host::translate::camera_config(&cfg_text, &args.camera) {
         Ok(Some(c)) => c,
         Ok(None) => {
             eprintln!("capturer: no video source {} in config", args.camera);
-            return ExitCode::from(1);
+            return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
         Err(e) => {
             eprintln!("capturer: {e}");
-            return ExitCode::from(1);
+            return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
-    // dispatch by mode (pure function): camera → V4l2Backend; generator → as-is; desktop/subscriber → error exit
+    // dispatch by mode (pure function): camera → V4l2Backend; generator → as-is; desktop/subscriber → blocked
     let backend_kind =
         select_backend(cam.mode, cam.input.as_deref(), cam.width, cam.height, cam.fps);
     if let BackendKind::Unsupported(reason) = &backend_kind {
@@ -362,41 +543,91 @@ async fn main() -> ExitCode {
             cam.id,
             cam.mode.as_str()
         );
-        return ExitCode::from(1);
+        return await_config_fix_or_shutdown(&args.config, &args.token).await;
     }
 
-    // token → FrameBus attach (verification failure / expiry / missing all exit with an explicit error)
+    // token → FrameBus attach (S2 ④: startup errors stay alive in blocked state)
     let token_bytes = match std::fs::read(&args.token) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("capturer: read token {} failed: {e}", args.token.display());
-            return ExitCode::from(1);
+            return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
     let (verifying_key, token) = match TokenFile::decode(&token_bytes) {
         Ok(kv) => kv,
         Err(e) => {
             eprintln!("capturer: token {} invalid: {e}", args.token.display());
-            return ExitCode::from(1);
+            return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
-    let bus = match FrameBus::attach("", &token, &verifying_key) {
+    let bus = Arc::new(match FrameBus::attach("", &token, &verifying_key) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("capturer: FrameBus attach failed: {e}");
-            return ExitCode::from(1);
+            return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
-    };
+    });
+    let status_pub = Arc::new(StatusPublisher::new(bus.clone(), &cam.id));
+    let keyframe_signal = Arc::new(KeyframeSignal::new());
     let topic = FrameTopic::new(format!("video/raw/{}", cam.id));
     // window multi-publish (PLAN §1.9.5): v0 + v1 by default, `wire.legacy_v0: false` = v1 only
     let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
         Ok(w) => w.legacy_v0,
         Err(e) => {
             eprintln!("capturer: {e}");
-            return ExitCode::from(1);
+            return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
     // ponytail: reopening a fixed topic across processes relies on residue cleanup (C25 covers tests only; production mechanism belongs to the C2 plan).
+
+    let backend_ctx = backend_context(&cam.backend);
+    tracing::info!(source = %cam.id, "{backend_ctx}");
+    // S0 T0-4 / CC24 / CC29: one-line periodic capture stats with wire + diag context.
+    let diag_enabled = mediaservo_host::translate::diag_enabled(&cfg_text).unwrap_or(true);
+    let host_diag_in_roster = mediaservo_host::translate::expected_process_names(&cfg_text)
+        .map(|names| names.iter().any(|n| n.ends_with("-diag") || n == "diag"))
+        .unwrap_or(false);
+    let diag_config_version = args
+        .config
+        .parent()
+        .and_then(|p| p.parent())
+        .map(mediaservo_host::translate::recover_config_version)
+        .unwrap_or(0);
+    let msf1 = mediaservo_link::frame_v1::ext_for_packed_i420(
+        cam.width,
+        cam.height,
+        cam.width as usize * cam.height as usize * 3 / 2,
+    )
+    .is_some();
+    let stats_extra = format!(
+        "source={} {backend_ctx} wire=legacy_v0:{},WIRE_VERSION:{},msf1:{} diag_enabled={} diag_config_version={} host_diag_in_roster={}",
+        cam.mode.as_str(),
+        legacy_v0,
+        FrameMeta::WIRE_VERSION,
+        msf1,
+        diag_enabled,
+        diag_config_version,
+        host_diag_in_roster
+    );
+    let stats = Arc::new(CaptureStats::default());
+    let reporter = {
+        let stats = stats.clone();
+        let extra = stats_extra.clone();
+        tokio::spawn(async move {
+            let mut sampler = ProcSampler::new();
+            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            ticker.tick().await; // consume immediate first tick
+            loop {
+                ticker.tick().await;
+                println!(
+                    "{}",
+                    stats.format_capture_stats(Duration::from_secs(5), &mut sampler, &extra)
+                );
+                stats.reset_window();
+            }
+        })
+    };
 
     match backend_kind {
         BackendKind::Generator => {
@@ -404,11 +635,15 @@ async fn main() -> ExitCode {
             let generator = VideoFrameGenerator::new();
             generator.add_or_update_sink(
                 Box::new(FrameBusSink {
-                    bus: Arc::new(bus),
+                    bus: bus.clone(),
                     topic: topic.clone(),
                     legacy_v0,
                     seq: AtomicU64::new(0),
-                    fps: cam.fps,
+                    stats: stats.clone(),
+                    last_frame_at: std::sync::Mutex::new(None),
+                    keyframe_signal: keyframe_signal.clone(),
+                    first_frame: std::sync::atomic::AtomicBool::new(true),
+                    pack_buf: std::sync::Mutex::new(Vec::new()),
                 }),
                 VideoSinkWants::default(),
             );
@@ -428,21 +663,26 @@ async fn main() -> ExitCode {
                 cam.width,
                 cam.height,
             );
+            publish_camera_status(
+                &status_pub,
+                CameraStatus::new(CameraState::Running, None, "generator frames flowing"),
+            );
             println!(
-                "capturer ready: topic={} {}x{}@{} source=generator",
+                "capturer ready: topic={} {}x{}@{} source=generator {backend_ctx}",
                 topic.as_str(),
                 cam.width,
                 cam.height,
                 cam.fps
             );
             let exit = wait_for_shutdown().await;
+            reporter.abort();
             generator.stop();
             tracing::info!(topic = %topic.as_str(), "capturer stopped");
             exit
         }
         BackendKind::V4l2 { path, width, height, fps } => {
             println!(
-                "capturer ready: topic={} {}x{}@{} source=camera path={}",
+                "capturer ready: topic={} {}x{}@{} source=camera path={} {backend_ctx}",
                 topic.as_str(),
                 width,
                 height,
@@ -452,13 +692,58 @@ async fn main() -> ExitCode {
             #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
             {
                 let reconnect_ms = args.reconnect_ms;
-                let backend = V4l2Backend::new(&path, width, height, fps);
+                let Some(format) = CaptureFormat::parse(&args.format) else {
+                    eprintln!(
+                        "capturer: invalid --format={} (legal: auto|yuyv|nv12|mjpg)",
+                        args.format
+                    );
+                    reporter.abort();
+                    return ExitCode::from(2);
+                };
+                let backend = V4l2Backend::new(&path, width, height, fps)
+                    .with_format(format)
+                    .with_buffers(args.buffers);
                 // The frame loop runs on a plain thread (blocking DQBUF); signal arrives → main returns → process exit reaps it.
                 // Not spawn_blocking: dropping the tokio runtime waits for blocking tasks → never exits.
+                let capture_stats = stats.clone();
+                let capture_bus = bus.clone();
+                let capture_status = status_pub.clone();
+                let capture_keyframe = keyframe_signal.clone();
+                let (open_tx, open_rx) = tokio::sync::oneshot::channel();
                 std::thread::spawn(move || {
-                    run_v4l2_capture(backend, Arc::new(bus), topic.clone(), legacy_v0, reconnect_ms)
+                    run_v4l2_capture(
+                        backend,
+                        capture_bus,
+                        topic.clone(),
+                        legacy_v0,
+                        reconnect_ms,
+                        capture_stats,
+                        capture_status,
+                        capture_keyframe,
+                        open_tx,
+                    )
                 });
-                wait_for_shutdown().await
+                let open_timeout = Duration::from_millis(args.open_timeout_ms);
+                let exit = tokio::select! {
+                    _ = wait_for_shutdown() => ExitCode::from(0),
+                    opened = open_rx => {
+                        if opened.is_ok() {
+                            wait_for_shutdown().await
+                        } else {
+                            eprintln!("capturer: open worker exited before negotiating (FATAL)");
+                            ExitCode::from(1)
+                        }
+                    }
+                    _ = tokio::time::sleep(open_timeout) => {
+                        eprintln!(
+                            "capturer: open/negotiation timeout after {}ms (FATAL) — threshold is configurable via open_timeout_ms / --open-timeout-ms",
+                            args.open_timeout_ms
+                        );
+                        ExitCode::from(1)
+                    }
+                };
+                reporter.abort();
+                exit
             }
             #[cfg(not(all(feature = "capture-v4l2", target_os = "linux")))]
             {
@@ -475,6 +760,12 @@ async fn main() -> ExitCode {
     }
 }
 
+/// CC40 log/stats form: raw config value stays visible, resolved backend is explicit.
+fn backend_context(raw: &str) -> String {
+    let resolved = mediaservo_host::translate::resolve_source_backend(raw).unwrap_or("unknown");
+    format!("backend={raw} resolved={resolved}")
+}
+
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
@@ -487,6 +778,12 @@ mod tests {
 
     fn args<'a>(items: &'a [&'a str]) -> impl Iterator<Item = String> + 'a {
         items.iter().map(|s| s.to_string())
+    }
+
+    #[test]
+    fn backend_context_keeps_explicit_and_resolves_auto() {
+        assert_eq!(backend_context("auto"), "backend=auto resolved=v4l2");
+        assert_eq!(backend_context("v4l2"), "backend=v4l2 resolved=v4l2");
     }
 
     #[test]

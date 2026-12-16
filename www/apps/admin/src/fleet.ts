@@ -3,7 +3,36 @@
 // Supersede rule (prototype fleetCounts): an unreachable agent (no report, or
 // report older than STALE_SECS) counts ONLY as unreachable — its topic/process
 // bad-counts are NOT added again (fixes the W1 double-count).
-import type { StatusReport } from './api/client';
+import type { StatusReport, TopicFlow } from './api/client';
+
+/** camera-chain S6 CC41/B8: `state(reason): message` with apply-error/unknown fallback. */
+export function cameraStatusLabel(
+  t: Pick<TopicFlow, 'state' | 'reason' | 'message'>,
+  lastApplyError?: string | null,
+): { text: string; tone: 'ok' | 'warn' | 'bad' } {
+  let state = t.state ?? null;
+  let reason = t.reason ?? null;
+  let message = t.message ?? null;
+  if (!state) {
+    if (lastApplyError) {
+      state = 'blocked';
+      reason = lastApplyError.toLowerCase().includes('token')
+        ? 'token'
+        : lastApplyError.toLowerCase().includes('format')
+          ? 'format'
+          : 'config';
+      message = lastApplyError;
+    } else {
+      state = 'blocked';
+      reason = 'unknown';
+      message = 'see logs';
+    }
+  }
+  const head = reason ? `${state}(${reason})` : state;
+  const tone: 'ok' | 'warn' | 'bad' =
+    state === 'running' ? 'ok' : state === 'failed' || state === 'blocked' ? 'bad' : 'warn';
+  return { text: message ? `${head}: ${message}` : head, tone };
+}
 
 export const STALE_SECS = 30; // B4 micro-decision default (board open item)
 

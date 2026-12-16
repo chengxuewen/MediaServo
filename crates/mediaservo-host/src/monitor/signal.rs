@@ -10,8 +10,8 @@
 //! or a send failure both self-heal in the next cycle.
 
 use mediaservo_common::protocol::{
-    ChildSignalJson, ConfigFlagsEcho, ProcessStateJson, SignalStatusJson, SignalingMessage,
-    StreamFlowJson, TopicFlowJson,
+    CameraStatusJson, ChildSignalJson, ConfigFlagsEcho, ProcessStateJson, SignalStatusJson,
+    SignalingMessage, StreamFlowJson, TopicFlowJson,
 };
 use mediaservo_link::{CapabilityToken, Ed25519VerifyingKey};
 use std::sync::Arc;
@@ -71,6 +71,9 @@ pub fn spawn_status_reporter(
     config_version: Arc<AtomicU64>,
     // T1b3 (k11): instance dir for ledger-epoch polling + telemetry re-attach (None = pinned monitors).
     dir: Option<PathBuf>,
+    // camera-chain S6 CC41: last apply failure (already redacted/truncated) + one-shot stopped events.
+    last_apply_error: Arc<std::sync::Mutex<Option<String>>>,
+    stopped_events: Arc<std::sync::Mutex<Vec<CameraStatusJson>>>,
 ) {
     tokio::spawn(async move {
         let mut topology = TopologyMonitor::new_at(host_toml.clone(), DEFAULT_GRACE, started);
@@ -169,6 +172,8 @@ pub fn spawn_status_reporter(
                 Some(d) => ConfigEcho::collect(d),
                 None => ConfigEcho::default(),
             };
+            let apply_error = last_apply_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let stopped_now = stopped_events.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let report = build_status_report(
                 &room,
                 &topo,
@@ -176,9 +181,19 @@ pub fn spawn_status_reporter(
                 &sig,
                 config_version.load(Ordering::Relaxed),
                 &echo,
+                apply_error,
+                stopped_now.clone(),
             );
-            if let Err(e) = gateway.send_remote(report) {
-                tracing::warn!("failed to send the StatusReport: {e}"); // C15
+            match gateway.send_remote(report) {
+                Ok(()) => {
+                    // CC14: one-shot events are consumed only after the report actually went out.
+                    if !stopped_now.is_empty() {
+                        let mut q = stopped_events.lock().unwrap_or_else(|e| e.into_inner());
+                        let n = stopped_now.len().min(q.len());
+                        q.drain(..n);
+                    }
+                }
+                Err(e) => tracing::warn!("failed to send the StatusReport: {e}"), // C15
             }
             // Encoding-info report: the encoding fields of each stream -> EncoderStatus (the browser web stats panel)
             for sf in flow_snap.streams.iter() {
@@ -284,6 +299,28 @@ impl ConfigEcho {
     }
 }
 
+/// CC15: redact the instance root prefix to `<instance>/` and cap at 256 bytes (with `…`).
+pub fn sanitize_apply_error(instance_dir: &Path, raw: &str) -> String {
+    let dir = instance_dir.canonicalize().unwrap_or_else(|_| instance_dir.to_path_buf());
+    let mut text = raw.to_string();
+    for root in [dir.to_string_lossy().to_string(), instance_dir.to_string_lossy().to_string()] {
+        if !root.is_empty() {
+            text = text.replace(&root, "<instance>");
+        }
+    }
+    if text.len() <= 256 {
+        return text;
+    }
+    // '…' is 3 bytes; keep the longest char boundary fitting within the 256-byte budget.
+    let mut end = 253;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push('…');
+    text
+}
+
 /// Aggregate the three snapshots -> the StatusReport signaling message (pure function, covered by the E3 unit tests).
 fn build_status_report(
     room_id: &str,
@@ -292,6 +329,8 @@ fn build_status_report(
     signal: &SignalSnapshot,
     config_version: u64,
     echo: &ConfigEcho,
+    last_apply_error: Option<String>,
+    stopped: Vec<CameraStatusJson>,
 ) -> SignalingMessage {
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     SignalingMessage::StatusReport {
@@ -306,6 +345,8 @@ fn build_status_report(
         config_file: echo.file.clone(),
         config_last_push: echo.last_push.clone(),
         config_flags: echo.flags.clone(),
+        last_apply_error,
+        stopped,
     }
 }
 
@@ -340,6 +381,9 @@ fn topic_to_json(tf: &TopicFlow) -> TopicFlowJson {
         last_ts_mono_ns: tf.last_ts_mono_ns,
         frames: tf.frames,
         stalled: tf.stalled,
+        state: tf.state,
+        reason: tf.reason,
+        message: tf.message.clone(),
     }
 }
 
@@ -401,6 +445,9 @@ mod tests {
                 last_ts_mono_ns: 5,
                 frames: 29,
                 stalled: false,
+                state: Some(mediaservo_common::protocol::CameraState::Failed),
+                reason: Some(mediaservo_common::protocol::CameraReason::Busy),
+                message: Some("held by pid 1234".into()),
             }],
             streams: vec![StreamFlow {
                 id: "cam0".into(),
@@ -455,6 +502,8 @@ mod tests {
             &signal_snap(),
             0,
             &ConfigEcho::default(),
+            None,
+            Vec::new(),
         );
         match msg {
             SignalingMessage::StatusReport {
@@ -469,9 +518,15 @@ mod tests {
                 config_file,
                 config_last_push,
                 config_flags,
+                last_apply_error,
+                stopped,
             } => {
                 assert_eq!(room_id, "vehicle-1");
                 assert_eq!(topics[0].topic, "video/raw/cam0");
+                assert_eq!(topics[0].state, Some(mediaservo_common::protocol::CameraState::Failed));
+                assert_eq!(topics[0].message.as_deref(), Some("held by pid 1234"));
+                assert_eq!(last_apply_error, None);
+                assert!(stopped.is_empty());
                 assert_eq!(streams[0].frames_encoded, 42);
                 assert!(
                     processes.iter().any(|p| p.name == "host-agent" && p.running && p.expected)
@@ -500,6 +555,8 @@ mod tests {
             &signal_snap(),
             0,
             &ConfigEcho::default(),
+            None,
+            Vec::new(),
         );
         match msg {
             SignalingMessage::StatusReport { topics, streams, .. } => {
@@ -520,6 +577,8 @@ mod tests {
             &signal_snap(),
             3,
             &ConfigEcho::default(),
+            None,
+            Vec::new(),
         );
         match msg {
             SignalingMessage::StatusReport { topics, streams, config_version, .. } => {
@@ -528,6 +587,49 @@ mod tests {
                 assert_eq!(streams[0].bytes_sent, 999);
                 assert_eq!(streams[0].frame_width, 640);
                 assert_eq!(config_version, 3, "config_version is passed through");
+            }
+            other => panic!("expected StatusReport, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sanitize_apply_error_redacts_instance_root_and_truncates_256() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = format!("{} etc/host.yaml: parse failed", dir.path().display());
+        let got = sanitize_apply_error(dir.path(), &raw);
+        assert!(got.contains("<instance>"), "instance root redacted: {got}");
+        assert!(!got.contains(&dir.path().display().to_string()));
+
+        let long = format!("{} {}", dir.path().display(), "x".repeat(400));
+        let truncated = sanitize_apply_error(dir.path(), &long);
+        assert!(truncated.ends_with('…'), "long reason carries ellipsis");
+        assert!(truncated.len() <= 256, "byte budget respected: {}", truncated.len());
+    }
+
+    #[test]
+    fn build_status_report_carries_apply_error_and_stopped_events() {
+        let stopped = vec![CameraStatusJson {
+            id: "cam9".into(),
+            state: mediaservo_common::protocol::CameraState::Stopped,
+            reason: None,
+            message: Some("removed from config".into()),
+        }];
+        let msg = build_status_report(
+            "r",
+            &topo_snap(),
+            &FlowSnapshot::default(),
+            &signal_snap(),
+            0,
+            &ConfigEcho::default(),
+            Some("bad config".into()),
+            stopped,
+        );
+        match msg {
+            SignalingMessage::StatusReport { last_apply_error, stopped, .. } => {
+                assert_eq!(last_apply_error.as_deref(), Some("bad config"));
+                assert_eq!(stopped.len(), 1);
+                assert_eq!(stopped[0].id, "cam9");
+                assert_eq!(stopped[0].state, mediaservo_common::protocol::CameraState::Stopped);
             }
             other => panic!("expected StatusReport, got {other:?}"),
         }
@@ -587,6 +689,8 @@ mod tests {
             &signal_snap(),
             0,
             &echo,
+            None,
+            Vec::new(),
         );
         match msg {
             SignalingMessage::StatusReport {

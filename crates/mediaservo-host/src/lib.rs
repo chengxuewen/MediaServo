@@ -16,6 +16,15 @@ pub mod emergency;
 /// host.yaml -> oxfile.toml translator (Task A2).
 pub mod translate;
 
+/// S0 camera-chain T0 stage timings + /proc sampling.
+pub mod perf_stats;
+
+/// S2 camera failure classification, backoff and telemetry/video status publishing.
+pub mod camera_policy;
+
+/// S5 frame-capacity predicate (1080p limit until zero-copy bypass exists).
+pub mod camera_capability;
+
 mod tee_install;
 pub use crate::tee_install::{attach_log_bus, start_tee_stats_writer};
 

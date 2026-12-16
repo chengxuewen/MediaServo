@@ -67,6 +67,8 @@ pub struct FrameBus {
     streams: Mutex<Vec<Arc<StreamInner>>>,
     /// Cached publishers (held to keep the max_publishers(1) single-publisher lock + delivery reliability).
     publishers: Mutex<HashMap<String, TopicPublisher>>,
+    /// CC38 write-count fixture: one SHM loan write pass per publish call.
+    publish_write_passes: std::sync::atomic::AtomicU64,
 }
 
 impl FrameBus {
@@ -124,7 +126,8 @@ impl FrameBus {
             .node
             .service_builder(&name)
             .publish_subscribe::<[u8]>()
-            .subscriber_max_buffer_size(1)
+            .subscriber_max_buffer_size(2)
+            .subscriber_max_borrowed_samples(2)
             .enable_safe_overflow(true)
             .max_publishers(1)
             .max_subscribers(MAX_SUBSCRIBERS_PER_TOPIC)
@@ -175,6 +178,7 @@ impl FrameBus {
             wire_major,
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
+            publish_write_passes: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -216,6 +220,7 @@ impl FrameBus {
             wire_major,
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
+            publish_write_passes: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -277,11 +282,12 @@ impl FrameBus {
         // admitting bare `video` here would attach fine and then deny every subscribe (silent
         // zero frames).
         for pattern in &subscribe_allow {
-            let allowed =
-                preset_acl.subscribe_allow.iter().any(|allowed_pat| match allowed_pat.strip_suffix("/*") {
+            let allowed = preset_acl.subscribe_allow.iter().any(|allowed_pat| {
+                match allowed_pat.strip_suffix("/*") {
                     Some(pfx) => pattern.starts_with(&format!("{pfx}/")),
                     None => pattern == allowed_pat,
-                });
+                }
+            });
             if !allowed {
                 // Name-family mismatch, not an existence question: no node exists yet, so
                 // no probe (adjudication 14=A — denial paths must not create resources).
@@ -293,10 +299,11 @@ impl FrameBus {
         Self::attach_with_acl(acl, FrameMeta::WIRE_MAJOR_MAX)
     }
 
-    /// Unified topic-service builder (pub/sub must share config, review C1):
-    /// buffer_size=1 + enable_safe_overflow(true) -> latest-frame overwrite;
-    /// max_publishers(1) -> single-publisher backstop (D239, enforced cross-process by iceoryx2);
-    /// max_subscribers -> see [`MAX_SUBSCRIBERS_PER_TOPIC`] (root fix for the 09-21 cap incident).
+    /// Unified topic-service builder (pub/sub + probe must share config, review C1):
+    /// buffer_size=2 / borrowed_samples=2 + enable_safe_overflow(true) -> zero-copy `FrameRef`
+    /// can hold one Sample while receiving the next; max_publishers(1) -> single-publisher
+    /// backstop (D239, enforced cross-process by iceoryx2); max_subscribers -> see
+    /// [`MAX_SUBSCRIBERS_PER_TOPIC`] (root fix for the 09-21 cap incident).
     fn topic_service(
         &self,
         topic: &FrameTopic,
@@ -319,7 +326,8 @@ impl FrameBus {
                 .node
                 .service_builder(&name)
                 .publish_subscribe::<[u8]>()
-                .subscriber_max_buffer_size(1)
+                .subscriber_max_buffer_size(2)
+                .subscriber_max_borrowed_samples(2)
                 .enable_safe_overflow(true)
                 .max_publishers(1)
                 .max_subscribers(MAX_SUBSCRIBERS_PER_TOPIC)
@@ -351,6 +359,15 @@ impl FrameBus {
         payload: &[u8],
         meta: &FrameMeta,
     ) -> Result<(), LinkError> {
+        self.publish_inner(topic, &[payload], meta)
+    }
+
+    fn publish_inner(
+        &self,
+        topic: &FrameTopic,
+        segments: &[&[u8]],
+        meta: &FrameMeta,
+    ) -> Result<(), LinkError> {
         if !self.acl.can_publish(topic) {
             let live = self.probe_topic_live(topic);
             return Err(self.acl.denial(topic.as_str(), true, Some(live)));
@@ -362,9 +379,11 @@ impl FrameBus {
         {
             return Err(LinkError::TopicConflict { topic: topic.as_str().into() });
         }
-        let buf_len = FrameMeta::WIRE_LEN + payload.len();
-        if buf_len > MAX_FRAME_BYTES {
-            return Err(LinkError::Bus(format!("frame too large: {buf_len} > {MAX_FRAME_BYTES}")));
+        let total_len = FrameMeta::WIRE_LEN + segments.iter().map(|s| s.len()).sum::<usize>();
+        if total_len > MAX_FRAME_BYTES {
+            return Err(LinkError::Bus(format!(
+                "frame too large: {total_len} > {MAX_FRAME_BYTES}"
+            )));
         }
         // Get or create the cached publisher (holding it keeps the max_publishers(1) lock; cross-process conflicts fail here)
         let mut publishers = self
@@ -376,6 +395,7 @@ impl FrameBus {
             let publisher = service
                 .publisher_builder()
                 .initial_max_slice_len(MAX_FRAME_BYTES)
+                .max_loaned_samples(2)
                 .allocation_strategy(AllocationStrategy::Static)
                 .create()
                 .map_err(|e| {
@@ -386,17 +406,49 @@ impl FrameBus {
             publishers.insert(topic.as_str().to_string(), publisher);
         }
         let publisher = publishers.get(topic.as_str()).expect("just inserted");
-        let mut buf = Vec::with_capacity(buf_len);
-        buf.extend_from_slice(&meta.encode());
-        buf.extend_from_slice(payload);
+        // S3: write FrameMeta + payload segments straight into the SHM loan.
+        // No temporary Vec / concatenation allocation on the publish path.
+        let extra_len: usize = segments.iter().map(|s| s.len()).sum();
+        let buf_len = FrameMeta::WIRE_LEN + extra_len;
+        let meta_bytes = meta.encode();
         let sample = publisher
             .loan_slice_uninit(buf_len)
             .map_err(|e| LinkError::Bus(format!("loan: {e:?}")))?;
-        let sample = sample.write_from_slice(&buf);
+        let sample = sample.write_from_fn(|i| {
+            if i < FrameMeta::WIRE_LEN {
+                meta_bytes[i]
+            } else {
+                let mut idx = i - FrameMeta::WIRE_LEN;
+                for seg in segments {
+                    if idx < seg.len() {
+                        return seg[idx];
+                    }
+                    idx -= seg.len();
+                }
+                0
+            }
+        });
         sample.send().map_err(|e| LinkError::Bus(format!("send: {e:?}")))?;
+        self.publish_write_passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Registry::mark_publisher(topic, &self.node_id)
             .map_err(|e| LinkError::Bus(e.to_string()))?;
         Ok(())
+    }
+
+    /// CC38 write-count fixture: total SHM write passes performed by this bus.
+    pub fn publish_write_passes(&self) -> u64 {
+        self.publish_write_passes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// S3 zero-copy multi-segment publish (meta + segments written directly into the SHM loan).
+    /// The v1 dialect uses three segments (meta + MSF1 ext + packed payload).
+    pub fn publish_segments(
+        &self,
+        topic: &FrameTopic,
+        segments: &[&[u8]],
+        meta: &FrameMeta,
+    ) -> Result<(), LinkError> {
+        self.publish_inner(topic, segments, meta)
     }
 
     /// Subscribe a topic: ACL check -> subscriber (buffer_size=1) -> background thread delivers into the latest-slot.
@@ -408,7 +460,7 @@ impl FrameBus {
         let service = self.topic_service(topic)?;
         let subscriber = service
             .subscriber_builder()
-            .buffer_size(1)
+            .buffer_size(2)
             .create()
             .map_err(|e| LinkError::Bus(format!("subscriber create: {e:?}")))?;
         // Ordering-independence is load-bearing (the capturer may start later than its
@@ -444,7 +496,7 @@ impl FrameBus {
                                last_frame: &mut std::time::Instant,
                                last_rebuild: &mut std::time::Instant|
              -> bool {
-                match service.subscriber_builder().buffer_size(1).create() {
+                match service.subscriber_builder().buffer_size(2).create() {
                     Ok(new_sub) => {
                         *sub = new_sub;
                         *last_rebuild = std::time::Instant::now();
@@ -462,25 +514,28 @@ impl FrameBus {
                 match subscriber.receive() {
                     Ok(Some(sample)) => {
                         last_frame = std::time::Instant::now();
-                        let data: &[u8] = &sample;
-                        if data.len() >= FrameMeta::WIRE_LEN {
-                            match FrameMeta::decode(&data[..FrameMeta::WIRE_LEN]) {
-                                Ok(meta) => {
-                                    // Phase 1: one copy into an owned Vec (Phase 2 can hold the Sample for true zero-copy)
-                                    let payload = data[FrameMeta::WIRE_LEN..].to_vec();
-                                    inner.deliver(FrameRef::new(meta, payload));
-                                }
-                                // N4: rejected frames must speak up (C15); once per subscriber thread to avoid hot-path flooding
-                                Err(e) => {
-                                    static VERSION_WARNED: std::sync::atomic::AtomicBool =
-                                        std::sync::atomic::AtomicBool::new(false);
-                                    if !VERSION_WARNED
-                                        .swap(true, std::sync::atomic::Ordering::Relaxed)
-                                    {
-                                        tracing::warn!("FrameBus meta rejected frame: {e}");
-                                    }
+                        let decoded = {
+                            let data: &[u8] = &sample;
+                            if data.len() >= FrameMeta::WIRE_LEN {
+                                Some(FrameMeta::decode(&data[..FrameMeta::WIRE_LEN]))
+                            } else {
+                                None
+                            }
+                        };
+                        match decoded {
+                            // S3: keep the iceoryx2 Sample alive inside FrameRef (zero-copy borrow;
+                            // payload() skips the 36B meta prefix).
+                            Some(Ok(meta)) => inner.deliver(FrameRef::from_sample(meta, sample)),
+                            // N4: rejected frames must speak up (C15); once per subscriber thread to avoid hot-path flooding
+                            Some(Err(e)) => {
+                                static VERSION_WARNED: std::sync::atomic::AtomicBool =
+                                    std::sync::atomic::AtomicBool::new(false);
+                                if !VERSION_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+                                {
+                                    tracing::warn!("FrameBus meta rejected frame: {e}");
                                 }
                             }
+                            None => {}
                         }
                     }
                     Ok(None) => {

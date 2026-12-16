@@ -50,10 +50,10 @@ fn bad_args_exit_2_with_usage() {
     }
 }
 
-/// mode dispatch (contract): camera/desktop/subscriber capture unimplemented -> print "unsupported" and exit;
-/// generator is really implemented (frame evidence: capturer_publishes_i420_frames_to_framebus).
+/// mode dispatch (S2 ④): unsupported startup config stays alive in blocked state and
+/// reports a clear error; SIGTERM stops it cleanly. Generator is covered by the publish test.
 #[test]
-fn unsupported_modes_exit_1_with_clear_error() {
+fn unsupported_modes_blocked_not_exit_with_clear_error() {
     for (mode, needle) in
         [("camera", "camera"), ("desktop", "desktop"), ("subscriber", "subscriber")]
     {
@@ -66,7 +66,8 @@ fn unsupported_modes_exit_1_with_clear_error() {
         .expect("write host.yaml");
         let tok_path = dir.path().join("cam0.token");
         std::fs::write(&tok_path, b"garbage").expect("write token");
-        let out = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
+        let log = tempfile::NamedTempFile::new().expect("log file");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
             .args([
                 "--camera",
                 "cam0",
@@ -75,28 +76,33 @@ fn unsupported_modes_exit_1_with_clear_error() {
                 "--token",
                 tok_path.to_str().expect("token utf8"),
             ])
-            .output()
+            .stdout(Stdio::from(log.as_file().try_clone().expect("clone log")))
+            .stderr(Stdio::from(log.as_file().try_clone().expect("clone log")))
+            .spawn()
             .expect("spawn host-capturer");
-        assert_eq!(out.status.code(), Some(1), "mode={mode} should exit 1");
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        std::thread::sleep(Duration::from_millis(350));
         assert!(
-            stderr.contains("unsupported"),
-            "mode={mode} should report unsupported, got: {stderr}"
+            child.try_wait().expect("try_wait").is_none(),
+            "mode={mode} bad startup must stay alive in blocked state"
         );
-        assert!(
-            stderr.contains(needle),
-            "mode={mode} error should contain category {needle}, got: {stderr}"
-        );
+        let mut out = String::new();
+        log.reopen().expect("reopen log").read_to_string(&mut out).expect("read log");
+        assert!(out.contains("unsupported"), "mode={mode} should report unsupported, got: {out}");
+        assert!(out.contains(needle), "mode={mode} error should contain {needle}, got: {out}");
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let status = child.wait().expect("wait child");
+        assert_eq!(status.code(), Some(0), "mode={mode} SIGTERM should exit 0");
     }
 }
 
 #[tokio::test]
 async fn capturer_publishes_i420_frames_to_framebus() {
+    let id = format!("cam0{}", std::process::id());
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
     std::fs::write(
         &cfg_path,
-        "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\n",
+        format!("sources:\n  - id: \"{id}\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\n"),
     )
     .expect("write host.yaml");
 
@@ -108,17 +114,17 @@ async fn capturer_publishes_i420_frames_to_framebus() {
     // Subscriber side (Recorder role -> may subscribe video/*): attach + subscribe first, then start the capturer
     let (sub_tok, sub_vk) = token(Role::Recorder, "test-recorder");
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
-    let topic = FrameTopic::new("video/raw/cam0");
+    let topic = FrameTopic::new(format!("video/raw/{id}"));
     let stream = bus.subscribe(&topic).expect("subscribe video/raw/cam0");
     // Window multi-publish (PLAN §1.9.5): the same capturer also publishes the v1 dialect topic.
-    let v1_topic = FrameTopic::new("video/raw/v1/cam0");
+    let v1_topic = FrameTopic::new(format!("video/raw/v1/{id}"));
     let v1_stream = bus.subscribe(&v1_topic).expect("subscribe video/raw/v1/cam0");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
         .args([
             "--camera",
-            "cam0",
+            &id,
             "--config",
             cfg_path.to_str().expect("cfg path utf8"),
             "--token",
@@ -190,14 +196,77 @@ async fn capturer_publishes_i420_frames_to_framebus() {
     assert_eq!(status.code(), Some(0), "expected graceful exit 0, got {status:?}");
 }
 
-/// PLAN §1.10 row #6: `wire.legacy_v0: false` publishes the v1 dialect only; the v0 topic stays silent.
+/// S2 CC27 / S-5: capturer publishes CameraStatus JSON on telemetry/video/<id>;
+/// a Monitor token can read it (Pusher default token cannot read telemetry/stream/*).
 #[tokio::test]
-async fn v1_only_window_skips_v0_topic() {
+async fn capturer_publishes_camera_status_on_telemetry_video() {
+    let id = format!("s2stat{}", std::process::id());
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
     std::fs::write(
         &cfg_path,
-        "sources:\n  - id: \"camv1\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\nwire:\n  legacy_v0: false\n",
+        format!(
+            "sources:\n  - id: \"{id}\"\n    mode: \"generator\"\n    width: 320\n    height: 240\n    fps: 30\n"
+        ),
+    )
+    .expect("write host.yaml");
+    let (tok, vk) = token(Role::Capture, "capture-s2stat");
+    let tok_path = dir.path().join("cam.token");
+    std::fs::write(&tok_path, TokenFile::encode(&tok, &vk)).expect("write token file");
+
+    let (mon_tok, mon_vk) = token(Role::Monitor, "monitor-s2stat");
+    let bus = FrameBus::attach("", &mon_tok, &mon_vk).expect("monitor attach");
+    let topic = FrameTopic::new(format!("telemetry/video/{id}"));
+    let stream = bus.subscribe(&topic).expect("subscribe telemetry/video/<id>");
+
+    let log = tempfile::NamedTempFile::new().expect("log file");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
+        .args([
+            "--camera",
+            &id,
+            "--config",
+            cfg_path.to_str().expect("cfg path utf8"),
+            "--token",
+            tok_path.to_str().expect("token path utf8"),
+        ])
+        .stdout(Stdio::from(log.as_file().try_clone().expect("clone log")))
+        .stderr(Stdio::from(log.as_file().try_clone().expect("clone log")))
+        .spawn()
+        .expect("spawn host-capturer");
+
+    let status = tokio::time::timeout(Duration::from_secs(10), stream.recv())
+        .await
+        .expect("status recv timeout")
+        .expect("status frame");
+    let parsed: serde_json::Value =
+        serde_json::from_slice(status.payload()).expect("status payload JSON");
+    assert_eq!(parsed["state"], "running");
+
+    let (push_tok, push_vk) = token(Role::Pusher, "pusher-s2stat");
+    let push_bus = FrameBus::attach("", &push_tok, &push_vk).expect("pusher attach");
+    assert!(
+        push_bus.subscribe(&FrameTopic::new("telemetry/stream/s0")).is_err(),
+        "Pusher must not read telemetry/stream/*"
+    );
+    assert!(
+        push_bus.subscribe(&FrameTopic::new(format!("telemetry/video/{id}"))).is_ok(),
+        "Pusher can read telemetry/video/<id>"
+    );
+
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().expect("wait host-capturer");
+    assert_eq!(status.code(), Some(0), "expected graceful exit 0");
+}
+
+/// PLAN §1.10 row #6: `wire.legacy_v0: false` publishes the v1 dialect only; the v0 topic stays silent.
+#[tokio::test]
+async fn v1_only_window_skips_v0_topic() {
+    let id = format!("camv1{}", std::process::id());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("host.yaml");
+    std::fs::write(
+        &cfg_path,
+        format!("sources:\n  - id: \"{id}\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\nwire:\n  legacy_v0: false\n"),
     )
     .expect("write host.yaml");
 
@@ -207,14 +276,16 @@ async fn v1_only_window_skips_v0_topic() {
 
     let (sub_tok, sub_vk) = token(Role::Recorder, "test-recorder-v1only");
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
-    let v0_stream = bus.subscribe(&FrameTopic::new("video/raw/camv1")).expect("subscribe v0");
-    let v1_stream = bus.subscribe(&FrameTopic::new("video/raw/v1/camv1")).expect("subscribe v1");
+    let v0_stream =
+        bus.subscribe(&FrameTopic::new(format!("video/raw/{id}"))).expect("subscribe v0");
+    let v1_stream =
+        bus.subscribe(&FrameTopic::new(format!("video/raw/v1/{id}"))).expect("subscribe v1");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
         .args([
             "--camera",
-            "camv1",
+            &id,
             "--config",
             cfg_path.to_str().expect("cfg path utf8"),
             "--token",

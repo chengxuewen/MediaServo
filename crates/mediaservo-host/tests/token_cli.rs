@@ -86,7 +86,7 @@ fn issue_defaults_topics_per_role_matrix() {
     );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let claims = decode_claims(&tok);
-    assert_eq!(claims.acl.publish_allow, vec!["video/raw/*", "diag/log/*"]);
+    assert_eq!(claims.acl.publish_allow, vec!["video/raw/*", "telemetry/video/*", "diag/log/*"]);
 }
 
 #[test]
@@ -243,7 +243,10 @@ fn issue_all_standard_set_with_correct_claims() {
     let cam = decode_claims(&dir.path().join("etc/link/cam0.token"));
     assert_eq!(cam.role, Role::Capture);
     assert_eq!(cam.node_id, "host-capturer-cam0");
-    assert_eq!(cam.acl.publish_allow, vec!["video/raw/cam0", "video/raw/v1/cam0"]);
+    assert_eq!(
+        cam.acl.publish_allow,
+        vec!["video/raw/cam0", "video/raw/v1/cam0", "telemetry/video/*", "diag/log/*"]
+    );
     assert!(cam.acl.subscribe_allow.is_empty());
     assert!(
         cam.acl.can_publish(&FrameTopic::new("video/raw/v1/cam0")),
@@ -256,7 +259,7 @@ fn issue_all_standard_set_with_correct_claims() {
     assert_eq!(stream.node_id, "host-streamer-cam0");
     assert_eq!(
         stream.acl.subscribe_allow,
-        vec!["video/raw/cam0", "video/raw/v1/cam0", "vision/cam0"]
+        vec!["video/raw/cam0", "video/raw/v1/cam0", "vision/cam0", "telemetry/video/*"]
     );
     assert_eq!(stream.acl.publish_allow, vec!["telemetry/*", "diag/log/*"]);
     assert!(
@@ -492,5 +495,38 @@ fn renew_rewrites_legacy_stats_grants_and_is_idempotent() {
     let again = host().arg("token").arg("renew").arg(root).output().expect("spawn renew again");
     assert!(again.status.success());
     assert!(String::from_utf8_lossy(&again.stdout).contains("0 renamed"));
-    assert_eq!(decode_claims(&path).acl.publish_allow, vec!["telemetry/*"]);
+    assert_eq!(decode_claims(&path).acl.publish_allow, vec!["telemetry/*", "diag/log/*"]);
+}
+
+/// CC25: renewing an old Capture token adds the current role defaults (telemetry/video/*)
+/// while preserving custom topics; the old telemetry/camera/* state grant is rewritten.
+#[test]
+fn renew_merges_current_role_defaults_and_preserves_custom_topics() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+    let pem = std::fs::read(root.join("etc/link/signing.pem")).expect("signing.pem");
+    let sk = Ed25519SigningKey::from_pem(&pem);
+    let dalek = ed25519_dalek::SigningKey::from_pkcs8_pem(&String::from_utf8_lossy(&pem))
+        .expect("pkcs8 key");
+    let mut acl = NodeAcl::for_role(NodeId::new("host-capturer-cam0"), Role::Capture);
+    acl.publish_allow = vec![
+        "video/raw/cam0".to_string(),
+        "telemetry/camera/*".to_string(),
+        "custom/keep".to_string(),
+    ];
+    let token = CapabilityToken::sign_with_wire_versions(&acl, 3600, &sk, vec![0, 1])
+        .expect("sign old token");
+    let vk_pem = dalek.verifying_key().to_public_key_pem(pkcs8::LineEnding::LF).expect("vk pem");
+    let vk = Ed25519VerifyingKey::from_pem(vk_pem.as_bytes());
+    let path = root.join("etc/link/cam0.token");
+    std::fs::write(&path, TokenFile::encode(&token, &vk)).expect("write old token");
+
+    let out = host().arg("token").arg("renew").arg(root).output().expect("spawn token renew");
+    assert!(out.status.success(), "renew failed: {}", String::from_utf8_lossy(&out.stderr));
+    let claims = decode_claims(&path);
+    assert!(claims.acl.publish_allow.contains(&"telemetry/video/*".to_string()));
+    assert!(claims.acl.publish_allow.contains(&"custom/keep".to_string()));
+    assert!(!claims.acl.publish_allow.iter().any(|p| p == "telemetry/camera/*"));
+    assert!(claims.acl.can_publish(&FrameTopic::new("telemetry/video/cam0")));
 }

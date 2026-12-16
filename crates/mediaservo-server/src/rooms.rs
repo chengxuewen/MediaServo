@@ -679,6 +679,8 @@ mod tests {
             config_file: None,
             config_last_push: None,
             config_flags: None,
+            last_apply_error: None,
+            stopped: Vec::new(),
         };
         let flow = |id: &str, connected: bool| StreamFlowJson {
             id: id.into(),

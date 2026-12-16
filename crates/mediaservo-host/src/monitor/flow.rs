@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use mediaservo_common::protocol::{CameraReason, CameraState, CameraStatus};
 use mediaservo_link::{CapabilityToken, Ed25519VerifyingKey, FrameBus, FrameStream, FrameTopic};
 
 use crate::translate;
@@ -44,6 +45,10 @@ pub struct TopicFlow {
     pub frames: u64,
     /// Stalled (time since the last arrival exceeds the threshold; never having received a frame also counts as stalled -- a data-plane fact).
     pub stalled: bool,
+    /// camera-chain S6 CC41: state/reason/message from `telemetry/video/<id>` (None = no status observed yet).
+    pub state: Option<CameraState>,
+    pub reason: Option<CameraReason>,
+    pub message: Option<String>,
 }
 
 /// Per-stream publish status (E2 snapshot entry).
@@ -132,6 +137,8 @@ struct StreamState {
 pub struct FlowMonitor {
     topics: HashMap<String, (Arc<Mutex<TopicState>>, Duration)>,
     streams: HashMap<String, Arc<Mutex<StreamState>>>,
+    /// camera-chain S6 CC41: latest CameraStatus per source id (`telemetry/video/<id>`).
+    camera_states: HashMap<String, Arc<Mutex<Option<CameraStatus>>>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _bus: FrameBus,
 }
@@ -173,6 +180,7 @@ impl FlowMonitor {
 
         let mut topics = HashMap::new();
         let mut stream_states = HashMap::new();
+        let mut camera_states = HashMap::new();
         let mut tasks = Vec::new();
         for src in sources {
             let topic = FrameTopic::new(format!("video/raw/{}", src.id));
@@ -186,6 +194,18 @@ impl FlowMonitor {
                 }
                 Err(e) => tracing::error!("failed to subscribe to {}: {e}", topic.as_str()),
             }
+            // CC41: camera state topic (Monitor/Pusher subscribe telemetry/video/*; N3=B).
+            let status_topic = FrameTopic::new(format!("telemetry/video/{}", src.id));
+            match bus.subscribe(&status_topic) {
+                Ok(stream) => {
+                    let state = Arc::new(Mutex::new(None));
+                    camera_states.insert(src.id.clone(), Arc::clone(&state));
+                    tasks.push(spawn_camera_status_drain(stream, state));
+                }
+                Err(e) => {
+                    tracing::error!("failed to subscribe to {}: {e}", status_topic.as_str())
+                }
+            }
         }
         for s in streams {
             let topic = FrameTopic::new(format!("telemetry/stream/{}", s.id));
@@ -198,7 +218,7 @@ impl FlowMonitor {
                 Err(e) => tracing::error!("failed to subscribe to {}: {e}", topic.as_str()),
             }
         }
-        Ok(Self { topics, streams: stream_states, tasks, _bus: bus })
+        Ok(Self { topics, streams: stream_states, camera_states, tasks, _bus: bus })
     }
 
     /// Capture one data-flow snapshot: window statistics (resetting the frame window) + stall/connection decisions.
@@ -216,6 +236,10 @@ impl FlowMonitor {
                 (0.0, 0)
             };
             let stalled = st.last_arrival.is_none_or(|t| t.elapsed() > *threshold);
+            let camera = name
+                .strip_prefix("video/raw/")
+                .and_then(|id| self.camera_states.get(id))
+                .and_then(|s| s.lock().expect("camera state lock").clone());
             out.topics.push(TopicFlow {
                 topic: name.clone(),
                 fps,
@@ -223,6 +247,9 @@ impl FlowMonitor {
                 last_ts_mono_ns: st.last_ts.unwrap_or(0),
                 frames: st.frames,
                 stalled,
+                state: camera.as_ref().map(|c| c.state),
+                reason: camera.as_ref().and_then(|c| c.reason),
+                message: camera.and_then(|c| c.message),
             });
             // Reset the frame window (last_arrival is kept -- a stall is an absolute fact and does not reset with the window)
             st.frames = 0;
@@ -284,6 +311,24 @@ fn spawn_frame_drain(
             st.first_ts.get_or_insert(ts);
             st.last_ts = Some(ts);
             st.last_arrival = Some(Instant::now());
+        }
+    })
+}
+
+/// camera-chain S6 CC41: drain `telemetry/video/<id>` CameraStatus JSON into the latest slot.
+fn spawn_camera_status_drain(
+    stream: FrameStream,
+    state: Arc<Mutex<Option<CameraStatus>>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(f) = stream.recv().await {
+            match serde_json::from_slice::<CameraStatus>(f.payload()) {
+                Ok(status) => {
+                    let mut st = state.lock().expect("camera state lock");
+                    *st = Some(status);
+                }
+                Err(e) => tracing::warn!("failed to parse the camera status payload: {e}"),
+            }
         }
     })
 }

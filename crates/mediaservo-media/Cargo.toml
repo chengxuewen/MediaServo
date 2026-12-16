@@ -12,6 +12,8 @@ chrono = { version = "0.4", features = ["clock"] }
 rand = "0.8"
 yuv-sys = { version = "0.3", optional = true }
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "time", "macros"] }
+# S4 MJPG decode (CC7 candidate; pure Rust, already in Cargo.lock via image 0.25)
+zune-jpeg = "0.5"
 
 
 [dev-dependencies]

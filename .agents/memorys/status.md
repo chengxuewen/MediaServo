@@ -427,3 +427,9 @@
 - 主要落点：认证/安全/TLS/运维/错误码/CI/升级/SDK/版本/路线图/索引/归档文档；agent 生成器（memory digest 非英文标题保留 ID、YAML folded description、TRIGGERS 单一路由、父仓 instructions 覆盖校验）；记忆账本消歧与重复 ID 门禁。
 - 验证：tools-check（ruff + guards + 87 tests）、parent ci、父子 agents check（0 drift）、doc links/promises/numbers/english/brand/book、`cargo check -p mediaservo-webrtc` 全绿；未跑 `all-gates --full` 全量重门。
 - 待办：本轮改动尚未提交；deck 禁用语义仍挂账（用户喊停）；AUTH-1 安全债（12h TTL、无盐 SHA-256、全局限流）与 TLS min-version 配置为 backlog。
+
+## 2026-12-16: camera-chain CC37–CC41 实施与复审修复
+- 子仓 `88c661ab` / 外仓 `69dd2169`：S5 硬门恢复 h264 auto→software（B6-0 未闭不得改 auto）；CC38 V4L2 转码接 `FramePool` + `alloc_count`/write-pass 夹具 + MJPG scratch 复用；CC39/CC40 `source backend` 默认 auto→resolved v4l2、非法值 validate 拒绝、显式不改写、启动/`capture stats` 打印；CC41 状态竖切片（monitor `telemetry/video/<id>` → 协议 additive state/reason/message + `last_apply_error` + 一次性 `stopped` → server 透传 → admin 展示），`last_apply_error` 实例根脱敏+256B 截断；复审修复 FrameBus probe builder 与 `topic_service` 统一、DeviceLock `/tmp` 回退 0700、streamer 订阅状态主题、S-4 tee 字段测试。
+- 验证：media 28、link acl 10/framebus 8、common protocol 72、host lib 153、host-capturer 7、host-agent 2、token_cli 21、capturer_framebus 5、diag_tee 4、status_report_e2e 1、flow_e2e camera_status 1、webrtc rtp 7、server no-default status 4；`cargo check -p mediaservo-media -p mediaservo-link -p mediaservo-host --all-targets` 通过；DOC-LINKS ✓。
+- 记忆四笔：PIT-319（S5 硬门）、PIT-320（FrameBus 静态配置/probe）、PIT-321（spawn 测试残留+高负载 timing 假失败）、C80（零分配计数/稳态复用证明）。
+- 仍挂账：CC37 真机/硬件/人工项（V4L2 D-state、F3/F5、E2/E3、B6-0/30min 黑屏、MJPG CPU、真机 systemd、E1 书面确认）；旧 SHM service Incompatible 残留风险（apply step4 可清）；`www` 缺 pnpm/node_modules 未做 TS typecheck/build；完整 workspace 与默认特性 server 测试未跑；`flow_e2e::real_capturer_flow_then_stall` 在当前高负载下失败（18 帧 vs >20，PIT-321）。

@@ -22,3 +22,10 @@
 .topic-name { font-family: monospace; }
 .proc-running, .topic-ok { color: var(--ms-color-success); }
 .proc-down, .topic-stalled { color: var(--ms-color-danger); }
+.cam-status { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cam-ok { color: var(--ms-color-success); }
+.cam-warn { color: var(--ms-color-warning); }
+.cam-bad { color: var(--ms-color-danger); }
+.vehicle-apply-error, .vehicle-stopped { padding: 0.4rem 1rem; font-size: 0.8rem; }
+.vehicle-apply-error { color: var(--ms-color-danger); }
+.vehicle-stopped { color: var(--ms-color-text-muted); }

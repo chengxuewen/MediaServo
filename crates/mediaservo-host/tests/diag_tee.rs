@@ -14,6 +14,21 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use mediaservo_link::{
+    CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, FrameBus, FrameTopic, NodeAcl, NodeId,
+    Role, TokenFile,
+};
+
+const PRIV_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b+Le6kKOI/+pE+4+YhXUlr6X6h7q8p/MjvHmXT\n-----END PRIVATE KEY-----\n";
+const PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgXprEbnahCZoZtLpiUqR0ruqtzEfRXk/Gl/6F6PEm4o=\n-----END PUBLIC KEY-----\n";
+
+fn token(role: Role, node_id: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
+    let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
+    let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
+    let acl = NodeAcl::for_role(NodeId::new(node_id), role);
+    (CapabilityToken::sign(&acl, 3600, &sk).unwrap(), vk)
+}
+
 fn payload() -> Vec<u8> {
     let mut p = Vec::new();
     for i in 0..200 {
@@ -77,6 +92,55 @@ fn tee_real_process_byte_identity_sha256() {
     assert!(out.contains("host process starting"), "stdout write-back lost the log line: {out}");
 }
 
+/// S-4 / CC26: shared tee layer injects pid/instance_dir/ts_mono_ns into every log payload.
+#[tokio::test]
+async fn tee_bus_payload_carries_pid_instance_dir_and_ts_mono_ns() {
+    if std::env::var_os("DIAG_TEE_CHILD").is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let link_dir = dir.path().join("etc").join("link");
+    std::fs::create_dir_all(&link_dir).unwrap();
+    let token_path = link_dir.join("monitor.token");
+    let (mon_tok, mon_vk) = token(Role::Monitor, &format!("monitor-fields-{}", std::process::id()));
+    let (child_tok, child_vk) =
+        token(Role::Monitor, &format!("tee-child-fields-{}", std::process::id()));
+    std::fs::write(&token_path, TokenFile::encode(&child_tok, &child_vk)).unwrap();
+    let role = format!("itest-tee-{}", std::process::id());
+    let bus = FrameBus::attach("", &mon_tok, &mon_vk).expect("monitor attach");
+    let topic = FrameTopic::new(format!("diag/log/{role}"));
+    let stream = bus.subscribe(&topic).expect("subscribe diag/log/<role>");
+
+    let mut child = Command::new(std::env::current_exe().expect("current test exe"))
+        .args(["--exact", "tee_child_probe", "--nocapture"])
+        .env("DIAG_TEE_CHILD", "1")
+        .env("DIAG_TEE_MODE", "fields")
+        .env("DIAG_TEE_ROLE", &role)
+        .env("DIAG_TEE_TOKEN", &token_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn tee child");
+
+    let frame = tokio::time::timeout(Duration::from_secs(10), stream.recv())
+        .await
+        .expect("tee log frame timeout")
+        .expect("tee log frame");
+    let root = std::path::absolute(dir.path()).unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_slice(frame.payload()).expect("tee payload JSON");
+    assert_eq!(payload["pid"], child.id(), "pid field must match the emitting process");
+    assert_eq!(payload["instance_dir"], root.to_string_lossy().as_ref());
+    assert!(payload["ts_mono_ns"].as_u64().is_some(), "ts_mono_ns must be numeric");
+    assert_eq!(payload["role"], role.as_str());
+    assert!(
+        payload["line"].as_str().is_some_and(|l| l.contains("fields-probe-line")),
+        "line missing: {payload}"
+    );
+    let status = wait_timeout(&mut child, Duration::from_secs(10));
+    assert!(status.success(), "tee child failed: {status:?}");
+}
+
 #[test]
 fn tee_fault_writeback_keeps_business_logging_fast() {
     if std::env::var_os("DIAG_TEE_CHILD").is_some() {
@@ -98,8 +162,25 @@ fn tee_child_probe() {
         return;
     }
     let mode = std::env::var("DIAG_TEE_MODE").unwrap_or_default();
-    let tee = mediaservo_host::init_logging("itest-tee").expect("tee must install on unix");
+    let role = std::env::var("DIAG_TEE_ROLE").unwrap_or_else(|_| "itest-tee".into());
+    let tee = mediaservo_host::init_logging(&role).expect("tee must install on unix");
     match mode.as_str() {
+        "fields" => {
+            if let Ok(tok) = std::env::var("DIAG_TEE_TOKEN") {
+                mediaservo_host::attach_log_bus(
+                    Some(&tee),
+                    Some(std::path::Path::new(&tok)),
+                    &role,
+                );
+            }
+            std::io::stderr().write_all(b"fields-probe-line\n").expect("write fields probe line");
+            std::io::stderr().flush().ok();
+            let waited = wait_until_cond(Duration::from_secs(5), || {
+                tee.stats().lines.load(std::sync::atomic::Ordering::Relaxed) >= 1
+            });
+            assert!(waited, "tee did not divert the fields probe line");
+            std::thread::sleep(Duration::from_millis(200));
+        }
         "bytes" => {
             let data = payload();
             let expected_lines = data.iter().filter(|b| **b == b'\n').count() as u64;

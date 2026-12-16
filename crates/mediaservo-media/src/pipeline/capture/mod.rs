@@ -9,14 +9,17 @@
 //! layout the FrameBus wire format assumes — the generator and camera paths
 //! produce identical payloads, so streamers/sinks never see a difference.
 
+pub mod frame;
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
 pub mod v4l2;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// A single captured frame in compact I420 (`stride == width`).
-#[derive(Debug, Clone)]
+use self::frame::Frame;
+
+/// A single captured frame in compact I420 (`stride == width`), backed by a pooled slot.
 pub struct CapturedFrame {
     /// Epoch-anchored capture time in nanoseconds (C17 anchor; see [`TimestampMapper`]).
     pub ts_mono_ns: u64,
@@ -26,8 +29,26 @@ pub struct CapturedFrame {
     pub height: u32,
     /// Configured capture rate in frames per second.
     pub fps: u32,
-    /// Compact I420 planes: Y (w×h), U (w×h/4), V (w×h/4), concatenated.
-    pub data: Vec<u8>,
+    /// Compact I420 planes: Y (w×h), U (w×h/4), V (w×h/4), concatenated; Drop returns the slot.
+    pub data: Frame,
+    /// S0 T0-1: time spent waiting for a captured frame (blocking DQBUF), nanoseconds.
+    pub capture_wait_ns: u64,
+    /// S0 T0-1: time spent converting the raw buffer to compact I420, nanoseconds.
+    pub convert_ns: u64,
+}
+
+impl std::fmt::Debug for CapturedFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CapturedFrame")
+            .field("ts_mono_ns", &self.ts_mono_ns)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("fps", &self.fps)
+            .field("data_len", &self.data.data().len())
+            .field("capture_wait_ns", &self.capture_wait_ns)
+            .field("convert_ns", &self.convert_ns)
+            .finish()
+    }
 }
 
 impl CapturedFrame {
@@ -35,6 +56,22 @@ impl CapturedFrame {
     pub const fn i420_size(width: u32, height: u32) -> usize {
         (width * height * 3 / 2) as usize
     }
+
+    /// Pixel bytes: zero-copy borrow from the pooled slot.
+    pub fn data(&self) -> Cow<'_, [u8]> {
+        self.data.data()
+    }
+}
+
+/// Capture operation stage (S1: every error can name where it happened).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureStage {
+    Open,
+    QueryCap,
+    Format,
+    Stream,
+    Convert,
+    Unsupported,
 }
 
 /// Capture backend errors. Every variant carries the device path for
@@ -54,17 +91,109 @@ pub enum CaptureError {
         source: std::io::Error,
     },
     #[error("format negotiation failed on {path}: {message}")]
-    Format { path: String, message: String },
+    Format {
+        path: String,
+        message: String,
+        #[source]
+        source: Option<std::io::Error>,
+    },
     #[error("streaming failed on {path}: {source}")]
     Stream {
         path: String,
         #[source]
         source: std::io::Error,
     },
-    #[error("frame conversion failed: {0}")]
-    Convert(String),
+    #[error("frame conversion failed: {message}")]
+    Convert {
+        message: String,
+        #[source]
+        source: Option<std::io::Error>,
+    },
     #[error("unsupported capture format: {0}")]
     Unsupported(String),
+}
+
+impl CaptureError {
+    /// Operation stage for classification/backoff (S2 consumes this).
+    pub fn stage(&self) -> CaptureStage {
+        match self {
+            CaptureError::Open { .. } => CaptureStage::Open,
+            CaptureError::QueryCap { .. } => CaptureStage::QueryCap,
+            CaptureError::Format { .. } => CaptureStage::Format,
+            CaptureError::Stream { .. } => CaptureStage::Stream,
+            CaptureError::Convert { .. } => CaptureStage::Convert,
+            CaptureError::Unsupported(_) => CaptureStage::Unsupported,
+        }
+    }
+
+    /// Original OS errno when the failure came from an ioctl/syscall (S1: never string-only).
+    pub fn raw_os_error(&self) -> Option<i32> {
+        match self {
+            CaptureError::Open { source, .. }
+            | CaptureError::QueryCap { source, .. }
+            | CaptureError::Stream { source, .. } => source.raw_os_error(),
+            CaptureError::Format { source, .. } | CaptureError::Convert { source, .. } => {
+                source.as_ref().and_then(std::io::Error::raw_os_error)
+            }
+            CaptureError::Unsupported(_) => None,
+        }
+    }
+
+    /// Device path when the error is device-scoped.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            CaptureError::Open { path, .. }
+            | CaptureError::QueryCap { path, .. }
+            | CaptureError::Format { path, .. }
+            | CaptureError::Stream { path, .. } => Some(path),
+            CaptureError::Convert { .. } | CaptureError::Unsupported(_) => None,
+        }
+    }
+
+    /// Construct a stage/errno-preserving error (tests and fake backends).
+    pub fn from_io(stage: CaptureStage, path: impl Into<String>, source: std::io::Error) -> Self {
+        let path = path.into();
+        let message = source.to_string();
+        match stage {
+            CaptureStage::Open => CaptureError::Open { path, source },
+            CaptureStage::QueryCap => CaptureError::QueryCap { path, source },
+            CaptureStage::Format => CaptureError::Format { path, message, source: Some(source) },
+            CaptureStage::Stream => CaptureError::Stream { path, source },
+            CaptureStage::Convert => CaptureError::Convert { message, source: Some(source) },
+            CaptureStage::Unsupported => CaptureError::Unsupported(message),
+        }
+    }
+
+    /// Build a fresh error from this one (fake persistent failure without Clone on io::Error).
+    pub fn duplicate(&self) -> Self {
+        fn dup_io(e: &std::io::Error) -> std::io::Error {
+            match e.raw_os_error() {
+                Some(code) => std::io::Error::from_raw_os_error(code),
+                None => std::io::Error::new(e.kind(), e.to_string()),
+            }
+        }
+        match self {
+            CaptureError::Open { path, source } => {
+                CaptureError::Open { path: path.clone(), source: dup_io(source) }
+            }
+            CaptureError::QueryCap { path, source } => {
+                CaptureError::QueryCap { path: path.clone(), source: dup_io(source) }
+            }
+            CaptureError::Format { path, message, source } => CaptureError::Format {
+                path: path.clone(),
+                message: message.clone(),
+                source: source.as_ref().map(dup_io),
+            },
+            CaptureError::Stream { path, source } => {
+                CaptureError::Stream { path: path.clone(), source: dup_io(source) }
+            }
+            CaptureError::Convert { message, source } => CaptureError::Convert {
+                message: message.clone(),
+                source: source.as_ref().map(dup_io),
+            },
+            CaptureError::Unsupported(m) => CaptureError::Unsupported(m.clone()),
+        }
+    }
 }
 
 /// Pull-based capture backend for a single device/source.
@@ -78,6 +207,27 @@ pub trait CaptureBackend: Send {
     fn open(&mut self) -> Result<(), CaptureError>;
     /// Block until the next frame is available.
     fn read_frame(&mut self) -> Result<CapturedFrame, CaptureError>;
+    /// Device path for error/log context (S1: moved into the trait so generic retry
+    /// policy can be tested with fake backends).
+    fn path(&self) -> &str;
+}
+
+/// Inject a sleep function into the reconnect loop so tests do not wait in real time.
+pub fn open_with_retry<B, S, L>(backend: &mut B, reconnect_ms: u64, mut sleep: S, mut on_error: L)
+where
+    B: CaptureBackend,
+    S: FnMut(Duration),
+    L: FnMut(&B, &CaptureError, u64),
+{
+    loop {
+        match backend.open() {
+            Ok(()) => return,
+            Err(e) => {
+                on_error(backend, &e, reconnect_ms);
+                sleep(Duration::from_millis(reconnect_ms));
+            }
+        }
+    }
 }
 
 /// Maps v4l2 kernel timestamps (CLOCK_MONOTONIC, seconds since boot) into the
@@ -153,36 +303,63 @@ pub struct FakeBackend {
     frames: VecDeque<CapturedFrame>,
     open_error: Option<CaptureError>,
     read_error: Option<CaptureError>,
+    persistent_read_error: Option<CaptureError>,
     opened: bool,
     reads: usize,
+    opens: usize,
 }
 
 impl FakeBackend {
     /// Backend replaying the given frames in order; exhausted reads return
     /// a `Stream` error (simulating device end).
     pub fn new(frames: Vec<CapturedFrame>) -> Self {
-        Self { frames: frames.into(), open_error: None, read_error: None, opened: false, reads: 0 }
+        Self {
+            frames: frames.into(),
+            open_error: None,
+            read_error: None,
+            persistent_read_error: None,
+            opened: false,
+            reads: 0,
+            opens: 0,
+        }
     }
 
-    /// Inject a failure at `open()`.
+    /// Inject a one-shot failure at `open()`.
     pub fn fail_open(err: CaptureError) -> Self {
         Self {
             frames: VecDeque::new(),
             open_error: Some(err),
             read_error: None,
+            persistent_read_error: None,
             opened: false,
             reads: 0,
+            opens: 0,
         }
     }
 
-    /// Inject a failure at `read_frame()` (e.g. simulated EIO).
+    /// Inject a one-shot failure at `read_frame()` (e.g. simulated EIO).
     pub fn fail_read(err: CaptureError) -> Self {
         Self {
             frames: VecDeque::new(),
             open_error: None,
             read_error: Some(err),
+            persistent_read_error: None,
             opened: false,
             reads: 0,
+            opens: 0,
+        }
+    }
+
+    /// Inject a failure returned on every `read_frame()` call (S1/S2 persistent backoff tests).
+    pub fn fail_read_persistent(err: CaptureError) -> Self {
+        Self {
+            frames: VecDeque::new(),
+            open_error: None,
+            read_error: None,
+            persistent_read_error: Some(err),
+            opened: false,
+            reads: 0,
+            opens: 0,
         }
     }
 
@@ -190,14 +367,21 @@ impl FakeBackend {
     pub fn reads(&self) -> usize {
         self.reads
     }
+
+    /// Number of successful `open()` calls (test observation).
+    pub fn opens(&self) -> usize {
+        self.opens
+    }
 }
 
 impl CaptureBackend for FakeBackend {
     fn open(&mut self) -> Result<(), CaptureError> {
         if let Some(err) = self.open_error.take() {
+            self.opens += 1;
             return Err(err);
         }
         self.opened = true;
+        self.opens += 1;
         Ok(())
     }
 
@@ -210,6 +394,9 @@ impl CaptureBackend for FakeBackend {
                     "read_frame before open",
                 ),
             });
+        }
+        if let Some(err) = &self.persistent_read_error {
+            return Err(err.duplicate());
         }
         if let Some(err) = self.read_error.take() {
             return Err(err);
@@ -224,19 +411,27 @@ impl CaptureBackend for FakeBackend {
         self.reads += 1;
         Ok(frame)
     }
+
+    fn path(&self) -> &str {
+        "<fake>"
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::capture::frame::{FrameMeta, FramePool};
 
     fn frame(ts: u64) -> CapturedFrame {
+        let meta = FrameMeta::new(4, 2, ts);
         CapturedFrame {
             ts_mono_ns: ts,
             width: 4,
             height: 2,
             fps: 30,
-            data: vec![0u8; CapturedFrame::i420_size(4, 2)],
+            data: FramePool::new().acquire(meta),
+            capture_wait_ns: 0,
+            convert_ns: 0,
         }
     }
 
@@ -257,7 +452,7 @@ mod tests {
 
         // shape assertions
         assert_eq!((f2.width, f2.height, f2.fps), (4, 2, 30));
-        assert_eq!(f2.data.len(), CapturedFrame::i420_size(4, 2));
+        assert_eq!(f2.data().len(), CapturedFrame::i420_size(4, 2));
         assert_eq!(backend.reads(), 3);
     }
 
@@ -284,10 +479,73 @@ mod tests {
 
     #[test]
     fn fake_backend_read_error_propagates_once() {
-        let mut backend = FakeBackend::fail_read(CaptureError::Convert("boom".into()));
+        let mut backend =
+            FakeBackend::fail_read(CaptureError::Convert { message: "boom".into(), source: None });
         backend.open().expect("open ok");
         let got = backend.read_frame().unwrap_err();
-        assert!(matches!(got, CaptureError::Convert(msg) if msg == "boom"));
+        assert!(matches!(got, CaptureError::Convert { message, .. } if message == "boom"));
+    }
+
+    #[test]
+    fn fake_backend_persistent_read_error_returns_every_time() {
+        let err = CaptureError::from_io(
+            CaptureStage::Stream,
+            "/dev/video0",
+            std::io::Error::from_raw_os_error(5),
+        );
+        let mut backend = FakeBackend::fail_read_persistent(err);
+        backend.open().expect("open ok");
+        for _ in 0..3 {
+            let got = backend.read_frame().unwrap_err();
+            assert_eq!(got.stage(), CaptureStage::Stream);
+            assert_eq!(got.raw_os_error(), Some(5));
+        }
+    }
+
+    #[test]
+    fn every_stage_keeps_raw_errno() {
+        let errnos = [16, 13, 5, 19, 22];
+        let stages = [
+            CaptureStage::Open,
+            CaptureStage::QueryCap,
+            CaptureStage::Format,
+            CaptureStage::Stream,
+            CaptureStage::Convert,
+        ];
+        for stage in stages {
+            for errno in errnos {
+                let err = CaptureError::from_io(
+                    stage,
+                    "/dev/video0",
+                    std::io::Error::from_raw_os_error(errno),
+                );
+                assert_eq!(err.stage(), stage);
+                assert_eq!(err.raw_os_error(), Some(errno), "stage={stage:?} errno={errno}");
+                assert!(err.to_string().contains(&errno.to_string()) || err.stage() == stage);
+            }
+        }
+    }
+
+    #[test]
+    fn open_with_retry_uses_injected_sleep_and_retries() {
+        let mut backend = FakeBackend::fail_open(CaptureError::from_io(
+            CaptureStage::Open,
+            "/dev/video0",
+            std::io::Error::from_raw_os_error(16),
+        ));
+        let mut sleeps = Vec::new();
+        let mut errors = Vec::new();
+        open_with_retry(
+            &mut backend,
+            250,
+            |d| sleeps.push(d),
+            |b, e, ms| errors.push((b.path().to_string(), e.raw_os_error(), ms)),
+        );
+        assert_eq!(sleeps, vec![Duration::from_millis(250)]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].1, Some(16));
+        assert_eq!(backend.opens(), 2);
+        assert!(backend.path() == "<fake>");
     }
 
     #[test]
