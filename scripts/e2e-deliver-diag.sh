@@ -35,7 +35,7 @@ if [ -n "$DIAG_BIN" ] && [ -x "$DIAG_BIN" ]; then
     # recording (the good shape — loader resolved and it entered the loop);
     # 127 = loader/interpreter missing (the coupling failure).
     _rrc=0
-    timeout 5 env -i "$DIAG_BIN" --config /nonexistent >/dev/null 2>&1 || _rrc=$?
+    timeout 5 env -i "$DIAG_BIN" --config "$TMP/nonexistent-host.yaml" >/dev/null 2>&1 || _rrc=$?
     if [ "$_rrc" -eq 127 ]; then
         echo "FAIL: diag loader resolution failed (127) in the deployed tree"; FAIL=1
     elif [ "$_rrc" -eq 124 ] || [ "$_rrc" -eq 0 ]; then

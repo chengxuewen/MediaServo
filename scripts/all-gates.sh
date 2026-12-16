@@ -105,6 +105,7 @@ else
     SKIP "shellcheck" "pixi default env not installed (pixi install -e default)"
 fi
 gate "verify-deploy self-test"  bash scripts/verify-deploy.sh --self-test
+gate "bindings fresh self-test" bash scripts/check-bindings-fresh.selftest.sh
 
 # ── compile surface ──
 gate "check --workspace"          cargo check --workspace
@@ -156,7 +157,9 @@ if [ "$FULL" = 1 ]; then
     # diag-blackbox ruling 23=A: the black-box runtime gate (oxmgr + python mcap
     # install on a CI runner; locally the script SKIPs those two legs).
     gate "diag e2e"               bash scripts/e2e-diag.sh
+    gate "server diag e2e"        bash scripts/e2e-server-diag.sh
     gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
+    gate "diag delivery e2e"      bash scripts/e2e-deliver-diag.sh
     # Packaging lane (host + sdk-field tars, extraction, doctor + start/stop
     # smoke). oxmgr is a hard packaging dependency (the host tree ships the
     # process manager): a box with it in PATH or ~/.cache/oxmgr runs the gate,

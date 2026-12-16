@@ -18,7 +18,7 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
   gates are not retrofitted.
 
 <!-- BEGIN:ci-gates -->
-## Gate list (generated from `scripts/all-gates.sh`; 63 sites)
+## Gate list (generated from `scripts/all-gates.sh`; 66 sites)
 
 1. `build mediaservo-gates`
 2. `agent single source`
@@ -50,37 +50,40 @@ Two parts: hand-written anti-gaming rules above, generated gate list below.
 28. `shellcheck verify-deploy.sh`
 29. `shellcheck parent shell (warning+)`
 30. `verify-deploy self-test`
-31. `check --workspace`
-32. `frame meta layout`
-33. `viewer x11 gate`
-34. `clippy -D --workspace`
-35. `server stub --all-targets`
-36. `test --workspace (lib)`
-37. `v1 fuzz (frame_v1)`
-38. `openapi validate`
-39. `ffmpeg isolation`
-40. `build-c cdylibs`
-41. `ffmpeg isolation (full backstop)`
-42. `test-cxx`
-43. `abi drift+client`
-44. `abi ceiling self-test`
-45. `delivery smoke`
-46. `diag e2e`
-47. `deploy host e2e`
-48. `package e2e`
-49. `sdk examples (B1)`
-50. `sdk tree (S1a)`
-51. `sdk legs (S3)`
-52. `link compat matrix`
-53. `auth multiuser`
-54. `multipublish bench`
-55. `gui example`
-56. `viewer dummy`
-57. `viewer ui layout`
-58. `framebus tools (G4)`
-59. `gstreamer`
-60. `mediasoup`
-61. `cxx header format`
-62. `tracked-file leaks`
-63. `leaks self-test`
+31. `bindings fresh self-test`
+32. `check --workspace`
+33. `frame meta layout`
+34. `viewer x11 gate`
+35. `clippy -D --workspace`
+36. `server stub --all-targets`
+37. `test --workspace (lib)`
+38. `v1 fuzz (frame_v1)`
+39. `openapi validate`
+40. `ffmpeg isolation`
+41. `build-c cdylibs`
+42. `ffmpeg isolation (full backstop)`
+43. `test-cxx`
+44. `abi drift+client`
+45. `abi ceiling self-test`
+46. `delivery smoke`
+47. `diag e2e`
+48. `server diag e2e`
+49. `deploy host e2e`
+50. `diag delivery e2e`
+51. `package e2e`
+52. `sdk examples (B1)`
+53. `sdk tree (S1a)`
+54. `sdk legs (S3)`
+55. `link compat matrix`
+56. `auth multiuser`
+57. `multipublish bench`
+58. `gui example`
+59. `viewer dummy`
+60. `viewer ui layout`
+61. `framebus tools (G4)`
+62. `gstreamer`
+63. `mediasoup`
+64. `cxx header format`
+65. `tracked-file leaks`
+66. `leaks self-test`
 <!-- END:ci-gates -->

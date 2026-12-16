@@ -45,6 +45,14 @@
 |----------|---------|
 | `sdk-selection.md` | **Start here for SDK work** — which family to use (field/client/link/deck), language coverage (Python `client` = `login`/`exchange` only), the buffer contract (`needed` for data, truncation allowed for strings), frame ownership idioms, per-thread error channel, C++/Python ergonomics |
 
+### 🧪 Verification scripts (manual / gate-wired)
+
+| Script | Wiring |
+|--------|--------|
+| `scripts/check-bindings-fresh.selftest.sh` | Quick gate (`all-gates.sh`): self-check for `check-bindings-fresh.sh` |
+| `scripts/e2e-server-diag.sh` | Full gate (`all-gates.sh --full`): Phase S synthetic disconnect drill; needs python `mcap` (or `DIAG_PYTHON`) |
+| `scripts/e2e-deliver-diag.sh` | Full gate (`all-gates.sh --full`): diag package/upgrade/roster/uninstall delivery check |
+
 ### Other living references (root)
 | Document | Content |
 |----------|---------|
