@@ -12,7 +12,7 @@
 //! frame is synchronously copied into the compact output here (C5 boundary).
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use v4l::buffer::{Flags as BufferFlags, Type};
 use v4l::capability::Flags as CapFlags;
@@ -116,22 +116,29 @@ impl V4l2Backend {
             return Err(CaptureError::Format {
                 path: self.path.clone(),
                 message: format!("device is not a video capture device (card: {})", caps.card),
+                source: None,
             });
         }
 
         let supported: Vec<FourCC> = dev
             .enum_formats()
-            .map_err(|e| CaptureError::Format { path: self.path.clone(), message: e.to_string() })?
+            .map_err(|e| CaptureError::Format {
+                path: self.path.clone(),
+                message: e.to_string(),
+                source: Some(e),
+            })?
             .into_iter()
             .map(|d| d.fourcc)
             .collect();
-        let fmt = select_format(&supported, self.width, self.height, &PREFERRED_FOURCC)
-            .map_err(|message| CaptureError::Format { path: self.path.clone(), message })?;
+        let fmt = select_format(&supported, self.width, self.height, &PREFERRED_FOURCC).map_err(
+            |message| CaptureError::Format { path: self.path.clone(), message, source: None },
+        )?;
 
         // S_FMT — driver may adjust; the return value is authoritative.
         let actual = dev.set_format(&fmt).map_err(|e| CaptureError::Format {
             path: self.path.clone(),
             message: e.to_string(),
+            source: Some(e),
         })?;
 
         // S_PARM — frame interval; the tegra-video driver does not support it (verified: VIDIOC_S_PARM
@@ -187,13 +194,17 @@ impl V4l2Backend {
         let stream = self.stream.as_mut().ok_or_else(not_open)?;
         let fmt = self.negotiated.as_ref().ok_or_else(not_open)?;
 
+        let wait_start = Instant::now();
         let (bytes, meta) = stream
             .next()
             .map_err(|e| CaptureError::Stream { path: self.path.clone(), source: e })?;
+        let capture_wait_ns = wait_start.elapsed().as_nanos() as u64;
         // Defensive: never read past the mmap buffer even if bytesused lies.
         let used = meta.bytesused.min(bytes.len() as u32) as usize;
+        let convert_start = Instant::now();
         let data =
             convert_to_compact_i420(&bytes[..used], fmt.fourcc, fmt.width, fmt.height, fmt.stride)?;
+        let convert_ns = convert_start.elapsed().as_nanos() as u64;
 
         let ts = if meta.flags.contains(BufferFlags::TIMESTAMP_MONOTONIC) {
             self.ts_mapper.map(Duration::from(meta.timestamp))
@@ -210,6 +221,8 @@ impl V4l2Backend {
             height: fmt.height,
             fps: self.negotiated_fps.unwrap_or(self.fps),
             data,
+            capture_wait_ns,
+            convert_ns,
         })
     }
 }
@@ -221,6 +234,10 @@ impl CaptureBackend for V4l2Backend {
 
     fn read_frame(&mut self) -> Result<CapturedFrame, CaptureError> {
         self.read_frame()
+    }
+
+    fn path(&self) -> &str {
+        self.path()
     }
 }
 
@@ -259,12 +276,15 @@ fn yuyv_to_compact_i420(
 ) -> Result<Vec<u8>, CaptureError> {
     let needed = stride * h;
     if raw.len() < needed {
-        return Err(CaptureError::Convert(format!(
-            "YUYV buffer too small: {} bytes < needed {needed} ({}x{} stride {stride})",
-            raw.len(),
-            w,
-            h
-        )));
+        return Err(CaptureError::Convert {
+            message: format!(
+                "YUYV buffer too small: {} bytes < needed {needed} ({}x{} stride {stride})",
+                raw.len(),
+                w,
+                h
+            ),
+            source: None,
+        });
     }
     let y_len = w * h;
     let c_len = w * h / 4;
@@ -287,7 +307,10 @@ fn yuyv_to_compact_i420(
         )
     };
     if r != 0 {
-        return Err(CaptureError::Convert(format!("YUY2ToI420 failed with code {r}")));
+        return Err(CaptureError::Convert {
+            message: format!("YUY2ToI420 failed with code {r}"),
+            source: None,
+        });
     }
     Ok(out)
 }
@@ -302,12 +325,15 @@ fn nv12_to_compact_i420(
     let uv_offset = y_len; // UV plane offset = stride×h (NOT width×h — padded)
     let needed = uv_offset + stride * (h / 2);
     if raw.len() < needed {
-        return Err(CaptureError::Convert(format!(
-            "NV12 buffer too small: {} bytes < needed {needed} ({}x{} stride {stride})",
-            raw.len(),
-            w,
-            h
-        )));
+        return Err(CaptureError::Convert {
+            message: format!(
+                "NV12 buffer too small: {} bytes < needed {needed} ({}x{} stride {stride})",
+                raw.len(),
+                w,
+                h
+            ),
+            source: None,
+        });
     }
     let out_y = w * h;
     let out_c = w * h / 4;
@@ -331,7 +357,10 @@ fn nv12_to_compact_i420(
         )
     };
     if r != 0 {
-        return Err(CaptureError::Convert(format!("NV12ToI420 failed with code {r}")));
+        return Err(CaptureError::Convert {
+            message: format!("NV12ToI420 failed with code {r}"),
+            source: None,
+        });
     }
     Ok(out)
 }
@@ -426,7 +455,7 @@ mod tests {
     #[test]
     fn yuyv_short_buffer_is_rejected() {
         let err = convert_to_compact_i420(&[0u8; 10], YUYV, 6, 2, 16).unwrap_err();
-        assert!(matches!(err, CaptureError::Convert(_)), "got {err:?}");
+        assert!(matches!(err, CaptureError::Convert { .. }), "got {err:?}");
     }
 
     // ── NV12 conversion (T5) ───────────────────────────────
@@ -472,7 +501,19 @@ mod tests {
     fn nv12_short_buffer_is_rejected() {
         // width 6, stride 16 → needs 32 + 16 = 48 bytes
         let err = convert_to_compact_i420(&[0u8; 32], NV12, 6, 2, 16).unwrap_err();
-        assert!(matches!(err, CaptureError::Convert(_)), "got {err:?}");
+        assert!(matches!(err, CaptureError::Convert { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn converted_i420_is_compact_stride_equals_width() {
+        // Input rows are padded (stride 16 > width 6); output must still be compact
+        // I420 (stride == width): total bytes == 6×2×3/2, independent of input stride.
+        let yuyv = vec![0u8; 16 * 2];
+        let out = convert_to_compact_i420(&yuyv, YUYV, 6, 2, 16).expect("converts");
+        assert_eq!(out.len(), CapturedFrame::i420_size(6, 2));
+        let nv12 = vec![0u8; 16 * 2 + 16];
+        let out = convert_to_compact_i420(&nv12, NV12, 6, 2, 16).expect("converts");
+        assert_eq!(out.len(), CapturedFrame::i420_size(6, 2));
     }
 
     // ── Unsupported (C36) ─────────────────────────────────

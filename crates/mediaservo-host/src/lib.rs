@@ -16,6 +16,9 @@ pub mod emergency;
 /// host.yaml -> oxfile.toml translator (Task A2).
 pub mod translate;
 
+/// S0 camera-chain T0 stage timings + /proc sampling.
+pub mod perf_stats;
+
 mod tee_install;
 pub use crate::tee_install::{attach_log_bus, start_tee_stats_writer};
 

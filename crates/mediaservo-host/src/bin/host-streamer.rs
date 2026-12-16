@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
 use mediaservo_field::{PublishOptions, PushConfig, PushSession, SessionEvent};
 use mediaservo_host::monitor::flow::StreamerStats;
+use mediaservo_host::perf_stats::{CaptureStats, ProcSampler};
 use mediaservo_link::{
     FrameBus, FrameMeta, FrameRef, FrameStream, FrameTopic, SignalClient, SignalEvent,
     SignalSession, TokenFile,
@@ -777,7 +778,12 @@ async fn main() -> ExitCode {
     let started = Instant::now();
     let mut exit_code: u8 = 0;
     let mut last_stats = Instant::now();
+    let streamer_stats = CaptureStats::default();
+    let mut proc_sampler = ProcSampler::new();
+    let mut last_capture_stats = Instant::now();
+    let streamer_extra = format!("role=streamer stream={} topic={}", stream.id, topic.as_str());
     'run: loop {
+        let wait_start = Instant::now();
         tokio::select! {
             sig = shutdown_signal() => match sig {
                 Ok(()) => break 'run,
@@ -825,16 +831,32 @@ async fn main() -> ExitCode {
                     }
                     // C17: timestamp passthrough — the capturer already anchors a monotonic clock (ts_mono_ns)
                     let ts_us = (meta.ts_mono_ns / 1000) as i64;
-                    if let Err(e) = sender
+                    let encode_start = Instant::now();
+                    let write_result = sender
                         .write_raw_i420_with_ts(
                             f.payload(),
                             meta.width,
                             meta.height,
                             Some(ts_us),
                         )
-                        .await
-                    {
+                        .await;
+                    let encode_entry_ns = encode_start.elapsed().as_nanos() as u64;
+                    let subscribe_wait_ns = wait_start.elapsed().as_nanos() as u64;
+                    streamer_stats.record_streamer_frame(subscribe_wait_ns, encode_entry_ns);
+                    if let Err(e) = write_result {
                         tracing::warn!(seq = meta.seq, "write frame: {e}");
+                    }
+                    if last_capture_stats.elapsed() >= Duration::from_secs(5) {
+                        println!(
+                            "{}",
+                            streamer_stats.format_capture_stats(
+                                Duration::from_secs(5),
+                                &mut proc_sampler,
+                                &streamer_extra
+                            )
+                        );
+                        streamer_stats.reset_window();
+                        last_capture_stats = Instant::now();
                     }
                     if last_stats.elapsed() >= STATS_INTERVAL {
                         log_stats(&session, &bus, &stats_topic, started, &stream.codec, &args.encoder_backend).await;

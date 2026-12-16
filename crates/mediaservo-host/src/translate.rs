@@ -461,9 +461,7 @@ pub fn log_roles(cfg: &str) -> Result<Vec<String>, String> {
 
 /// Shared instance-root resolver (moved to `mediaservo-diag` in Phase S; host
 /// keeps these thin re-exports so existing callers are unchanged).
-pub use mediaservo_diag::paths::{
-    diag_out_dir_from_config, instance_root, resolve_instance_path,
-};
+pub use mediaservo_diag::paths::{diag_out_dir_from_config, instance_root, resolve_instance_path};
 
 /// The `[apps.logs]` stdout/stderr paths for every roster app — the same
 /// derivation `push_app` renders into the oxfile (`{log_dir}/{app}.{out,err}.log`).
@@ -1291,6 +1289,10 @@ fn exe_cmd(name: &str) -> Result<String, String> {
         .unwrap_or_else(|| Ok(name.to_string()))
 }
 
+/// S0 P0 stopgap (camera-chain §2.3): supervision restart spacing while S0 measures M1/M2/M5.
+/// TODO(camera-chain S2 ③): replace with the value calibrated from S0 M2 data; do not add max_restarts.
+const RESTART_DELAY_SECS: u64 = 5;
+
 fn push_app(
     out: &mut String,
     name: &str,
@@ -1299,7 +1301,7 @@ fn push_app(
     log_dir: Option<&str>,
 ) {
     out.push_str(&format!(
-        "[[apps]]\nname = {}\ncommand = {}\nrestart_policy = {}\n",
+        "[[apps]]\nname = {}\ncommand = {}\nrestart_policy = {}\nrestart_delay_secs = {RESTART_DELAY_SECS}\n",
         path_safe::toml_string(name),
         path_safe::toml_string(command),
         path_safe::toml_string(restart_policy)
@@ -1416,6 +1418,18 @@ security:
         assert!(!off.legacy_v0, "explicit false = v1 only");
         let on = wire_config("wire:\n  legacy_v0: true\n").unwrap();
         assert!(on.legacy_v0);
+    }
+
+    #[test]
+    fn oxfile_has_restart_delay_and_no_max_restarts() {
+        let ox = to_oxfile(CFG_V0).unwrap();
+        assert!(ox.contains("restart_delay_secs = 5"), "missing S0 restart delay: {ox}");
+        assert!(!ox.contains("max_restarts"), "S2 ruling forbids max_restarts: {ox}");
+        assert_eq!(
+            ox.matches("restart_delay_secs = 5").count(),
+            ox.matches("[[apps]]").count(),
+            "every app must carry restart_delay_secs"
+        );
     }
 
     #[test]
