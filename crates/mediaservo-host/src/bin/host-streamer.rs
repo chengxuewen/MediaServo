@@ -627,6 +627,44 @@ async fn main() -> ExitCode {
     };
     tracing::info!(topic = %topic.as_str(), "FrameBus subscribed");
 
+    // S2/S6 CC27+CC41: streamer reads camera state from telemetry/video/<id> (Pusher ACL allows
+    // telemetry/video/* and forbids telemetry/stream/*). Keeps the last state for diagnostics.
+    let status_topic = FrameTopic::new(format!("telemetry/video/{}", cam.id));
+    let camera_status: std::sync::Arc<
+        std::sync::Mutex<Option<mediaservo_common::protocol::CameraStatus>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    match bus.subscribe(&status_topic) {
+        Ok(status_stream) => {
+            tracing::info!(topic = %status_topic.as_str(), "camera status FrameBus subscribed");
+            let slot = camera_status.clone();
+            tokio::spawn(async move {
+                while let Some(f) = status_stream.recv().await {
+                    match serde_json::from_slice::<mediaservo_common::protocol::CameraStatus>(
+                        f.payload(),
+                    ) {
+                        Ok(status) => {
+                            let changed = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                                != Some(&status);
+                            if changed {
+                                tracing::info!(
+                                    state = ?status.state,
+                                    reason = ?status.reason,
+                                    message = ?status.message,
+                                    "camera status update"
+                                );
+                            }
+                            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+                        }
+                        Err(e) => tracing::warn!("camera status payload parse failed: {e}"),
+                    }
+                }
+            });
+        }
+        Err(e) => tracing::warn!(
+            topic = %status_topic.as_str(),
+            "camera status subscribe failed (streamer keeps working without status): {e}"
+        ),
+    }
     // F3 (D-H7/D-H8): subscribe to vision results vision/<camera-id> (published by the ROS vision node;
     // external node attach uses the Perception role + capability token, see acl.rs). Failure degrades (vision optional).
     let vision_topic = FrameTopic::new(vision_topic(&cam.id));
@@ -891,8 +929,15 @@ async fn main() -> ExitCode {
                 }
                 Err(_) => {
                     if capturer_process_alive(&cam.id) {
+                        let status = camera_status
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
                         tracing::warn!(
                             source = %cam.id,
+                            state = ?status.as_ref().map(|s| s.state),
+                            reason = ?status.as_ref().and_then(|s| s.reason),
+                            message = ?status.as_ref().and_then(|s| s.message.clone()),
                             "no frames for {NO_FRAME_TIMEOUT:?} but capturer process is alive — keeping session/producer (stop sending)"
                         );
                     } else {

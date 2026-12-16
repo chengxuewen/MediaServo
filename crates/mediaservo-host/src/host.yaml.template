@@ -42,7 +42,9 @@ defaults:
     # Platform/tuning keys only (backend/width/height/fps/reconnect_ms);
     # mode/input are per-source identity - sharing them here is rejected.
     # Same-spec fleet: tune here once, entries stay minimal (see sources).
-    backend: v4l2
+    # backend: auto resolves to v4l2 today; explicit v4l2 is kept as written;
+    # any other value is rejected at apply/validate time.
+    backend: auto
     width: 1920
     height: 1080
     fps: 30
@@ -52,7 +54,7 @@ defaults:
 # mode: generator (test color bars) | camera (v4l2) | desktop* | subscriber*
 #       (* planned - capturer exits with an explicit "unsupported" error)
 # Keys: input (device path / topic) | width/height | fps | reconnect_ms
-#       (camera only) | backend (declarative; auto-selected today)
+#       (camera only) | backend (auto | v4l2; default auto, resolved backend logged)
 sources:
   - id: "cam0"             # minimal shape: spec inherited from defaults
     mode: "camera"
@@ -69,7 +71,7 @@ sources:
 #   NOTE: without an explicit codec, an upgrade switches vp8 -> h264.
 #         Write codec: vp8 to keep the old behavior.
 # encoder_backend (default auto):
-#   auto      h264 pins to software; others pick at runtime
+#   auto      h264 pins to software (S5 hard gate until B6-0 closes); others pick at runtime
 #   software  force software | hardware  force hw | nvenc / vaapi  GPU
 # bitrate_kbps       default 2000 (1080p: 2500-4000, 720p: 1500-2500)
 # stream_mode (default balanced):

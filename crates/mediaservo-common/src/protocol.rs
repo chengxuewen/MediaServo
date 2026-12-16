@@ -283,6 +283,12 @@ pub enum SignalingMessage {
         /// The ledger three lamps as committed on disk (pending/error/conflict).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config_flags: Option<ConfigFlagsEcho>,
+        /// camera-chain S6 CC41: last apply failure (instance-root redacted, <=256B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_apply_error: Option<String>,
+        /// camera-chain S6 CC41/CC14: one-shot apply diff events (removed sources), drained after one report.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stopped: Vec<CameraStatusJson>,
     },
 
     /// Peer asks to consume a producer on its recv transport.
@@ -546,6 +552,17 @@ impl CameraStatus {
     }
 }
 
+/// camera-chain S6 CC41: camera state with source id (additive, used by one-shot `stopped` events).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CameraStatusJson {
+    pub id: String,
+    pub state: CameraState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<CameraReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 /// E3 status report: data flow statistics for a single topic (wire version, mirrors host monitor::flow::TopicFlow).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TopicFlowJson {
@@ -560,6 +577,13 @@ pub struct TopicFlowJson {
     pub frames: u64,
     /// Stalled (the last arrival is older than the threshold; never received also counts as stalled).
     pub stalled: bool,
+    /// camera-chain S6 CC41: latest CameraStatus from telemetry/video/<id> (additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<CameraState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<CameraReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// E3 status report: push status for a single stream (wire version, mirrors host monitor::flow::StreamFlow).
@@ -1423,6 +1447,9 @@ mod tests {
                 last_ts_mono_ns: 1_234_567_890,
                 frames: 148,
                 stalled: false,
+                state: Some(CameraState::Running),
+                reason: None,
+                message: Some("frames flowing".into()),
             }],
             streams: vec![StreamFlowJson {
                 id: "cam0".into(),
@@ -1457,6 +1484,8 @@ mod tests {
             config_file: None,
             config_last_push: None,
             config_flags: None,
+            last_apply_error: None,
+            stopped: Vec::new(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"status_report""#));
@@ -1490,6 +1519,75 @@ mod tests {
     /// T1b6 (k9) PC-2 pin: an echo-free StatusReport must serialize to EXACTLY the old
     /// wire shape (7 keys, no config_*) and a legacy wire must parse with all-None echo.
     #[test]
+    fn status_report_camera_additive_fields_roundtrip_and_legacy_ignores() {
+        let msg = SignalingMessage::StatusReport {
+            room_id: "v".into(),
+            topics: vec![TopicFlowJson {
+                topic: "video/raw/cam0".into(),
+                fps: 30.0,
+                bps: 100,
+                last_ts_mono_ns: 1,
+                frames: 1,
+                stalled: false,
+                state: Some(CameraState::Failed),
+                reason: Some(CameraReason::Busy),
+                message: Some("held by pid 1234".into()),
+            }],
+            streams: vec![],
+            processes: vec![],
+            signal: SignalStatusJson {
+                remote_connected: true,
+                remote_since_secs: None,
+                remote_peer_id: "p".into(),
+                children: vec![],
+                agent_uptime_secs: 1,
+            },
+            ts: 1,
+            config_version: 0,
+            config_running: None,
+            config_file: None,
+            config_last_push: None,
+            config_flags: None,
+            last_apply_error: Some("<instance>/etc/host.yaml: bad".into()),
+            stopped: vec![CameraStatusJson {
+                id: "cam1".into(),
+                state: CameraState::Stopped,
+                reason: None,
+                message: Some("removed from config".into()),
+            }],
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""state":"failed""#), "{json}");
+        assert!(json.contains(r#""reason":"busy""#));
+        assert!(json.contains(r#""last_apply_error":"<instance>/etc/host.yaml: bad""#));
+        assert!(json.contains(r#""stopped""#));
+        let back: SignalingMessage = serde_json::from_str(&json).unwrap();
+        match back {
+            SignalingMessage::StatusReport { topics, last_apply_error, stopped, .. } => {
+                assert_eq!(topics[0].state, Some(CameraState::Failed));
+                assert_eq!(topics[0].reason, Some(CameraReason::Busy));
+                assert_eq!(topics[0].message.as_deref(), Some("held by pid 1234"));
+                assert_eq!(last_apply_error.as_deref(), Some("<instance>/etc/host.yaml: bad"));
+                assert_eq!(stopped[0].id, "cam1");
+                assert_eq!(stopped[0].state, CameraState::Stopped);
+            }
+            other => panic!("expected StatusReport, got {other:?}"),
+        }
+        // Old wire (no additive fields) parses with None/empty defaults.
+        let legacy = r#"{"type":"status_report","room_id":"v","topics":[{"topic":"video/raw/cam0","fps":1.0,"bps":1,"last_ts_mono_ns":1,"frames":1,"stalled":false}],"streams":[],"processes":[],"signal":{"remote_connected":true,"remote_peer_id":"","children":[],"agent_uptime_secs":0},"ts":1,"config_version":0}"#;
+        match serde_json::from_str::<SignalingMessage>(legacy).unwrap() {
+            SignalingMessage::StatusReport { topics, last_apply_error, stopped, .. } => {
+                assert_eq!(topics[0].state, None);
+                assert_eq!(topics[0].reason, None);
+                assert_eq!(topics[0].message, None);
+                assert_eq!(last_apply_error, None);
+                assert!(stopped.is_empty());
+            }
+            other => panic!("expected StatusReport, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn status_report_echo_absent_keeps_old_wire() {
         let msg = SignalingMessage::StatusReport {
             room_id: "vehicle-1".into(),
@@ -1509,6 +1607,8 @@ mod tests {
             config_file: None,
             config_last_push: None,
             config_flags: None,
+            last_apply_error: None,
+            stopped: Vec::new(),
         };
         let value = serde_json::to_value(&msg).unwrap();
         let keys: Vec<&str> = value.as_object().unwrap().keys().map(|k| k.as_str()).collect();
@@ -1526,12 +1626,16 @@ mod tests {
                 config_file,
                 config_last_push,
                 config_flags,
+                last_apply_error,
+                stopped,
                 ..
             } => {
                 assert_eq!(config_running, None);
                 assert_eq!(config_file, None);
                 assert_eq!(config_last_push, None);
                 assert_eq!(config_flags, None);
+                assert_eq!(last_apply_error, None);
+                assert!(stopped.is_empty());
             }
             other => panic!("expected StatusReport, got {other:?}"),
         }
@@ -1558,6 +1662,8 @@ mod tests {
             config_file: Some("abcdef012345".into()),
             config_last_push: Some("1234567890ab".into()),
             config_flags: Some(ConfigFlagsEcho { pending: false, error: false, conflict: true }),
+            last_apply_error: None,
+            stopped: Vec::new(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""config_running":"abcdef012345""#));

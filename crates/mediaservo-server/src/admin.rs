@@ -3524,6 +3524,13 @@ mod g3_tests {
             config_file: None,
             config_last_push: None,
             config_flags: None,
+            last_apply_error: Some("<instance>/etc/host.yaml: bad".into()),
+            stopped: vec![mediaservo_common::protocol::CameraStatusJson {
+                id: "cam9".into(),
+                state: mediaservo_common::protocol::CameraState::Stopped,
+                reason: None,
+                message: Some("removed from config".into()),
+            }],
         };
         state.signaling.status_registry.store("ms-car1", report);
         let secret = state.admin_jwt_secret.clone().unwrap();
@@ -3547,6 +3554,12 @@ mod g3_tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["vehicles"][0]["room_id"], "ms-car1");
         assert_eq!(json["vehicles"][0]["report"]["ts"], 1000);
+        assert_eq!(
+            json["vehicles"][0]["report"]["last_apply_error"],
+            "<instance>/etc/host.yaml: bad"
+        );
+        assert_eq!(json["vehicles"][0]["report"]["stopped"][0]["id"], "cam9");
+        assert_eq!(json["vehicles"][0]["report"]["stopped"][0]["state"], "stopped");
     }
 
     #[cfg(feature = "sfu-mediasoup")]

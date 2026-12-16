@@ -21,7 +21,7 @@ import { getAdminDevices, registerDevice, revokeDevice, resetDeviceSecret, getPe
 import type { AdminDevice, PendingDevice, StatusReport } from '../api/client';
 import ActiveDevices from '../components/ActiveDevices';
 import { useDevices } from '../hooks/useDevices';
-import { fleetCounts, telemetrySummary } from '../fleet';
+import { cameraStatusLabel, fleetCounts, telemetrySummary } from '../fleet';
 import { AlertTriangle, Check, Plus } from 'lucide-react';
 
 // first-seen time → relative time (scale mirrors Vehicles fmtUptime)
@@ -354,6 +354,7 @@ export default function Devices({ initialQuery = '' }: { initialQuery?: string }
           <TBody>
             {lensRows.map((d) => {
               const t = telemetrySummary(reports, d.device_id);
+              const reportHit = reports.find((r) => r.room_id === d.device_id);
               return (
                 <TR key={d.device_id}>
                   <TD><b style={monoStyle}>{d.device_id}</b></TD>
@@ -365,6 +366,19 @@ export default function Devices({ initialQuery = '' }: { initialQuery?: string }
                         </span>
                       ) : (
                         <span style={{ fontSize: 'var(--ms-font-size-xs)', color: 'var(--ms-color-text-muted)' }}>no telemetry</span>
+                      )}
+                      {reportHit && reportHit.report.topics.map((tp) => {
+                        const cam = cameraStatusLabel(tp, reportHit.report.last_apply_error);
+                        return (
+                          <div key={tp.topic} style={{ fontSize: 'var(--ms-font-size-xs)', color: cam.tone === 'bad' ? 'var(--ms-color-danger)' : cam.tone === 'warn' ? 'var(--ms-color-warning)' : 'var(--ms-color-text-secondary)' }}>
+                            {tp.topic}: {cam.text}
+                          </div>
+                        );
+                      })}
+                      {reportHit?.report.last_apply_error && reportHit.report.topics.length === 0 && (
+                        <div style={{ fontSize: 'var(--ms-font-size-xs)', color: 'var(--ms-color-danger)' }}>
+                          blocked(config): {reportHit.report.last_apply_error}
+                        </div>
                       )}
                     </TD>
                   )}

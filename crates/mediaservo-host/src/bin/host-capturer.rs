@@ -385,7 +385,7 @@ fn run_v4l2_capture(
                     frame.width,
                     frame.height,
                     frame.ts_mono_ns,
-                    &frame.data,
+                    &frame.data(),
                 );
                 let publish_ns = publish_start.elapsed().as_nanos() as u64;
                 stats.record_frame(frame.capture_wait_ns, frame.convert_ns, publish_ns);
@@ -581,6 +581,8 @@ async fn main() -> ExitCode {
     };
     // ponytail: reopening a fixed topic across processes relies on residue cleanup (C25 covers tests only; production mechanism belongs to the C2 plan).
 
+    let backend_ctx = backend_context(&cam.backend);
+    tracing::info!(source = %cam.id, "{backend_ctx}");
     // S0 T0-4 / CC24 / CC29: one-line periodic capture stats with wire + diag context.
     let diag_enabled = mediaservo_host::translate::diag_enabled(&cfg_text).unwrap_or(true);
     let host_diag_in_roster = mediaservo_host::translate::expected_process_names(&cfg_text)
@@ -599,7 +601,7 @@ async fn main() -> ExitCode {
     )
     .is_some();
     let stats_extra = format!(
-        "source={} wire=legacy_v0:{},WIRE_VERSION:{},msf1:{} diag_enabled={} diag_config_version={} host_diag_in_roster={}",
+        "source={} {backend_ctx} wire=legacy_v0:{},WIRE_VERSION:{},msf1:{} diag_enabled={} diag_config_version={} host_diag_in_roster={}",
         cam.mode.as_str(),
         legacy_v0,
         FrameMeta::WIRE_VERSION,
@@ -666,7 +668,7 @@ async fn main() -> ExitCode {
                 CameraStatus::new(CameraState::Running, None, "generator frames flowing"),
             );
             println!(
-                "capturer ready: topic={} {}x{}@{} source=generator",
+                "capturer ready: topic={} {}x{}@{} source=generator {backend_ctx}",
                 topic.as_str(),
                 cam.width,
                 cam.height,
@@ -680,7 +682,7 @@ async fn main() -> ExitCode {
         }
         BackendKind::V4l2 { path, width, height, fps } => {
             println!(
-                "capturer ready: topic={} {}x{}@{} source=camera path={}",
+                "capturer ready: topic={} {}x{}@{} source=camera path={} {backend_ctx}",
                 topic.as_str(),
                 width,
                 height,
@@ -758,6 +760,12 @@ async fn main() -> ExitCode {
     }
 }
 
+/// CC40 log/stats form: raw config value stays visible, resolved backend is explicit.
+fn backend_context(raw: &str) -> String {
+    let resolved = mediaservo_host::translate::resolve_source_backend(raw).unwrap_or("unknown");
+    format!("backend={raw} resolved={resolved}")
+}
+
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
@@ -770,6 +778,12 @@ mod tests {
 
     fn args<'a>(items: &'a [&'a str]) -> impl Iterator<Item = String> + 'a {
         items.iter().map(|s| s.to_string())
+    }
+
+    #[test]
+    fn backend_context_keeps_explicit_and_resolves_auto() {
+        assert_eq!(backend_context("auto"), "backend=auto resolved=v4l2");
+        assert_eq!(backend_context("v4l2"), "backend=v4l2 resolved=v4l2");
     }
 
     #[test]

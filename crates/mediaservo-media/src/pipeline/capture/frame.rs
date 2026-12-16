@@ -1,8 +1,9 @@
-//! S1 capture frame + packed-I420 pool (built only; not yet wired into capture path).
+//! S1 capture frame + packed-I420 pool, wired into the V4L2 conversion path (CC38).
 //! S3: the `Owned` compatibility exit is removed; data() always borrows the pooled slot.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Default idle slots per (width, height) bucket (camera-chain §3.2b B1 depth ≈ 6).
@@ -29,6 +30,8 @@ impl FrameMeta {
 struct PoolInner {
     free: Mutex<HashMap<(u32, u32), Vec<Vec<u8>>>>,
     depth: usize,
+    /// Slot allocations (CC38 allocation counter: steady-state conversion must not grow this).
+    allocs: AtomicU64,
 }
 
 /// Cheaply cloneable handle to the packed-I420 pool.
@@ -49,15 +52,26 @@ impl FramePool {
     }
 
     pub fn with_depth(depth: usize) -> Self {
-        Self { inner: Arc::new(PoolInner { free: Mutex::new(HashMap::new()), depth }) }
+        Self {
+            inner: Arc::new(PoolInner {
+                free: Mutex::new(HashMap::new()),
+                depth,
+                allocs: AtomicU64::new(0),
+            }),
+        }
     }
 
     /// Acquire a pooled frame; reuse an idle slot for this (width, height) or allocate one.
     pub fn acquire(&self, meta: FrameMeta) -> Frame {
         let key = (meta.width, meta.height);
         let mut guard = self.inner.free.lock().unwrap_or_else(|e| e.into_inner());
-        let buf =
-            guard.get_mut(&key).and_then(Vec::pop).unwrap_or_else(|| vec![0u8; meta.i420_len()]);
+        let buf = match guard.get_mut(&key).and_then(Vec::pop) {
+            Some(buf) => buf,
+            None => {
+                self.inner.allocs.fetch_add(1, Ordering::Relaxed);
+                vec![0u8; meta.i420_len()]
+            }
+        };
         Frame { pool: Some(self.inner.clone()), buf, meta }
     }
 
@@ -65,6 +79,11 @@ impl FramePool {
     pub fn idle_count(&self) -> usize {
         let guard = self.inner.free.lock().unwrap_or_else(|e| e.into_inner());
         guard.values().map(Vec::len).sum()
+    }
+
+    /// Cumulative slot allocations (one per pool-empty acquire); steady-state frames reuse slots.
+    pub fn alloc_count(&self) -> u64 {
+        self.inner.allocs.load(Ordering::Relaxed)
     }
 }
 
@@ -83,6 +102,11 @@ impl Frame {
     /// Pixel bytes: always a zero-copy borrow from the pooled slot.
     pub fn data(&self) -> Cow<'_, [u8]> {
         Cow::Borrowed(&self.buf)
+    }
+
+    /// Writable slot view for the conversion step (writes into the pooled buffer).
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
     }
 
     pub fn is_pooled(&self) -> bool {

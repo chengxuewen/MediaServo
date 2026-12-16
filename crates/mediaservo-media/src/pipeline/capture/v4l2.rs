@@ -25,6 +25,7 @@ use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
 use v4l::video::capture::Parameters as CaptureParameters;
 
+use super::frame::{FrameMeta, FramePool};
 use super::{CaptureBackend, CaptureError, CapturedFrame, TimestampMapper};
 use crate::pipeline::framerate_controller::FramerateController;
 
@@ -177,6 +178,10 @@ pub struct V4l2Backend {
     framerate: FramerateController,
     requested_format: CaptureFormat,
     buffer_count: u32,
+    /// CC38: conversion writes into pooled slots; Drop returns them to the pool.
+    frame_pool: FramePool,
+    /// Reused MJPG RGB decode scratch (allocated once per size, not per frame).
+    convert_scratch: Vec<u8>,
 }
 
 impl V4l2Backend {
@@ -197,6 +202,8 @@ impl V4l2Backend {
             framerate: FramerateController::with_max_framerate(fps.max(1) as f64),
             requested_format: CaptureFormat::Auto,
             buffer_count: 4,
+            frame_pool: FramePool::new(),
+            convert_scratch: Vec::new(),
         }
     }
 
@@ -373,12 +380,15 @@ impl V4l2Backend {
             // Defensive: never read past the mmap buffer even if bytesused lies.
             let used = meta.bytesused.min(bytes.len() as u32) as usize;
             let convert_start = Instant::now();
-            let data = convert_to_compact_i420(
+            let mut frame = self.frame_pool.acquire(FrameMeta::new(fmt.width, fmt.height, 0));
+            convert_to_compact_i420_into(
                 &bytes[..used],
                 fmt.fourcc,
                 fmt.width,
                 fmt.height,
                 fmt.stride,
+                frame.data_mut(),
+                &mut self.convert_scratch,
             )?;
             let convert_ns = convert_start.elapsed().as_nanos() as u64;
 
@@ -396,7 +406,7 @@ impl V4l2Backend {
                 width: fmt.width,
                 height: fmt.height,
                 fps: self.negotiated_fps.unwrap_or(self.fps),
-                data,
+                data: frame,
                 capture_wait_ns,
                 convert_ns,
             });
@@ -431,6 +441,7 @@ impl Drop for V4l2Backend {
 /// I420 (`stride == width`) — the FrameBus wire layout. Padding is dropped
 /// via libyuv dst strides == width (one pass, no second copy).
 /// MJPG and other FourCCs fail explicitly (C36 — no silent fallback).
+#[cfg(test)]
 fn convert_to_compact_i420(
     raw: &[u8],
     fourcc: FourCC,
@@ -439,13 +450,30 @@ fn convert_to_compact_i420(
     stride: u32,
 ) -> Result<Vec<u8>, CaptureError> {
     let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; w * h * 3 / 2];
+    let mut scratch = Vec::new();
+    convert_to_compact_i420_into(raw, fourcc, width, height, stride, &mut out, &mut scratch)?;
+    Ok(out)
+}
+
+/// CC38: write compact I420 straight into the caller's pooled slot (zero per-frame allocation).
+fn convert_to_compact_i420_into(
+    raw: &[u8],
+    fourcc: FourCC,
+    width: u32,
+    height: u32,
+    stride: u32,
+    out: &mut [u8],
+    scratch: &mut Vec<u8>,
+) -> Result<(), CaptureError> {
+    let (w, h) = (width as usize, height as usize);
     let stride = stride as usize;
     if fourcc == YUYV {
-        yuyv_to_compact_i420(raw, w, h, stride)
+        yuyv_to_compact_i420_into(raw, w, h, stride, out)
     } else if fourcc == NV12 {
-        nv12_to_compact_i420(raw, w, h, stride)
+        nv12_to_compact_i420_into(raw, w, h, stride, out)
     } else if fourcc == MJPG {
-        decode_mjpg_to_i420(raw, w, h)
+        decode_mjpg_to_i420_into(raw, w, h, out, scratch)
     } else {
         Err(CaptureError::Unsupported(format!(
             "FourCC {} decode not implemented (currently YUYV/NV12/MJPG)",
@@ -454,39 +482,62 @@ fn convert_to_compact_i420(
     }
 }
 
+fn check_out_len(out: &[u8], needed: usize) -> Result<(), CaptureError> {
+    if out.len() < needed {
+        return Err(CaptureError::Convert {
+            message: format!("I420 output slot too small: {} bytes < needed {needed}", out.len()),
+            source: None,
+        });
+    }
+    Ok(())
+}
+
 /// S4 MJPG decoder (zune-jpeg; pure Rust, CC7 candidate) → limited-range I420.
 /// JPEG is full-range YCbCr/RGB; converting RGB→BT.601 studio-range I420 aligns
-/// it with the limited-range I420 the rest of the chain expects.
-fn decode_mjpg_to_i420(raw: &[u8], w: usize, h: usize) -> Result<Vec<u8>, CaptureError> {
+/// it with the limited-range I420 the rest of the chain expects. The RGB scratch
+/// buffer is reused across frames (CC38: decode_into instead of per-frame Vec).
+fn decode_mjpg_to_i420_into(
+    raw: &[u8],
+    w: usize,
+    h: usize,
+    out: &mut [u8],
+    scratch: &mut Vec<u8>,
+) -> Result<(), CaptureError> {
     if w == 0 || h == 0 || !w.is_multiple_of(2) || !h.is_multiple_of(2) {
         return Err(CaptureError::Convert {
             message: format!("MJPG requires even dimensions, got {w}x{h}"),
             source: None,
         });
     }
+    let y_len = w * h;
+    let cw = w / 2;
+    let ch = h / 2;
+    check_out_len(out, y_len + 2 * cw * ch)?;
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
     let mut decoder = JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(raw));
     decoder.set_options(DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB));
-    let rgb = decoder.decode().map_err(|e| CaptureError::Convert {
+    decoder.decode_headers().map_err(|e| CaptureError::Convert {
         message: format!("MJPG decode failed: {e:?}"),
         source: None,
     })?;
-    if rgb.len() != w * h * 3 {
+    let expected = w * h * 3;
+    let decoded = decoder.output_buffer_size().unwrap_or(0);
+    if decoded != expected {
         return Err(CaptureError::Convert {
-            message: format!(
-                "MJPG decoded size {} != expected {} ({w}x{h} RGB)",
-                rgb.len(),
-                w * h * 3
-            ),
+            message: format!("MJPG decoded size {decoded} != expected {expected} ({w}x{h} RGB)"),
             source: None,
         });
     }
-    let y_len = w * h;
-    let cw = w / 2;
-    let ch = h / 2;
-    let mut out = vec![0u8; y_len + 2 * cw * ch];
+    if scratch.len() < expected {
+        scratch.resize(expected, 0);
+    }
+    decoder.decode_into(&mut scratch[..expected]).map_err(|e| CaptureError::Convert {
+        message: format!("MJPG decode failed: {e:?}"),
+        source: None,
+    })?;
+    let rgb = &scratch[..expected];
     let (u_off, v_off) = (y_len, y_len + cw * ch);
     let px = |x: usize, y: usize| -> (i32, i32, i32) {
         let i = (y * w + x) * 3;
@@ -520,15 +571,16 @@ fn decode_mjpg_to_i420(raw: &[u8], w: usize, h: usize) -> Result<Vec<u8>, Captur
             out[v_off + cy * cw + cx] = clamp(v);
         }
     }
-    Ok(out)
+    Ok(())
 }
 
-fn yuyv_to_compact_i420(
+fn yuyv_to_compact_i420_into(
     raw: &[u8],
     w: usize,
     h: usize,
     stride: usize,
-) -> Result<Vec<u8>, CaptureError> {
+    out: &mut [u8],
+) -> Result<(), CaptureError> {
     let needed = stride * h;
     if raw.len() < needed {
         return Err(CaptureError::Convert {
@@ -543,7 +595,7 @@ fn yuyv_to_compact_i420(
     }
     let y_len = w * h;
     let c_len = w * h / 4;
-    let mut out = vec![0u8; y_len + 2 * c_len];
+    check_out_len(out, y_len + 2 * c_len)?;
     // SAFETY: `raw` covers stride×h (checked above); `out` covers compact
     // I420 planes (y_len + 2×c_len); libyuv reads only within src rows and
     // writes only within dst rows.
@@ -567,15 +619,16 @@ fn yuyv_to_compact_i420(
             source: None,
         });
     }
-    Ok(out)
+    Ok(())
 }
 
-fn nv12_to_compact_i420(
+fn nv12_to_compact_i420_into(
     raw: &[u8],
     w: usize,
     h: usize,
     stride: usize,
-) -> Result<Vec<u8>, CaptureError> {
+    out: &mut [u8],
+) -> Result<(), CaptureError> {
     let y_len = stride * h;
     let uv_offset = y_len; // UV plane offset = stride×h (NOT width×h — padded)
     let needed = uv_offset + stride * (h / 2);
@@ -592,7 +645,7 @@ fn nv12_to_compact_i420(
     }
     let out_y = w * h;
     let out_c = w * h / 4;
-    let mut out = vec![0u8; out_y + 2 * out_c];
+    check_out_len(out, out_y + 2 * out_c)?;
     // SAFETY: `raw` covers stride×h + stride×(h/2) interleaved UV (checked
     // above); `out` covers compact I420 planes; libyuv reads/writes rows only.
     let r = unsafe {
@@ -617,7 +670,7 @@ fn nv12_to_compact_i420(
             source: None,
         });
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -786,6 +839,29 @@ mod tests {
         let nv12 = vec![0u8; 16 * 2 + 16];
         let out = convert_to_compact_i420(&nv12, NV12, 6, 2, 16).expect("converts");
         assert_eq!(out.len(), CapturedFrame::i420_size(6, 2));
+    }
+
+    #[test]
+    fn conversion_into_pool_reuses_slot_with_zero_new_allocs() {
+        let pool = FramePool::new();
+        let raw = vec![0u8; 6 * 2];
+        let mut scratch = Vec::new();
+        let mut frame = pool.acquire(FrameMeta::new(6, 2, 0));
+        convert_to_compact_i420_into(&raw, YUYV, 6, 2, 6, frame.data_mut(), &mut scratch)
+            .expect("warm-up conversion");
+        let first_ptr = frame.data().as_ptr();
+        assert_eq!(pool.alloc_count(), 1, "one slot allocated for the size bucket");
+        drop(frame);
+        assert_eq!(pool.idle_count(), 1, "slot returned on drop");
+
+        for _ in 0..8 {
+            let mut f = pool.acquire(FrameMeta::new(6, 2, 0));
+            assert_eq!(f.data().as_ptr(), first_ptr, "same pooled slot reused");
+            convert_to_compact_i420_into(&raw, YUYV, 6, 2, 6, f.data_mut(), &mut scratch)
+                .expect("conversion");
+            drop(f);
+        }
+        assert_eq!(pool.alloc_count(), 1, "steady-state conversion allocated no new slot");
     }
 
     // ── Unsupported (C36) ─────────────────────────────────

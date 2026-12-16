@@ -15,6 +15,7 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use mediaservo_common::protocol::{CameraReason, CameraState, CameraStatus};
 use mediaservo_host::monitor::flow::{FlowMonitor, StreamerStats};
 use mediaservo_link::{
     CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, FrameBus, FrameMeta, FrameTopic,
@@ -158,6 +159,52 @@ async fn streamer_stats_ingestion() {
     assert_eq!(sf.frame_width, 1280);
     assert_eq!(sf.frame_height, 720);
     assert!(sf.connected, "just receiving stats should mean connected: {snap:#?}");
+}
+
+/// (2b) CC41: monitor collects CameraStatus from telemetry/video/<id> into the topic entry.
+#[tokio::test]
+async fn camera_status_ingestion_from_telemetry_video_topic() {
+    cleanup_iceoryx();
+    let pid = std::process::id();
+    let cam_id = format!("e2cam-{pid}");
+    let host_toml =
+        format!("sources:\n  - id: \"{cam_id}\"\n    mode: \"generator\"\n    fps: 30\n");
+    let (mon_tok, mon_vk) = token(Role::Monitor, &format!("monitor-cam-{pid}"));
+    let monitor = FlowMonitor::attach(host_toml, &mon_tok, &mon_vk).expect("monitor attach");
+
+    let (cap_tok, cap_vk) = token(Role::Capture, &format!("capture-cam-{pid}"));
+    let bus = FrameBus::attach("", &cap_tok, &cap_vk).expect("capture attach");
+    let status_topic = FrameTopic::new(format!("telemetry/video/{cam_id}"));
+    let meta = FrameMeta { format: FrameMeta::FORMAT_JSON, ts_mono_ns: 1, ..Default::default() };
+    let failed =
+        CameraStatus::new(CameraState::Failed, Some(CameraReason::Busy), "held by pid 1234");
+    bus.publish(&status_topic, &serde_json::to_vec(&failed).unwrap(), &meta)
+        .expect("publish status");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let snap = monitor.collect();
+    let tf = snap
+        .topics
+        .iter()
+        .find(|t| t.topic == format!("video/raw/{cam_id}"))
+        .unwrap_or_else(|| panic!("topic entry should be visible: {snap:#?}"));
+    assert_eq!(tf.state, Some(CameraState::Failed));
+    assert_eq!(tf.reason, Some(CameraReason::Busy));
+    assert_eq!(tf.message.as_deref(), Some("held by pid 1234"));
+
+    let running = CameraStatus::new(CameraState::Running, None, "capture frames flowing");
+    bus.publish(&status_topic, &serde_json::to_vec(&running).unwrap(), &meta)
+        .expect("publish status update");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let snap2 = monitor.collect();
+    let tf2 = snap2
+        .topics
+        .iter()
+        .find(|t| t.topic == format!("video/raw/{cam_id}"))
+        .expect("topic entry still visible");
+    assert_eq!(tf2.state, Some(CameraState::Running));
+    assert_eq!(tf2.reason, None);
+    assert_eq!(tf2.message.as_deref(), Some("capture frames flowing"));
 }
 
 /// (3) integration: real capturer running -> monitor sees the flow; kill -> stalled appears.

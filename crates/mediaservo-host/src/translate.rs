@@ -245,10 +245,8 @@ struct Source {
     /// Logical category (default generator — legacy configs without a mode field = original stub generation semantics).
     #[serde(default)]
     mode: Option<SourceMode>,
-    /// Capture backend (effective only for mode=camera: v4l2 | mipi).
+    /// Capture backend (effective only for mode=camera: auto | v4l2; CC39/CC40).
     #[serde(default)]
-    #[allow(dead_code)]
-    // C36 field in place (backend selection is consumed via the select_backend chain; unread on the struct side = on-record shape)
     backend: Option<String>,
     /// Unified source address field: v4l2=device path / subscriber=FrameBus/ROS topic / desktop=display id (optional).
     #[serde(default)]
@@ -350,10 +348,8 @@ struct StreamDefaults {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceDefaults {
-    /// S4 dead-slot disposition: kept for deployed-config compatibility and validated
-    /// as v4l2-only at validate() time; mipi wiring remains a future backend.
+    /// Capture backend default (auto | v4l2; CC39/CC40): validated and merged per source.
     #[serde(default)]
-    #[allow(dead_code)]
     backend: Option<String>,
     #[serde(default)]
     width: Option<u32>,
@@ -863,15 +859,15 @@ fn smooth_bitrate_floor_kbps(fps: u32) -> u32 {
 ///
 /// | backend (merged)                 | codec=h264                   | other codec   |
 /// |-------------------------------|------------------------------|-----------------|
-/// | None / "auto"                    | auto (streamer probes HW, falls back software) | as-is (no touch)|
+/// | None / "auto"                    | software (S5 hard gate) | as-is (no touch)|
 /// | explicit software/hardware/nvenc/vaapi | passed through (respected) | as-is         |
 ///
-/// S5: `auto` is no longer pinned to software in the oxfile; host-streamer resolves
-/// it at runtime via `available_encoder_backends()` (hardware only when reported), and
-/// explicit `software` remains the escape hatch.
+/// S5 hard gate (§2.8 closing condition 4): B6-0 black-screen root cause is not
+/// closed yet, so h264 auto stays pinned to software. Flip this cell to auto only
+/// after B6-0 closure evidence lands (CC28).
 fn resolved_encoder_backend<'a>(codec: &str, backend: Option<&'a str>) -> Option<&'a str> {
     match backend {
-        None | Some("auto") if codec == "h264" => Some("auto"),
+        None | Some("auto") if codec == "h264" => Some("software"),
         b => b,
     }
 }
@@ -1181,6 +1177,8 @@ pub fn camera_and_stream_ids(cfg: &str) -> Result<(Vec<String>, Vec<String>), St
 pub struct SourceConfig {
     pub id: String,
     pub mode: SourceMode,
+    /// Raw configured capture backend ("auto" default, or explicit "v4l2"); never rewritten.
+    pub backend: String,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -1194,6 +1192,15 @@ pub struct SourceConfig {
     pub format: Option<String>,
     /// S4 mmap buffer count (None = backend default 4).
     pub buffers: Option<u32>,
+}
+
+/// CC40 source-backend resolution: fixed simple order, no heuristic scoring.
+/// Current only backend is v4l2, so auto resolves to v4l2. Explicit values are never rewritten.
+pub fn resolve_source_backend(backend: &str) -> Option<&'static str> {
+    match backend {
+        "auto" | "v4l2" => Some("v4l2"),
+        _ => None,
+    }
 }
 
 /// Default frame width (when width is unset; formerly capturer DEFAULT_WIDTH).
@@ -1235,10 +1242,18 @@ pub fn camera_configs(cfg: &str) -> Result<Vec<SourceConfig>, String> {
                 c.id
             ));
         }
+        let backend = c.backend.or_else(|| d.backend.clone()).unwrap_or_else(|| "auto".to_string());
+        if resolve_source_backend(&backend).is_none() {
+            return Err(format!(
+                "host.yaml parse failed: video source {} backend={backend} illegal (legal: auto|v4l2)",
+                c.id
+            ));
+        }
         out.push(SourceConfig {
             id: c.id,
             // the mode identity key lives on entries only (D282 revision); neither set → generator (original stub generation semantics, existing compat)
             mode: c.mode.unwrap_or(SourceMode::Generator),
+            backend,
             width: c.width.or(d.width).unwrap_or(DEFAULT_SOURCE_WIDTH),
             height: c.height.or(d.height).unwrap_or(DEFAULT_SOURCE_HEIGHT),
             fps,
@@ -1566,6 +1581,25 @@ security:
     }
 
     #[test]
+    fn source_backend_illegal_rejected_at_validate() {
+        let entry = "sources:\n  - id: \"cam0\"\n    mode: \"camera\"\n    backend: \"mipi\"\n    input: \"/dev/video0\"\n";
+        let e = camera_configs(entry).unwrap_err();
+        assert!(e.contains("backend=mipi") && e.contains("auto|v4l2"), "{e}");
+        assert!(validate(entry).is_err(), "validate must reject illegal backend");
+
+        let defaults =
+            "defaults:\n  sources:\n    backend: \"libcamera\"\nsources:\n  - id: \"cam0\"\n";
+        let e = camera_configs(defaults).unwrap_err();
+        assert!(e.contains("backend=libcamera"), "{e}");
+        assert!(validate(defaults).is_err());
+
+        let ok = "defaults:\n  sources:\n    backend: \"auto\"\nsources:\n  - id: \"cam0\"\n    mode: \"camera\"\n    backend: \"v4l2\"\n    input: \"/dev/video0\"\n";
+        assert!(validate(ok).is_ok());
+        let cams = camera_configs(ok).unwrap();
+        assert_eq!(cams[0].backend, "v4l2", "entry overrides defaults");
+    }
+
+    #[test]
     fn legacy_source_non_stub_rejected() {
         let old_v4l2 = "cameras:\n  - id: \"cam0\"\n    source: \"v4l2\"\n    fps: 30\n";
         let err = camera_configs(old_v4l2).unwrap_err();
@@ -1590,6 +1624,11 @@ sources:
         let cams = camera_configs(cfg).unwrap();
         assert_eq!(cams.len(), 2);
         assert_eq!(cams[0].mode, SourceMode::Camera);
+        assert_eq!(cams[0].backend, "v4l2", "explicit backend is never rewritten");
+        assert_eq!(cams[1].backend, "auto", "backend defaults to auto");
+        assert_eq!(resolve_source_backend("auto"), Some("v4l2"));
+        assert_eq!(resolve_source_backend("v4l2"), Some("v4l2"));
+        assert_eq!(resolve_source_backend("mipi"), None);
         assert_eq!(cams[0].width, 1920);
         assert_eq!(cams[0].height, 1080);
         assert_eq!(cams[0].fps, 15);
@@ -2054,8 +2093,11 @@ streams:
         assert!(s0_line.contains("--bitrate-kbps 3500"), "bitrate should pass through: {s0_line}");
         assert!(s0_line.contains("--keyframe-interval 4"), "gop should pass through: {s0_line}");
         let s1_line = streamer_cmd(&ox, "s1");
-        // s1 writes no codec → default h264 → S5 passes auto for runtime probe (hardware else software)
-        assert!(s1_line.contains("--encoder-backend auto"), "default h264 passes auto: {s1_line}");
+        // s1 writes no codec → default h264 → S5 hard gate pins software until B6-0 closes
+        assert!(
+            s1_line.contains("--encoder-backend software"),
+            "default h264 passes software (hard gate): {s1_line}"
+        );
         assert!(!s1_line.contains("--bitrate-kbps"), "unset emits nothing: {s1_line}");
         assert!(!s1_line.contains("--keyframe-interval"), "unset emits nothing: {s1_line}");
     }
@@ -2259,10 +2301,11 @@ defaults:
         assert_eq!(s.min_bitrate_kbps, Some(100));
         assert_eq!(s.keyframe_interval, Some(1));
         let c = &camera_configs(&defaults_sources(
-            "    mode: \"subscriber\"\n    backend: \"mipi\"\n    input: \"ros:///img\"\n    width: 320\n    height: 240\n    fps: 15\n    reconnect_ms: 1000\n",
+            "    mode: \"subscriber\"\n    backend: \"v4l2\"\n    input: \"ros:///img\"\n    width: 320\n    height: 240\n    fps: 15\n    reconnect_ms: 1000\n",
         ))
         .unwrap()[0];
         assert_eq!(c.mode, SourceMode::Subscriber);
+        assert_eq!(c.backend, "v4l2");
         assert_eq!(c.width, 320);
         assert_eq!(c.height, 240);
         assert_eq!(c.fps, 15);
@@ -2301,6 +2344,7 @@ defaults:
             vec![SourceConfig {
                 id: "cam0".into(),
                 mode: SourceMode::Generator,
+                backend: "auto".into(),
                 width: DEFAULT_SOURCE_WIDTH,
                 height: DEFAULT_SOURCE_HEIGHT,
                 fps: DEFAULT_SOURCE_FPS,
@@ -2418,10 +2462,11 @@ defaults:
                 "    codec: \"{codec}\"\n    encoder_backend: \"{backend}\"\n"
             )))
         };
-        // 1) S5: h264 × auto passes through; host-streamer probes hardware and falls back software.
+        // 1) S5 hard gate: h264 × auto pins explicit software until B6-0 closes.
         assert!(
-            streamer_cmd(&cell("auto", "h264").unwrap(), "s0").contains("--encoder-backend auto"),
-            "h264×auto → auto (runtime probe)"
+            streamer_cmd(&cell("auto", "h264").unwrap(), "s0")
+                .contains("--encoder-backend software"),
+            "h264×auto → software (hard gate)"
         );
         // 2) h264 × explicit backend → passed through as-is (incl. knowingly trying hardware even though it is unavailable)
         for b in ["software", "hardware", "nvenc", "vaapi"] {
@@ -2440,8 +2485,8 @@ defaults:
             "vp8 unset emits nothing"
         );
         // pure-function side: four cells
-        assert_eq!(resolved_encoder_backend("h264", None), Some("auto"));
-        assert_eq!(resolved_encoder_backend("h264", Some("auto")), Some("auto"));
+        assert_eq!(resolved_encoder_backend("h264", None), Some("software"));
+        assert_eq!(resolved_encoder_backend("h264", Some("auto")), Some("software"));
         assert_eq!(resolved_encoder_backend("vp8", None), None);
         assert_eq!(resolved_encoder_backend("vp8", Some("auto")), Some("auto"));
         assert_eq!(resolved_encoder_backend("h264", Some("hardware")), Some("hardware"));
@@ -2453,8 +2498,8 @@ defaults:
         assert_eq!(stream_configs(&qos_cfg("")).unwrap()[0].codec, "h264");
         let line = streamer_cmd(&to_oxfile(&qos_cfg("")).unwrap(), "s0");
         assert!(
-            line.contains("--encoder-backend auto"),
-            "default h264 passes auto (runtime probe): {line}"
+            line.contains("--encoder-backend software"),
+            "default h264 pinned software (S5 hard gate): {line}"
         );
         // a codec written at the defaults layer also enters the truth table (resolved rule)
         let via_defaults = "defaults:\n  streams:\n    codec: \"vp9\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    source: \"cam0\"\n";

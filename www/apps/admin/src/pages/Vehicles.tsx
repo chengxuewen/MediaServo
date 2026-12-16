@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getVehicleStatus, type StatusReport } from '../api/client';
+import { cameraStatusLabel } from '../fleet';
 import './Vehicles.css';
 import { Car } from 'lucide-react';
 
@@ -64,6 +65,16 @@ export default function Vehicles() {
                 </span>
               </div>
 
+              {report.last_apply_error && (
+                <div className="vehicle-apply-error" role="alert">
+                  Last apply error: {report.last_apply_error}
+                </div>
+              )}
+              {report.stopped && report.stopped.length > 0 && (
+                <div className="vehicle-stopped" role="status">
+                  Stopped: {report.stopped.map((s) => `${s.id}${s.message ? ` (${s.message})` : ''}`).join(', ')}
+                </div>
+              )}
               <div className="vehicle-body">
                 <div className="vehicle-col">
                   <h4>Processes</h4>
@@ -83,14 +94,18 @@ export default function Vehicles() {
                   <h4>Topics</h4>
                   {report.topics.length === 0 ? <p className="vehicle-empty">none</p> : (
                     <ul className="vehicle-list-ul">
-                      {report.topics.map((t) => (
-                        <li key={t.topic} className="topic-row">
-                          <span className="topic-name">{t.topic}</span>
-                          <span>{t.fps.toFixed(1)} fps</span>
-                          <span>{fmtBps(t.bps)}</span>
-                          <span className={t.stalled ? 'topic-stalled' : 'topic-ok'}>{t.stalled ? 'stalled' : 'ok'}</span>
-                        </li>
-                      ))}
+                      {report.topics.map((t) => {
+                        const cam = cameraStatusLabel(t, report.last_apply_error);
+                        return (
+                          <li key={t.topic} className="topic-row">
+                            <span className="topic-name">{t.topic}</span>
+                            <span>{t.fps.toFixed(1)} fps</span>
+                            <span>{fmtBps(t.bps)}</span>
+                            <span className={`cam-status cam-${cam.tone}`} title={cam.text}>{cam.text}</span>
+                            <span className={t.stalled ? 'topic-stalled' : 'topic-ok'}>{t.stalled ? 'stalled' : 'ok'}</span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>

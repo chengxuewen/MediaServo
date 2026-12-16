@@ -67,6 +67,8 @@ pub struct FrameBus {
     streams: Mutex<Vec<Arc<StreamInner>>>,
     /// Cached publishers (held to keep the max_publishers(1) single-publisher lock + delivery reliability).
     publishers: Mutex<HashMap<String, TopicPublisher>>,
+    /// CC38 write-count fixture: one SHM loan write pass per publish call.
+    publish_write_passes: std::sync::atomic::AtomicU64,
 }
 
 impl FrameBus {
@@ -124,7 +126,8 @@ impl FrameBus {
             .node
             .service_builder(&name)
             .publish_subscribe::<[u8]>()
-            .subscriber_max_buffer_size(1)
+            .subscriber_max_buffer_size(2)
+            .subscriber_max_borrowed_samples(2)
             .enable_safe_overflow(true)
             .max_publishers(1)
             .max_subscribers(MAX_SUBSCRIBERS_PER_TOPIC)
@@ -175,6 +178,7 @@ impl FrameBus {
             wire_major,
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
+            publish_write_passes: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -216,6 +220,7 @@ impl FrameBus {
             wire_major,
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
+            publish_write_passes: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -294,10 +299,11 @@ impl FrameBus {
         Self::attach_with_acl(acl, FrameMeta::WIRE_MAJOR_MAX)
     }
 
-    /// Unified topic-service builder (pub/sub must share config, review C1):
-    /// buffer_size=1 + enable_safe_overflow(true) -> latest-frame overwrite;
-    /// max_publishers(1) -> single-publisher backstop (D239, enforced cross-process by iceoryx2);
-    /// max_subscribers -> see [`MAX_SUBSCRIBERS_PER_TOPIC`] (root fix for the 09-21 cap incident).
+    /// Unified topic-service builder (pub/sub + probe must share config, review C1):
+    /// buffer_size=2 / borrowed_samples=2 + enable_safe_overflow(true) -> zero-copy `FrameRef`
+    /// can hold one Sample while receiving the next; max_publishers(1) -> single-publisher
+    /// backstop (D239, enforced cross-process by iceoryx2); max_subscribers -> see
+    /// [`MAX_SUBSCRIBERS_PER_TOPIC`] (root fix for the 09-21 cap incident).
     fn topic_service(
         &self,
         topic: &FrameTopic,
@@ -423,9 +429,15 @@ impl FrameBus {
             }
         });
         sample.send().map_err(|e| LinkError::Bus(format!("send: {e:?}")))?;
+        self.publish_write_passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Registry::mark_publisher(topic, &self.node_id)
             .map_err(|e| LinkError::Bus(e.to_string()))?;
         Ok(())
+    }
+
+    /// CC38 write-count fixture: total SHM write passes performed by this bus.
+    pub fn publish_write_passes(&self) -> u64 {
+        self.publish_write_passes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// S3 zero-copy multi-segment publish (meta + segments written directly into the SHM loan).

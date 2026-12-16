@@ -91,7 +91,24 @@ export interface AuditEventEntry { kind: string; ts: number; [field: string]: un
 export interface AuditListResponse { events: AuditEventEntry[]; count: number; source: string; retention: string; }
 
 // H3: multi-vehicle status report (StatusReport wire mirror — E3).
-export interface TopicFlow { topic: string; fps: number; bps: number; last_ts_mono_ns: number; frames: number; stalled: boolean; }
+export interface TopicFlow {
+  topic: string;
+  fps: number;
+  bps: number;
+  last_ts_mono_ns: number;
+  frames: number;
+  stalled: boolean;
+  /** camera-chain S6 CC41: latest state/reason/message from telemetry/video/<id> (additive). */
+  state?: string | null;
+  reason?: string | null;
+  message?: string | null;
+}
+export interface CameraStatusEntry {
+  id: string;
+  state: string;
+  reason?: string | null;
+  message?: string | null;
+}
 export interface StreamFlow { id: string; bytes_sent: number; frames_encoded: number; frame_width: number; frame_height: number; connected: boolean; }
 export interface ProcessState { name: string; running: boolean; expected: boolean; }
 export interface ChildSignal { src: string; connected: boolean; last_msg_secs: number; }
@@ -110,6 +127,10 @@ export interface StatusReport {
   signal: SignalStatus;
   ts: number;
   config_version: number;
+  /** camera-chain S6 CC41 (additive): last apply failure (redacted, <=256B). */
+  last_apply_error?: string | null;
+  /** camera-chain S6 CC41/CC14 (additive): one-shot removed-source events. */
+  stopped?: CameraStatusEntry[];
 }
 export interface VehicleStatusResponse { vehicles: { room_id: string; report: StatusReport }[]; }
 // Device/account admin (AdminState — authorized device and account management endpoints)

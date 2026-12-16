@@ -227,12 +227,23 @@ fn lock_root() -> (std::path::PathBuf, bool) {
         return (preferred, false);
     }
     // CC13: root unavailable → per-user XDG_RUNTIME_DIR lock + explicit WARN, never 0777.
-    let fallback =
-        std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
+    let (fallback, private_tmp) = match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) => (std::path::PathBuf::from(dir), false),
+        None => {
             // SAFETY: geteuid is a read-only query with no pointer arguments.
             let uid = unsafe { libc::geteuid() };
-            std::env::temp_dir().join(format!("mediaservo-locks-{uid}"))
-        });
+            (std::env::temp_dir().join(format!("mediaservo-locks-{uid}")), true)
+        }
+    };
+    if private_tmp {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::create_dir_all(&fallback).is_ok() {
+                let _ = std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
     (fallback, true)
 }
 

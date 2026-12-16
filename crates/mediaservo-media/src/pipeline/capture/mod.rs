@@ -13,11 +13,13 @@ pub mod frame;
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
 pub mod v4l2;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// A single captured frame in compact I420 (`stride == width`).
-#[derive(Debug, Clone)]
+use self::frame::Frame;
+
+/// A single captured frame in compact I420 (`stride == width`), backed by a pooled slot.
 pub struct CapturedFrame {
     /// Epoch-anchored capture time in nanoseconds (C17 anchor; see [`TimestampMapper`]).
     pub ts_mono_ns: u64,
@@ -27,18 +29,37 @@ pub struct CapturedFrame {
     pub height: u32,
     /// Configured capture rate in frames per second.
     pub fps: u32,
-    /// Compact I420 planes: Y (w×h), U (w×h/4), V (w×h/4), concatenated.
-    pub data: Vec<u8>,
+    /// Compact I420 planes: Y (w×h), U (w×h/4), V (w×h/4), concatenated; Drop returns the slot.
+    pub data: Frame,
     /// S0 T0-1: time spent waiting for a captured frame (blocking DQBUF), nanoseconds.
     pub capture_wait_ns: u64,
     /// S0 T0-1: time spent converting the raw buffer to compact I420, nanoseconds.
     pub convert_ns: u64,
 }
 
+impl std::fmt::Debug for CapturedFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CapturedFrame")
+            .field("ts_mono_ns", &self.ts_mono_ns)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("fps", &self.fps)
+            .field("data_len", &self.data.data().len())
+            .field("capture_wait_ns", &self.capture_wait_ns)
+            .field("convert_ns", &self.convert_ns)
+            .finish()
+    }
+}
+
 impl CapturedFrame {
     /// Size of a compact I420 buffer for the given dimensions.
     pub const fn i420_size(width: u32, height: u32) -> usize {
         (width * height * 3 / 2) as usize
+    }
+
+    /// Pixel bytes: zero-copy borrow from the pooled slot.
+    pub fn data(&self) -> Cow<'_, [u8]> {
+        self.data.data()
     }
 }
 
@@ -399,14 +420,16 @@ impl CaptureBackend for FakeBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::capture::frame::{FrameMeta, FramePool};
 
     fn frame(ts: u64) -> CapturedFrame {
+        let meta = FrameMeta::new(4, 2, ts);
         CapturedFrame {
             ts_mono_ns: ts,
             width: 4,
             height: 2,
             fps: 30,
-            data: vec![0u8; CapturedFrame::i420_size(4, 2)],
+            data: FramePool::new().acquire(meta),
             capture_wait_ns: 0,
             convert_ns: 0,
         }
@@ -429,7 +452,7 @@ mod tests {
 
         // shape assertions
         assert_eq!((f2.width, f2.height, f2.fps), (4, 2, 30));
-        assert_eq!(f2.data.len(), CapturedFrame::i420_size(4, 2));
+        assert_eq!(f2.data().len(), CapturedFrame::i420_size(4, 2));
         assert_eq!(backend.reads(), 3);
     }
 
