@@ -4,15 +4,10 @@
 
 // ── Mutual exclusion guard ──
 // Only one backend feature may be enabled at a time.
-#[allow(clippy::non_minimal_cfg)]
-#[cfg(any(
-    all(feature = "backend-webrtc-rs", feature = "backend-str0m"),
-    all(feature = "backend-webrtc-rs", feature = "backend-webrtc-sys"),
-    all(feature = "backend-webrtc-sys", feature = "backend-str0m"),
-))]
+#[cfg(all(feature = "backend-webrtc-rs", feature = "backend-webrtc-sys"))]
 compile_error!(
     "More than one WebRTC backend feature is enabled. \
-     Enable exactly one of: backend-webrtc-rs, backend-webrtc-sys, backend-str0m"
+     Enable at most one of: backend-webrtc-rs, backend-webrtc-sys (no feature selects stub)"
 );
 
 use crate::factory::RTCPeerConnectionFactory;
