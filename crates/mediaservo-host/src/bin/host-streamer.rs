@@ -755,9 +755,13 @@ async fn main() -> ExitCode {
     }
     cfg.width = first.meta().width;
     cfg.height = first.meta().height;
+    // S5: `auto` probes runtime encoder capability; falls back to software if no hardware
+    // backend is reported. Explicit backend values are never rewritten.
+    let effective_backend =
+        mediaservo_webrtc::rtp::effective_encoder_backend(&stream.codec, &args.encoder_backend);
     let opts = PublishOptions {
         codec: stream.codec.clone(),
-        encoder_backend: args.encoder_backend.clone(),
+        encoder_backend: effective_backend.clone(),
         label: Some(stream.id.clone()), // producer-label T3: the stream id is the label
     };
     if let Err(e) = session.publish_video(&cfg, &opts).await {
@@ -869,7 +873,7 @@ async fn main() -> ExitCode {
                         last_capture_stats = Instant::now();
                     }
                     if last_stats.elapsed() >= STATS_INTERVAL {
-                        log_stats(&session, &bus, &stats_topic, started, &stream.codec, &args.encoder_backend).await;
+                        log_stats(&session, &bus, &stats_topic, started, &stream.codec, &effective_backend).await;
                         last_stats = Instant::now();
                         // zombie fallback: when the signaling WS is half-dead, events deliver nothing at all;
                         // only the send-failure streak is visible — exit and re-produce after 3 consecutive (≈6s).

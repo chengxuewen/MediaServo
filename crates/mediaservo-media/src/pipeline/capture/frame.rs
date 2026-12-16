@@ -1,9 +1,5 @@
 //! S1 capture frame + packed-I420 pool (built only; not yet wired into capture path).
-//!
-//! `Frame { pool, slot, meta }` borrows its pixel buffer from a `(width, height)` bucket
-//! and returns it on `Drop`. The S1 compatibility exit is `Frame::from_owned` whose
-//! `data()` returns `Cow::Owned` (one allocation per call, as recorded in the S1 plan).
-//! Format dimension stays I420 until S4.
+//! S3: the `Owned` compatibility exit is removed; data() always borrows the pooled slot.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -62,12 +58,7 @@ impl FramePool {
         let mut guard = self.inner.free.lock().unwrap_or_else(|e| e.into_inner());
         let buf =
             guard.get_mut(&key).and_then(Vec::pop).unwrap_or_else(|| vec![0u8; meta.i420_len()]);
-        Frame { pool: Some(self.inner.clone()), storage: Storage::Pooled(buf), meta }
-    }
-
-    /// Compatibility constructor: caller-owned Vec (S1 `Owned` exit; removed in S3).
-    pub fn from_owned(meta: FrameMeta, data: Vec<u8>) -> Frame {
-        Frame { pool: None, storage: Storage::Owned(data), meta }
+        Frame { pool: Some(self.inner.clone()), buf, meta }
     }
 
     /// Total idle buffers across all size buckets.
@@ -77,15 +68,10 @@ impl FramePool {
     }
 }
 
-enum Storage {
-    Pooled(Vec<u8>),
-    Owned(Vec<u8>),
-}
-
-/// Captured frame with `pool`/`slot` and metadata; Drop returns pooled slots.
+/// Captured frame with `pool`/slot and metadata; Drop returns pooled slots.
 pub struct Frame {
     pool: Option<Arc<PoolInner>>,
-    storage: Storage,
+    buf: Vec<u8>,
     meta: FrameMeta,
 }
 
@@ -94,29 +80,24 @@ impl Frame {
         &self.meta
     }
 
-    /// Pixel bytes. Pooled frames borrow; the S1 Owned compatibility path allocates one copy.
+    /// Pixel bytes: always a zero-copy borrow from the pooled slot.
     pub fn data(&self) -> Cow<'_, [u8]> {
-        match &self.storage {
-            Storage::Pooled(buf) => Cow::Borrowed(buf),
-            Storage::Owned(buf) => Cow::Owned(buf.clone()),
-        }
+        Cow::Borrowed(&self.buf)
     }
 
     pub fn is_pooled(&self) -> bool {
-        matches!(self.storage, Storage::Pooled(_))
+        self.pool.is_some()
     }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        if let Some(pool) = self.pool.take()
-            && let Storage::Pooled(buf) = &mut self.storage
-        {
+        if let Some(pool) = self.pool.take() {
             let key = (self.meta.width, self.meta.height);
             let mut guard = pool.free.lock().unwrap_or_else(|e| e.into_inner());
             let stack = guard.entry(key).or_default();
             if stack.len() < pool.depth {
-                stack.push(std::mem::take(buf));
+                stack.push(std::mem::take(&mut self.buf));
             }
         }
     }
@@ -132,21 +113,14 @@ mod tests {
         let meta = FrameMeta::new(4, 4, 123);
         let f = pool.acquire(meta);
         assert!(f.is_pooled());
-        let ptr = match &f.storage {
-            Storage::Pooled(buf) => buf.as_ptr(),
-            Storage::Owned(_) => unreachable!(),
-        };
+        let ptr = f.buf.as_ptr();
         assert!(matches!(f.data(), Cow::Borrowed(_)));
         assert_eq!(f.data().len(), meta.i420_len());
         assert_eq!(pool.idle_count(), 0);
         drop(f);
         assert_eq!(pool.idle_count(), 1);
         let f2 = pool.acquire(meta);
-        let ptr2 = match &f2.storage {
-            Storage::Pooled(buf) => buf.as_ptr(),
-            Storage::Owned(_) => unreachable!(),
-        };
-        assert_eq!(ptr, ptr2, "reacquired slot should reuse the returned buffer");
+        assert_eq!(ptr, f2.buf.as_ptr(), "reacquired slot should reuse the returned buffer");
         assert_eq!(pool.idle_count(), 0);
     }
 
@@ -161,15 +135,6 @@ mod tests {
         let a2 = pool.acquire(FrameMeta::new(4, 2, 0));
         assert_eq!(a2.data().len(), FrameMeta::new(4, 2, 0).i420_len());
         assert_eq!(pool.idle_count(), 1);
-    }
-
-    #[test]
-    fn owned_compatibility_path_returns_owned_cow() {
-        let meta = FrameMeta::new(4, 2, 9);
-        let f = FramePool::from_owned(meta, vec![7u8; meta.i420_len()]);
-        assert!(!f.is_pooled());
-        assert!(matches!(f.data(), Cow::Owned(_)));
-        assert_eq!(f.data().as_ref(), &vec![7u8; meta.i420_len()][..]);
     }
 
     #[test]

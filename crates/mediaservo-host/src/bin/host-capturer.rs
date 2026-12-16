@@ -35,7 +35,7 @@ use mediaservo_media::pipeline::sink::{VideoSink, VideoSinkWants};
 use mediaservo_media::pipeline::source::VideoSource;
 
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
-use mediaservo_media::pipeline::capture::v4l2::V4l2Backend;
+use mediaservo_media::pipeline::capture::v4l2::{CaptureFormat, V4l2Backend};
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
 use mediaservo_media::pipeline::capture::{CaptureBackend, CaptureError};
 
@@ -58,6 +58,10 @@ struct Args {
     reconnect_ms: u64,
     /// Open/negotiation timeout ms (S2 ⑪; default 10000).
     open_timeout_ms: u64,
+    /// S4 explicit capture pixel format (auto/yuyv/nv12/mjpg).
+    format: String,
+    /// S4 mmap buffer count (default 4).
+    buffers: u32,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -70,6 +74,8 @@ fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Args, Stri
     let mut token: Option<PathBuf> = None;
     let mut reconnect_ms: Option<u64> = None;
     let mut open_timeout_ms: Option<u64> = None;
+    let mut format: Option<String> = None;
+    let mut buffers: Option<u32> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--camera" => camera = Some(args.next().ok_or("--camera missing value")?),
@@ -87,6 +93,13 @@ fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Args, Stri
                 open_timeout_ms =
                     Some(v.parse().map_err(|e| format!("--open-timeout-ms parse failed: {e}"))?);
             }
+            "--format" => {
+                format = Some(args.next().ok_or("--format missing value")?);
+            }
+            "--buffers" => {
+                let v = args.next().ok_or("--buffers missing value")?;
+                buffers = Some(v.parse().map_err(|e| format!("--buffers parse failed: {e}"))?);
+            }
             _ => return Err(format!("unknown arg: {arg}")),
         }
     }
@@ -96,6 +109,8 @@ fn parse_args_from<I: Iterator<Item = String>>(mut args: I) -> Result<Args, Stri
         token: token.ok_or("missing --token")?,
         reconnect_ms: reconnect_ms.unwrap_or(DEFAULT_RECONNECT_MS),
         open_timeout_ms: open_timeout_ms.unwrap_or(DEFAULT_OPEN_TIMEOUT_MS),
+        format: format.unwrap_or_else(|| "auto".to_string()),
+        buffers: buffers.unwrap_or(4),
     })
 }
 
@@ -149,6 +164,8 @@ struct FrameBusSink {
     last_frame_at: std::sync::Mutex<Option<Instant>>,
     keyframe_signal: Arc<KeyframeSignal>,
     first_frame: std::sync::atomic::AtomicBool,
+    /// S3: reusable packed-I420 staging buffer (no per-frame allocation after warm-up).
+    pack_buf: std::sync::Mutex<Vec<u8>>,
 }
 
 /// Publish one packed I420 frame: v0 (`video/raw/<id>`) and v1 (`video/raw/v1/<id>`, MSF1 extension).
@@ -187,8 +204,10 @@ fn publish_i420(
         tracing::error!(topic = %base_topic.as_str(), "v1 topic dialect unavailable (no '/')");
         return;
     };
-    let Some(ext) = mediaservo_link::frame_v1::ext_for_packed_i420(width, height, data.len())
-    else {
+    let mut ext = [0u8; mediaservo_link::frame_v1::PACKED_I420_EXT_LEN];
+    if mediaservo_link::frame_v1::write_packed_i420_ext(width, height, data.len(), &mut ext)
+        .is_none()
+    {
         tracing::error!(
             width,
             height,
@@ -196,10 +215,7 @@ fn publish_i420(
             "v1 extension unavailable (bad I420 shape)"
         );
         return;
-    };
-    let mut payload = Vec::with_capacity(ext.len() + data.len());
-    payload.extend_from_slice(&ext);
-    payload.extend_from_slice(data);
+    }
     let meta = FrameMeta {
         seq,
         width,
@@ -211,7 +227,8 @@ fn publish_i420(
         ts_epoch_ns: 0,
     };
     let v1_topic = FrameTopic::new(v1_topic_name);
-    if let Err(e) = bus.publish(&v1_topic, &payload, &meta) {
+    // S3 v1 three-segment write: meta + MSF1 extension + payload, no join allocation.
+    if let Err(e) = bus.publish_segments(&v1_topic, &[&ext, data], &meta) {
         tracing::error!(topic = %v1_topic.as_str(), seq, "publish v1 failed: {e}");
     }
 }
@@ -233,8 +250,8 @@ impl VideoSink<BoxVideoFrame> for FrameBusSink {
             "generator buffer must use packed layout (payload wire-format assumption)"
         );
         let pack_start = Instant::now();
-        let mut payload =
-            Vec::with_capacity(buf.data_y.len() + buf.data_u.len() + buf.data_v.len());
+        let mut payload = self.pack_buf.lock().unwrap_or_else(|e| e.into_inner());
+        payload.clear();
         payload.extend_from_slice(&buf.data_y);
         payload.extend_from_slice(&buf.data_u);
         payload.extend_from_slice(&buf.data_v);
@@ -624,6 +641,7 @@ async fn main() -> ExitCode {
                     last_frame_at: std::sync::Mutex::new(None),
                     keyframe_signal: keyframe_signal.clone(),
                     first_frame: std::sync::atomic::AtomicBool::new(true),
+                    pack_buf: std::sync::Mutex::new(Vec::new()),
                 }),
                 VideoSinkWants::default(),
             );
@@ -672,7 +690,17 @@ async fn main() -> ExitCode {
             #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
             {
                 let reconnect_ms = args.reconnect_ms;
-                let backend = V4l2Backend::new(&path, width, height, fps);
+                let Some(format) = CaptureFormat::parse(&args.format) else {
+                    eprintln!(
+                        "capturer: invalid --format={} (legal: auto|yuyv|nv12|mjpg)",
+                        args.format
+                    );
+                    reporter.abort();
+                    return ExitCode::from(2);
+                };
+                let backend = V4l2Backend::new(&path, width, height, fps)
+                    .with_format(format)
+                    .with_buffers(args.buffers);
                 // The frame loop runs on a plain thread (blocking DQBUF); signal arrives → main returns → process exit reaps it.
                 // Not spawn_blocking: dropping the tokio runtime waits for blocking tasks → never exits.
                 let capture_stats = stats.clone();

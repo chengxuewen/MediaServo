@@ -77,21 +77,40 @@ impl FrameMeta {
     }
 }
 
-/// Frame reference (metadata + payload). Phase 2 may evolve into an iceoryx2 SHM zero-copy view.
+/// Zero-copy view over an iceoryx2 sample owned by the subscriber.
+pub type BusSample = iceoryx2::sample::Sample<iceoryx2::service::ipc_threadsafe::Service, [u8], ()>;
+
+/// Frame reference (metadata + payload). S3: subscriber path holds the SHM Sample
+/// directly (zero-copy borrow); `new(meta, Vec)` remains for tests/synthetic callers.
 pub struct FrameRef {
     meta: FrameMeta,
-    payload: Vec<u8>,
+    payload: FramePayload,
+}
+
+enum FramePayload {
+    Owned(Vec<u8>),
+    Sample(BusSample),
 }
 
 impl FrameRef {
     pub fn new(meta: FrameMeta, payload: Vec<u8>) -> Self {
-        Self { meta, payload }
+        Self { meta, payload: FramePayload::Owned(payload) }
     }
+
+    /// S3 zero-copy constructor: the sample contains the 36B meta prefix + payload.
+    pub fn from_sample(meta: FrameMeta, sample: BusSample) -> Self {
+        Self { meta, payload: FramePayload::Sample(sample) }
+    }
+
     pub fn meta(&self) -> &FrameMeta {
         &self.meta
     }
+
     pub fn payload(&self) -> &[u8] {
-        &self.payload
+        match &self.payload {
+            FramePayload::Owned(v) => v,
+            FramePayload::Sample(sample) => &sample[FrameMeta::WIRE_LEN..],
+        }
     }
 }
 

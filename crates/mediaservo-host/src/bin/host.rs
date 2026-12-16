@@ -2189,6 +2189,40 @@ fn startup_daemon_env(dir: &std::path::Path) -> Vec<(String, String)> {
 /// [Service] Environment= block is generated verbatim from startup_daemon_env (all four
 /// OXMGR_* keys incl. OXMGR_DATA_DIR; the old literal block hashed the instance DIR and
 /// lacked DATA_DIR = the F19 split-brain). LOG_*/ExecStart/Restart shapes stay as before.
+/// CC12/§3.6 sentinel RuntimeDirectory name: non-alnum → `_`, always `-<4 hex hash>`
+/// (full path hash); >64 chars → first 55 + `-<8 hex hash>`.
+fn boot_sentinel_dir_name(dir: &std::path::Path) -> String {
+    fn fnv1a(s: &str) -> u32 {
+        let mut h: u32 = 2_166_136_261;
+        for b in s.as_bytes() {
+            h ^= u32::from(*b);
+            h = h.wrapping_mul(16_777_619);
+        }
+        h
+    }
+    let path = dir.to_string_lossy();
+    let sanitized: String =
+        path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let hash = fnv1a(&path);
+    if sanitized.len() > 64 {
+        format!("{}-{hash:08x}", &sanitized[..55])
+    } else {
+        format!("{sanitized}-{:04x}", hash & 0xffff)
+    }
+}
+
+fn boot_delay_lines(dir: &std::path::Path, delay_ms: u64) -> String {
+    if delay_ms == 0 {
+        return String::new();
+    }
+    let name = boot_sentinel_dir_name(dir);
+    let secs = format!("{}.{:03}", delay_ms / 1000, delay_ms % 1000);
+    // `%t` must stay verbatim (never systemd_escape_percent): %t expands to runtime dir.
+    format!(
+        "RuntimeDirectory=bootdelay/{name}\n         RuntimeDirectoryPreserve=yes\n         ExecStartPre=/bin/sh -c 'if [ ! -e \"%t/bootdelay/{name}/boot-delay.done\" ]; then touch \"%t/bootdelay/{name}/boot-delay.done\"; sleep {secs}; fi'\n         "
+    )
+}
+
 /// Extracted pure so the unit-env pin can compare it against the CLI env key-for-key.
 fn render_unit_text(
     dir: &std::path::Path,
@@ -2211,6 +2245,11 @@ fn render_unit_text(
         path_safe::validate_render_path(cli)?
     };
     let dir_disp = path_safe::validate_render_path(dir)?;
+    let boot_delay_ms = std::fs::read_to_string(dir.join("etc").join("host.yaml"))
+        .ok()
+        .and_then(|c| mediaservo_host::translate::startup_boot_delay_ms(&c).ok())
+        .unwrap_or(0);
+    let boot_lines = boot_delay_lines(dir, boot_delay_ms);
     Ok(format!(
         "[Unit]
          Description=MediaServo host oxmgr daemon ({dir_esc})
@@ -2223,7 +2262,7 @@ fn render_unit_text(
          Environment=OXMGR_LOG_MAX_SIZE_MB=10
          Environment=OXMGR_LOG_MAX_FILES=3
          Environment=OXMGR_LOG_MAX_DAYS=7
-         ExecStart={ox_quoted} daemon run
+         {boot_lines}ExecStart={ox_quoted} daemon run
          Restart=always
          RestartSec=2
          TimeoutStartSec=240
@@ -2834,19 +2873,79 @@ enum S2OffSelect {
     RejectList,
 }
 
+/// S6 `startup on --delay-ms N` writes `[startup] boot_delay_ms` into host.yaml.
+fn write_boot_delay_to_host_yaml(dir: &std::path::Path, ms: u64) -> Result<(), String> {
+    let path = dir.join("etc").join("host.yaml");
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let header = lines.iter().position(|l| l == "startup:");
+    if let Some(i) = header {
+        let mut end = lines.len();
+        for (j, l) in lines.iter().enumerate().skip(i + 1) {
+            if !l.trim().is_empty() && !l.starts_with(' ') && !l.starts_with('\t') {
+                end = j;
+                break;
+            }
+        }
+        if let Some(k) = (i + 1..end).find(|&k| lines[k].trim_start().starts_with("boot_delay_ms:"))
+        {
+            lines[k] = format!("  boot_delay_ms: {ms}");
+        } else {
+            lines.insert(i + 1, format!("  boot_delay_ms: {ms}"));
+        }
+    } else {
+        lines.push("startup:".to_string());
+        lines.push(format!("  boot_delay_ms: {ms}"));
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    std::fs::write(&path, out.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 fn cmd_startup(args: &mut impl Iterator<Item = String>) -> i32 {
     let sub = args.next().unwrap_or_default();
     if !matches!(sub.as_str(), "on" | "off" | "status") {
         eprintln!(
-            "Usage: mediaservo-host startup <on|off|status> [<dir>] (status/off with no arg = full inventory of this machine)"
+            "Usage: mediaservo-host startup <on|off|status> [--delay-ms N] [<dir>] (status/off with no arg = full inventory of this machine)"
         );
         return 2;
     }
+    let mut delay_ms: Option<u64> = None;
+    let mut rest: Vec<String> = Vec::new();
+    while let Some(a) = args.next() {
+        if a == "--delay-ms" {
+            let Some(v) = args.next() else {
+                eprintln!("startup: --delay-ms missing value");
+                return 2;
+            };
+            match v.parse::<u64>() {
+                Ok(ms) if ms <= 120_000 => delay_ms = Some(ms),
+                Ok(ms) => {
+                    eprintln!("startup: --delay-ms {ms} out of range (0..=120000)");
+                    return 2;
+                }
+                Err(e) => {
+                    eprintln!("startup: --delay-ms parse failed: {e}");
+                    return 2;
+                }
+            }
+        } else if a.starts_with("--") {
+            eprintln!("startup: unknown flag {a}");
+            return 2;
+        } else {
+            rest.push(a);
+        }
+    }
+    if delay_ms.is_some() && sub != "on" {
+        eprintln!("startup: --delay-ms is only valid with `startup on`");
+        return 2;
+    }
     // S2: status/off with no arg = full-inventory default semantics; with <dir> = the existing filtered/targeted-uninstall form.
-    if (sub == "status" || sub == "off") && args.next().is_none() {
+    if (sub == "status" || sub == "off") && rest.is_empty() {
         return if sub == "status" { startup_status_all() } else { startup_off_all() };
     }
-    let dir = match parse_dir(args) {
+    let dir = match parse_dir(&mut rest.into_iter()) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
@@ -2856,7 +2955,15 @@ fn cmd_startup(args: &mut impl Iterator<Item = String>) -> i32 {
     // absolute path — deriving the unit name from the instance dir must be stable (same instance, same name from any cwd)
     let dir = dir.canonicalize().unwrap_or(dir);
     match sub.as_str() {
-        "on" => startup_install(&dir),
+        "on" => {
+            if let Some(ms) = delay_ms
+                && let Err(e) = write_boot_delay_to_host_yaml(&dir, ms)
+            {
+                eprintln!("startup on: {e}");
+                return 1;
+            }
+            startup_install(&dir)
+        }
         "off" => startup_uninstall(&dir),
         _ => startup_status(&dir),
     }
@@ -3277,6 +3384,13 @@ fn startup_status(dir: &std::path::Path) -> i32 {
         bin_alive,
     ) {
         println!("{line}");
+    }
+    let boot_delay_ms = std::fs::read_to_string(dir.join("etc").join("host.yaml"))
+        .ok()
+        .and_then(|c| mediaservo_host::translate::startup_boot_delay_ms(&c).ok())
+        .unwrap_or(0);
+    if boot_delay_ms > 0 {
+        println!("  boot_delay_ms: {boot_delay_ms}");
     }
     i32::from(!startup_unit_healthy(enabled.as_deref(), active.as_deref(), bin_alive))
 }
@@ -4369,5 +4483,59 @@ mod diag_tee_stats_tests {
         std::fs::write(dir.join("etc").join("host.yaml"), "diag:\n  out_dir: /var/lib/diag\n")
             .unwrap();
         assert_eq!(status_diag_dir(dir), PathBuf::from("/var/lib/diag"));
+    }
+
+    #[test]
+    fn s6_boot_sentinel_name_hashes_and_truncates() {
+        let a = boot_sentinel_dir_name(std::path::Path::new("/opt/car-1"));
+        let b = boot_sentinel_dir_name(std::path::Path::new("/opt/car_1"));
+        assert_ne!(a, b, "punctuation-different dirs must not collide");
+        let again = boot_sentinel_dir_name(std::path::Path::new("/opt/car-1"));
+        assert_eq!(a, again, "same path is idempotent");
+        let long1 = format!("/opt/{}a", "x".repeat(70));
+        let long2 = format!("/opt/{}b", "x".repeat(70));
+        let n1 = boot_sentinel_dir_name(std::path::Path::new(&long1));
+        let n2 = boot_sentinel_dir_name(std::path::Path::new(&long2));
+        assert!(n1.len() <= 64 && n2.len() <= 64, "{n1} / {n2}");
+        assert_ne!(n1, n2, "long paths sharing prefix must differ by hash");
+    }
+
+    #[test]
+    fn s6_boot_delay_renders_runtime_dir_and_pre_sentinel() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("etc")).unwrap();
+        std::fs::write(
+            t.path().join("etc").join("host.yaml"),
+            "startup:\n  boot_delay_ms: 15000\n",
+        )
+        .unwrap();
+        let unit = render_unit_text(
+            t.path(),
+            std::path::Path::new("/opt/oxmgr"),
+            std::path::Path::new("/opt/host"),
+        )
+        .unwrap();
+        assert!(unit.contains("RuntimeDirectory=bootdelay/"), "{unit}");
+        assert!(unit.contains("RuntimeDirectoryPreserve=yes"), "{unit}");
+        assert!(unit.contains("ExecStartPre=/bin/sh -c"), "{unit}");
+        assert!(
+            unit.contains("%t/bootdelay/"),
+            "%%t must not be escaped in RuntimeDirectory/ExecStartPre: {unit}"
+        );
+        assert!(unit.contains("sleep 15.000"), "{unit}");
+    }
+
+    #[test]
+    fn s6_write_boot_delay_updates_host_yaml() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("etc")).unwrap();
+        let p = t.path().join("etc").join("host.yaml");
+        std::fs::write(&p, "sources: []\n").unwrap();
+        write_boot_delay_to_host_yaml(t.path(), 15000).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(mediaservo_host::translate::startup_boot_delay_ms(&text).unwrap(), 15000);
+        write_boot_delay_to_host_yaml(t.path(), 0).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(mediaservo_host::translate::startup_boot_delay_ms(&text).unwrap(), 0);
     }
 }

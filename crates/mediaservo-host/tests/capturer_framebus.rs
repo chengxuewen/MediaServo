@@ -97,11 +97,12 @@ fn unsupported_modes_blocked_not_exit_with_clear_error() {
 
 #[tokio::test]
 async fn capturer_publishes_i420_frames_to_framebus() {
+    let id = format!("cam0{}", std::process::id());
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
     std::fs::write(
         &cfg_path,
-        "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\n",
+        format!("sources:\n  - id: \"{id}\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\n"),
     )
     .expect("write host.yaml");
 
@@ -113,17 +114,17 @@ async fn capturer_publishes_i420_frames_to_framebus() {
     // Subscriber side (Recorder role -> may subscribe video/*): attach + subscribe first, then start the capturer
     let (sub_tok, sub_vk) = token(Role::Recorder, "test-recorder");
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
-    let topic = FrameTopic::new("video/raw/cam0");
+    let topic = FrameTopic::new(format!("video/raw/{id}"));
     let stream = bus.subscribe(&topic).expect("subscribe video/raw/cam0");
     // Window multi-publish (PLAN §1.9.5): the same capturer also publishes the v1 dialect topic.
-    let v1_topic = FrameTopic::new("video/raw/v1/cam0");
+    let v1_topic = FrameTopic::new(format!("video/raw/v1/{id}"));
     let v1_stream = bus.subscribe(&v1_topic).expect("subscribe video/raw/v1/cam0");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
         .args([
             "--camera",
-            "cam0",
+            &id,
             "--config",
             cfg_path.to_str().expect("cfg path utf8"),
             "--token",
@@ -260,11 +261,12 @@ async fn capturer_publishes_camera_status_on_telemetry_video() {
 /// PLAN §1.10 row #6: `wire.legacy_v0: false` publishes the v1 dialect only; the v0 topic stays silent.
 #[tokio::test]
 async fn v1_only_window_skips_v0_topic() {
+    let id = format!("camv1{}", std::process::id());
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
     std::fs::write(
         &cfg_path,
-        "sources:\n  - id: \"camv1\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\nwire:\n  legacy_v0: false\n",
+        format!("sources:\n  - id: \"{id}\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\nwire:\n  legacy_v0: false\n"),
     )
     .expect("write host.yaml");
 
@@ -274,14 +276,16 @@ async fn v1_only_window_skips_v0_topic() {
 
     let (sub_tok, sub_vk) = token(Role::Recorder, "test-recorder-v1only");
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
-    let v0_stream = bus.subscribe(&FrameTopic::new("video/raw/camv1")).expect("subscribe v0");
-    let v1_stream = bus.subscribe(&FrameTopic::new("video/raw/v1/camv1")).expect("subscribe v1");
+    let v0_stream =
+        bus.subscribe(&FrameTopic::new(format!("video/raw/{id}"))).expect("subscribe v0");
+    let v1_stream =
+        bus.subscribe(&FrameTopic::new(format!("video/raw/v1/{id}"))).expect("subscribe v1");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
         .args([
             "--camera",
-            "camv1",
+            &id,
             "--config",
             cfg_path.to_str().expect("cfg path utf8"),
             "--token",

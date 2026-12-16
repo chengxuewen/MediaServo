@@ -72,7 +72,15 @@ pub fn dialect_topic(base: &str, major: u8) -> Option<String> {
 /// v1 extension header + 3 plane descriptors for a packed I420 payload
 /// (Y stride = width, U/V stride = width/2, contiguous). `None` = odd dimensions or a
 /// payload length that is not exactly `w*h*3/2`; the caller must not publish v1 then.
-pub fn ext_for_packed_i420(width: u32, height: u32, payload_len: usize) -> Option<Vec<u8>> {
+pub const PACKED_I420_EXT_LEN: usize = EXT_FIXED_LEN + MAX_PLANES * PLANE_DESC_LEN;
+
+/// S3 zero-allocation variant: write the v1 extension into a caller stack buffer.
+pub fn write_packed_i420_ext(
+    width: u32,
+    height: u32,
+    payload_len: usize,
+    out: &mut [u8; PACKED_I420_EXT_LEN],
+) -> Option<()> {
     if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         return None;
     }
@@ -81,27 +89,36 @@ pub fn ext_for_packed_i420(width: u32, height: u32, payload_len: usize) -> Optio
     if payload_len != y + 2 * c {
         return None;
     }
-    let ext_len = EXT_FIXED_LEN + 3 * PLANE_DESC_LEN;
-    let mut out = Vec::with_capacity(ext_len);
-    out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&(ext_len as u32).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // flags
-    out.extend_from_slice(&(payload_len as u32).to_le_bytes());
-    out.push(3); // plane_count
-    out.push(1); // wire_minor
-    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    let mut pos = 0usize;
+    let mut put = |bytes: &[u8]| {
+        out[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    };
+    put(&MAGIC);
+    put(&(PACKED_I420_EXT_LEN as u32).to_le_bytes());
+    put(&0u32.to_le_bytes()); // flags
+    put(&(payload_len as u32).to_le_bytes());
+    put(&[3u8]); // plane_count
+    put(&[1u8]); // wire_minor
+    put(&0u16.to_le_bytes()); // reserved
     let planes = [
         (0usize, width, width, height),
         (y, width / 2, width / 2, height / 2),
         (y + c, width / 2, width / 2, height / 2),
     ];
     for (offset, stride, w, h) in planes {
-        out.extend_from_slice(&(offset as u32).to_le_bytes());
-        out.extend_from_slice(&stride.to_le_bytes());
-        out.extend_from_slice(&w.to_le_bytes());
-        out.extend_from_slice(&h.to_le_bytes());
+        put(&(offset as u32).to_le_bytes());
+        put(&stride.to_le_bytes());
+        put(&w.to_le_bytes());
+        put(&h.to_le_bytes());
     }
-    Some(out)
+    Some(())
+}
+
+pub fn ext_for_packed_i420(width: u32, height: u32, payload_len: usize) -> Option<Vec<u8>> {
+    let mut out = [0u8; PACKED_I420_EXT_LEN];
+    write_packed_i420_ext(width, height, payload_len, &mut out)?;
+    Some(out.to_vec())
 }
 
 impl<'a> FrameExtV1<'a> {

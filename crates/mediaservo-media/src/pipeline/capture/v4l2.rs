@@ -26,13 +26,61 @@ use v4l::video::Capture;
 use v4l::video::capture::Parameters as CaptureParameters;
 
 use super::{CaptureBackend, CaptureError, CapturedFrame, TimestampMapper};
+use crate::pipeline::framerate_controller::FramerateController;
 
-/// Preferred capture pixel formats, in negotiation order (first supported wins).
-/// YUYV (UVC) before NV12 (mipi/imx185) — see design decision 5.
+/// Preferred capture pixel formats at ≤720p (legacy YUYV-first order).
 pub const PREFERRED_FOURCC: [FourCC; 2] = [FourCC { repr: *b"YUYV" }, FourCC { repr: *b"NV12" }];
 
 const YUYV: FourCC = FourCC { repr: *b"YUYV" };
 const NV12: FourCC = FourCC { repr: *b"NV12" };
+const MJPG: FourCC = FourCC { repr: *b"MJPG" };
+
+/// S4 explicit `SourceConfig.format` selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptureFormat {
+    #[default]
+    Auto,
+    Yuyv,
+    Nv12,
+    Mjpg,
+}
+
+impl CaptureFormat {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "yuyv" | "yuy2" => Some(Self::Yuyv),
+            "nv12" => Some(Self::Nv12),
+            "mjpg" | "jpeg" => Some(Self::Mjpg),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Yuyv => "yuyv",
+            Self::Nv12 => "nv12",
+            Self::Mjpg => "mjpg",
+        }
+    }
+}
+
+/// Candidate order: ≥1080p → NV12 → MJPG → YUYV (field T4); ≤720p keeps YUYV → NV12.
+pub fn preferred_for(format: CaptureFormat, width: u32, height: u32) -> Vec<FourCC> {
+    match format {
+        CaptureFormat::Yuyv => vec![YUYV],
+        CaptureFormat::Nv12 => vec![NV12],
+        CaptureFormat::Mjpg => vec![MJPG],
+        CaptureFormat::Auto => {
+            if width >= 1920 || height >= 1080 {
+                vec![NV12, MJPG, YUYV]
+            } else {
+                vec![YUYV, NV12]
+            }
+        }
+    }
+}
 
 // ── Format negotiation (pure, unit-tested) ───────────────
 
@@ -126,6 +174,9 @@ pub struct V4l2Backend {
     stream: Option<mmap::Stream<'static>>,
     negotiated: Option<Format>,
     negotiated_fps: Option<u32>,
+    framerate: FramerateController,
+    requested_format: CaptureFormat,
+    buffer_count: u32,
 }
 
 impl V4l2Backend {
@@ -143,7 +194,20 @@ impl V4l2Backend {
             stream: None,
             negotiated: None,
             negotiated_fps: None,
+            framerate: FramerateController::with_max_framerate(fps.max(1) as f64),
+            requested_format: CaptureFormat::Auto,
+            buffer_count: 4,
         }
+    }
+
+    pub fn with_format(mut self, format: CaptureFormat) -> Self {
+        self.requested_format = format;
+        self
+    }
+
+    pub fn with_buffers(mut self, buffers: u32) -> Self {
+        self.buffer_count = buffers.clamp(1, 32);
+        self
     }
 
     pub fn path(&self) -> &str {
@@ -182,9 +246,11 @@ impl V4l2Backend {
             .into_iter()
             .map(|d| d.fourcc)
             .collect();
-        let fmt = select_format(&supported, self.width, self.height, &PREFERRED_FOURCC).map_err(
-            |message| CaptureError::Format { path: self.path.clone(), message, source: None },
-        )?;
+        let preferred = preferred_for(self.requested_format, self.width, self.height);
+        let fmt =
+            select_format(&supported, self.width, self.height, &preferred).map_err(|message| {
+                CaptureError::Format { path: self.path.clone(), message, source: None }
+            })?;
         match dev.enum_framesizes(fmt.fourcc) {
             Ok(sizes)
                 if !sizes.is_empty() && !framesize_supported(&sizes, self.width, self.height) =>
@@ -262,7 +328,7 @@ impl V4l2Backend {
             });
         }
 
-        let mut stream = mmap::Stream::new(&dev, Type::VideoCapture)
+        let mut stream = mmap::Stream::with_buffers(&dev, Type::VideoCapture, self.buffer_count)
             .map_err(|e| CaptureError::Stream { path: self.path.clone(), source: e })?;
         // S2 ⑤ / conflict #1: watchdog timeout = max(2s, 3×frame interval); expiry → reopen.
         let timeout_ms = (3000 / fps.max(1) as u64).max(2000);
@@ -293,36 +359,48 @@ impl V4l2Backend {
         let stream = self.stream.as_mut().ok_or_else(not_open)?;
         let fmt = self.negotiated.as_ref().ok_or_else(not_open)?;
 
-        let wait_start = Instant::now();
-        let (bytes, meta) = stream
-            .next()
-            .map_err(|e| CaptureError::Stream { path: self.path.clone(), source: e })?;
-        let capture_wait_ns = wait_start.elapsed().as_nanos() as u64;
-        // Defensive: never read past the mmap buffer even if bytesused lies.
-        let used = meta.bytesused.min(bytes.len() as u32) as usize;
-        let convert_start = Instant::now();
-        let data =
-            convert_to_compact_i420(&bytes[..used], fmt.fourcc, fmt.width, fmt.height, fmt.stride)?;
-        let convert_ns = convert_start.elapsed().as_nanos() as u64;
+        loop {
+            let wait_start = Instant::now();
+            let (bytes, meta) = stream
+                .next()
+                .map_err(|e| CaptureError::Stream { path: self.path.clone(), source: e })?;
+            let capture_wait_ns = wait_start.elapsed().as_nanos() as u64;
+            // S3: pre-conversion drop uses the kernel timestamp.
+            let kts_ns = Duration::from(meta.timestamp).as_nanos() as i64;
+            if self.framerate.should_drop_frame(kts_ns) {
+                continue;
+            }
+            // Defensive: never read past the mmap buffer even if bytesused lies.
+            let used = meta.bytesused.min(bytes.len() as u32) as usize;
+            let convert_start = Instant::now();
+            let data = convert_to_compact_i420(
+                &bytes[..used],
+                fmt.fourcc,
+                fmt.width,
+                fmt.height,
+                fmt.stride,
+            )?;
+            let convert_ns = convert_start.elapsed().as_nanos() as u64;
 
-        let ts = if meta.flags.contains(BufferFlags::TIMESTAMP_MONOTONIC) {
-            self.ts_mapper.map(Duration::from(meta.timestamp))
-        } else {
-            tracing::debug!(
-                path = %self.path,
-                "buffer lacks TIMESTAMP_MONOTONIC flag — falling back to Instant::now()"
-            );
-            self.ts_mapper.map_now()
-        };
-        Ok(CapturedFrame {
-            ts_mono_ns: ts,
-            width: fmt.width,
-            height: fmt.height,
-            fps: self.negotiated_fps.unwrap_or(self.fps),
-            data,
-            capture_wait_ns,
-            convert_ns,
-        })
+            let ts = if meta.flags.contains(BufferFlags::TIMESTAMP_MONOTONIC) {
+                self.ts_mapper.map(Duration::from(meta.timestamp))
+            } else {
+                tracing::debug!(
+                    path = %self.path,
+                    "buffer lacks TIMESTAMP_MONOTONIC flag — falling back to Instant::now()"
+                );
+                self.ts_mapper.map_now()
+            };
+            return Ok(CapturedFrame {
+                ts_mono_ns: ts,
+                width: fmt.width,
+                height: fmt.height,
+                fps: self.negotiated_fps.unwrap_or(self.fps),
+                data,
+                capture_wait_ns,
+                convert_ns,
+            });
+        }
     }
 }
 
@@ -366,12 +444,83 @@ fn convert_to_compact_i420(
         yuyv_to_compact_i420(raw, w, h, stride)
     } else if fourcc == NV12 {
         nv12_to_compact_i420(raw, w, h, stride)
+    } else if fourcc == MJPG {
+        decode_mjpg_to_i420(raw, w, h)
     } else {
         Err(CaptureError::Unsupported(format!(
-            "FourCC {} decode not implemented (Phase 3 support scope; currently only YUYV/NV12)",
+            "FourCC {} decode not implemented (currently YUYV/NV12/MJPG)",
             fourcc.str().unwrap_or("????")
         )))
     }
+}
+
+/// S4 MJPG decoder (zune-jpeg; pure Rust, CC7 candidate) → limited-range I420.
+/// JPEG is full-range YCbCr/RGB; converting RGB→BT.601 studio-range I420 aligns
+/// it with the limited-range I420 the rest of the chain expects.
+fn decode_mjpg_to_i420(raw: &[u8], w: usize, h: usize) -> Result<Vec<u8>, CaptureError> {
+    if w == 0 || h == 0 || !w.is_multiple_of(2) || !h.is_multiple_of(2) {
+        return Err(CaptureError::Convert {
+            message: format!("MJPG requires even dimensions, got {w}x{h}"),
+            source: None,
+        });
+    }
+    use zune_jpeg::JpegDecoder;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    let mut decoder = JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(raw));
+    decoder.set_options(DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB));
+    let rgb = decoder.decode().map_err(|e| CaptureError::Convert {
+        message: format!("MJPG decode failed: {e:?}"),
+        source: None,
+    })?;
+    if rgb.len() != w * h * 3 {
+        return Err(CaptureError::Convert {
+            message: format!(
+                "MJPG decoded size {} != expected {} ({w}x{h} RGB)",
+                rgb.len(),
+                w * h * 3
+            ),
+            source: None,
+        });
+    }
+    let y_len = w * h;
+    let cw = w / 2;
+    let ch = h / 2;
+    let mut out = vec![0u8; y_len + 2 * cw * ch];
+    let (u_off, v_off) = (y_len, y_len + cw * ch);
+    let px = |x: usize, y: usize| -> (i32, i32, i32) {
+        let i = (y * w + x) * 3;
+        (i32::from(rgb[i]), i32::from(rgb[i + 1]), i32::from(rgb[i + 2]))
+    };
+    let clamp = |v: i32| v.clamp(0, 255) as u8;
+    for y in 0..h {
+        for x in 0..w {
+            let (r, g, b) = px(x, y);
+            let yy = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            out[y * w + x] = clamp(yy);
+        }
+    }
+    for cy in 0..ch {
+        for cx in 0..cw {
+            let mut rs = 0;
+            let mut gs = 0;
+            let mut bs = 0;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let (r, g, b) = px(cx * 2 + dx, cy * 2 + dy);
+                    rs += r;
+                    gs += g;
+                    bs += b;
+                }
+            }
+            let (r, g, b) = (rs / 4, gs / 4, bs / 4);
+            let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+            let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+            out[u_off + cy * cw + cx] = clamp(u);
+            out[v_off + cy * cw + cx] = clamp(v);
+        }
+    }
+    Ok(out)
 }
 
 fn yuyv_to_compact_i420(
@@ -485,15 +634,32 @@ mod tests {
     // ── select_format (T3) ─────────────────────────────────
 
     #[test]
-    fn negotiation_prefers_yuyv_then_nv12() {
+    fn negotiation_order_depends_on_resolution_and_explicit_format() {
+        // ≤720p keeps legacy YUYV → NV12.
         let supported = fourcc_list(&[NV12, YUYV]);
-        let fmt = select_format(&supported, 1920, 1080, &PREFERRED_FOURCC).expect("YUYV supported");
+        let fmt =
+            select_format(&supported, 640, 480, &preferred_for(CaptureFormat::Auto, 640, 480))
+                .expect("YUYV supported");
         assert_eq!(fmt.fourcc, YUYV);
-        assert_eq!((fmt.width, fmt.height), (1920, 1080));
-
-        let supported = fourcc_list(&[NV12, MJPG]);
-        let fmt = select_format(&supported, 640, 480, &PREFERRED_FOURCC).expect("NV12 supported");
+        // ≥1080p: NV12 → MJPG → YUYV (field T4).
+        let fmt =
+            select_format(&supported, 1920, 1080, &preferred_for(CaptureFormat::Auto, 1920, 1080))
+                .expect("NV12 first");
         assert_eq!(fmt.fourcc, NV12);
+        let all = fourcc_list(&[YUYV, MJPG, NV12]);
+        let fmt = select_format(&all, 1920, 1080, &preferred_for(CaptureFormat::Auto, 1920, 1080))
+            .expect("NV12 first");
+        assert_eq!(fmt.fourcc, NV12);
+        let mjpg_only = fourcc_list(&[MJPG]);
+        let fmt =
+            select_format(&mjpg_only, 1920, 1080, &preferred_for(CaptureFormat::Auto, 1920, 1080))
+                .expect("MJPG second");
+        assert_eq!(fmt.fourcc, MJPG);
+        // Explicit format restricts candidates to that one.
+        let err =
+            select_format(&supported, 1920, 1080, &preferred_for(CaptureFormat::Mjpg, 1920, 1080))
+                .unwrap_err();
+        assert!(err.contains("MJPG"), "{err}");
     }
 
     #[test]
@@ -625,11 +791,19 @@ mod tests {
     // ── Unsupported (C36) ─────────────────────────────────
 
     #[test]
-    fn mjpg_fails_explicitly_as_phase_3() {
-        let err = convert_to_compact_i420(&[0u8; 64], MJPG, 640, 480, 1280).unwrap_err();
-        assert!(
-            matches!(&err, CaptureError::Unsupported(msg) if msg.contains("Phase 3")),
-            "got {err:?}"
-        );
+    fn mjpg_decodes_to_limited_i420_and_bad_jpeg_is_convert_error() {
+        // Encode a tiny 4x2 RGB JPEG with the dev-only image crate, then decode via MJPG path.
+        let img = image::RgbImage::from_fn(4, 2, |x, y| {
+            if (x + y) % 2 == 0 { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 255, 0]) }
+        });
+        let mut jpeg = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90);
+        enc.encode_image(&img).expect("encode test jpeg");
+        let out = convert_to_compact_i420(&jpeg, MJPG, 4, 2, 4).expect("decode MJPG");
+        assert_eq!(out.len(), CapturedFrame::i420_size(4, 2));
+        assert!(out[..8].iter().any(|&v| v > 16), "Y plane has limited-range luma");
+
+        let err = convert_to_compact_i420(b"not a jpeg", MJPG, 4, 2, 4).unwrap_err();
+        assert!(matches!(err, CaptureError::Convert { .. }), "got {err:?}");
     }
 }

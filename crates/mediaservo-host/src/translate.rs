@@ -44,6 +44,15 @@ struct HostConfig {
     /// Wire window (PLAN §1.9.5): legacy v0 multi-publish switch.
     #[serde(default)]
     wire: Option<WireSection>,
+    /// S6 boot autostart delay section.
+    #[serde(default)]
+    startup: Option<StartupSection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StartupSection {
+    #[serde(default)]
+    boot_delay_ms: Option<u64>,
 }
 
 /// [control] section (V5/F11 deployment-surface closure).
@@ -259,6 +268,12 @@ struct Source {
     /// Camera open/negotiation timeout ms (S2 ⑪; default 10000 on the capturer side).
     #[serde(default)]
     open_timeout_ms: Option<u64>,
+    /// S4 explicit capture pixel format (auto/yuyv/nv12/mjpg; default auto).
+    #[serde(default)]
+    format: Option<String>,
+    /// S4 mmap buffer count (default 4; clamped 1..=32).
+    #[serde(default)]
+    buffers: Option<u32>,
     /// Legacy field (swallowed for compat with old `camera.source: "stub"`; non-"stub" rejected — migration hint).
     #[serde(default)]
     source: Option<String>,
@@ -335,9 +350,8 @@ struct StreamDefaults {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceDefaults {
-    /// Platform-wide capture backend declaration — one backend for the whole machine is legal shared semantics (x86 all v4l2 / Jetson all mipi).
-    /// Note: **reserved slot** (entry layer same policy) — the current capturer auto-selects by mode+input and v4l2 is
-    /// the only implementation; when the mipi backend is wired, entry + shared layers activate together.
+    /// S4 dead-slot disposition: kept for deployed-config compatibility and validated
+    /// as v4l2-only at validate() time; mipi wiring remains a future backend.
     #[serde(default)]
     #[allow(dead_code)]
     backend: Option<String>,
@@ -351,6 +365,11 @@ struct SourceDefaults {
     reconnect_ms: Option<u64>,
     #[serde(default)]
     open_timeout_ms: Option<u64>,
+    /// S4: explicit capture pixel format (auto/yuyv/nv12/mjpg).
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    buffers: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -527,6 +546,7 @@ pub fn validate(cfg: &str) -> Result<(), String> {
     let sources = camera_configs(cfg)?;
     let streams = stream_configs(cfg)?;
     record_config(cfg)?;
+    startup_boot_delay_ms(cfg)?;
     signaling_local_port(cfg)?;
     signaling_room(cfg)?;
     let mut seen = std::collections::HashSet::new();
@@ -545,6 +565,23 @@ pub fn validate(cfg: &str) -> Result<(), String> {
                 c.id
             ));
         }
+        if let Some(f) = &c.format
+            && !matches!(f.as_str(), "auto" | "yuyv" | "nv12" | "mjpg")
+        {
+            return Err(format!(
+                "host.yaml parse failed: source {} format={f} illegal (legal: auto|yuyv|nv12|mjpg)",
+                c.id
+            ));
+        }
+        if let Some(b) = c.buffers
+            && !(1..=32).contains(&b)
+        {
+            return Err(format!(
+                "host.yaml parse failed: source {} buffers={b} illegal (1..=32)",
+                c.id
+            ));
+        }
+        crate::camera_capability::validate_resolution(c.width, c.height)?;
     }
     let mut seen = std::collections::HashSet::new();
     for s in &streams {
@@ -826,14 +863,15 @@ fn smooth_bitrate_floor_kbps(fps: u32) -> u32 {
 ///
 /// | backend (merged)                 | codec=h264                   | other codec   |
 /// |-------------------------------|------------------------------|-----------------|
-/// | None / "auto"                    | pinned `software`            | as-is (no touch)|
+/// | None / "auto"                    | auto (streamer probes HW, falls back software) | as-is (no touch)|
 /// | explicit software/hardware/nvenc/vaapi | passed through (respected) | as-is         |
 ///
-/// The h264 hardware path has never been usable in this chain (Jetson auto picks MMAPI → negotiation mismatch → black screen), so auto
-/// semantics are corrected to "pick the verified path when h264"; a user-explicit backend is never rewritten.
+/// S5: `auto` is no longer pinned to software in the oxfile; host-streamer resolves
+/// it at runtime via `available_encoder_backends()` (hardware only when reported), and
+/// explicit `software` remains the escape hatch.
 fn resolved_encoder_backend<'a>(codec: &str, backend: Option<&'a str>) -> Option<&'a str> {
     match backend {
-        None | Some("auto") if codec == "h264" => Some("software"),
+        None | Some("auto") if codec == "h264" => Some("auto"),
         b => b,
     }
 }
@@ -1000,7 +1038,9 @@ fn to_oxfile_with_paths(
     }
     for src in &sources {
         let name = instance_name(&app_name("capturer"), &src.id);
-        let mut cmd = path_safe::quote_oxmgr_arg(&exe_cmd(&app_name("capturer"))?);
+        // S5/failure:B7: capture process runs at nice -n 10 (no cgroup hard quota).
+        let mut cmd =
+            format!("nice -n 10 {}", path_safe::quote_oxmgr_arg(&exe_cmd(&app_name("capturer"))?));
         path_safe::push_flag(&mut cmd, "--camera", &src.id);
         // T7: mode=camera with reconnect_ms configured → pass through --reconnect-ms (generator: never)
         if src.mode == SourceMode::Camera
@@ -1012,6 +1052,16 @@ fn to_oxfile_with_paths(
             && let Some(ms) = src.open_timeout_ms
         {
             path_safe::push_flag(&mut cmd, "--open-timeout-ms", &ms.to_string());
+        }
+        if src.mode == SourceMode::Camera
+            && let Some(format) = &src.format
+        {
+            path_safe::push_flag(&mut cmd, "--format", format);
+        }
+        if src.mode == SourceMode::Camera
+            && let Some(buffers) = src.buffers
+        {
+            path_safe::push_flag(&mut cmd, "--buffers", &buffers.to_string());
         }
         if !config_path.as_os_str().is_empty() {
             let token = format!("{token_dir_abs}/{}.token", src.id);
@@ -1029,7 +1079,9 @@ fn to_oxfile_with_paths(
         sources.iter().map(|s| (s.id.as_str(), s.fps)).collect();
     for stream in &streams {
         let name = instance_name(&app_name("streamer"), stream);
-        let mut cmd = path_safe::quote_oxmgr_arg(&exe_cmd(&app_name("streamer"))?);
+        // S5/failure:B7: encode/push process runs at nice -n 10.
+        let mut cmd =
+            format!("nice -n 10 {}", path_safe::quote_oxmgr_arg(&exe_cmd(&app_name("streamer"))?));
         path_safe::push_flag(&mut cmd, "--stream", stream);
         // D2: child-process WS target = local gateway ([signaling] local_port or default 17980)
         path_safe::push_flag(&mut cmd, "--gateway", &signaling_gateway_url(cfg)?);
@@ -1138,6 +1190,10 @@ pub struct SourceConfig {
     pub reconnect_ms: Option<u64>,
     /// Camera open/negotiation timeout ms (S2 ⑪; passed through as --open-timeout-ms).
     pub open_timeout_ms: Option<u64>,
+    /// S4 explicit capture format (auto/yuyv/nv12/mjpg; None = auto).
+    pub format: Option<String>,
+    /// S4 mmap buffer count (None = backend default 4).
+    pub buffers: Option<u32>,
 }
 
 /// Default frame width (when width is unset; formerly capturer DEFAULT_WIDTH).
@@ -1189,6 +1245,8 @@ pub fn camera_configs(cfg: &str) -> Result<Vec<SourceConfig>, String> {
             input: c.input, // the source address is an identity key, entry layer only (D282 revision)
             reconnect_ms: c.reconnect_ms.or(d.reconnect_ms),
             open_timeout_ms: c.open_timeout_ms.or(d.open_timeout_ms),
+            format: c.format.or_else(|| d.format.clone()),
+            buffers: c.buffers.or(d.buffers),
         });
     }
     Ok(out)
@@ -1221,6 +1279,17 @@ pub fn record_enabled_raw(cfg: &str) -> Result<Option<bool>, String> {
     let cfg: HostConfig =
         serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
     Ok(cfg.record.and_then(|r| r.enabled))
+}
+
+/// S6 `[startup] boot_delay_ms` (default 0; legal 0..=120000).
+pub fn startup_boot_delay_ms(cfg: &str) -> Result<u64, String> {
+    let hc: HostConfig =
+        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let ms = hc.startup.and_then(|s| s.boot_delay_ms).unwrap_or(0);
+    if ms > 120_000 {
+        return Err(format!("host.yaml parse failed: startup.boot_delay_ms={ms} exceeds 120000"));
+    }
+    Ok(ms)
 }
 
 /// `diag.enabled` from host.yaml (ruling 23=A; default true = ruling 2=C "默认开").
@@ -1981,11 +2050,8 @@ streams:
         assert!(s0_line.contains("--bitrate-kbps 3500"), "bitrate should pass through: {s0_line}");
         assert!(s0_line.contains("--keyframe-interval 4"), "gop should pass through: {s0_line}");
         let s1_line = streamer_cmd(&ox, "s1");
-        // s1 writes no codec → default h264 → the truth table pins software (D282; explicit backends are still passed through)
-        assert!(
-            s1_line.contains("--encoder-backend software"),
-            "default h264 pins software: {s1_line}"
-        );
+        // s1 writes no codec → default h264 → S5 passes auto for runtime probe (hardware else software)
+        assert!(s1_line.contains("--encoder-backend auto"), "default h264 passes auto: {s1_line}");
         assert!(!s1_line.contains("--bitrate-kbps"), "unset emits nothing: {s1_line}");
         assert!(!s1_line.contains("--keyframe-interval"), "unset emits nothing: {s1_line}");
     }
@@ -2237,6 +2303,8 @@ defaults:
                 input: None,
                 reconnect_ms: None,
                 open_timeout_ms: None,
+                format: None,
+                buffers: None,
             }],
             "an absent defaults section must equal the builtin per-field defaults"
         );
@@ -2340,17 +2408,16 @@ defaults:
     }
 
     #[test]
-    fn h264_backend_truth_table_auto_pinned_software() {
+    fn h264_backend_truth_table_auto_probed_at_runtime() {
         let cell = |backend: &str, codec: &str| {
             to_oxfile(&qos_cfg(&format!(
                 "    codec: \"{codec}\"\n    encoder_backend: \"{backend}\"\n"
             )))
         };
-        // 1) h264 × auto → pin software (PIT-156 root fix)
+        // 1) S5: h264 × auto passes through; host-streamer probes hardware and falls back software.
         assert!(
-            streamer_cmd(&cell("auto", "h264").unwrap(), "s0")
-                .contains("--encoder-backend software"),
-            "h264×auto → software"
+            streamer_cmd(&cell("auto", "h264").unwrap(), "s0").contains("--encoder-backend auto"),
+            "h264×auto → auto (runtime probe)"
         );
         // 2) h264 × explicit backend → passed through as-is (incl. knowingly trying hardware even though it is unavailable)
         for b in ["software", "hardware", "nvenc", "vaapi"] {
@@ -2369,8 +2436,8 @@ defaults:
             "vp8 unset emits nothing"
         );
         // pure-function side: four cells
-        assert_eq!(resolved_encoder_backend("h264", None), Some("software"));
-        assert_eq!(resolved_encoder_backend("h264", Some("auto")), Some("software"));
+        assert_eq!(resolved_encoder_backend("h264", None), Some("auto"));
+        assert_eq!(resolved_encoder_backend("h264", Some("auto")), Some("auto"));
         assert_eq!(resolved_encoder_backend("vp8", None), None);
         assert_eq!(resolved_encoder_backend("vp8", Some("auto")), Some("auto"));
         assert_eq!(resolved_encoder_backend("h264", Some("hardware")), Some("hardware"));
@@ -2382,8 +2449,8 @@ defaults:
         assert_eq!(stream_configs(&qos_cfg("")).unwrap()[0].codec, "h264");
         let line = streamer_cmd(&to_oxfile(&qos_cfg("")).unwrap(), "s0");
         assert!(
-            line.contains("--encoder-backend software"),
-            "default h264 goes through the truth table: {line}"
+            line.contains("--encoder-backend auto"),
+            "default h264 passes auto (runtime probe): {line}"
         );
         // a codec written at the defaults layer also enters the truth table (resolved rule)
         let via_defaults = "defaults:\n  streams:\n    codec: \"vp9\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    source: \"cam0\"\n";

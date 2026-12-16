@@ -4690,6 +4690,7 @@ dependencies = [
  "tracing",
  "v4l",
  "yuv-sys",
+ "zune-jpeg",
 ]
 
 [[package]]

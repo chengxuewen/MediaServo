@@ -31,6 +31,51 @@ impl RTCVideoEncoderBackend {
     }
 }
 
+/// S5 capability probe: runtime encoder backends reported by the linked WebRTC FFI.
+/// Returns empty on builds without the webrtc-sys backend (caller falls back to software).
+pub fn available_encoder_backends() -> Vec<&'static str> {
+    #[cfg(feature = "backend-webrtc-sys")]
+    {
+        use webrtc_sys::webrtc::ffi::VideoEncoderBackend;
+        webrtc_sys::webrtc::ffi::video_encoder_backend_list()
+            .into_iter()
+            .filter_map(|b| match b {
+                VideoEncoderBackend::Auto => Some("auto"),
+                VideoEncoderBackend::Software => Some("software"),
+                VideoEncoderBackend::Hardware => Some("hardware"),
+                VideoEncoderBackend::Nvenc => Some("nvenc"),
+                VideoEncoderBackend::Vaapi => Some("vaapi"),
+                VideoEncoderBackend::VideoToolbox => Some("videotoolbox"),
+                VideoEncoderBackend::PreEncoded => Some("preencoded"),
+                _ => None,
+            })
+            .collect()
+    }
+    #[cfg(not(feature = "backend-webrtc-sys"))]
+    {
+        Vec::new()
+    }
+}
+
+/// S5 resolution: `auto` probes hardware capability, falling back to software when
+/// no hardware backend is reported; explicit backend names are never rewritten.
+pub fn effective_encoder_backend(codec: &str, requested: &str) -> String {
+    let req = requested.trim().to_ascii_lowercase();
+    if req != "auto" && !req.is_empty() {
+        return req;
+    }
+    if codec != "h264" {
+        return "auto".to_string();
+    }
+    let backends = available_encoder_backends();
+    for candidate in ["videotoolbox", "nvenc", "vaapi", "hardware"] {
+        if backends.iter().any(|b| *b == candidate) {
+            return candidate.to_string();
+        }
+    }
+    "software".to_string()
+}
+
 /// sender-side degradation preference (aligned with vendor webrtc-sys DegradationPreference's 4 variants, C18 no trimming).
 /// Fixed = vendor MaintainFramerateAndResolution (both framerate/resolution kept, frames dropped only).
 /// The string forms (fixed/framerate/resolution/balanced) are reused by the translate/streamer parsers.
