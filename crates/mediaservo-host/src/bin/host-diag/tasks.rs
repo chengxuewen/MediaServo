@@ -126,11 +126,23 @@ pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_nanos() as u64)
                         .unwrap_or_default();
-                    let payload = serde_json::json!({
-                        "topic": frame.topic,
-                        "line": String::from_utf8_lossy(&frame.payload).trim_end(),
-                    })
-                    .to_string();
+                    // CC26 / §1.9.3: keep the tee-injected required fields
+                    // (pid/instance_dir/ts_mono_ns) visible at mcap top level;
+                    // legal JSON lines are stored as kind=json, plain text as kind=text.
+                    let line = String::from_utf8_lossy(&frame.payload).trim_end().to_string();
+                    let mut obj = match serde_json::from_str::<serde_json::Value>(&line) {
+                        Ok(serde_json::Value::Object(map)) => map,
+                        _ => {
+                            let mut m = serde_json::Map::new();
+                            m.insert("kind".to_string(), serde_json::json!("text"));
+                            m.insert("line".to_string(), serde_json::json!(line));
+                            m
+                        }
+                    };
+                    obj.entry("topic".to_string())
+                        .or_insert_with(|| serde_json::json!(frame.topic));
+                    obj.entry("kind".to_string()).or_insert_with(|| serde_json::json!("json"));
+                    let payload = serde_json::Value::Object(obj).to_string();
                     let ch = chs
                         .iter()
                         .find(|(t, _)| *t == frame.topic)

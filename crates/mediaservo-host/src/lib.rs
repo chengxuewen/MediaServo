@@ -19,6 +19,9 @@ pub mod translate;
 /// S0 camera-chain T0 stage timings + /proc sampling.
 pub mod perf_stats;
 
+/// S2 camera failure classification, backoff and telemetry/video status publishing.
+pub mod camera_policy;
+
 mod tee_install;
 pub use crate::tee_install::{attach_log_bus, start_tee_stats_writer};
 

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
 use mediaservo_field::{PublishOptions, PushConfig, PushSession, SessionEvent};
+use mediaservo_host::camera_policy::capturer_process_alive;
 use mediaservo_host::monitor::flow::StreamerStats;
 use mediaservo_host::perf_stats::{CaptureStats, ProcSampler};
 use mediaservo_link::{
@@ -720,17 +721,26 @@ async fn main() -> ExitCode {
     }
 
     // first frame decides resolution (capturer fixed 1280x720; adapting per meta is steadier) → publish
-    let first = match tokio::time::timeout(NO_FRAME_TIMEOUT, frames.recv()).await {
-        Ok(Some(f)) => f,
-        Ok(None) => {
-            eprintln!("streamer: frame stream closed (capturer not running?)");
-            return ExitCode::from(1);
-        }
-        Err(_) => {
-            eprintln!(
-                "streamer: no frames for {NO_FRAME_TIMEOUT:?} — capturer not started or exited"
-            );
-            return ExitCode::from(1);
+    let first = loop {
+        match tokio::time::timeout(NO_FRAME_TIMEOUT, frames.recv()).await {
+            Ok(Some(f)) => break f,
+            Ok(None) => {
+                eprintln!("streamer: frame stream closed (capturer not running?)");
+                return ExitCode::from(1);
+            }
+            Err(_) => {
+                if capturer_process_alive(&cam.id) {
+                    tracing::warn!(
+                        source = %cam.id,
+                        "no frames for {NO_FRAME_TIMEOUT:?} but capturer process is alive — waiting (not exiting)"
+                    );
+                    continue;
+                }
+                eprintln!(
+                    "streamer: no frames for {NO_FRAME_TIMEOUT:?} — capturer not started or exited"
+                );
+                return ExitCode::from(1);
+            }
         }
     };
     if !valid_i420(first.meta(), first.payload().len()) {
@@ -876,9 +886,16 @@ async fn main() -> ExitCode {
                     break 'run;
                 }
                 Err(_) => {
-                    tracing::error!("no frames for {NO_FRAME_TIMEOUT:?} — capturer stopped, exiting for restart");
-                    exit_code = 1;
-                    break 'run;
+                    if capturer_process_alive(&cam.id) {
+                        tracing::warn!(
+                            source = %cam.id,
+                            "no frames for {NO_FRAME_TIMEOUT:?} but capturer process is alive — keeping session/producer (stop sending)"
+                        );
+                    } else {
+                        tracing::error!("no frames for {NO_FRAME_TIMEOUT:?} — capturer stopped, exiting for restart");
+                        exit_code = 1;
+                        break 'run;
+                    }
                 }
             },
             // F3: transport B events (vision DC; hangs harmlessly when disabled, not disturbing video)

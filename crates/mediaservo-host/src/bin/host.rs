@@ -1324,8 +1324,14 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 dir,
                 Role::Capture,
                 format!("host-capturer-{}", src.id),
-                // ruling 27: window multi-publish needs both dialects; explicit --topic stays verbatim.
-                vec![format!("video/raw/{}", src.id), format!("video/raw/v1/{}", src.id)],
+                // ruling 27: window multi-publish needs both dialects; CC25 adds the camera
+                // status topic + cross-cutting log channel to the explicit list.
+                vec![
+                    format!("video/raw/{}", src.id),
+                    format!("video/raw/v1/{}", src.id),
+                    "telemetry/video/*".to_string(),
+                    "diag/log/*".to_string(),
+                ],
                 &out,
                 ttl,
             ) {
@@ -1348,11 +1354,13 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 dir,
                 Role::Pusher,
                 format!("host-streamer-{}", s.id),
-                // ruling 27: subscribe both raw-frame dialects; vision keeps its single topic.
+                // ruling 27: subscribe both raw-frame dialects; vision keeps its single topic;
+                // CC25 adds the camera status topic (telemetry/video/<source>).
                 vec![
                     format!("video/raw/{src}"),
                     format!("video/raw/v1/{src}"),
                     format!("vision/{src}"),
+                    "telemetry/video/*".to_string(),
                 ],
                 &out,
                 ttl,
@@ -1457,6 +1465,13 @@ fn rewrite_topic_pattern(pattern: &str, publish: bool) -> Option<String> {
     }
     if let Some(rest) = p.strip_prefix("camera/") {
         return Some(format!("video/raw/{rest}"));
+    }
+    // CC27: camera state topic rename (`telemetry/camera/<id>` -> `telemetry/video/<id>`).
+    if p == "telemetry/camera/*" {
+        return Some("telemetry/video/*".into());
+    }
+    if let Some(rest) = p.strip_prefix("telemetry/camera/") {
+        return Some(format!("telemetry/video/{rest}"));
     }
     None
 }
@@ -1576,8 +1591,25 @@ fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
                 }
             }
         }
-        let pub_changed = map(&mut acl.publish_allow, true) || legacy_changed;
-        let sub_changed = map(&mut acl.subscribe_allow, false);
+        let pub_rewritten = map(&mut acl.publish_allow, true) || legacy_changed;
+        let sub_rewritten = map(&mut acl.subscribe_allow, false);
+        // CC25: old tokens embedded their ACL at issue time; merge the current role
+        // default permissions while keeping custom topics (dedup, existing order first).
+        let base = NodeAcl::for_role(acl.node_id.clone(), acl.role);
+        let merge_into = |dst: &mut Vec<String>, src: &[String]| -> bool {
+            let mut changed = false;
+            for pat in src {
+                if !dst.iter().any(|p| p == pat) {
+                    dst.push(pat.clone());
+                    changed = true;
+                }
+            }
+            changed
+        };
+        let pub_merged = merge_into(&mut acl.publish_allow, &base.publish_allow);
+        let sub_merged = merge_into(&mut acl.subscribe_allow, &base.subscribe_allow);
+        let pub_changed = pub_rewritten || pub_merged;
+        let sub_changed = sub_rewritten || sub_merged;
         let wire =
             if claims.wire_versions.is_empty() { vec![0u8] } else { claims.wire_versions.clone() };
         let token = match CapabilityToken::sign_with_wire_versions(

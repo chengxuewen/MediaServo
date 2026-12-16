@@ -253,9 +253,12 @@ struct Source {
     /// Frame rate (default 30).
     #[serde(default)]
     fps: Option<u32>,
-    /// Camera reconnect interval ms (reserved; not consumed this phase).
+    /// Camera reconnect interval ms (legacy field; S2 backoff supersedes it).
     #[serde(default)]
     reconnect_ms: Option<u64>,
+    /// Camera open/negotiation timeout ms (S2 ⑪; default 10000 on the capturer side).
+    #[serde(default)]
+    open_timeout_ms: Option<u64>,
     /// Legacy field (swallowed for compat with old `camera.source: "stub"`; non-"stub" rejected — migration hint).
     #[serde(default)]
     source: Option<String>,
@@ -346,6 +349,8 @@ struct SourceDefaults {
     fps: Option<u32>,
     #[serde(default)]
     reconnect_ms: Option<u64>,
+    #[serde(default)]
+    open_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -525,10 +530,20 @@ pub fn validate(cfg: &str) -> Result<(), String> {
     signaling_local_port(cfg)?;
     signaling_room(cfg)?;
     let mut seen = std::collections::HashSet::new();
+    let mut seen_inputs = std::collections::HashSet::new();
     for c in &sources {
         check_id("source", &c.id)?;
         if !seen.insert(c.id.clone()) {
             return Err(format!("host.yaml parse failed: duplicate video source id: {}", c.id));
+        }
+        if let Some(input) = &c.input
+            && !input.trim().is_empty()
+            && !seen_inputs.insert(source_device_key(input))
+        {
+            return Err(format!(
+                "host.yaml parse failed: duplicate input device (source {}): {input}",
+                c.id
+            ));
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -539,6 +554,20 @@ pub fn validate(cfg: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// S2 ⑩ device identity for duplicate-input validation: st_rdev when the node exists,
+/// else canonical path string (absent device must not reject otherwise-valid configs).
+fn source_device_key(input: &str) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = std::fs::metadata(input) {
+            return format!("rdev:{}", meta.rdev());
+        }
+    }
+    let canonical = std::fs::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input));
+    format!("path:{}", canonical.display())
 }
 
 /// F2: id charset guard — only [A-Za-z0-9_-]+ allowed (the oxfile app name / token file name /
@@ -979,6 +1008,11 @@ fn to_oxfile_with_paths(
         {
             path_safe::push_flag(&mut cmd, "--reconnect-ms", &ms.to_string());
         }
+        if src.mode == SourceMode::Camera
+            && let Some(ms) = src.open_timeout_ms
+        {
+            path_safe::push_flag(&mut cmd, "--open-timeout-ms", &ms.to_string());
+        }
         if !config_path.as_os_str().is_empty() {
             let token = format!("{token_dir_abs}/{}.token", src.id);
             tokens.push(token.clone());
@@ -1102,6 +1136,8 @@ pub struct SourceConfig {
     pub input: Option<String>,
     /// Reconnect interval ms after capture failure (passed through as capturer --reconnect-ms for mode=camera; default 5000 on the capturer side).
     pub reconnect_ms: Option<u64>,
+    /// Camera open/negotiation timeout ms (S2 ⑪; passed through as --open-timeout-ms).
+    pub open_timeout_ms: Option<u64>,
 }
 
 /// Default frame width (when width is unset; formerly capturer DEFAULT_WIDTH).
@@ -1152,6 +1188,7 @@ pub fn camera_configs(cfg: &str) -> Result<Vec<SourceConfig>, String> {
             fps,
             input: c.input, // the source address is an identity key, entry layer only (D282 revision)
             reconnect_ms: c.reconnect_ms.or(d.reconnect_ms),
+            open_timeout_ms: c.open_timeout_ms.or(d.open_timeout_ms),
         });
     }
     Ok(out)
@@ -1561,6 +1598,22 @@ sources:
     fn validate_accepts_wellformed_config() {
         validate(CFG_V0).expect("well-formed new-shape config should pass");
         validate(CFG_LEGACY).expect("legacy shape (alias) should also pass");
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_input_device_but_allows_absent_distinct_paths() {
+        let same_existing = "sources:\n  - id: \"a\"\n    input: \"/dev/null\"\n  - id: \"b\"\n    input: \"/dev/null\"\n";
+        assert!(
+            validate(same_existing).unwrap_err().contains("duplicate input device"),
+            "same st_rdev must be rejected"
+        );
+        let same_missing = "sources:\n  - id: \"a\"\n    input: \"/tmp/no-such-cam-a\"\n  - id: \"b\"\n    input: \"/tmp/no-such-cam-a\"\n";
+        assert!(
+            validate(same_missing).unwrap_err().contains("duplicate input device"),
+            "same missing canonical path must be rejected"
+        );
+        let distinct_missing = "sources:\n  - id: \"a\"\n    input: \"/tmp/no-such-cam-a\"\n  - id: \"b\"\n    input: \"/tmp/no-such-cam-b\"\n";
+        validate(distinct_missing).expect("distinct missing device paths are legal");
     }
 
     #[test]
@@ -2183,6 +2236,7 @@ defaults:
                 fps: DEFAULT_SOURCE_FPS,
                 input: None,
                 reconnect_ms: None,
+                open_timeout_ms: None,
             }],
             "an absent defaults section must equal the builtin per-field defaults"
         );

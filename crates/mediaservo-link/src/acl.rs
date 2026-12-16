@@ -71,7 +71,10 @@ impl NodeAcl {
             // process must be able to emit its OWN diag/log/<role>, so it is
             // granted per role regardless of the data-plane preset. It is still
             // a wildcard (see the KNOWN LIMITATION note on Role::Pusher).
-            Role::Capture => (vec!["video/raw/*".into(), "diag/log/*".into()], vec![]),
+            Role::Capture => (
+                vec!["video/raw/*".into(), "telemetry/video/*".into(), "diag/log/*".into()],
+                vec![],
+            ),
             Role::Processor => (vec!["video/proc/*".into()], vec!["video/raw/*".into()]),
             Role::Pusher => (
                 // diag-blackbox L2 (adjudication 9=B): log channel namespace
@@ -85,7 +88,7 @@ impl NodeAcl {
                 // plumbed into the ACL, and the Role enum does not map to the
                 // channel names (node_id is often empty). See PLAN §2.11 V-F4.
                 vec!["telemetry/*".into(), "diag/log/*".into()],
-                vec!["video/*".into(), "vision/*".into()],
+                vec!["video/*".into(), "vision/*".into(), "telemetry/video/*".into()],
             ),
             Role::Puller => (vec![], vec![]),
             // E2 push-status reporting: Recorder subscribes frames + publishes telemetry/*
@@ -128,10 +131,7 @@ impl NodeAcl {
             // Server diagnostic publisher: only its dedicated namespace + own
             // log topic; zero subscribe rights (server-diag uses the restricted
             // read-only open preset, not a Server token).
-            Role::Server => (
-                vec!["telemetry/server/*".into(), "diag/log/server".into()],
-                vec![],
-            ),
+            Role::Server => (vec!["telemetry/server/*".into(), "diag/log/server".into()], vec![]),
         };
         Self { node_id, role, publish_allow, subscribe_allow }
     }
@@ -159,7 +159,11 @@ impl NodeAcl {
         // Other diag/log/* cross-role spoofing remains a documented limitation.
         let t = topic.as_str();
         let server_ns = t.starts_with("telemetry/server/") || t == "diag/log/server";
+        // CC25: only Role::Capture may publish the camera state namespace; an old
+        // telemetry/* wildcard embedded in a Pusher/Recorder token must not override it.
+        let video_state_ns = t.starts_with("telemetry/video/");
         let ok = (self.role == Role::Server || !server_ns)
+            && (self.role == Role::Capture || !video_state_ns)
             && self.publish_allow.iter().any(|p| topic.matches(p));
         if !ok {
             tracing::warn!(
@@ -173,7 +177,11 @@ impl NodeAcl {
 
     /// Whether subscribing this topic is allowed; denials write an audit log (D237 + C15).
     pub fn can_subscribe(&self, topic: &FrameTopic) -> bool {
-        let ok = self.subscribe_allow.iter().any(|p| topic.matches(p));
+        // S-5 / N3=B: streamer (Pusher) reads camera state from telemetry/video/* but must
+        // not read telemetry/stream/* even if an old custom telemetry/* pattern remains.
+        let pusher_stream_stats =
+            self.role == Role::Pusher && topic.as_str().starts_with("telemetry/stream/");
+        let ok = !pusher_stream_stats && self.subscribe_allow.iter().any(|p| topic.matches(p));
         if !ok {
             tracing::warn!(
                 node = %self.node_id.as_str(),
@@ -185,32 +193,48 @@ impl NodeAcl {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn t(s: &str) -> FrameTopic { FrameTopic::new(s) }
+    fn t(s: &str) -> FrameTopic {
+        FrameTopic::new(s)
+    }
 
     #[test]
     fn all_roles_round_trip_display_and_serde() {
         let roles = [
-            Role::Capture, Role::Processor, Role::Pusher, Role::Puller,
-            Role::Recorder, Role::Control, Role::Perception, Role::Monitor,
-            Role::Logger, Role::Server,
+            Role::Capture,
+            Role::Processor,
+            Role::Pusher,
+            Role::Puller,
+            Role::Recorder,
+            Role::Control,
+            Role::Perception,
+            Role::Monitor,
+            Role::Logger,
+            Role::Server,
         ];
         for r in roles {
             let name = r.to_string();
             let json = serde_json::to_string(&r).unwrap();
             let back: Role = serde_json::from_str(&json).unwrap();
             assert_eq!(back, r);
-            assert_eq!(name, match r {
-                Role::Capture => "capture", Role::Processor => "processor",
-                Role::Pusher => "pusher", Role::Puller => "puller",
-                Role::Recorder => "recorder", Role::Control => "control",
-                Role::Perception => "perception", Role::Monitor => "monitor",
-                Role::Logger => "logger", Role::Server => "server",
-            });
+            assert_eq!(
+                name,
+                match r {
+                    Role::Capture => "capture",
+                    Role::Processor => "processor",
+                    Role::Pusher => "pusher",
+                    Role::Puller => "puller",
+                    Role::Recorder => "recorder",
+                    Role::Control => "control",
+                    Role::Perception => "perception",
+                    Role::Monitor => "monitor",
+                    Role::Logger => "logger",
+                    Role::Server => "server",
+                }
+            );
         }
     }
 
@@ -242,7 +266,8 @@ mod tests {
         // Logger/Monitor/Recorder wildcard logs also cannot forge the server log.
         for role in [Role::Logger, Role::Monitor, Role::Recorder, Role::Capture] {
             let a = NodeAcl {
-                node_id: NodeId::new("x"), role,
+                node_id: NodeId::new("x"),
+                role,
                 publish_allow: vec!["telemetry/*".into(), "diag/log/*".into()],
                 subscribe_allow: vec!["telemetry/server/*".into(), "diag/log/*".into()],
             };

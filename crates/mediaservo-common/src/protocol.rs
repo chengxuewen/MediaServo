@@ -500,6 +500,52 @@ pub enum SignalingMessage {
     // ponytail: add frame ack/retransmit when reliability matters
 }
 
+/// Camera-link state (camera-chain S2 ①; wire payload on `telemetry/video/<id>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraState {
+    #[default]
+    Starting,
+    Running,
+    Degraded,
+    Blocked,
+    Failed,
+    Stopped,
+}
+
+/// Machine-readable camera reason (camera-chain §3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraReason {
+    Config,
+    Token,
+    Busy,
+    NotFound,
+    Permission,
+    Format,
+    NoFrames,
+    Io,
+    Unknown,
+}
+
+/// Status payload published on `telemetry/video/<id>` (additive JSON).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameraStatus {
+    pub state: CameraState,
+    pub reason: Option<CameraReason>,
+    pub message: Option<String>,
+}
+
+impl CameraStatus {
+    pub fn new(
+        state: CameraState,
+        reason: Option<CameraReason>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self { state, reason, message: Some(message.into()) }
+    }
+}
+
 /// E3 status report: data flow statistics for a single topic (wire version, mirrors host monitor::flow::TopicFlow).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TopicFlowJson {
@@ -2221,5 +2267,43 @@ mod tests {
             parsed,
             SignalingMessage::FloorGranted { generation: g, .. } if g == generation
         ));
+    }
+
+    #[test]
+    fn camera_status_wire_shape_is_snake_case_strings() {
+        let status =
+            CameraStatus::new(CameraState::Failed, Some(CameraReason::Busy), "held by pid 1234");
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "state": "failed",
+                "reason": "busy",
+                "message": "held by pid 1234",
+            })
+        );
+        let back: CameraStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, status);
+        for (state, s) in [
+            (CameraState::Starting, "starting"),
+            (CameraState::Running, "running"),
+            (CameraState::Degraded, "degraded"),
+            (CameraState::Blocked, "blocked"),
+            (CameraState::Stopped, "stopped"),
+        ] {
+            assert_eq!(serde_json::to_string(&state).unwrap(), format!("\"{s}\""));
+        }
+        for (reason, s) in [
+            (CameraReason::Config, "config"),
+            (CameraReason::Token, "token"),
+            (CameraReason::NotFound, "not_found"),
+            (CameraReason::Permission, "permission"),
+            (CameraReason::Format, "format"),
+            (CameraReason::NoFrames, "no_frames"),
+            (CameraReason::Io, "io"),
+            (CameraReason::Unknown, "unknown"),
+        ] {
+            assert_eq!(serde_json::to_string(&reason).unwrap(), format!("\"{s}\""));
+        }
     }
 }

@@ -19,6 +19,7 @@ use v4l::capability::Flags as CapFlags;
 use v4l::device::Device;
 use v4l::format::{Format, FourCC};
 use v4l::fraction::Fraction;
+use v4l::framesize::{FrameSize, FrameSizeEnum};
 use v4l::io::mmap;
 use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
@@ -57,6 +58,57 @@ pub fn select_format(
 fn actual_fps(params: &CaptureParameters) -> u32 {
     let f = params.interval;
     f.denominator.checked_div(f.numerator).unwrap_or(0)
+}
+
+// TODO(camera-chain S2/S4): calibrate USB bandwidth budget on target hardware.
+const USB_BUDGET_BYTES_PER_SEC: u64 = 350 * 1024 * 1024;
+
+/// Check a requested (width, height) against VIDIOC_ENUM_FRAMESIZES results.
+fn framesize_supported(sizes: &[FrameSize], width: u32, height: u32) -> bool {
+    sizes.iter().any(|s| match &s.size {
+        FrameSizeEnum::Discrete(d) => d.width == width && d.height == height,
+        FrameSizeEnum::Stepwise(st) => {
+            width >= st.min_width
+                && width <= st.max_width
+                && height >= st.min_height
+                && height <= st.max_height
+                && (st.step_width == 0 || (width - st.min_width).is_multiple_of(st.step_width))
+                && (st.step_height == 0 || (height - st.min_height).is_multiple_of(st.step_height))
+        }
+    })
+}
+
+fn framesize_list(sizes: &[FrameSize]) -> String {
+    sizes
+        .iter()
+        .map(|s| match &s.size {
+            FrameSizeEnum::Discrete(d) => format!("{}x{}", d.width, d.height),
+            FrameSizeEnum::Stepwise(st) => format!(
+                "{}x{}..{}x{} step {}x{}",
+                st.min_width,
+                st.min_height,
+                st.max_width,
+                st.max_height,
+                st.step_width,
+                st.step_height
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn drop_stream_guarded(stream: &mut Option<mmap::Stream<'static>>) {
+    if let Some(s) = stream.take() {
+        // v4l 0.14's Stream::Drop panics on STREAMOFF errors other than ENODEV
+        // (a half-dead device would bypass error classification → restart storm).
+        // Catch the unwind and treat it as device loss; the caller reopens with backoff.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(s)));
+        if result.is_err() {
+            tracing::error!(
+                "v4l Stream drop panicked (STREAMOFF non-ENODEV) — treated as device loss"
+            );
+        }
+    }
 }
 
 // ── V4l2Backend ──────────────────────────────────────────
@@ -102,7 +154,7 @@ impl V4l2Backend {
     /// state, so an EIO reconnect is just `open()` again.
     fn open(&mut self) -> Result<(), CaptureError> {
         self.device = None;
-        self.stream = None;
+        drop_stream_guarded(&mut self.stream);
         self.negotiated = None;
         self.negotiated_fps = None;
 
@@ -133,6 +185,29 @@ impl V4l2Backend {
         let fmt = select_format(&supported, self.width, self.height, &PREFERRED_FOURCC).map_err(
             |message| CaptureError::Format { path: self.path.clone(), message, source: None },
         )?;
+        match dev.enum_framesizes(fmt.fourcc) {
+            Ok(sizes)
+                if !sizes.is_empty() && !framesize_supported(&sizes, self.width, self.height) =>
+            {
+                return Err(CaptureError::Format {
+                    path: self.path.clone(),
+                    message: format!(
+                        "requested {}x{} not supported by {}; device offers: {}",
+                        self.width,
+                        self.height,
+                        fmt.fourcc.str().unwrap_or("????"),
+                        framesize_list(&sizes)
+                    ),
+                    source: None,
+                });
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                path = %self.path,
+                error = %e,
+                "ENUM_FRAMESIZES unavailable — continuing with S_FMT negotiation"
+            ),
+        }
 
         // S_FMT — driver may adjust; the return value is authoritative.
         let actual = dev.set_format(&fmt).map_err(|e| CaptureError::Format {
@@ -156,8 +231,19 @@ impl V4l2Backend {
                 CaptureParameters::new(Fraction::new(0, 0))
             }
         };
-        let fps = actual_fps(&params);
-        if fps != self.fps && fps != 0 {
+        let raw_fps = actual_fps(&params);
+        let fps = if raw_fps == 0 {
+            // S2 ⑥ / field:T5: negotiation-layer fallback (tegra S_PARM unsupported gives 0/0).
+            tracing::warn!(
+                path = %self.path,
+                configured = self.fps,
+                "negotiated fps=0 — falling back to configured fps"
+            );
+            self.fps.max(1)
+        } else {
+            raw_fps
+        };
+        if fps != self.fps {
             tracing::warn!(
                 path = %self.path,
                 configured = self.fps,
@@ -165,9 +251,22 @@ impl V4l2Backend {
                 "fps mismatch after set_params — see T8 live check (v4l2-ctl --get-parm)"
             );
         }
+        let bandwidth = actual.stride as u64 * actual.height as u64 * fps as u64;
+        if bandwidth > USB_BUDGET_BYTES_PER_SEC {
+            return Err(CaptureError::Format {
+                path: self.path.clone(),
+                message: format!(
+                    "stride×height×fps = {bandwidth} bytes/s exceeds USB budget {USB_BUDGET_BYTES_PER_SEC} bytes/s (try MJPG or lower resolution/fps)"
+                ),
+                source: None,
+            });
+        }
 
-        let stream = mmap::Stream::new(&dev, Type::VideoCapture)
+        let mut stream = mmap::Stream::new(&dev, Type::VideoCapture)
             .map_err(|e| CaptureError::Stream { path: self.path.clone(), source: e })?;
+        // S2 ⑤ / conflict #1: watchdog timeout = max(2s, 3×frame interval); expiry → reopen.
+        let timeout_ms = (3000 / fps.max(1) as u64).max(2000);
+        stream.set_timeout(Duration::from_millis(timeout_ms));
 
         tracing::info!(
             path = %self.path,
@@ -238,6 +337,13 @@ impl CaptureBackend for V4l2Backend {
 
     fn path(&self) -> &str {
         self.path()
+    }
+}
+
+impl Drop for V4l2Backend {
+    fn drop(&mut self) {
+        self.device = None;
+        drop_stream_guarded(&mut self.stream);
     }
 }
 

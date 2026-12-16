@@ -15,6 +15,20 @@ fn capture_pub_raw_not_control_no_sub() {
 }
 
 #[test]
+fn only_capture_publishes_camera_state_even_with_old_wildcard() {
+    let capture = acl(Role::Capture);
+    assert!(capture.can_publish(&FrameTopic::new("telemetry/video/cam0")));
+    for role in [Role::Pusher, Role::Recorder, Role::Control, Role::Monitor, Role::Processor] {
+        let mut a = NodeAcl::for_role(NodeId::new("old"), role);
+        a.publish_allow = vec!["telemetry/*".into(), "diag/log/*".into()];
+        assert!(
+            !a.can_publish(&FrameTopic::new("telemetry/video/cam0")),
+            "role {role:?} must not publish telemetry/video/*"
+        );
+    }
+}
+
+#[test]
 fn processor_sub_raw_pub_proc() {
     let a = acl(Role::Processor);
     assert!(a.can_subscribe(&FrameTopic::new("video/raw/front")));
@@ -29,9 +43,14 @@ fn pusher_sub_not_pub() {
     assert!(a.can_subscribe(&FrameTopic::new("video/proc/stitched")));
     // F3: pusher node subscribes vision results (vision/<camera-id>, D-H8 chain)
     assert!(a.can_subscribe(&FrameTopic::new("vision/cam0")));
+    // CC27: pusher reads camera state telemetry/video/<id>; S-5/N3=B: not telemetry/stream/*.
+    assert!(a.can_subscribe(&FrameTopic::new("telemetry/video/cam0")));
+    assert!(!a.can_subscribe(&FrameTopic::new("telemetry/stream/s0")));
     // telemetry/* publish permission (push-status reporting, E2 design)
     assert!(a.can_publish(&FrameTopic::new("telemetry/stream/s0")));
     assert!(a.can_publish(&FrameTopic::new("telemetry/x")));
+    // CC25: only Capture may publish telemetry/video/*, even with an old telemetry/* wildcard.
+    assert!(!a.can_publish(&FrameTopic::new("telemetry/video/cam0")));
     // no frame publish rights (neither stage)
     assert!(!a.can_publish(&FrameTopic::new("video/raw/front")));
     assert!(!a.can_publish(&FrameTopic::new("video/proc/x")));
