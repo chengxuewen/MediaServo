@@ -20,11 +20,11 @@ use std::process::Command;
 use reap::{DirectReason, LiveProc, ProcKind, ReapStep, StepOutcome};
 
 use templates::{
-    DEFAULT_WEB_PORT, SFU_ENV_KEYS, WEAKNET_APP, WEAKNET_SERVE_PORT, caddyfile_migration_needed,
-    gen_secret, instance_daemon_port, looks_like_oxfile, manual_env_keys, merge_manual_env,
-    oxfile_expected_state_mismatch, oxfile_has_weaknet, oxfile_migration_needed, parse_listen_port,
-    parse_weaknet_port, parse_web_port, render_admin_account, render_caddyfile, render_oxfile,
-    render_server_yaml, resolve_port, server_product, server_web_app, weaknet_guard_shape,
+    AppKind, DEFAULT_WEB_PORT, SFU_ENV_KEYS, WEAKNET_SERVE_PORT, caddyfile_migration_needed,
+    expected_apps, gen_secret, instance_daemon_port, looks_like_oxfile, manual_env_keys,
+    merge_manual_env, oxfile_expected_state_mismatch, oxfile_has_app, oxfile_migration_needed,
+    parse_listen_port, parse_weaknet_port, parse_web_port, render_admin_account, render_caddyfile,
+    render_oxfile, render_server_yaml, resolve_port, server_product, weaknet_guard_shape,
     weaknet_listen,
 };
 
@@ -453,8 +453,7 @@ fn migrate_stale_files(dir: &Path) -> Result<(), String> {
     let stale = std::fs::read_to_string(&oxfile)
         .ok()
         .map(|text| {
-            let diag_name = templates::server_diag_product();
-            let diag_in_file = text.contains(&format!("name = \"{diag_name}\""));
+            let diag_in_file = oxfile_has_app(&text, AppKind::Diag);
             oxfile_expected_state_mismatch(
                 &text,
                 &expected_server,
@@ -782,7 +781,8 @@ fn start_impl(dir: &Path, no_web_flag: bool, verb: &str) -> i32 {
         .unwrap_or(DEFAULT_WEB_PORT);
     // weaknet entry present (oxfile-text predicate -- same source as render_oxfile conditional rendering [BA-9]):
     // decides whether to keep the 9810 probe + the --no-web allowlist weaknet-serve entry.
-    let weaknet_cluster = std::fs::read_to_string(&oxfile).is_ok_and(|t| oxfile_has_weaknet(&t));
+    let weaknet_cluster =
+        std::fs::read_to_string(&oxfile).is_ok_and(|t| oxfile_has_app(&t, AppKind::Weaknet));
     // Port-conflict protection (same pattern as host start: interactive y takeover / non-tty exit)
     let mut busy: Option<(&str, u16)> = None;
     if inspect::port_in_use(port) {
@@ -800,22 +800,6 @@ fn start_impl(dir: &Path, no_web_flag: bool, verb: &str) -> i32 {
     apply_oxfile(dir, &oxfile, no_web, verb)
 }
 
-/// Apps expected to be running for this cluster shape: server always; web unless `--no-web`;
-/// weaknet/diag when present in the oxfile.
-fn expected_apps(no_web: bool, has_wnet: bool, has_diag: bool) -> Vec<String> {
-    let mut names = vec![server_product()];
-    if !no_web {
-        names.push(server_web_app());
-    }
-    if has_wnet {
-        names.push(WEAKNET_APP.to_string());
-    }
-    if has_diag {
-        names.push(templates::server_diag_product());
-    }
-    names
-}
-
 /// The `--no-web` apply allowlist (pure-function unit-test anchor, lck-F8): **only web is removed, weaknet/diag are never dragged along**
 /// (D5-6) -- oxmgr 0.5.0 `--only` = allowlist semantics verified live: non-allowlisted entries are stopped (not deleted).
 /// The comma form is verified equivalent (`--only a,b`).
@@ -825,8 +809,8 @@ pub fn no_web_only_list(weaknet_in_oxfile: bool, diag_in_oxfile: bool) -> String
 
 fn apply_oxfile(dir: &Path, oxfile: &Path, no_web: bool, verb: &str) -> i32 {
     let text = std::fs::read_to_string(oxfile).unwrap_or_default();
-    let has_wnet = oxfile_has_weaknet(&text);
-    let has_diag = text.contains(&format!("name = \"{}\"", templates::server_diag_product()));
+    let has_wnet = oxfile_has_app(&text, AppKind::Weaknet);
+    let has_diag = oxfile_has_app(&text, AppKind::Diag);
     let expected = expected_apps(no_web, has_wnet, has_diag);
     let mut oxargs: Vec<String> = vec!["apply".into(), oxfile.to_string_lossy().into_owned()];
     if no_web {
@@ -840,21 +824,8 @@ fn apply_oxfile(dir: &Path, oxfile: &Path, no_web: bool, verb: &str) -> i32 {
         );
         return code;
     }
-    // BA-6 four-point sync of the apply_oxfile text: entries reported only when present
-    let mut cluster = if no_web {
-        format!("backend only (--no-web): {}", server_product())
-    } else {
-        format!("whole cluster: {} + {}", server_product(), server_web_app())
-    };
-    if has_wnet {
-        cluster.push_str(" + ");
-        cluster.push_str(WEAKNET_APP);
-    }
-    if has_diag {
-        cluster.push_str(" + ");
-        cluster.push_str(&templates::server_diag_product());
-    }
-    println!("{verb}: applied {} -- {cluster}", oxfile.display());
+    let prefix = if no_web { "backend only (--no-web)" } else { "whole cluster" };
+    println!("{verb}: applied {} -- {prefix}: {}", oxfile.display(), expected.join(" + "));
     inspect::report_start_failures(dir, verb, &expected)
 }
 
@@ -1657,25 +1628,29 @@ mod tests {
     #[test]
     fn no_web_only_list_keeps_weaknet_never_web() {
         // lck-F8/D5-6: --no-web only removes web -- weaknet/diag entries present must stay in the allowlist (prevent dragged-along stop)
-        assert!(no_web_only_list(true, false).contains(&format!(",{WEAKNET_APP}")));
-        assert!(no_web_only_list(true, false).starts_with(&format!("{},", server_product())));
+        let srv = AppKind::Server.name();
+        let web = AppKind::Web.name();
+        let wnet = AppKind::Weaknet.name();
+        let diag = AppKind::Diag.name();
+        assert!(no_web_only_list(true, false).contains(&format!(",{wnet}")));
+        assert!(no_web_only_list(true, false).starts_with(&format!("{srv},")));
         // Entry absent (conditional-rendering form when bin is not assembled) -> server only, no ghost names (apply --only unknown-name risk)
-        assert_eq!(no_web_only_list(false, false), server_product());
+        assert_eq!(no_web_only_list(false, false), srv);
         // diag entry preserved under --no-web (only web is removed)
         let with_diag = no_web_only_list(true, true);
-        assert!(with_diag.contains(&format!(",{}", templates::server_diag_product())));
+        assert!(with_diag.contains(&format!(",{diag}")));
         // The allowlist never contains web (removal semantics = it alone is removed)
-        assert!(!no_web_only_list(true, true).contains(&server_web_app()));
-        assert!(!no_web_only_list(false, false).contains(&server_web_app()));
+        assert!(!no_web_only_list(true, true).contains(&web));
+        assert!(!no_web_only_list(false, false).contains(&web));
         // expected_apps mirrors the full-cluster shape; --no-web drops only web
         let all = expected_apps(false, true, true);
-        assert!(all.contains(&server_web_app()));
-        assert!(all.contains(&WEAKNET_APP.to_string()));
-        assert!(all.contains(&templates::server_diag_product()));
+        assert!(all.contains(&web));
+        assert!(all.contains(&wnet));
+        assert!(all.contains(&diag));
         let nw = expected_apps(true, true, true);
-        assert!(!nw.contains(&server_web_app()));
-        assert!(nw.contains(&WEAKNET_APP.to_string()));
-        assert!(nw.contains(&templates::server_diag_product()));
+        assert!(!nw.contains(&web));
+        assert!(nw.contains(&wnet));
+        assert!(nw.contains(&diag));
     }
 
     #[test]
@@ -1772,7 +1747,7 @@ mod tests {
         // the following normal init flow re-renders both files with the weaknet shape
         init_instance(dir).expect("re-render init");
         let ox = std::fs::read_to_string(run.join("oxfile.toml")).expect("ox re");
-        assert!(ox.contains(WEAKNET_APP), "re-render carries the weaknet entry");
+        assert!(ox.contains(&AppKind::Weaknet.name()), "re-render carries the weaknet entry");
         let cf = std::fs::read_to_string(etc.join("Caddyfile")).expect("cf re");
         assert!(cf.contains("handle_path /weaknet"), "re-render carries the proxy block");
         // convergence: a second hook pass on the fresh render is zero-churn (no re-rotation)

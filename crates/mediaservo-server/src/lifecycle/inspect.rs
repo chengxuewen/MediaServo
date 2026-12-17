@@ -9,9 +9,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use super::templates::{
-    DEFAULT_WEB_PORT, WEAKNET_APP, effective_announced, parse_listen_port, parse_web_port,
-    parse_web_root, resolve_port, server_diag_product, server_namespace, server_product,
-    server_web_app,
+    AppKind, DEFAULT_WEB_PORT, effective_announced, parse_listen_port, parse_web_port,
+    parse_web_root, resolve_port, server_namespace, server_product,
 };
 use super::{absolute, oxmgr_bin, oxmgr_list, parse_dir, run_oxmgr, which};
 
@@ -83,16 +82,10 @@ pub(super) fn cmd_status(args: &mut dyn Iterator<Item = String>) -> i32 {
             return 2;
         }
     };
-    let srv_name = server_product();
-    let web_name = server_web_app();
-    let wnet_name = WEAKNET_APP;
-    let diag_name = server_diag_product();
-    let find =
-        |name: &str| rows.iter().find(|p| p.get("name").and_then(|v| v.as_str()) == Some(name));
-    let server = find(&srv_name);
-    let web = find(&web_name);
-    let wnet = find(wnet_name);
-    let diag = find(&diag_name);
+    let find = |kind: AppKind| {
+        let name = kind.name();
+        rows.iter().find(|p| p.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))
+    };
     let port = std::fs::read_to_string(dir.join("etc").join("server.yaml"))
         .ok()
         .and_then(|c| parse_listen_port(&c));
@@ -109,10 +102,20 @@ pub(super) fn cmd_status(args: &mut dyn Iterator<Item = String>) -> i32 {
         row.and_then(|p| p.get("pid").and_then(|v| v.as_u64()))
             .map_or_else(|| "-".to_string(), |n| n.to_string())
     };
-    let server_status = row_status(server);
-    let web_status = row_status(web);
-    let weaknet_status = row_status(wnet);
-    let diag_status = row_status(diag);
+    let entries: Vec<(AppKind, Option<&serde_json::Value>, Option<String>)> = AppKind::ALL
+        .iter()
+        .map(|kind| {
+            let row = find(*kind);
+            (*kind, row, row_status(row))
+        })
+        .collect();
+    let status_for = |kind: AppKind| -> Option<String> {
+        entries.iter().find(|(k, _, _)| *k == kind).and_then(|(_, _, s)| s.clone())
+    };
+    let server_status = status_for(AppKind::Server);
+    let web_status = status_for(AppKind::Web);
+    let weaknet_status = status_for(AppKind::Weaknet);
+    let diag_status = status_for(AppKind::Diag);
     let print_row =
         |name: &str, status: &Option<String>, row: Option<&serde_json::Value>, ready: &str| {
             println!(
@@ -123,10 +126,11 @@ pub(super) fn cmd_status(args: &mut dyn Iterator<Item = String>) -> i32 {
             );
         };
     println!("{:<24} {:<22} {:<9} READY", "NAME", "STATUS", "PID");
-    print_row(&srv_name, &server_status, server, probe_txt);
-    print_row(&web_name, &web_status, web, "—");
-    print_row(wnet_name, &weaknet_status, wnet, "—");
-    print_row(&diag_name, &diag_status, diag, "—");
+    for (kind, row, status) in &entries {
+        let ready = if *kind == AppKind::Server { probe_txt } else { "—" };
+        let name = kind.name();
+        print_row(&name, status, *row, ready);
+    }
     map_status_exit(
         server_status.as_deref(),
         web_status.as_deref().map(Some),
@@ -326,9 +330,9 @@ pub fn parse_server_cmdline(cmdline: &str) -> Option<PathBuf> {
 
 /// The app names in this instance daemon that belong to this cluster (namespace or expected-name match).
 pub(super) fn list_registered_apps(dir: &Path) -> Result<Vec<String>, String> {
-    // bF7: three entries -- weaknet-serve is a brand-independent literal [mn10], otherwise status/doctor judge it alien and
-    // stop misses its convergence (panel-cluster leftover processes cannot be stopped).
-    let ours = [server_product(), server_web_app(), WEAKNET_APP.to_string()];
+    // Registry-driven: every cluster app (incl. brand-independent weaknet-serve [mn10]
+    // and diag) must be recognized or status/doctor judge it alien and stop misses convergence.
+    let ours: Vec<String> = AppKind::ALL.iter().map(|k| k.name()).collect();
     let ns = server_namespace();
     let rows = oxmgr_list(dir)?;
     Ok(rows
@@ -602,21 +606,16 @@ pub(super) fn cmd_doctor(args: &mut dyn Iterator<Item = String>) -> i32 {
 
 /// `logs [server|web|weaknet|diag|all] [<dir>] [-f|--lines N]`: oxmgr logs passthrough (app names map to brand;
 /// weaknet-serve is brand-independent [mn10]; the logs anchor = run/logs/weaknet-serve.*.log).
+fn log_target(s: &str) -> Option<String> {
+    if s == "all" { Some("all".to_string()) } else { AppKind::from_log_key(s).map(AppKind::name) }
+}
+
 pub(super) fn cmd_logs(args: &mut dyn Iterator<Item = String>) -> i32 {
     let mut target: Option<String> = None;
     let mut dir_token: Option<String> = None;
     let mut flags: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "server" if target.is_none() && dir_token.is_none() => target = Some(server_product()),
-            "web" if target.is_none() && dir_token.is_none() => target = Some(server_web_app()),
-            "weaknet" if target.is_none() && dir_token.is_none() => {
-                target = Some(WEAKNET_APP.to_string())
-            }
-            "diag" if target.is_none() && dir_token.is_none() => {
-                target = Some(server_diag_product())
-            }
-            "all" if target.is_none() && dir_token.is_none() => target = Some("all".to_string()),
             "--lines" => {
                 flags.push(a.to_string());
                 if let Some(v) = args.next() {
@@ -624,6 +623,10 @@ pub(super) fn cmd_logs(args: &mut dyn Iterator<Item = String>) -> i32 {
                 }
             }
             s if s.starts_with('-') => flags.push(s.to_string()),
+            s if target.is_none() && dir_token.is_none() => match log_target(s) {
+                Some(t) => target = Some(t),
+                None => dir_token = Some(s.to_string()),
+            },
             s if dir_token.is_none() => dir_token = Some(s.to_string()),
             s => {
                 eprintln!("logs: extra arguments: {s}");
@@ -714,22 +717,32 @@ mod tests {
     }
 
     #[test]
+    fn log_target_covers_registry() {
+        for kind in AppKind::ALL {
+            assert_eq!(log_target(kind.log_key()), Some(kind.name()));
+        }
+        assert_eq!(log_target("all"), Some("all".to_string()));
+        assert_eq!(log_target("nope"), None);
+    }
+
+    #[test]
     fn failed_expected_apps_scopes_to_expected_names() {
         use serde_json::json;
-        let srv = server_product();
-        let web = server_web_app();
+        let srv = AppKind::Server.name();
+        let web = AppKind::Web.name();
+        let wnet = AppKind::Weaknet.name();
         let rows = vec![
             json!({"name": srv, "status": "running", "restart_count": 0}),
             json!({"name": web, "status": "stopped", "restart_count": 0}),
-            json!({"name": WEAKNET_APP, "status": "errored", "restart_count": 2}),
+            json!({"name": wnet, "status": "errored", "restart_count": 2}),
         ];
         // --no-web: web is stopped on purpose -> not flagged when only server is expected
         assert!(failed_expected_apps(&rows, std::slice::from_ref(&srv)).is_empty());
         // expected weaknet errored -> flagged
-        let expected = vec![srv.clone(), WEAKNET_APP.to_string()];
+        let expected = vec![srv.clone(), wnet.clone()];
         let failed = failed_expected_apps(&rows, &expected);
         assert_eq!(failed.len(), 1);
-        assert_eq!(failed[0]["name"], WEAKNET_APP);
+        assert_eq!(failed[0]["name"], wnet);
         // expected running with restart_count > 0 (crash-restart) -> flagged
         let restarted = vec![json!({"name": srv, "status": "running", "restart_count": 1})];
         assert_eq!(failed_expected_apps(&restarted, std::slice::from_ref(&srv)).len(), 1);
