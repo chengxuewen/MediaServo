@@ -62,7 +62,7 @@ services:
     restart: unless-stopped
     # Named volumes at the brand-derived tree paths; the first-boot init is the
     # single writer that seeds secrets/configs into the etc volume. Volume KEYS
-    # are role-only (data/recordings/logs): Compose prefixes them with the
+    # are role-only (data/recordings/logs/diag/diag-capture): Compose prefixes them with the
     # project name (<project>_data/...), which carries the brand and keeps
     # `-p <drill>` stacks isolated (explicit names would defeat that).
     # run/logs is mounted as a SUBPATH only: service logs survive recreates
@@ -71,13 +71,14 @@ services:
     # oxfile would keep stale env settings). run/logs/*.{out,err}.log are capped
     # at runtime by the in-container janitor (server-diag); the json-file limit
     # above covers oxmgr/caddy's own output only.
-    # diag volume = /opt/<brand>/var: diagnostic slices/bundles (var/diag) and the
-    # temporary encrypted capture directory (var/diag-capture).
+    # diag volume = /opt/<brand>/run/diag: diagnostic slices/bundles; diag-capture
+    # volume = /opt/<brand>/run/diag-capture: temporary encrypted capture directory.
     volumes:
       - data:/opt/${MEDIASERVO_BRAND:-mediaservo}/etc
       - recordings:/opt/${MEDIASERVO_BRAND:-mediaservo}/recordings
       - logs:/opt/${MEDIASERVO_BRAND:-mediaservo}/run/logs
-      - diag:/opt/${MEDIASERVO_BRAND:-mediaservo}/var
+      - diag:/opt/${MEDIASERVO_BRAND:-mediaservo}/run/diag
+      - diag-capture:/opt/${MEDIASERVO_BRAND:-mediaservo}/run/diag-capture
     # The healthcheck is inherited from the image (curl localhost:8080/health;
     # 30s interval, 60s start period). The image's stop signal is SIGINT, so
     # `docker compose stop` shuts down gracefully (~1s, exit 0).
@@ -87,3 +88,4 @@ volumes:
   recordings:
   logs:
   diag:
+  diag-capture:

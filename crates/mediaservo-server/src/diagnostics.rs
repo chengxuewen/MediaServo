@@ -39,7 +39,7 @@ struct DiagCtx {
 #[allow(clippy::result_large_err)]
 fn ctx(state: &AdminState) -> Result<DiagCtx, Response> {
     let cfg = PathBuf::from(&state.config_path);
-    let out_dir = diag_out_dir_from_config_with_default(&cfg, "var/diag")
+    let out_dir = diag_out_dir_from_config_with_default(&cfg, "run/diag")
         .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "diag config unavailable"))?;
     Ok(DiagCtx { out_dir, key_path_config: cfg })
 }
@@ -481,8 +481,8 @@ mod tests {
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("etc")).unwrap();
         let cfg = root.join("etc/server.yaml");
-        std::fs::write(&cfg, "listen: {}\ndiag:\n  enabled: true\n  out_dir: var/diag\n").unwrap();
-        let out = root.join("var/diag");
+        std::fs::write(&cfg, "listen: {}\ndiag:\n  enabled: true\n  out_dir: run/diag\n").unwrap();
+        let out = root.join("run/diag");
         std::fs::create_dir_all(&out).unwrap();
         mediaservo_diag::capture_key::CaptureKey::create_if_missing(
             &root.join("etc/diag-capture.key"),

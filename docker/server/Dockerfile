@@ -91,7 +91,7 @@ RUN set -eu; \
         if [ "${_p%/}" = "$_p" ]; then rm -f "$_t"; else rm -rf "$_t"; fi; \
         test ! -e "$_t"; \
     done < /workspace/cmake/pack-legs/fresh-staging-strip.txt; \
-    mkdir -p /opt/${BRAND}/etc /opt/${BRAND}/run/logs /opt/${BRAND}/recordings /opt/${BRAND}/var && \
+    mkdir -p /opt/${BRAND}/etc /opt/${BRAND}/run/logs /opt/${BRAND}/run/diag /opt/${BRAND}/run/diag-capture /opt/${BRAND}/recordings && \
     test ! -e /opt/${BRAND}/etc/server.yaml && \
     test ! -e /opt/${BRAND}/run/oxfile.toml
 

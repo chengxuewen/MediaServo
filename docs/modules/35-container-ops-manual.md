@@ -107,7 +107,8 @@ docker compose --env-file .env ps
 | `/opt/msrtc/etc` | secrets (PSK/JWT), account/device tables, ssh host keys, Caddyfile (generated on first boot) |
 | `/opt/msrtc/recordings` | recordings |
 | `/opt/msrtc/run/logs` | service logs (oxmgr app `*.out.log` and `*.err.log`) — persist across recreates (upgrades/rollbacks) |
-| `/opt/msrtc/var` | diagnostics (`var/diag` slices/bundles; `var/diag-capture` 24h encrypted capture) — persist across recreates |
+| `/opt/msrtc/run/diag` | diagnostics (`run/diag` slices/bundles) — persist across recreates |
+| `/opt/msrtc/run/diag-capture` | 24h encrypted capture (`run/diag-capture`) — persist across recreates |
 
 No volumes = data lost and secrets regenerated on every recreate.
 
@@ -179,22 +180,23 @@ docker compose --env-file .env exec server sh -c 'tail -100 /opt/msrtc/run/logs/
 # rename, runtime config janitor_max_bytes/max_generations/period). No host cron
 # manual log clearing is handled by the janitor.
 
-# Backup (pack the four volumes; uses the image's own tar, no internet needed)
-for v in data recordings logs diag; do
+# Backup (pack the five volumes; uses the image's own tar, no internet needed)
+for v in data recordings logs diag diag-capture; do
   docker run --rm --entrypoint sh \
     -v <project>_${v}:/data:ro \
     -v "$PWD/backup:/backup" msrtc-server:<tag> \
     -c "tar czf /backup/msrtc_${v}.tar.gz -C /data ."
 done
-# (<project> = the compose project name; default msrtc -> msrtc_data ... msrtc_diag)
+# (<project> = the compose project name; default msrtc -> msrtc_data ... msrtc_diag-capture)
 # Disk sizing: diag quota default 4 GiB + 2 GiB floor + 1 GiB lock budget;
-# var/diag-capture has hard caps (64 MiB/file, 256 MiB/dir) and 24h TTL.
+# run/diag-capture has hard caps (64 MiB/file, 256 MiB/dir) and 24h TTL.
 # Server diagnostics config: etc/server.yaml `diag:` (structure, restart;
 # absent = disabled on old volumes, new installs default enabled) and
-# etc/diag.runtime.yaml (hot-reloaded). diag volume = /opt/msrtc/var.
+# etc/diag.runtime.yaml (hot-reloaded). diag volumes = /opt/msrtc/run/diag and
+# /opt/msrtc/run/diag-capture.
 # Capture-window control file (run as mediaservo, 0600):
 #   docker compose --env-file .env exec --user mediaservo server sh -c \
-#     'umask 077; printf "%s" "{\"v\":1,\"duration_secs\":60,\"note\":\"drill\"}" > /opt/msrtc/var/diag/capture-window.tmp && mv /opt/msrtc/var/diag/capture-window.tmp /opt/msrtc/var/diag/capture-window'
+#     'umask 077; printf "%s" "{\"v\":1,\"duration_secs\":60,\"note\":\"drill\"}" > /opt/msrtc/run/diag/capture-window.tmp && mv /opt/msrtc/run/diag/capture-window.tmp /opt/msrtc/run/diag/capture-window'
 # Same-uid trust boundary: local bus + control files are not identity auth.
 # Key rotation: delete /opt/msrtc/etc/diag-capture.key, rerun
 # `<brand>-server init /opt/<brand>`, restart; old capture files become undecryptable.
@@ -277,7 +279,7 @@ docker compose --env-file .env up -d           # start, then verify an admin log
 | Console shows `/weaknet/v1/capabilities 502` | expected in production: the image ships no weaknet app; the Caddyfile route is a known no-op (console noise only, no impact) |
 | startup log shows **"dev placeholder accounts active"** | a dev-only toggle is enabled (`MEDIASERVO_ALLOW_DEV_CREDENTIALS`) or dev accounts were mounted into the etc volume — production MUST unset it and use the admin bootstrap instead (DEPLOY-MANUAL §5) |
 | **All hosts/vehicles fail signaling (401) after a redeploy** | the data volume was recreated without a pinned PSK — recover: put the old PSK into `.env` as `MEDIASERVO_PSK`, then `down -v && up -d` (or pre-seed the volume); see DEPLOY-MANUAL §5 |
-| Data lost / secrets changed | are the `etc`/`recordings`/`run/logs` volumes mounted (§4)? no volumes = regenerated on every recreate |
+| Data lost / secrets changed | are the `etc`/`recordings`/`run/logs`/`run/diag`/`run/diag-capture` volumes mounted (§4)? no volumes = regenerated on every recreate |
 
 ## 9. First-Install Essentials (details + per-distro recipes: DEPLOY-MANUAL §1-§2, Appendix A)
 

@@ -237,13 +237,15 @@ fn init_instance(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed to create {}: {e}", etc.display()))?;
     std::fs::create_dir_all(run.join("logs"))
         .map_err(|e| format!("failed to create run dir: {e}"))?;
-    let var = dir.join("var");
-    std::fs::create_dir_all(&var)
-        .map_err(|e| format!("failed to create {}: {e}", var.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&var, std::fs::Permissions::from_mode(0o755));
+    for sub in ["diag", "diag-capture"] {
+        let d = run.join(sub);
+        std::fs::create_dir_all(&d)
+            .map_err(|e| format!("failed to create {}: {e}", d.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+        }
     }
 
     // 0. bF3 port: stale migration BEFORE the exists-skips of steps 4/5 (see migrate_stale_files).
@@ -798,40 +800,62 @@ fn start_impl(dir: &Path, no_web_flag: bool, verb: &str) -> i32 {
     apply_oxfile(dir, &oxfile, no_web, verb)
 }
 
-/// The `--no-web` apply allowlist (pure-function unit-test anchor, lck-F8): **only web is removed, weaknet is never dragged along**
-/// (D5-6) -- oxmgr 0.5.0 `--only` = allowlist semantics verified live: non-allowlisted entries are stopped (not deleted);
-/// with three entries the default allowlist must include weaknet-serve (when the entry is present). The comma form is verified equivalent (`--only a,b`).
-pub fn no_web_only_list(weaknet_in_oxfile: bool) -> String {
-    if weaknet_in_oxfile {
-        format!("{},{}", server_product(), WEAKNET_APP)
-    } else {
-        server_product()
+/// Apps expected to be running for this cluster shape: server always; web unless `--no-web`;
+/// weaknet/diag when present in the oxfile.
+fn expected_apps(no_web: bool, has_wnet: bool, has_diag: bool) -> Vec<String> {
+    let mut names = vec![server_product()];
+    if !no_web {
+        names.push(server_web_app());
     }
+    if has_wnet {
+        names.push(WEAKNET_APP.to_string());
+    }
+    if has_diag {
+        names.push(templates::server_diag_product());
+    }
+    names
+}
+
+/// The `--no-web` apply allowlist (pure-function unit-test anchor, lck-F8): **only web is removed, weaknet/diag are never dragged along**
+/// (D5-6) -- oxmgr 0.5.0 `--only` = allowlist semantics verified live: non-allowlisted entries are stopped (not deleted).
+/// The comma form is verified equivalent (`--only a,b`).
+pub fn no_web_only_list(weaknet_in_oxfile: bool, diag_in_oxfile: bool) -> String {
+    expected_apps(true, weaknet_in_oxfile, diag_in_oxfile).join(",")
 }
 
 fn apply_oxfile(dir: &Path, oxfile: &Path, no_web: bool, verb: &str) -> i32 {
-    let has_wnet = std::fs::read_to_string(oxfile).is_ok_and(|t| oxfile_has_weaknet(&t));
+    let text = std::fs::read_to_string(oxfile).unwrap_or_default();
+    let has_wnet = oxfile_has_weaknet(&text);
+    let has_diag = text.contains(&format!("name = \"{}\"", templates::server_diag_product()));
+    let expected = expected_apps(no_web, has_wnet, has_diag);
     let mut oxargs: Vec<String> = vec!["apply".into(), oxfile.to_string_lossy().into_owned()];
     if no_web {
-        oxargs.extend(["--only".into(), no_web_only_list(has_wnet)]);
+        oxargs.extend(["--only".into(), no_web_only_list(has_wnet, has_diag)]);
     }
     let refs: Vec<&str> = oxargs.iter().map(String::as_str).collect();
     let code = run_oxmgr(Some(dir), &refs);
-    if code == 0 {
-        // BA-6 four-point sync of the apply_oxfile text: the three-entry form lists them as-is (reported only when weaknet is present)
-        let wnet_part = if has_wnet { format!(" + {WEAKNET_APP}") } else { String::new() };
-        let cluster = if no_web {
-            format!("backend only (--no-web): {svc}{wnet_part}", svc = server_product())
-        } else {
-            format!(
-                "whole cluster: {svc} + {web}{wnet_part}",
-                svc = server_product(),
-                web = server_web_app()
-            )
-        };
-        println!("{verb}: applied {} -- {cluster}", oxfile.display());
+    if code != 0 {
+        eprintln!(
+            "{verb}: oxmgr apply failed (exit {code}) -- see the oxmgr output above, then run `status` / `logs`"
+        );
+        return code;
     }
-    code
+    // BA-6 four-point sync of the apply_oxfile text: entries reported only when present
+    let mut cluster = if no_web {
+        format!("backend only (--no-web): {}", server_product())
+    } else {
+        format!("whole cluster: {} + {}", server_product(), server_web_app())
+    };
+    if has_wnet {
+        cluster.push_str(" + ");
+        cluster.push_str(WEAKNET_APP);
+    }
+    if has_diag {
+        cluster.push_str(" + ");
+        cluster.push_str(&templates::server_diag_product());
+    }
+    println!("{verb}: applied {} -- {cluster}", oxfile.display());
+    inspect::report_start_failures(dir, verb, &expected)
 }
 
 /// Port occupied -> locate the old server instance -> interactive takeover (stop the old cluster) / non-tty exit (host PIT-155 pattern).
@@ -1632,14 +1656,26 @@ mod tests {
 
     #[test]
     fn no_web_only_list_keeps_weaknet_never_web() {
-        // lck-F8/D5-6: --no-web only removes web -- when the weaknet entry is present it must be in the allowlist (prevent dragged-along stop)
-        assert!(no_web_only_list(true).contains(&format!(",{WEAKNET_APP}")));
-        assert!(no_web_only_list(true).starts_with(&format!("{},", server_product())));
+        // lck-F8/D5-6: --no-web only removes web -- weaknet/diag entries present must stay in the allowlist (prevent dragged-along stop)
+        assert!(no_web_only_list(true, false).contains(&format!(",{WEAKNET_APP}")));
+        assert!(no_web_only_list(true, false).starts_with(&format!("{},", server_product())));
         // Entry absent (conditional-rendering form when bin is not assembled) -> server only, no ghost names (apply --only unknown-name risk)
-        assert_eq!(no_web_only_list(false), server_product());
+        assert_eq!(no_web_only_list(false, false), server_product());
+        // diag entry preserved under --no-web (only web is removed)
+        let with_diag = no_web_only_list(true, true);
+        assert!(with_diag.contains(&format!(",{}", templates::server_diag_product())));
         // The allowlist never contains web (removal semantics = it alone is removed)
-        assert!(!no_web_only_list(true).contains(&server_web_app()));
-        assert!(!no_web_only_list(false).contains(&server_web_app()));
+        assert!(!no_web_only_list(true, true).contains(&server_web_app()));
+        assert!(!no_web_only_list(false, false).contains(&server_web_app()));
+        // expected_apps mirrors the full-cluster shape; --no-web drops only web
+        let all = expected_apps(false, true, true);
+        assert!(all.contains(&server_web_app()));
+        assert!(all.contains(&WEAKNET_APP.to_string()));
+        assert!(all.contains(&templates::server_diag_product()));
+        let nw = expected_apps(true, true, true);
+        assert!(!nw.contains(&server_web_app()));
+        assert!(nw.contains(&WEAKNET_APP.to_string()));
+        assert!(nw.contains(&templates::server_diag_product()));
     }
 
     #[test]
@@ -1751,12 +1787,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn init_generates_link_token_capture_key_runtime_and_var() {
+    fn init_generates_link_token_capture_key_runtime_and_diag_dirs() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path();
         init_instance(dir).expect("init");
-        assert!(dir.join("var").is_dir(), "var directory created");
+        for rel in ["run/diag", "run/diag-capture"] {
+            let d = dir.join(rel);
+            assert!(d.is_dir(), "{rel} directory created");
+            assert_eq!(
+                std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "{rel} must be 0700"
+            );
+        }
+        let cfg = std::fs::read_to_string(dir.join("etc/server.yaml")).unwrap();
+        assert!(
+            cfg.contains("out_dir: \"run/diag\""),
+            "server.yaml diag out_dir defaults to run/diag"
+        );
         for rel in ["etc/link/signing.pem", "etc/link/server.token", "etc/diag-capture.key"] {
             let md = std::fs::metadata(dir.join(rel)).expect(rel);
             assert_eq!(md.permissions().mode() & 0o777, 0o600, "{rel} must be 0600");

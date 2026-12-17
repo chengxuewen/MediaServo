@@ -47,7 +47,7 @@ impl Default for ExportOptions {
 /// Create a bundle from every locked slice in `out_dir` (compatibility entry).
 pub fn export_bundle(out_dir: &Path) -> Result<PathBuf, String> {
     let mut opts = ExportOptions::default();
-    // Best-effort config discovery next to the diag out_dir (host run/diag or server var/diag).
+    // Best-effort config discovery next to the diag out_dir (host and server use run/diag).
     for (rel, profile) in [
         ("../etc/server.yaml", SnapshotProfile::Server),
         ("../etc/host.yaml", SnapshotProfile::Host),

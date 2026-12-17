@@ -1,6 +1,6 @@
 # MediaServo Status
 
-**生成**: 2026-12-16 | 决策: 119 条目 (D196-D314, 含跳号) | Phase: 3 完成 + deck 三域 + field + diag/weaknet
+**生成**: 2026-12-17 | 决策: 120 条目 (D196-D315, 含跳号) | Phase: 3 完成 + deck 三域 + field + diag/weaknet
 
 > Archived convention references C36-C42 (cited below) are defined in the shell memory archive; they are historical references, not active child conventions.
 
@@ -433,3 +433,10 @@
 - 验证：media 28、link acl 10/framebus 8、common protocol 72、host lib 153、host-capturer 7、host-agent 2、token_cli 21、capturer_framebus 5、diag_tee 4、status_report_e2e 1、flow_e2e camera_status 1、webrtc rtp 7、server no-default status 4；`cargo check -p mediaservo-media -p mediaservo-link -p mediaservo-host --all-targets` 通过；DOC-LINKS ✓。
 - 记忆四笔：PIT-319（S5 硬门）、PIT-320（FrameBus 静态配置/probe）、PIT-321（spawn 测试残留+高负载 timing 假失败）、C80（零分配计数/稳态复用证明）。
 - 仍挂账：CC37 真机/硬件/人工项（V4L2 D-state、F3/F5、E2/E3、B6-0/30min 黑屏、MJPG CPU、真机 systemd、E1 书面确认）；旧 SHM service Incompatible 残留风险（apply step4 可清）；`www` 缺 pnpm/node_modules 未做 TS typecheck/build；完整 workspace 与默认特性 server 测试未跑；`flow_e2e::real_capturer_flow_then_stall` 在当前高负载下失败（18 帧 vs >20，PIT-321）。
+
+## 2026-12-17: 状态/diag 路径与启动失败提示收口
+
+- `status` 增加 `msrtc-server-diag` 行；`start/restart` apply 后检测失败进程并打印 `last_error`/stderr 尾/日志路径（约 1.8s 窗口）；`logs diag` 支持。
+- diag 默认路径 `var/diag`→`run/diag`，`diag-capture`→`run/diag-capture`（`capture_dir` 单源、init 建目录 0700、compose 5 卷、docs 34/35 同步）；live `out/server` 已迁移，`var` 已清空删除。
+- 评审阻塞修复（用户裁决 A / D315）：`--no-web` 只去 web、保留 weaknet+diag；失败检测按 `expected_apps` 过滤；提示语/logs/测试/注释已收口。
+- 验证：lifecycle 110、common 158、diag 103、server_diag_e2e 通过；clippy clean；live status exit 0 + run/diag 出片；compose YAML+安全门通过。未做：Docker 镜像重建、live `--no-web` e2e（同机 iceoryx 总线冲突）。

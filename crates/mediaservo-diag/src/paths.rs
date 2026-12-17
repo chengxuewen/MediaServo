@@ -2,8 +2,8 @@
 //!
 //! Host and server config files live under `<instance>/etc/<name>.yaml` (or
 //! flat non-etc layouts); relative paths resolve against the instance root,
-//! never the process cwd. `default_out_dir` is a caller parameter so host
-//! (`run/diag`) and server (`var/diag`) share one implementation.
+//! never the process cwd. `default_out_dir` is a caller parameter (host and
+//! server both default to `run/diag`) so both share one implementation.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -36,8 +36,13 @@ pub fn resolve_instance_path(config: &Path, value: &str) -> Option<PathBuf> {
     Some(instance_root(config)?.join(path))
 }
 
+/// Server encrypted-capture output directory under the instance root.
+pub fn capture_dir(instance_root: &Path) -> PathBuf {
+    instance_root.join("run").join("diag-capture")
+}
+
 /// Resolve `diag.out_dir` from a config path with a caller-supplied default
-/// (`run/diag` host, `var/diag` server). Missing section/key uses the default;
+/// (`run/diag` for host and server). Missing section/key uses the default;
 /// unreadable/invalid config returns None (callers choose fail-safe behavior).
 pub fn diag_out_dir_from_config_with_default(
     config: &Path,
@@ -137,13 +142,13 @@ mod tests {
         std::fs::write(&etc_cfg, "diag:\n  out_dir: custom/diag\n").unwrap();
         assert_eq!(instance_root(&etc_cfg), Some(inst.to_path_buf()));
         assert_eq!(
-            diag_out_dir_from_config_with_default(&etc_cfg, "var/diag"),
+            diag_out_dir_from_config_with_default(&etc_cfg, "run/diag"),
             Some(inst.join("custom/diag"))
         );
         std::fs::write(&etc_cfg, "{}\n").unwrap();
         assert_eq!(
-            diag_out_dir_from_config_with_default(&etc_cfg, "var/diag"),
-            Some(inst.join("var/diag"))
+            diag_out_dir_from_config_with_default(&etc_cfg, "custom/default"),
+            Some(inst.join("custom/default"))
         );
         assert_eq!(
             diag_out_dir_from_config_with_default(&etc_cfg, "run/diag"),
@@ -151,7 +156,7 @@ mod tests {
         );
         std::fs::write(&etc_cfg, "diag:\n  out_dir: /abs/diag\n").unwrap();
         assert_eq!(
-            diag_out_dir_from_config_with_default(&etc_cfg, "var/diag"),
+            diag_out_dir_from_config_with_default(&etc_cfg, "run/diag"),
             Some(PathBuf::from("/abs/diag"))
         );
         let flat = inst.join("flat");
@@ -163,6 +168,7 @@ mod tests {
             Some(flat.join("x"))
         );
         assert_eq!(diag_out_dir_from_config(&inst.join("missing.yaml")), None);
+        assert_eq!(capture_dir(inst), inst.join("run/diag-capture"));
     }
 
     #[test]
@@ -195,10 +201,10 @@ mod tests {
     fn dotdot_resolves_missing_intermediate_and_symlink_parent() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path();
-        std::fs::create_dir_all(base.join("var/evidence")).unwrap();
-        let diag = base.join("var/diag/../evidence");
-        let ev = base.join("var/evidence");
-        // `var/diag` does not exist yet; `..` must still resolve to the real evidence dir.
+        std::fs::create_dir_all(base.join("run/evidence")).unwrap();
+        let diag = base.join("run/diag/../evidence");
+        let ev = base.join("run/evidence");
+        // `run/diag` does not exist yet; `..` must still resolve to the real evidence dir.
         assert_eq!(resolve_for_compare(&diag), resolve_for_compare(&ev));
         assert!(paths_nested(&diag, &ev));
         assert!(check_diag_evidence_isolation(&diag, &ev).is_err());

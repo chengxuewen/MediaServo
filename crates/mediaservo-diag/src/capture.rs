@@ -1,7 +1,7 @@
 //! Temporary encrypted credential capture (Phase S A3/A11/A12, ruling 14/15).
 //!
 //! Raw credentials are written ONLY to encrypted 0600 files under
-//! `<tree>/var/diag-capture/`, protected by the HKDF-derived AES-256-GCM
+//! `<tree>/run/diag-capture/`, protected by the HKDF-derived AES-256-GCM
 //! capture subkey of the machine key. Files auto-seal atomically and are
 //! removed after a 24h TTL; active temp files are skipped by periodic TTL
 //! sweeps and cleaned on startup. Never touches mcap/FrameBus/logs.

@@ -35,7 +35,7 @@ mod tests {
     #[test]
     fn guard_blocks_nested_and_allows_disjoint() {
         let tmp = tempfile::tempdir().unwrap();
-        let diag = tmp.path().join("var/diag");
+        let diag = tmp.path().join("run/diag");
         let ev = tmp.path().join("evidence");
         std::fs::create_dir_all(&diag).unwrap();
         std::fs::create_dir_all(&ev).unwrap();
@@ -46,7 +46,7 @@ mod tests {
         });
         assert!(r.is_ok() && called.get());
         let called2 = std::cell::Cell::new(false);
-        let r = guarded_evidence_sweep(Some(&diag), &tmp.path().join("var"), || {
+        let r = guarded_evidence_sweep(Some(&diag), &tmp.path().join("run"), || {
             called2.set(true);
             vec![1u8]
         });

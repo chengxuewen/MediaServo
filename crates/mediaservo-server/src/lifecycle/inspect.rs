@@ -10,20 +10,22 @@ use std::time::Duration;
 
 use super::templates::{
     DEFAULT_WEB_PORT, WEAKNET_APP, effective_announced, parse_listen_port, parse_web_port,
-    parse_web_root, resolve_port, server_namespace, server_product, server_web_app,
+    parse_web_root, resolve_port, server_diag_product, server_namespace, server_product,
+    server_web_app,
 };
 use super::{absolute, oxmgr_bin, oxmgr_list, parse_dir, run_oxmgr, which};
 
 // ── status / doctor / logs ───────────────────────────────────────────────────
 
 /// status exit-code mapping (pure-function unit-test anchor):
-/// server row missing/not running -> 2; probe unhealthy -> 1; web/weaknet in the cluster but not running -> 1; all green -> 0.
-/// web=None / weaknet=None = "not in cluster" (the --no-web form / the bin-missing conditional-render form [M-1]),
+/// server row missing/not running -> 2; probe unhealthy -> 1; web/weaknet/diag in the cluster but not running -> 1; all green -> 0.
+/// web=None / weaknet=None / diag=None = "not in cluster" (the --no-web form / the bin-missing conditional-render form [M-1]),
 /// not counted as anomalies (design dev loop). BA-6 four-point sync 1 (2 the status rows, 3 the logs mapping, 4 the apply text).
 pub(super) fn map_status_exit(
     server_status: Option<&str>,
     web_status: Option<Option<&str>>,
     weaknet_status: Option<Option<&str>>,
+    diag_status: Option<Option<&str>>,
     probe: Option<bool>,
 ) -> i32 {
     let Some(s) = server_status else {
@@ -41,6 +43,11 @@ pub(super) fn map_status_exit(
         return 1;
     }
     if let Some(Some(w)) = weaknet_status
+        && !is_up(w)
+    {
+        return 1;
+    }
+    if let Some(Some(w)) = diag_status
         && !is_up(w)
     {
         return 1;
@@ -79,11 +86,13 @@ pub(super) fn cmd_status(args: &mut dyn Iterator<Item = String>) -> i32 {
     let srv_name = server_product();
     let web_name = server_web_app();
     let wnet_name = WEAKNET_APP;
-    let server =
-        rows.iter().find(|p| p.get("name").and_then(|v| v.as_str()) == Some(srv_name.as_str()));
-    let web =
-        rows.iter().find(|p| p.get("name").and_then(|v| v.as_str()) == Some(web_name.as_str()));
-    let wnet = rows.iter().find(|p| p.get("name").and_then(|v| v.as_str()) == Some(wnet_name));
+    let diag_name = server_diag_product();
+    let find =
+        |name: &str| rows.iter().find(|p| p.get("name").and_then(|v| v.as_str()) == Some(name));
+    let server = find(&srv_name);
+    let web = find(&web_name);
+    let wnet = find(wnet_name);
+    let diag = find(&diag_name);
     let port = std::fs::read_to_string(dir.join("etc").join("server.yaml"))
         .ok()
         .and_then(|c| parse_listen_port(&c));
@@ -93,41 +102,141 @@ pub(super) fn cmd_status(args: &mut dyn Iterator<Item = String>) -> i32 {
         Some(false) => "UNHEALTHY",
         None => "unreachable",
     };
-    let status_of = |row: Option<&serde_json::Value>| -> String {
-        row.and_then(|p| p.get("status").and_then(|s| s.as_str())).unwrap_or("?").to_string()
+    let row_status = |row: Option<&serde_json::Value>| -> Option<String> {
+        row.map(|p| p.get("status").and_then(|s| s.as_str()).unwrap_or("?").to_string())
     };
     let pid_of = |row: Option<&serde_json::Value>| -> String {
         row.and_then(|p| p.get("pid").and_then(|v| v.as_u64()))
             .map_or_else(|| "-".to_string(), |n| n.to_string())
     };
-    let server_status = status_of(server);
-    let web_status = web.map(|_| status_of(web));
-    let weaknet_status = wnet.map(|_| status_of(wnet));
+    let server_status = row_status(server);
+    let web_status = row_status(web);
+    let weaknet_status = row_status(wnet);
+    let diag_status = row_status(diag);
+    let print_row =
+        |name: &str, status: &Option<String>, row: Option<&serde_json::Value>, ready: &str| {
+            println!(
+                "{:<24} {:<22} {:<9} {ready}",
+                name,
+                status.as_deref().unwrap_or("— (not in cluster)"),
+                pid_of(row)
+            );
+        };
     println!("{:<24} {:<22} {:<9} READY", "NAME", "STATUS", "PID");
-    println!(
-        "{:<24} {:<22} {:<9} {probe_txt}",
-        server_product(),
-        if server.is_some() { server_status.as_str() } else { "— (not in cluster)" },
-        pid_of(server)
-    );
-    println!(
-        "{:<24} {:<22} {:<9} —",
-        server_web_app(),
-        web_status.as_deref().unwrap_or("— (not in cluster)"),
-        pid_of(web)
-    );
-    println!(
-        "{:<24} {:<22} {:<9} —",
-        wnet_name,
-        weaknet_status.as_deref().unwrap_or("— (not in cluster)"),
-        pid_of(wnet)
-    );
+    print_row(&srv_name, &server_status, server, probe_txt);
+    print_row(&web_name, &web_status, web, "—");
+    print_row(wnet_name, &weaknet_status, wnet, "—");
+    print_row(&diag_name, &diag_status, diag, "—");
     map_status_exit(
-        server.map(|_| server_status.as_str()),
+        server_status.as_deref(),
         web_status.as_deref().map(Some),
         weaknet_status.as_deref().map(Some),
+        diag_status.as_deref().map(Some),
         probe,
     )
+}
+
+fn process_status(p: &serde_json::Value) -> &str {
+    p.get("status").and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn process_restarts(p: &serde_json::Value) -> u64 {
+    p.get("restart_count").and_then(|v| v.as_u64()).unwrap_or(0)
+}
+
+fn print_process_failure(verb: &str, p: &serde_json::Value) {
+    let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+    eprintln!(
+        "{verb}: process {name} FAILED (status={}, restarts={})",
+        process_status(p),
+        process_restarts(p)
+    );
+    let last_error =
+        p.get("last_error").and_then(|v| v.as_str()).map(str::trim).filter(|e| !e.is_empty());
+    if let Some(err) = last_error {
+        for line in err.lines().take(8) {
+            eprintln!("{verb}:   {line}");
+        }
+    }
+    if let Some(log) = p.get("stderr_log").and_then(|v| v.as_str()) {
+        eprintln!("{verb}:   stderr log: {log}");
+        if last_error.is_none()
+            && let Ok(text) = std::fs::read_to_string(log)
+        {
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            for line in lines.iter().rev().take(4).rev() {
+                eprintln!("{verb}:   {line}");
+            }
+        }
+    }
+}
+
+/// Rows for processes this apply expects to be running that are not up or have
+/// crash-restarted. Non-expected stopped rows (e.g. web under --no-web) are ignored.
+fn failed_expected_apps<'a>(
+    rows: &'a [serde_json::Value],
+    expected: &[String],
+) -> Vec<&'a serde_json::Value> {
+    rows.iter()
+        .filter(|p| {
+            let is_expected = p
+                .get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|name| expected.iter().any(|e| e == name));
+            is_expected && (!is_up(process_status(p)) || process_restarts(p) > 0)
+        })
+        .collect()
+}
+
+/// After `apply`: surface immediate crashes (crash-loop / non-running) instead of a silent success.
+/// Checks only `expected` apps so intentionally stopped non-expected entries (web under --no-web)
+/// are not misreported. Waits a short window so the first crash-loop exit surfaces.
+pub(super) fn report_start_failures(dir: &Path, verb: &str, expected: &[String]) -> i32 {
+    const STABLE_WINDOW: Duration = Duration::from_millis(1800);
+    const POLL: Duration = Duration::from_millis(150);
+    let deadline = std::time::Instant::now() + STABLE_WINDOW;
+    loop {
+        let rows = match oxmgr_list(dir) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("{verb}: failed to verify process state: {e}");
+                return 1;
+            }
+        };
+        if rows.is_empty() {
+            eprintln!("{verb}: no processes registered after apply");
+            return 1;
+        }
+        let missing: Vec<&str> = expected
+            .iter()
+            .filter(|name| {
+                !rows.iter().any(|p| p.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))
+            })
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            eprintln!(
+                "{verb}: expected process(es) not registered after apply: {}",
+                missing.join(", ")
+            );
+            return 1;
+        }
+        let failed = failed_expected_apps(&rows, expected);
+        if !failed.is_empty() {
+            for p in failed {
+                print_process_failure(verb, p);
+            }
+            eprintln!(
+                "{verb}: cluster is not healthy -- fix the cause above, then run `{} restart`",
+                server_product()
+            );
+            return 1;
+        }
+        if std::time::Instant::now() >= deadline {
+            return 0;
+        }
+        std::thread::sleep(POLL);
+    }
 }
 
 /// One-shot /ready probe (raw TCP HTTP/1.1 -- no http client dependency; ponytail: the probe only needs the status code).
@@ -491,7 +600,7 @@ pub(super) fn cmd_doctor(args: &mut dyn Iterator<Item = String>) -> i32 {
     i32::try_from(failed).unwrap_or(125).min(125)
 }
 
-/// `logs [server|web|weaknet|all] [<dir>] [-f|--lines N]`: oxmgr logs passthrough (app names map to brand;
+/// `logs [server|web|weaknet|diag|all] [<dir>] [-f|--lines N]`: oxmgr logs passthrough (app names map to brand;
 /// weaknet-serve is brand-independent [mn10]; the logs anchor = run/logs/weaknet-serve.*.log).
 pub(super) fn cmd_logs(args: &mut dyn Iterator<Item = String>) -> i32 {
     let mut target: Option<String> = None;
@@ -503,6 +612,9 @@ pub(super) fn cmd_logs(args: &mut dyn Iterator<Item = String>) -> i32 {
             "web" if target.is_none() && dir_token.is_none() => target = Some(server_web_app()),
             "weaknet" if target.is_none() && dir_token.is_none() => {
                 target = Some(WEAKNET_APP.to_string())
+            }
+            "diag" if target.is_none() && dir_token.is_none() => {
+                target = Some(server_diag_product())
             }
             "all" if target.is_none() && dir_token.is_none() => target = Some("all".to_string()),
             "--lines" => {
@@ -539,41 +651,88 @@ mod tests {
 
     #[test]
     fn status_exit_contract() {
-        // all green = 0
+        // all green = 0 (diag included)
         assert_eq!(
             map_status_exit(
                 Some("running"),
+                Some(Some("running")),
                 Some(Some("running")),
                 Some(Some("running")),
                 Some(true)
             ),
             0
         );
-        // --no-web: web not in cluster, not an anomaly; weaknet None likewise (the bin-missing conditional-render form [M-1])
-        assert_eq!(map_status_exit(Some("running"), None, None, Some(true)), 0);
-        // web in cluster but stopped = 1 (degraded)
-        assert_eq!(map_status_exit(Some("running"), Some(Some("stopped")), None, Some(true)), 1);
-        // weaknet in cluster but stopped = 1 (BA-6 new case: same semantics as web; None = not in cluster, not counted)
+        // --no-web: web not in cluster, not an anomaly; weaknet/diag None likewise
+        assert_eq!(map_status_exit(Some("running"), None, None, None, Some(true)), 0);
+        // diag in cluster but stopped = 1 (same semantics as web/weaknet)
         assert_eq!(
             map_status_exit(
                 Some("running"),
+                Some(Some("running")),
                 Some(Some("running")),
                 Some(Some("stopped")),
                 Some(true)
             ),
             1
         );
-        // web removed while weaknet alive (the correct --no-web shape lck-F8) = 0: web=None does not drag it along
-        assert_eq!(map_status_exit(Some("running"), None, Some(Some("running")), Some(true)), 0);
-        // probe failure (worker dead/503) = 1
-        assert_eq!(map_status_exit(Some("running"), None, None, Some(false)), 1);
+        // web in cluster but stopped = 1 (degraded)
         assert_eq!(
-            map_status_exit(Some("running"), Some(Some("running")), Some(Some("running")), None),
+            map_status_exit(Some("running"), Some(Some("stopped")), None, None, Some(true)),
+            1
+        );
+        // weaknet in cluster but stopped = 1 (BA-6 new case: same semantics as web; None = not in cluster, not counted)
+        assert_eq!(
+            map_status_exit(
+                Some("running"),
+                Some(Some("running")),
+                Some(Some("stopped")),
+                None,
+                Some(true)
+            ),
+            1
+        );
+        // web removed while weaknet alive (the correct --no-web shape lck-F8) = 0: web=None does not drag it along
+        assert_eq!(
+            map_status_exit(Some("running"), None, Some(Some("running")), None, Some(true)),
+            0
+        );
+        // probe failure (worker dead/503) = 1
+        assert_eq!(map_status_exit(Some("running"), None, None, None, Some(false)), 1);
+        assert_eq!(
+            map_status_exit(
+                Some("running"),
+                Some(Some("running")),
+                Some(Some("running")),
+                Some(Some("running")),
+                None
+            ),
             1
         );
         // server not running/row missing = 2
-        assert_eq!(map_status_exit(Some("stopped"), Some(Some("stopped")), None, None), 2);
-        assert_eq!(map_status_exit(None, None, None, None), 2);
+        assert_eq!(map_status_exit(Some("stopped"), Some(Some("stopped")), None, None, None), 2);
+        assert_eq!(map_status_exit(None, None, None, None, None), 2);
+    }
+
+    #[test]
+    fn failed_expected_apps_scopes_to_expected_names() {
+        use serde_json::json;
+        let srv = server_product();
+        let web = server_web_app();
+        let rows = vec![
+            json!({"name": srv, "status": "running", "restart_count": 0}),
+            json!({"name": web, "status": "stopped", "restart_count": 0}),
+            json!({"name": WEAKNET_APP, "status": "errored", "restart_count": 2}),
+        ];
+        // --no-web: web is stopped on purpose -> not flagged when only server is expected
+        assert!(failed_expected_apps(&rows, std::slice::from_ref(&srv)).is_empty());
+        // expected weaknet errored -> flagged
+        let expected = vec![srv.clone(), WEAKNET_APP.to_string()];
+        let failed = failed_expected_apps(&rows, &expected);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["name"], WEAKNET_APP);
+        // expected running with restart_count > 0 (crash-restart) -> flagged
+        let restarted = vec![json!({"name": srv, "status": "running", "restart_count": 1})];
+        assert_eq!(failed_expected_apps(&restarted, std::slice::from_ref(&srv)).len(), 1);
     }
 
     #[test]

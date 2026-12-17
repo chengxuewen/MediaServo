@@ -32,7 +32,7 @@ trap cleanup EXIT
 echo "== synthetic disconnect drill (local; not a field replay)"
 cargo build -p mediaservo-server --no-default-features --bin mediaservo-server --bin server-diag >/dev/null
 OUT=$(mktemp -d "${TMP}/tree-XXXXXX")
-mkdir -p "$OUT/etc" "$OUT/run" "$OUT/var"
+mkdir -p "$OUT/etc" "$OUT/run"
 # 1. init real instance (keys/token/runtime/config)
 MEDIASERVO_ADMIN_PASSWORD=drillpass ./target/debug/mediaservo-server init "$OUT" >/dev/null
 # shorten slice duration for the drill only
@@ -75,7 +75,7 @@ if [ "$HEALTHY" -ne 1 ]; then
 fi
 
 latest_slice() {
-    ls -1t "$OUT/var/diag"/*.mcap 2>/dev/null | head -1 || true
+    ls -1t "$OUT/run/diag"/*.mcap 2>/dev/null | head -1 || true
 }
 
 # Barrier: wait for one closed slice before sending requests; the requests

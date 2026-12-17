@@ -54,7 +54,7 @@ impl CaptureState {
 fn capture_paths(config_path: &Path) -> (PathBuf, PathBuf) {
     let inst =
         mediaservo_diag::paths::instance_root(config_path).unwrap_or_else(|| PathBuf::from("."));
-    (inst.join("var").join("diag-capture"), inst.join("etc").join("diag-capture.key"))
+    (mediaservo_diag::paths::capture_dir(&inst), inst.join("etc").join("diag-capture.key"))
 }
 
 fn now_ms() -> u64 {

@@ -235,9 +235,10 @@ a no-op:
 docker run --rm --entrypoint sh -v msrtc_data:/data:ro \
   -v "$PWD/backup:/backup" msrtc-server:<tag> \
   -c 'tar czf /backup/msrtc_data.tar.gz -C /data .'
-# recordings, logs and diag volumes: same pattern (msrtc_recordings / msrtc_logs / msrtc_diag;
-# named <project>_<role>, project = the compose name, msrtc by default). Four volumes
-# total: data (etc), recordings, logs, diag (var).
+# recordings, logs, diag and diag-capture volumes: same pattern
+# (msrtc_recordings / msrtc_logs / msrtc_diag / msrtc_diag-capture; named
+# <project>_<role>, project = the compose name, msrtc by default). Five volumes
+# total: data (etc), recordings, logs, diag (run/diag), diag-capture (run/diag-capture).
 docker run --rm --entrypoint sh -v msrtc_diag:/data:ro \
   -v "$PWD/backup:/backup" msrtc-server:<tag> \
   -c 'tar czf /backup/msrtc_diag.tar.gz -C /data .'
@@ -261,7 +262,7 @@ before raising it.
 ## 6.1 Server Diagnostics (Bundles)
 
 - **Config layering**: structure tier is `diag:` in
-  `/opt/<brand>/etc/server.yaml` (defaults: enabled=true, out_dir=`var/diag`,
+  `/opt/<brand>/etc/server.yaml` (defaults: enabled=true, out_dir=`run/diag`,
   slice 60s / 256 MiB, quota 4 GiB, floor 2 GiB, retention 72h=259200s,
   lock budget 1 GiB). Runtime tier is `/opt/<brand>/etc/diag.runtime.yaml`
   (hot-reloaded; server-diag and server-init generate a commented valid sample
@@ -269,10 +270,11 @@ before raising it.
   interruption); existing `server.yaml` is never rewritten and a missing
   `diag:` section stays disabled (new install templates default enabled).
 - **Volume/backup**: add the `diag` named volume mounted at
-  `/opt/<brand>/var` (stores `var/diag` slices/bundles and `var/diag-capture`).
-  Back up four volumes (data, recordings, logs, diag) and restore per volume;
-  the diag volume can be recreated empty without touching auth/config, but
-  loses retained slices/bundles.
+  `/opt/<brand>/run/diag` (slices/bundles) and the `diag-capture` named volume
+  mounted at `/opt/<brand>/run/diag-capture` (temporary encrypted capture).
+  Back up five volumes (data, recordings, logs, diag, diag-capture) and restore
+  per volume; either diag volume can be recreated empty without touching
+  auth/config, but loses retained slices/bundles (or pending captures).
 - **Bundles page**: Admin → Bundles (`/bundles`) lists sealed slices and
   complete bundles (state in the page header). List/status are visible to
   admin + dispatcher; download is admin-only (short-lived signed ticket,
@@ -326,7 +328,7 @@ curl --noproxy '*' -f http://<IP>:8080/health
 | 6 | /admin vs /voice title check | MediaServo Admin / MediaServo Voice (distinct ✓) |
 | 7 | admin first login POST /api/auth/login | JWT token ✓ |
 | 8 | ssh key injection + `ssh -p 12222 mediaservo@127.0.0.1` | SSH_OK uid=1000 ✓ |
-| 9 | `data backup` (prod image tar) | current release backs up four volumes (data/recordings/logs/diag) incl. server.yaml/accounts/Caddyfile, **no alpine pull** ✓ |
+| 9 | `data backup` (prod image tar) | current release backs up five volumes (data/recordings/logs/diag/diag-capture) incl. server.yaml/accounts/Caddyfile, **no alpine pull** ✓ |
 | 10 | down → up (same volumes) | admin login survives, PSK not regenerated ✓ |
 | 11 | `docker compose stop` (STOPSIGNAL SIGINT) | exit 0 in ~1s ✓ |
 | 12 | Rollback: re-load tar + re-pin TAG + up | healthy, login survives ✓ |

@@ -268,14 +268,14 @@ mod tests {
 
     #[test]
     fn server_snapshot_is_allowlist_projection_without_secrets() {
-        let raw = "listen: {host: 127.0.0.1, port: 9801}\npsk: ppp\njwt_secret: jjj\nadmin_jwt_secret: aaa\nturn: {secret: ttt, uris: \"turn:x\", ttl_secs: 60}\naccounts_file: accounts.yaml\ndevices_file: devices.yaml\napi_keys_file: api_keys.yaml\nallow_dev_credentials: true\ndiag: {enabled: true, out_dir: var/diag}\n";
+        let raw = "listen: {host: 127.0.0.1, port: 9801}\npsk: ppp\njwt_secret: jjj\nadmin_jwt_secret: aaa\nturn: {secret: ttt, uris: \"turn:x\", ttl_secs: 60}\naccounts_file: accounts.yaml\ndevices_file: devices.yaml\napi_keys_file: api_keys.yaml\nallow_dev_credentials: true\ndiag: {enabled: true, out_dir: run/diag}\n";
         let snap = safe_config_snapshot(raw, SnapshotProfile::Server).unwrap();
         for leak in ["ppp", "jjj", "aaa", "ttt", "accounts.yaml", "devices.yaml", "api_keys.yaml"] {
             assert!(!snap.contains(leak), "leaked {leak}: {snap}");
         }
         assert!(snap.contains("127.0.0.1"));
         assert!(snap.contains("turn:x"));
-        assert!(snap.contains("var/diag"));
+        assert!(snap.contains("run/diag"));
     }
 
     #[test]

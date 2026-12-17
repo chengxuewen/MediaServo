@@ -210,7 +210,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     mediaservo_diag::tee_install::attach_log_bus(tee.as_ref(), token_path.as_deref(), "server");
     let diag_out_dir = mediaservo_diag::paths::diag_out_dir_from_config_with_default(
         std::path::Path::new(&config_path),
-        "var/diag",
+        "run/diag",
     );
     if config.diag.as_ref().is_some_and(|d| d.enabled) {
         mediaservo_diag::tee_install::start_tee_stats_writer_at(

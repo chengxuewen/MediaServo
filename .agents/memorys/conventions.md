@@ -76,6 +76,7 @@
 | C78 | 计划状态汇报先对账 git——`git log -- <计划的 crate>` 与计划头并排；提交>0 而计划写零代码 = 计划是错源 (2026-12-15) |
 | C79 | 多会话并行默认一任务一 worktree；热点单写者；子仓先合后更新父指针 (2026-12-16) |
 | C80 | 零分配/零拷贝结论必须由生产路径计数器 + 稳态复用测试支撑，池类单测不等于接入 (2026-12-16) |
+| C81 | server 诊断产物统一放 run/diag 与 run/diag-capture (2026-12-17) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -981,3 +982,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 声称“每帧分配归零/零拷贝”时，不能只靠存在一个 pool 类或池单测；转换/发布生产路径必须实际使用池槽/借用路径，并有分配计数（池空分配次数）与稳态循环断言（warm-up 后计数不增长、槽位指针复用）；写次数用计数器夹具记录，不凭估算。
 - **检查**: `cargo test -p mediaservo-media conversion_into_pool_reuses_slot_with_zero_new_allocs`；`cargo test -p mediaservo-link --test framebus publish_write_passes_match_frame_shape`；代码核对 `crates/mediaservo-media/src/pipeline/capture/v4l2.rs` 的 `read_frame` 调 `frame_pool.acquire` + `convert_to_compact_i420_into`，生产路径无输出 `Vec` 分配。
 - **来源**: camera-chain CC38（2026-12-16）：`FramePool` 已有单测却未接入 V4L2 转换，路径仍每帧 `vec!` 分配；接入后加 `alloc_count` 与 write-pass 夹具。
+
+## C81: server 诊断产物统一放 run/diag 与 run/diag-capture (2026-12-17)
+- **约束**: server diag 切片/bundle 默认 `out_dir` 为 `run/diag`；加密抓包目录为 `run/diag-capture`（唯一实现 `mediaservo-diag::paths::capture_dir`）；`init` 创建两目录 0700；容器 compose 挂 `diag:.../run/diag` 与 `diag-capture:.../run/diag-capture` 两个卷（共 5 卷）；旧 `var/diag`/`var/diag-capture` 不再使用。
+- **检查**: `grep -rn "var/diag" crates config scripts docs docker docker-compose.yml` 应为空；`grep -n "out_dir" crates/mediaservo-server/src/lifecycle/templates.rs` 为 `run/diag`；`cargo test -p mediaservo-server --bin mediaservo-server init_generates`；`docker-compose.yml` 含 `diag-capture:` 卷。
+- **来源**: 2026-12-17 diag 路径迁移（用户裁决 C：全量迁移）；docs/modules/34-site-deployment.md、35-container-ops-manual.md 已同步。

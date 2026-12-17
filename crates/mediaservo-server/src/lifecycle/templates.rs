@@ -154,7 +154,7 @@ accounts_file: "accounts.yaml"
 # enabled default. Effective on restart; runtime tuning lives in diag.runtime.yaml.
 diag:
   enabled: true
-  out_dir: "var/diag"
+  out_dir: "run/diag"
   slice_duration_secs: 60
   slice_size_bytes: 268435456
   quota_bytes: 4294967296

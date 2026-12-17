@@ -124,6 +124,7 @@
 | D312 | FrameBus topic 命名空间统一为 `video/<阶段>/<id>`；错误面就地加厚 + C 码修正 (2026-12-10~14, 用户逐项裁决 14 项) |
 | D313 | 多会话/多分支并行开发治理——一任务一 worktree + 单集成车道 (2026-12-16, 用户裁决 A) |
 | D314 | repo-audit Full #6 六项裁决落地口径 (2026-12-16, user-adjudicated one by one) |
+| D315 | `--no-web` 保留 diag 运行 + 启动失败检测按 expected 集合 (2026-12-17, user-adjudicated one by one) |
 <!-- END:memory-index -->
 
 ## D196: Admin Dashboard Architecture
@@ -1254,3 +1255,10 @@ PIT-163~169 本轮入档；Dockerfile/entrypoint setpriv 修复模式②可构�
   - **Adjudication 5 = A**: 3 个 orphan 脚本按用途收编——能自动化的接门，确需手动的写文档/说明，确认被替代的删除。
   - **Adjudication 6 = A**: memory 升为 2D 第九资产——`repo-audit` 2D 表加 memory 行、标题/描述 eight→nine、`report_2d.sh` 加 memory 门复用行。
 - **Status**: 2026-12-16 六项已实施并验证（NO-PARENT ✓、docs-numbers ✓、parent ci ✓、english/brand ✓、scripts_lint orphans 0、memory 9-asset ✓）；已提交：child `c837fce` + `0b189fa` + `a2e1c6c`，parent `4bac7a0`（工作区干净）。
+
+## D315: `--no-web` 保留 diag 运行 + 启动失败检测按 expected 集合 (2026-12-17, user-adjudicated one by one)
+
+- **Context**: 代码评审在未提交改动里发现两个阻塞：`--no-web` 白名单未含 diag 导致 diag 被停；新启动失败检测扫全量 oxmgr rows 把故意 stopped 的 web 判成 FAILED。按裁决 1/1 给三选项（A 保持 diag 运行 / B 与 web 一起停 / C 新增 --no-diag），用户选 A；其余评审建议（提示语、logs diag、测试、注释）一并采纳。
+- **Decision**: `--no-web` 语义 = 只移除 web，weaknet/diag 保持运行（`no_web_only_list` 派生自 `expected_apps`）；启动失败检测只校验 expected 进程并检查缺失；`logs` 支持 `diag`；失败提示给正确命令。diag 存储路径迁移到 `run/diag` + `run/diag-capture`（C81/PIT-322）。
+- **验证**: `cargo test -p mediaservo-server --bin mediaservo-server lifecycle::` 110 passed；`cargo clippy -p mediaservo-server --bin mediaservo-server -- -D warnings` clean；release 重建替换 `out/server/bin/msrtc-server`；live `./msrtc-server status` exit 0；`./msrtc-server logs diag` 命中日志；compose YAML 解析 + `gate-prod-compose-safety.sh` ✓；未做镜像重建与 live `--no-web` e2e（同机共享 iceoryx2 总线冲突，见 PIT-192）。
+- **Status**: 2026-12-17 已实施；代码改动未提交/未推送（子模块工作区）。

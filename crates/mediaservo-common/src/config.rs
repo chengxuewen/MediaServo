@@ -283,7 +283,7 @@ fn default_diag_enabled() -> bool {
     true
 }
 fn default_server_diag_out_dir() -> String {
-    "var/diag".into()
+    "run/diag".into()
 }
 fn default_diag_slice_secs() -> u64 {
     60
@@ -1039,7 +1039,7 @@ sfu:
         let d = ServerDiagConfig::default();
         assert!(d.validate().is_ok());
         assert_eq!(d.retention_secs, 259200);
-        assert_eq!(d.out_dir, "var/diag");
+        assert_eq!(d.out_dir, "run/diag");
         assert_eq!(d.trigger, TriggerConfig::default());
         let mut bad = d.clone();
         bad.trigger.cpu_threshold_percent = 150.0;

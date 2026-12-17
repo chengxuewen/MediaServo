@@ -33,7 +33,7 @@ fn server_diag_records_bus_topics_into_readable_slice() {
     std::fs::create_dir_all(root.join("etc")).unwrap();
     std::fs::write(
         root.join("etc/server.yaml"),
-        "listen: {host: 127.0.0.1, port: 19876}\nroom_capacity: 10\nrate_limit: 100\ndiag:\n  enabled: true\n  out_dir: \"var/diag\"\n  slice_duration_secs: 2\n  slice_size_bytes: 1048576\n  quota_bytes: 16777216\n  floor_bytes: 1048576\n  retention_secs: 3600\n  lock_budget_bytes: 1048576\n",
+        "listen: {host: 127.0.0.1, port: 19876}\nroom_capacity: 10\nrate_limit: 100\ndiag:\n  enabled: true\n  out_dir: \"run/diag\"\n  slice_duration_secs: 2\n  slice_size_bytes: 1048576\n  quota_bytes: 16777216\n  floor_bytes: 1048576\n  retention_secs: 3600\n  lock_budget_bytes: 1048576\n",
     )
     .unwrap();
     std::fs::write(
@@ -71,7 +71,7 @@ fn server_diag_records_bus_topics_into_readable_slice() {
         std::thread::sleep(Duration::from_millis(80));
     }
 
-    let out_dir = root.join("var/diag");
+    let out_dir = root.join("run/diag");
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut slice = None;
     while Instant::now() < deadline {

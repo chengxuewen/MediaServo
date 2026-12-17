@@ -13,7 +13,7 @@
 #      authorized_keys live in the etc volume (never baked). Root daemon —
 #      port-22 bind + setuid need root, so sshd is entrypoint-managed, NOT an
 #      oxfile app (the oxmgr daemon runs as mediaservo and cannot bind 22).
-#   3. chown etc/run/recordings/var to mediaservo (root wrote the volume; the
+#   3. chown etc/run/recordings to mediaservo (root wrote the volume; the
 #      privilege-dropped daemon + apps must read/write them).
 #   4. OXMGR_* 4-key env parity with lifecycle::oxmgr_env(dir) — HOME=DATA_DIR=
 #      <tree>/run/oxmgr, daemon port = 18500 + byte_sum(home) % 400, API = +1000
@@ -70,8 +70,8 @@ UsePAM no
 EOF
 
 # ── 3. ownership handoff (volume copy-up kept image ownership; init wrote root) ──
-mkdir -p "$TREE/var"
-chown -R mediaservo:mediaservo "$TREE/etc" "$TREE/run" "$TREE/recordings" "$TREE/var"
+mkdir -p "$TREE/run/diag" "$TREE/run/diag-capture"
+chown -R mediaservo:mediaservo "$TREE/etc" "$TREE/run" "$TREE/recordings"
 chmod 700 "$SSHD_DIR"
 [ ! -f "$SSHD_DIR/authorized_keys" ] || chmod 600 "$SSHD_DIR/authorized_keys"
 /usr/sbin/sshd -f "$SSHD_DIR/sshd_config" -e

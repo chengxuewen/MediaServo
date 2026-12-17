@@ -362,7 +362,7 @@ fn run() -> Result<(), String> {
     let log_dir_path = instance_root.join("run/logs");
     let log_dir = log_dir_path.to_string_lossy().into_owned();
     let janitor_paths = mediaservo_server::app_logs::app_log_paths(&instance_root, &log_dir, true);
-    let capture_dir = instance_root.join("var").join("diag-capture");
+    let capture_dir = mediaservo_diag::paths::capture_dir(&instance_root);
     let effective_floor = match check_floor_reachable(
         diag_cfg.floor_bytes,
         mediaservo_diag::total_bytes_of(&out_dir),

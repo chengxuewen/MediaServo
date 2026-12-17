@@ -330,6 +330,7 @@
 | PIT-319 | 计划写死"硬门"但代码提前改 auto——FFI 能力探测成功不等于 B6-0 闭环；h264 auto 固定 software (2026-12-16) |
 | PIT-320 | iceoryx2 service 静态配置冻结在创建时刻——改 buffer/borrowed 后 probe 与自己服务不兼容、旧残留报 Incompatible (2026-12-16) |
 | PIT-321 | spawn 测试 panic 留下 host-capturer 子进程 + 机器高负载 → timing 帧数测试假失败 (2026-12-16) |
+| PIT-322 | oxmgr --only 是白名单会停非白名单进程——apply 后健康检查必须按 expected 集合过滤 (2026-12-17) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2962,3 +2963,10 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 先查机器负载与测试残留，按 PID 精确清理仅属测试路径的 host-capturer（不用 `pkill -f` 自匹配）；spawn 测试用 Drop guard 保证 panic 也 kill；负载正常后再复跑，若仅该测试红应在证据中记录环境负载而非代码回归。
 - **验证**: `ps -eo pid,pcpu,args | grep 'target/debug/host-capturer' | grep '/tmp/.tmp'` 应为空；`uptime` 记录 load；清残留后单跑 `cargo test -p mediaservo-host --test flow_e2e real_capturer_flow_then_stall`（本轮高负载下仍红，需负载正常机器复验）。
 - **禁止**: 把 timing/帧率阈值测试的红直接归因于代码改动；从包含 `host-capturer` 字样的 shell 命令里跑 `pkill -f` 导致自匹配。
+
+## PIT-322: oxmgr --only 是白名单会停非白名单进程——apply 后健康检查必须按 expected 集合过滤 (2026-12-17)
+- **症状**: `msrtc-server start --no-web` 被新加的启动失败检测报 `process msrtc-web FAILED (status=stopped)` 并 exit 1；diag 也被顺带停掉（白名单只有 server+weaknet）。
+- **根因**: oxmgr `apply --only` 是 allowlist 语义，非白名单条目会被停止（不删除，live 验证见 `lifecycle/mod.rs` 注释）；失败检测扫全量 oxmgr rows 把故意 stopped 的 web 当故障；oxfile 新增 diag 后白名单/status/logs/expected 多份硬编码清单未同步。
+- **解法**: `expected_apps(no_web, has_wnet, has_diag)` 作为单源生成期望集合；`no_web_only_list` 从其派生（`--no-web` 白名单 = server + weaknet + diag，只去 web，用户裁决 A / D315）；失败检测只校验 expected（含缺失检测），status/logs 纳入 diag。
+- **验证**: `cargo test -p mediaservo-server --bin mediaservo-server lifecycle::`（110 通过，含 `failed_expected_apps_scopes_to_expected_names`、`no_web_only_list_keeps_weaknet_never_web`）；`./msrtc-server logs diag --lines 2` 命中 diag 日志；`./msrtc-server status` exit 0。
+- **禁止**: apply 后把 oxmgr 全量 rows 当“都应运行”；oxfile 新增 app 只改模板不改 allowlist/status/logs/expected。

@@ -318,7 +318,7 @@ mod server_conversion_tests {
         assert_eq!(d.lock_budget_bytes, host.lock_budget_bytes);
         assert_eq!(d.retention_secs, 259200);
         assert_eq!(d.trigger, host.trigger);
-        assert_eq!(d.out_dir, "var/diag");
+        assert_eq!(d.out_dir, "run/diag");
     }
 }
 
