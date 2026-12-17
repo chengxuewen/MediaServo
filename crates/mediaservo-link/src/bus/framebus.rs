@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use iceoryx2::port::publisher::Publisher;
 use iceoryx2::prelude::*;
@@ -12,6 +13,20 @@ use iceoryx2::prelude::*;
 /// and old services' static config survives restarts = restarting does not help).
 /// ponytail: fixed constant; 32 suffices - no known edge-box scenario shares one source across >32 streams. Upgrade path: host.yaml config key.
 const MAX_SUBSCRIBERS_PER_TOPIC: usize = 32;
+
+/// Service creation/cleanup race budget for `open_or_create` (iceoryx2 reports
+/// `SystemInFlux` while another process is removing/creating the same service).
+const TOPIC_OPEN_RETRY_BUDGET: Duration = Duration::from_secs(1);
+const TOPIC_OPEN_RETRY_INITIAL_MS: u64 = 5;
+const TOPIC_OPEN_RETRY_MAX_MS: u64 = 100;
+
+fn is_transient_topic_open_error(debug: &str) -> bool {
+    debug.contains("SystemInFlux")
+}
+
+fn next_topic_open_backoff_ms(current_ms: u64) -> u64 {
+    current_ms.saturating_mul(2).min(TOPIC_OPEN_RETRY_MAX_MS)
+}
 
 use crate::acl::{NodeAcl, Role};
 use crate::caps::Caps;
@@ -319,9 +334,11 @@ impl FrameBus {
             .as_str()
             .try_into()
             .map_err(|_| LinkError::Bus(format!("invalid topic name: {}", topic.as_str())))?;
-        // open_or_create may hit transient SystemInFlux (service being created/destroyed concurrently); retry
-        let mut last_err = None;
-        for _ in 0..5 {
+        // open_or_create may hit transient SystemInFlux (service being created/destroyed concurrently);
+        // retry with bounded exponential backoff so fast restart / sequential tests survive cleanup.
+        let deadline = Instant::now() + TOPIC_OPEN_RETRY_BUDGET;
+        let mut backoff_ms = TOPIC_OPEN_RETRY_INITIAL_MS;
+        loop {
             match self
                 .node
                 .service_builder(&name)
@@ -335,16 +352,24 @@ impl FrameBus {
             {
                 Ok(service) => return Ok(service),
                 Err(e) => {
-                    last_err = Some(format!("{e:?}"));
-                    if format!("{e:?}").contains("SystemInFlux") {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                        continue;
+                    let msg = format!("{e:?}");
+                    if !is_transient_topic_open_error(&msg) {
+                        return Err(LinkError::Bus(format!("open topic service: {msg}")));
                     }
-                    return Err(LinkError::Bus(format!("open topic service: {e:?}")));
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(LinkError::Bus(format!(
+                            "open topic service failed after retries ({:?}): {msg}",
+                            TOPIC_OPEN_RETRY_BUDGET
+                        )));
+                    }
+                    let sleep_for = Duration::from_millis(backoff_ms)
+                        .min(deadline.saturating_duration_since(now));
+                    std::thread::sleep(sleep_for);
+                    backoff_ms = next_topic_open_backoff_ms(backoff_ms);
                 }
             }
         }
-        Err(LinkError::Bus(format!("open topic service failed after retries: {:?}", last_err)))
     }
 
     /// Negotiated wire major (PLAN §1.9.6): min(token `wire_versions` max, SDK max); missing = 0.
@@ -583,5 +608,23 @@ impl FrameBus {
         }
         Registry::unregister(&self.node_id).map_err(|e| LinkError::Bus(e.to_string()))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod topic_open_retry_tests {
+    use super::*;
+
+    #[test]
+    fn retry_policy_only_retries_system_in_flux_with_capped_backoff() {
+        assert!(is_transient_topic_open_error("SystemInFlux"));
+        assert!(!is_transient_topic_open_error("IncompatibleTypes"));
+        assert!(!is_transient_topic_open_error("AclDenied"));
+        let mut backoff = TOPIC_OPEN_RETRY_INITIAL_MS;
+        for expected in [10, 20, 40, 80, 100, 100] {
+            backoff = next_topic_open_backoff_ms(backoff);
+            assert_eq!(backoff, expected);
+        }
+        assert!(TOPIC_OPEN_RETRY_BUDGET >= Duration::from_millis(500));
     }
 }

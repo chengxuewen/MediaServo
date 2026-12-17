@@ -221,6 +221,9 @@ fn main() {
         }
     }
 
+    if let Err(e) = mediaservo_diag::shutdown::install_signal_handlers() {
+        fail_exit(&format!("host-diag: {e}"), 1);
+    }
     let config_path =
         config_arg.as_deref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("host.yaml"));
     let (struct_cfg, config_raw) = load_struct_config(&config_path);
@@ -261,6 +264,8 @@ fn main() {
         .map(|s| s.id)
         .collect();
     std::fs::create_dir_all(&out_dir).expect("create diag out dir");
+    let recovery = mediaservo_diag::recovery::recover_stale_slice_temps(&out_dir);
+    recovery.log_startup("host-diag");
 
     // B3-1 trigger engine: three sources, session debounce, window locks
     // (rulings 13/14/15). The struct-tier lock budget prices the locks.
@@ -299,6 +304,10 @@ fn main() {
             Instant::now(),
         );
         loop {
+            if mediaservo_diag::shutdown::is_shutdown_requested() {
+                println!("host-diag: shutdown requested — exiting before next slice");
+                break;
+            }
             let rt_cfg = watch.effective().clone();
 
             let now = Instant::now();
@@ -328,6 +337,7 @@ fn main() {
                     sample_interval,
                     slice_duration,
                     DRAIN_POLL.max(Duration::from_secs(1)),
+                    rt_cfg.fsync_interval_secs,
                     Some(event_q_clone),
                     slice_max_bytes,
                     Some(early_rec.as_ref()),
@@ -356,6 +366,7 @@ fn main() {
                 slice_duration,
                 slice_max_bytes,
                 used_seq,
+                fsync_interval_secs: rt_cfg.fsync_interval_secs,
             });
 
             // Janitor: runtime-tier caps, runtime-tier period (10=B: both
@@ -393,6 +404,7 @@ fn main() {
             let rec = rec.join().expect("self-sample thread");
             let _ = drain_task.await;
             let _ = janitor.join();
+            let shutdown_requested = mediaservo_diag::shutdown::is_shutdown_requested();
 
             // B3-1 deferred post-window lock: the close hook is the B2-2
             // retention hook's slot — session live + in window -> lock.
@@ -410,6 +422,10 @@ fn main() {
                     println!("host-diag: slice {used_seq} closed, {written} self-sampled messages")
                 }
                 Err(e) => eprintln!("host-diag: self-sample failed: {e:?}"),
+            }
+            if shutdown_requested {
+                println!("host-diag: shutdown requested — slice {used_seq} closed; exiting");
+                break;
             }
 
             // Warden retention after every slice close (struct-tier

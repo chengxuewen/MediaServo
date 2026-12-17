@@ -47,6 +47,7 @@ pub fn record_with_events(
     interval: Duration,
     slice_duration: Duration,
     seal_interval: Duration,
+    fsync_interval_secs: u64,
     events: Option<EventQueue>,
     slice_max_bytes: u64,
     early_close: Option<&AtomicBool>,
@@ -76,6 +77,8 @@ pub fn record_with_events(
 
     let started = Instant::now();
     let mut last_seal = Instant::now();
+    let fsync_interval = crate::slice::periodic_sync_interval(fsync_interval_secs);
+    let mut last_fsync = Instant::now();
     let mut written = 0u64;
     // Check the on-disk size at most once a second (a stat per sample tick is
     // cheap, but this keeps the gate's "no periodic filesystem churn" spirit).
@@ -119,6 +122,11 @@ pub fn record_with_events(
         if last_seal.elapsed() >= seal_interval {
             writer.seal_chunk()?;
             last_seal = Instant::now();
+        }
+        let now = Instant::now();
+        if crate::slice::periodic_sync_due(fsync_interval, last_fsync, now) {
+            writer.sync_data()?;
+            last_fsync = now;
         }
 
         // Ruling 22=A: size is the other half of "whichever first". Checked
@@ -178,6 +186,7 @@ mod tests {
             interval,
             slice_duration,
             seal_interval,
+            1,
             None,
             u64::MAX,
             None,
@@ -241,6 +250,7 @@ mod tests {
             Duration::from_millis(20),
             Duration::from_secs(60),
             Duration::from_millis(100),
+            1,
             None,
             1024,
             Some(&early),
@@ -288,6 +298,7 @@ mod tests {
             Duration::from_millis(100),
             Duration::from_secs(60),
             Duration::from_millis(500),
+            1,
             None,
             u64::MAX,
             Some(&flag),

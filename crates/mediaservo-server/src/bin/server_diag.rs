@@ -28,7 +28,10 @@ use mediaservo_diag::room_ring::{AnomalyTracker, RoomRing};
 use mediaservo_diag::sampler::{
     DEFAULT_EXTERNAL_TOP_N, ProcessSampleConfig, ProcessSampler, sample_gpu, sample_system,
 };
-use mediaservo_diag::slice::{SliceMeta, SliceWriter};
+use mediaservo_diag::shutdown::{
+    SHUTDOWN_DRAIN_GRACE, install_signal_handlers, is_shutdown_requested,
+};
+use mediaservo_diag::slice::{SliceMeta, SliceWriter, periodic_sync_due, periodic_sync_interval};
 use mediaservo_diag::trigger::{SliceLockOutcome, TriggerEngine, TriggerSource};
 use mediaservo_diag::warden::{
     WardenParams, check_floor_reachable, run_floor_ladder, run_retention_pass,
@@ -107,6 +110,7 @@ struct DiagLoop<'a> {
     proc_cfg: &'a ProcessSampleConfig,
     last_sample: Instant,
     last_seal: Instant,
+    last_fsync: Instant,
     size_exceeded: bool,
     janitor_paths: &'a [PathBuf],
     last_janitor: Instant,
@@ -274,6 +278,28 @@ impl DiagLoop<'_> {
         }
     }
 
+    fn drain_shutdown_grace(
+        &mut self,
+        streams: &[(mediaservo_link::FrameTopic, mediaservo_link::FrameStream)],
+        rt: &tokio::runtime::Runtime,
+    ) {
+        let deadline = Instant::now() + SHUTDOWN_DRAIN_GRACE;
+        while Instant::now() < deadline {
+            let mut frames = Vec::new();
+            rt.block_on(async {
+                drain_logs_with_poll(streams.to_vec(), 1, |f| frames.push(f)).await;
+            });
+            for f in frames {
+                self.on_frame(f);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50).min(remaining));
+        }
+    }
+
     fn tick(
         &mut self,
         streams: &[(mediaservo_link::FrameTopic, mediaservo_link::FrameStream)],
@@ -307,6 +333,14 @@ impl DiagLoop<'_> {
                 && self.writer.current_size_bytes() >= self.cfg.slice_size_bytes
             {
                 self.size_exceeded = true;
+            }
+            let now = Instant::now();
+            let interval = periodic_sync_interval(self.runtime.fsync_interval_secs);
+            if periodic_sync_due(interval, self.last_fsync, now) {
+                if let Err(e) = self.writer.sync_data() {
+                    eprintln!("server-diag: slice fsync failed: {e}");
+                }
+                self.last_fsync = now;
             }
         }
     }
@@ -377,10 +411,9 @@ fn run() -> Result<(), String> {
             0
         }
     };
-    let removed_tmp = mediaservo_diag::artifacts::cleanup_stale_slice_temps(&out_dir);
-    if removed_tmp > 0 {
-        println!("server-diag: removed {removed_tmp} stale slice temp file(s)");
-    }
+    install_signal_handlers()?;
+    let recovery = mediaservo_diag::recovery::recover_stale_slice_temps(&out_dir);
+    recovery.log_startup("server-diag");
     let safe_snapshot = safe_config_snapshot(&config_raw, SnapshotProfile::Server)?;
     println!(
         "server-diag: out={} slice={}s quota={}B floor={}B budget={}B({}) ring_est={}B runtime_source={}",
@@ -425,6 +458,10 @@ fn run() -> Result<(), String> {
 
     let mut seq = 1u64;
     loop {
+        if is_shutdown_requested() {
+            println!("server-diag: shutdown requested — exiting before next slice");
+            return Ok(());
+        }
         let slice_start = Instant::now();
         let rt_cfg = watch.effective().clone();
         let slice_path = next_slice_path(&out_dir, &mut seq);
@@ -455,6 +492,7 @@ fn run() -> Result<(), String> {
             proc_cfg: &proc_cfg,
             last_sample: Instant::now() - Duration::from_secs(10),
             last_seal: Instant::now(),
+            last_fsync: Instant::now(),
             size_exceeded: false,
             janitor_paths: &janitor_paths,
             last_janitor: Instant::now() - Duration::from_secs(10),
@@ -465,15 +503,24 @@ fn run() -> Result<(), String> {
         };
         while slice_start.elapsed() < Duration::from_secs(diag_cfg.slice_duration_secs)
             && !loop_ctx.size_exceeded
+            && !is_shutdown_requested()
         {
             watch.poll_once();
             loop_ctx.tick(&streams, &rt);
             std::thread::sleep(Duration::from_millis(50));
         }
+        let shutdown_requested = is_shutdown_requested();
+        if shutdown_requested {
+            loop_ctx.drain_shutdown_grace(&streams, &rt);
+        }
         let jan_stats =
             (loop_ctx.janitor_rotations, loop_ctx.janitor_failures, loop_ctx.janitor_degraded);
         drop(loop_ctx);
         writer.close().map_err(|e| e.to_string())?;
+        if shutdown_requested {
+            println!("server-diag: shutdown requested — slice closed; exiting");
+            return Ok(());
+        }
         // Warden retention/floor pass over all diag artifacts + text logs.
         let fs_warden = FsWarden { diag_dir: out_dir.clone(), text_paths: janitor_paths.clone() };
         let wparams = WardenParams {

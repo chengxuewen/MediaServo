@@ -16,6 +16,7 @@ pub mod templates;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use reap::{DirectReason, LiveProc, ProcKind, ReapStep, StepOutcome};
 
@@ -1018,6 +1019,33 @@ fn cmd_stop(args: &mut dyn Iterator<Item = String>) -> i32 {
     }
 }
 
+/// Stop order (pure): non-diag apps first, diag absolutely last (D6 parity).
+fn order_stop_names(names: &[String]) -> Vec<String> {
+    let diag = templates::AppKind::Diag.name();
+    let mut out = names.to_vec();
+    out.sort_by_key(|n| *n == diag);
+    out
+}
+
+fn wait_server_app_stopped(dir: &Path, name: &str) -> bool {
+    let deadline =
+        Instant::now() + Duration::from_secs(mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS);
+    loop {
+        match inspect::running_app_names(dir) {
+            Ok(running) if !running.iter().any(|n| n == name) => return true,
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("stop: app state query failed while waiting for {name}: {e}");
+                return false;
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn stop_cluster(dir: &Path) -> i32 {
     let names = match inspect::list_registered_apps(dir) {
         Ok(n) => n,
@@ -1032,10 +1060,29 @@ fn stop_cluster(dir: &Path) -> i32 {
         }
     };
     let mut failed = 0;
-    for name in &names {
+    let running = inspect::running_app_names(dir).unwrap_or_default();
+    let ordered = order_stop_names(&running);
+    for name in &ordered {
+        if name == &templates::AppKind::Diag.name() {
+            println!("stop: stopping diag app {name} last");
+        }
+        let started = Instant::now();
         if run_oxmgr(Some(dir), &["stop", name]) != 0 {
             failed = 1;
         }
+        if mediaservo_diag::shutdown::stop_timeout_exceeded(started.elapsed()) {
+            eprintln!(
+                "stop: ERROR {name} exceeded {}s stop timeout — forced kill",
+                mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
+            );
+            failed = 1;
+        }
+        if !wait_server_app_stopped(dir, name) {
+            eprintln!("stop: ERROR timeout waiting for {name} to exit");
+            failed = 1;
+        }
+    }
+    for name in &names {
         if run_oxmgr(Some(dir), &["delete", name]) != 0 {
             failed = 1;
         }
@@ -1049,6 +1096,19 @@ fn stop_cluster(dir: &Path) -> i32 {
         eprintln!(
             "stop: instance daemon stop command did not succeed (it may have exited on its own)"
         );
+    }
+    // D6 parity stop contract: residual .mcap.tmp after graceful stop is failure.
+    if let Some(diag_out) =
+        mediaservo_diag::paths::diag_out_dir_from_config(&dir.join("etc").join("server.yaml"))
+    {
+        let residual = mediaservo_diag::recovery::stale_slice_temp_count(&diag_out);
+        if residual > 0 {
+            eprintln!(
+                "stop: ERROR {residual} stale .mcap.tmp file(s) remain in {} — graceful diag shutdown incomplete",
+                diag_out.display()
+            );
+            failed = 1;
+        }
     }
     if failed == 0 {
         // B2 ownership-attribution self-verification: poll the three ports for <=5s -- our leftover = failure, stranger holding the port = WARN + success.
@@ -1380,8 +1440,19 @@ fn verify_ports_attribution(ports: &[u16], reaped: &[u32], dir: &Path) -> bool {
 
 fn stop_cluster_in(od: &Path) {
     if let Ok(names) = inspect::list_registered_apps(od) {
+        let running = inspect::running_app_names(od).unwrap_or_default();
+        for name in order_stop_names(&running) {
+            let started = Instant::now();
+            let _ = run_oxmgr(Some(od), &["stop", &name]);
+            if mediaservo_diag::shutdown::stop_timeout_exceeded(started.elapsed()) {
+                eprintln!(
+                    "stop: WARN {name} exceeded {}s stop timeout — forced kill",
+                    mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
+                );
+            }
+            let _ = wait_server_app_stopped(od, &name);
+        }
         for name in &names {
-            let _ = run_oxmgr(Some(od), &["stop", name]);
             let _ = run_oxmgr(Some(od), &["delete", name]);
         }
         let _ = run_oxmgr(Some(od), &["daemon", "stop"]);
@@ -2148,6 +2219,27 @@ mod tests {
         // Unknown flag rejected
         let mut e = ["--dir".to_string()].into_iter();
         assert!(parse_stop_args(&mut e).is_err());
+    }
+
+    #[test]
+    fn stop_order_places_diag_last() {
+        let diag = templates::AppKind::Diag.name();
+        let names = vec![
+            diag.clone(),
+            templates::AppKind::Server.name(),
+            templates::AppKind::Web.name(),
+            templates::AppKind::Weaknet.name(),
+        ];
+        let out = order_stop_names(&names);
+        assert_eq!(out.last(), Some(&diag), "diag must be stopped last: {out:?}");
+        assert_eq!(
+            &out[..out.len() - 1],
+            &[
+                templates::AppKind::Server.name(),
+                templates::AppKind::Web.name(),
+                templates::AppKind::Weaknet.name()
+            ]
+        );
     }
 
     #[test]

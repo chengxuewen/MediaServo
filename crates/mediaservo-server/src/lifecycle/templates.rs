@@ -230,6 +230,8 @@ diag:
     janitor_max_bytes: 1048576
     janitor_max_generations: 3
     janitor_period_secs: 5
+    # periodic fsync: default 1s; 0=off; legal 0..=3600; next slice
+    fsync_interval_secs: 1
 "#;
 
 /// devices.yaml empty-registry template (prod-safe -- no placeholder devices; registration goes through the admin API, C33).
@@ -344,9 +346,10 @@ pub fn render_oxfile(
     path_safe::push_flag(&mut server_cmd, "--config", &cfg);
     path_safe::push_flag(&mut server_cmd, "--token", &format!("{dir}/etc/link/server.token"));
     out.push_str(&format!(
-        "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\n",
+        "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\nstop_timeout_secs = {}\n",
         t(&server_app),
-        t(&server_cmd)
+        t(&server_cmd),
+        mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
     ));
     if !server_env.is_empty() {
         out.push_str("[apps.env]\n");
@@ -368,9 +371,10 @@ pub fn render_oxfile(
     path_safe::push_flag(&mut web_cmd, "--config", &format!("{dir}/etc/Caddyfile"));
     path_safe::push_flag(&mut web_cmd, "--adapter", "caddyfile");
     out.push_str(&format!(
-        "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\n",
+        "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\nstop_timeout_secs = {}\n",
         t(&web_app),
-        t(&web_cmd)
+        t(&web_cmd),
+        mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
     ));
     push_logs(&mut out, &web_app, &log_dir);
     // weaknet-serve third entry (D2) -- **conditional-rendering duty pinned here [M-1]**: the single presence check = scanning
@@ -388,9 +392,10 @@ pub fn render_oxfile(
         path_safe::push_flag(&mut wnet_cmd, "--token-file", &format!("{dir}/run/weaknet.token"));
         let wnet_app = AppKind::Weaknet.name();
         out.push_str(&format!(
-            "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\n",
+            "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\nstop_timeout_secs = {}\n",
             t(&wnet_app),
-            t(&wnet_cmd)
+            t(&wnet_cmd),
+            mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
         ));
         // Single-state contract [bF8/lck-F3]: the oxmgr unit does not inherit CLI env -- WEAKNET_STATEDIR (the first env in weaknet
         // state.rs's resolution chain, not WEAKNET_HOME [BA-5 correction]) is baked to {dir}/run/weaknet,
@@ -414,9 +419,10 @@ pub fn render_oxfile(
         let mut dcmd = path_safe::quote_oxmgr_arg(&sdiag_path) + " run";
         path_safe::push_flag(&mut dcmd, "--config", &cfg);
         out.push_str(&format!(
-            "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\n",
+            "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\nstop_timeout_secs = {}\n",
             t(&diag_app),
-            t(&dcmd)
+            t(&dcmd),
+            mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
         ));
         push_logs(&mut out, &diag_app, &log_dir);
     }
@@ -886,9 +892,7 @@ pub fn render_admin_account(user: &str, password: &str) -> String {
 
 /// server.yaml text -> listen.port (parse failure None -- the caller decides fallback/error).
 pub fn parse_listen_port(yaml: &str) -> Option<u16> {
-    mediaservo_server::config_loader::load_static_server_config(yaml)
-        .ok()
-        .map(|c| c.listen.port)
+    mediaservo_server::config_loader::load_static_server_config(yaml).ok().map(|c| c.listen.port)
 }
 
 /// Caddyfile text -> site port (the first `:NNNN` line; compatible with both render and hand edits).
@@ -1552,7 +1556,8 @@ mod tests {
         assert_eq!(DEFAULT_WEB_PORT, 8080);
         use mediaservo_common::config::{ServerConfig, SfuConfig, WebConfig};
         let cfg: ServerConfig =
-            mediaservo_server::config_loader::load_static_server_config("listen: {}").expect("parse");
+            mediaservo_server::config_loader::load_static_server_config("listen: {}")
+                .expect("parse");
         assert_eq!(cfg.sfu, SfuConfig::default());
         assert_eq!(cfg.sfu.port, None);
         assert_eq!(cfg.sfu.weaknet_port, None);
@@ -1614,8 +1619,8 @@ diag:
         // The template (with the new comment block) parses OK and all new keys are None + round-trip equal
         use mediaservo_common::config::ServerConfig;
         let yaml = render_server_yaml("p", "j");
-        let cfg: ServerConfig =
-            mediaservo_server::config_loader::load_static_server_config(&yaml).expect("template must parse");
+        let cfg: ServerConfig = mediaservo_server::config_loader::load_static_server_config(&yaml)
+            .expect("template must parse");
         assert_eq!(cfg.web.port, None);
         assert_eq!(cfg.web.static_root, None);
         assert_eq!(cfg.sfu.port, None);
@@ -1687,7 +1692,8 @@ diag:
         assert_eq!(cfg.diag, Some(mediaservo_common::config::ServerDiagConfig::default()));
         let tpl = render_server_yaml("p", "j");
         let tcfg: mediaservo_common::config::ServerConfig =
-            mediaservo_server::config_loader::load_static_server_config(&tpl).expect("template parses");
+            mediaservo_server::config_loader::load_static_server_config(&tpl)
+                .expect("template parses");
         assert_eq!(tcfg.diag, Some(mediaservo_common::config::ServerDiagConfig::default()));
     }
 
@@ -1713,6 +1719,13 @@ diag:
         assert!(yes.contains("--config"));
         assert!(!yes.contains("--runtime"), "runtime lives in the main server.yaml");
         assert!(yes.contains("--token"));
+        let apps = yes.matches("[[apps]]").count();
+        assert!(apps > 0);
+        assert_eq!(
+            yes.matches("stop_timeout_secs = 5").count(),
+            apps,
+            "every app must carry bounded stop timeout: {yes}"
+        );
         // migration expected-state detects missing diag entry and missing --token
         let tok = yes.replace("--token", "--no-token");
         assert!(oxfile_expected_state_mismatch(
@@ -1741,5 +1754,19 @@ diag:
             Some(&server_diag_product()),
             true
         ));
+    }
+
+    #[test]
+    fn server_template_documents_fsync_interval_and_comment() {
+        assert!(SERVER_YAML_TEMPLATE.contains("fsync_interval_secs: 1"));
+        assert!(SERVER_YAML_TEMPLATE.contains("default 1s"));
+        assert!(SERVER_YAML_TEMPLATE.contains("0=off"));
+        assert!(SERVER_YAML_TEMPLATE.contains("0..=3600"));
+        let rendered = SERVER_YAML_TEMPLATE
+            .replace("__PSK__", "test-psk-0123456789")
+            .replace("__JWT__", "test-jwt-secret");
+        let cfg = mediaservo_server::config_loader::load_static_server_config(&rendered)
+            .expect("server template parses");
+        assert!(cfg.diag.is_some(), "template carries diag section");
     }
 }

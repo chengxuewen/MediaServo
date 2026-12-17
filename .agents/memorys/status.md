@@ -448,3 +448,11 @@
 - diag 默认路径 `var/diag`→`run/diag`，`diag-capture`→`run/diag-capture`（`capture_dir` 单源、init 建目录 0700、compose 5 卷、docs 34/35 同步）；live `out/server` 已迁移，`var` 已清空删除。
 - 评审阻塞修复（用户裁决 A / D315）：`--no-web` 只去 web、保留 weaknet+diag；失败检测按 `expected_apps` 过滤；提示语/logs/测试/注释已收口。
 - 验证：lifecycle 110、common 158、diag 103、server_diag_e2e 通过；clippy clean；live status exit 0 + run/diag 出片；compose YAML+安全门通过。未做：Docker 镜像重建、live `--no-web` e2e（同机 iceoryx 总线冲突）。
+
+## 2026-12-17: diag-slice-crash-resilience 实施与代码评审收口（未提交）
+
+- T1–T7 全部落地：mediaservo-diag 共享 `.mcap.tmp` salvage/quarantine（官方 mcap streaming reader + CRC 预校验 + 有界扫描）、host/server 启动自动恢复、`diag.runtime.fsync_interval_secs` 默认 1s/0 关闭、SliceWriter 目录 fsync + sync_data seam、host/server SIGTERM/SIGINT 优雅 close（250ms drain）、host/server 有序停机（非 diag→diag 最后）与 5s 有界等待。
+- 代码评审 R1–R7 全 A（user-adjudicated one by one）：FrameBus SystemInFlux 1s 指数退避重试、metadata 16MiB 聚合上限、残留计数统一 owned 普通文件、recovering temp 启动清理、所有 app stop_timeout_secs=5 + 耗时强杀判定、注释归属、证据回写（见 `docs/plans/diag-slice-crash-resilience/evidence/crash-recovery-2026-12-17.md` §6）。
+- 验证：diag lib 130 + tests 1；host lib 202；server lib 225/3 ignored + bin 117；link retry 单测；host_stop_shutdown 3；server_diag_e2e 隔离 root 连续 3 轮 3 passed；e2e-diag/e2e-server-diag exit 0；clippy diag/link clean；agents check/DOC-LINKS/diff check ✓。
+- 记忆七笔：PIT-330（mcap Writer Drop 自动 finish 破坏 crash fixture）、PIT-331（oxmgr 超时强杀 rc=0）、PIT-332（SystemInFlux 25ms 重试窗口过短）、PIT-333（sibling 旧 oxmgr 覆盖 PATH）、PIT-334（复用已有仓库目录后 rm -rf 误删 tracked server.conf）；C83（单条+聚合资源上限）、C84（诊断临时文件 owned 普通文件范围统一）。
+- 仍挂账：改动未提交/未推送；quarantine 无自动清理策略；Jetson/慢盘 fsync/stop 边界待真机；既有 `translate.rs` 6 项旧断言失败与 host clippy 4 项基线告警不在本轮。

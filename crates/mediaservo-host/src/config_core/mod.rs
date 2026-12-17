@@ -589,12 +589,14 @@ fn remove_quiet(p: &Path) {
 }
 
 /// step3 order (pure): consumers (streamer/audio/controller/emergency/recorder) first,
-/// then producers (capturer), agent last (only CliRun ever carries it — apply swaps the
-/// agent declaratively instead, never via the teardown loop).
-fn order_teardown(names: &[String]) -> Vec<String> {
+/// then producers (capturer), agent, and diag absolutely last (D5: diag keeps
+/// recording the last producer logs and closes its current slice last).
+pub fn order_teardown(names: &[String]) -> Vec<String> {
     const CONSUMER_BASES: [&str; 5] = ["streamer", "audio", "controller", "emergency", "recorder"];
     let rank = |n: &String| -> u8 {
-        if n.ends_with("agent") {
+        if n.ends_with("diag") {
+            4
+        } else if n.ends_with("agent") {
             3
         } else if CONSUMER_BASES.iter().any(|b| n.contains(b)) {
             0
@@ -731,20 +733,22 @@ mod tests {
     }
 
     #[test]
-    fn order_teardown_consumers_then_producers_agent_last() {
+    fn order_teardown_consumers_then_producers_agent_then_diag_last() {
         let names = s(&[
             "host-capturer-cam0",
             "msrtc-agent",
             "msrtc-streamer-t1",
             "msrtc-audio",
             "msrtc-controller",
+            "host-diag",
         ]);
         let out = order_teardown(&names);
-        assert_eq!(out.last().unwrap(), "msrtc-agent");
+        assert_eq!(out.last().unwrap(), "host-diag", "diag must be absolutely last");
         let idx = |n: &str| out.iter().position(|x| x == n).unwrap();
         assert!(idx("msrtc-streamer-t1") < idx("host-capturer-cam0"));
         assert!(idx("msrtc-audio") < idx("host-capturer-cam0"));
         assert!(idx("msrtc-controller") < idx("msrtc-agent"));
+        assert!(idx("msrtc-agent") < idx("host-diag"));
     }
 
     fn survivor(pid: u32, first_arg: &str, owner: &str) -> SurvivorInfo {

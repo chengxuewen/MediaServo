@@ -153,6 +153,10 @@ pub struct DiagRuntimeConfig {
     /// Janitor: cycle period (seconds).
     #[serde(default = "default_janitor_period")]
     pub janitor_period_secs: u64,
+    /// Periodic `sync_data()` of the open slice (seconds): default 1, `0`
+    /// disables, legal range 0..=3600; applies from the next slice window.
+    #[serde(default = "default_fsync_interval")]
+    pub fsync_interval_secs: u64,
 }
 
 impl Default for DiagRuntimeConfig {
@@ -164,6 +168,7 @@ impl Default for DiagRuntimeConfig {
             janitor_max_bytes: default_janitor_max_bytes(),
             janitor_max_generations: default_janitor_gens(),
             janitor_period_secs: default_janitor_period(),
+            fsync_interval_secs: default_fsync_interval(),
         }
     }
 }
@@ -185,6 +190,9 @@ fn default_janitor_gens() -> u32 {
 }
 fn default_janitor_period() -> u64 {
     5
+}
+fn default_fsync_interval() -> u64 {
+    1
 }
 
 impl DiagRuntimeConfig {
@@ -208,6 +216,9 @@ impl DiagRuntimeConfig {
         }
         if self.log_debug_ttl == 0 || self.log_debug_ttl > 86400 {
             return Err("diag.runtime log_debug_ttl must be in 1..=86400".into());
+        }
+        if self.fsync_interval_secs > 3600 {
+            return Err("diag.runtime fsync_interval_secs must be in 0..=3600".into());
         }
         Ok(())
     }
@@ -394,6 +405,26 @@ mod tests {
         let c = DiagRuntimeConfig { log_debug_ttl: 86400, ..Default::default() };
         assert!(c.validate().is_ok());
     }
+
+    #[test]
+    fn runtime_fsync_interval_defaults_zero_and_range() {
+        assert_eq!(DiagRuntimeConfig::default().fsync_interval_secs, 1);
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "diag:\n  runtime:\n    fsync_interval_secs: 2\n",
+        )
+        .unwrap();
+        assert_eq!(extract_diag_runtime(&doc).unwrap().fsync_interval_secs, 2);
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str("diag:\n  runtime:\n    log_level: info\n").unwrap();
+        assert_eq!(extract_diag_runtime(&doc).unwrap().fsync_interval_secs, 1);
+        let c = DiagRuntimeConfig { fsync_interval_secs: 0, ..Default::default() };
+        assert!(c.validate().is_ok(), "0 disables periodic fsync");
+        let c = DiagRuntimeConfig { fsync_interval_secs: 3600, ..Default::default() };
+        assert!(c.validate().is_ok());
+        let c = DiagRuntimeConfig { fsync_interval_secs: 3601, ..Default::default() };
+        let e = c.validate().unwrap_err();
+        assert!(e.contains("fsync_interval_secs"), "error names field: {e}");
+    }
 }
 
 /// Unique conversion from the server-specific config to the shared kernel
@@ -450,12 +481,15 @@ sample_interval_secs: {}\n\
 # text-log janitor external-rename cap (bytes) / retained generations / cycle secs\n\
 janitor_max_bytes: {}\n\
 janitor_max_generations: {}\n\
-janitor_period_secs: {}\n",
+janitor_period_secs: {}\n\
+# periodic sync_data of the open slice: default 1s, 0 = disabled, range 0..=3600 (next slice)\n\
+fsync_interval_secs: {}\n",
         d.log_level,
         d.log_debug_ttl,
         d.sample_interval_secs,
         d.janitor_max_bytes,
         d.janitor_max_generations,
-        d.janitor_period_secs
+        d.janitor_period_secs,
+        d.fsync_interval_secs
     )
 }

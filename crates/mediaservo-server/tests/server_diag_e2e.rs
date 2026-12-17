@@ -82,8 +82,7 @@ fn server_diag_records_bus_topics_into_readable_slice() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    signal_term_and_wait(&mut child);
     let slice = slice.expect("server-diag must close a slice");
     let file = std::fs::File::open(&slice).unwrap();
     let mut topics = std::collections::HashSet::new();
@@ -96,4 +95,180 @@ fn server_diag_records_bus_topics_into_readable_slice() {
     assert!(topics.contains("/diag/audit"), "topics: {topics:?}");
     assert!(topics.contains("/diag/log/server"), "topics: {topics:?}");
     assert!(topics.contains("/diag/rooms"), "topics: {topics:?}");
+}
+
+fn write_server_config(root: &std::path::Path, slice_secs: u64) {
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    std::fs::write(
+        root.join("etc/server.yaml"),
+        format!(
+            "listen: {{host: 127.0.0.1, port: 19876}}\nroom_capacity: 10\nrate_limit: 100\ndiag:\n  enabled: true\n  out_dir: \"run/diag\"\n  slice_duration_secs: {slice_secs}\n  slice_size_bytes: 1048576\n  quota_bytes: 16777216\n  floor_bytes: 1048576\n  retention_secs: 3600\n  lock_budget_bytes: 1048576\n  runtime:\n    log_level: info\n    log_debug_ttl: 300\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 5\n    fsync_interval_secs: 1\n"
+        ),
+    )
+    .unwrap();
+}
+
+fn signal_term_and_wait(child: &mut std::process::Child) {
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn attach_test_bus() -> (
+    mediaservo_link::FrameBus,
+    Vec<u8>,
+) {
+    let token_bytes = test_token();
+    let (vk, token) = TokenFile::decode(&token_bytes).unwrap();
+    let bus = FrameBus::attach("", &token, &vk).unwrap();
+    (bus, token_bytes)
+}
+
+fn write_crashed_tmp(path: &std::path::Path) {
+    use std::io::Write as _;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .unwrap();
+    let mut w = mcap::WriteOptions::new()
+        .chunk_size(Some(4096))
+        .compression(Some(mcap::Compression::Lz4))
+        .create(std::io::BufWriter::new(file))
+        .unwrap();
+    let ch = w.add_channel(0, "/diag/system", "application/json", &Default::default()).unwrap();
+    for i in 0..2u64 {
+        w.write_to_known_channel(
+            &mcap::records::MessageHeader {
+                channel_id: ch,
+                sequence: i as u32,
+                log_time: i + 1,
+                publish_time: i + 1,
+            },
+            b"{}",
+        )
+        .unwrap();
+    }
+    w.flush().unwrap();
+    let mut inner = w.into_inner();
+    inner.flush().unwrap();
+}
+
+#[test]
+fn server_diag_startup_recovers_and_quarantines_stale_temps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_server_config(root, 60);
+    let out_dir = root.join("run/diag");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let good = out_dir.join("stale-000001.mcap.tmp");
+    write_crashed_tmp(&good);
+    let bad = out_dir.join("broken.mcap.tmp");
+    std::fs::write(&bad, b"not an mcap").unwrap();
+    let _bus_and_token = attach_test_bus();
+    let log_path = root.join("run/diag.log");
+    let out = std::fs::File::create(&log_path).unwrap();
+    let err = out.try_clone().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_server-diag"))
+        .args(["run", "--config", root.join("etc/server.yaml").to_str().unwrap()])
+        .stdout(std::process::Stdio::from(out))
+        .stderr(std::process::Stdio::from(err))
+        .spawn()
+        .expect("spawn server-diag");
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline
+        && !(out_dir.join("stale-000001.mcap").exists()
+            && out_dir.join("quarantine/broken.mcap.tmp").exists())
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    signal_term_and_wait(&mut child);
+    assert!(!good.exists(), "recovered tmp must be consumed");
+    assert!(!bad.exists(), "unrecoverable tmp must move to quarantine");
+    assert!(out_dir.join("quarantine/broken.mcap.tmp").exists());
+    let recovered = out_dir.join("stale-000001.mcap");
+    assert!(recovered.exists(), "recovered mcap missing; log: {}", std::fs::read_to_string(&log_path).unwrap_or_default());
+    let file = std::fs::File::open(&recovered).unwrap();
+    let count = mcap::io::MessageReader::new(std::io::BufReader::new(file))
+        .filter(Result::is_ok)
+        .count();
+    assert_eq!(count, 2, "recovered slice must preserve messages");
+    let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(log_text.contains("startup recovery recovered=1 quarantined=1"), "log: {log_text}");
+}
+
+#[test]
+fn server_diag_sigterm_closes_current_slice_and_exits_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_server_config(root, 60);
+    let _bus_and_token = attach_test_bus();
+    let log_path = root.join("run/diag-term.log");
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    let out = std::fs::File::create(&log_path).unwrap();
+    let err = out.try_clone().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_server-diag"))
+        .args(["run", "--config", root.join("etc/server.yaml").to_str().unwrap()])
+        .stdout(std::process::Stdio::from(out))
+        .stderr(std::process::Stdio::from(err))
+        .spawn()
+        .expect("spawn server-diag");
+    let out_dir = root.join("run/diag");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let has_tmp = || {
+        std::fs::read_dir(&out_dir).ok().is_some_and(|rd| {
+            rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".mcap.tmp"))
+        })
+    };
+    while Instant::now() < deadline && !has_tmp() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(has_tmp(), "server-diag never opened a slice; log: {}", std::fs::read_to_string(&log_path).unwrap_or_default());
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        if let Ok(Some(s)) = child.try_wait() {
+            break Some(s);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.is_some_and(|s| s.success()), "server-diag must exit 0 after SIGTERM: {status:?}; log: {}", std::fs::read_to_string(&log_path).unwrap_or_default());
+    assert!(!has_tmp(), "SIGTERM must close current .tmp slice");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("mcap"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "closed slice missing");
+    let total: usize = files
+        .iter()
+        .map(|p| {
+            let f = std::fs::File::open(p).unwrap();
+            mcap::io::MessageReader::new(std::io::BufReader::new(f))
+                .filter(Result::is_ok)
+                .count()
+        })
+        .sum();
+    assert!(total > 0, "closed slice must carry readable messages");
+    let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(log_text.contains("shutdown requested"), "log: {log_text}");
 }

@@ -768,10 +768,7 @@ fn removed_apps(live: &[String], desired: &[String]) -> Vec<String> {
     live.iter().filter(|n| !desired.contains(n)).cloned().collect()
 }
 
-/// App names in the host namespace from oxmgr list --json (removal cleanup + host stop fallback).
-/// env shares its source with oxmgr_apply (per-instance daemon port isolation) — without env it connects to the default daemon
-/// (empty list → the removal path silently no-ops; PIT-121 same-class proven).
-pub fn live_host_apps(env: &[(String, String)]) -> Result<Vec<String>, String> {
+fn list_host_apps(env: &[(String, String)], running_only: bool) -> Result<Vec<String>, String> {
     let out = oxmgr_cmd_with_env(env)
         .args(["list", "--json"])
         .output()
@@ -793,14 +790,30 @@ pub fn live_host_apps(env: &[(String, String)]) -> Result<Vec<String>, String> {
                     p.get("namespace").and_then(|n| n.as_str())
                         == Some(mediaservo_common::brand::media_brand().namespace)
                 })
+                .filter(|p| {
+                    !running_only
+                        || p.get("status").and_then(|s| s.as_str()).unwrap_or("") == "running"
+                })
                 .filter_map(|p| p.get("name").and_then(|n| n.as_str()).map(String::from))
                 .collect()
         })
         .unwrap_or_default())
 }
 
+/// App names in the host namespace from oxmgr list --json (removal cleanup + host stop fallback).
+/// env shares its source with oxmgr_apply (per-instance daemon port isolation) — without env it connects to the default daemon
+/// (empty list → the removal path silently no-ops; PIT-121 same-class proven).
+pub fn live_host_apps(env: &[(String, String)]) -> Result<Vec<String>, String> {
+    list_host_apps(env, false)
+}
+
+/// Running app names in the host namespace (stopped-but-not-deleted rows excluded).
+pub fn running_host_apps(env: &[(String, String)]) -> Result<Vec<String>, String> {
+    list_host_apps(env, true)
+}
+
 /// Parse the oxfile [[apps]].name list (the desired side of the removal diff).
-pub(crate) fn oxfile_app_names(path: &Path) -> Result<Vec<String>, String> {
+pub fn oxfile_app_names(path: &Path) -> Result<Vec<String>, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("read {} failed: {e}", path.display()))?;
     let val: toml::Value =
@@ -1419,10 +1432,11 @@ fn push_app(
     log_dir: Option<&str>,
 ) {
     out.push_str(&format!(
-        "[[apps]]\nname = {}\ncommand = {}\nrestart_policy = {}\nrestart_delay_secs = {RESTART_DELAY_SECS}\n",
+        "[[apps]]\nname = {}\ncommand = {}\nrestart_policy = {}\nrestart_delay_secs = {RESTART_DELAY_SECS}\nstop_timeout_secs = {}\n",
         path_safe::toml_string(name),
         path_safe::toml_string(command),
-        path_safe::toml_string(restart_policy)
+        path_safe::toml_string(restart_policy),
+        mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
     ));
     // D-H13 + PIT: absolute log paths (instance run/logs) — OxMgr resolves relative paths against the daemon cwd,
     // and a leftover daemon with misaligned reuse yields failed to create ./run/logs; the pathless variant (doctor) keeps them relative.
@@ -1756,13 +1770,16 @@ sources:
 
     #[test]
     fn oxfile_wires_remote_server_and_psk() {
-        let cfg = "host:\n  device_id: \"x\"\nsignaling:\n  server_url: \"ws://192.168.2.127:9800/ws\"\n  psk: \"prod-psk\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n";
+        let cfg = "signaling:\n  server_url: \"ws://192.168.2.127:9800/ws\"\n  psk: \"prod-psk\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n";
         let ox = to_oxfile(cfg).unwrap();
         let agent = argv_line(&ox, &app_name("agent"));
         assert!(agent.contains("--remote ws://192.168.2.127:9800/ws"), "agent: {agent}");
         assert!(agent.contains("--psk prod-psk"), "agent: {agent}");
         // unset → not generated (agent builtin default)
-        let ox2 = to_oxfile("host:\n  device_id: \"x\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n").unwrap();
+        let ox2 = to_oxfile(
+            "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n",
+        )
+        .unwrap();
         assert!(!argv_line(&ox2, &app_name("agent")).contains("--remote"));
         assert!(!ox2.contains("--psk"));
     }
@@ -2524,10 +2541,7 @@ defaults:
             "the legacy compat key stays out of the shared layer"
         );
         // the top level does not deny: existing yaml keys outside HostConfig (host:/control: etc.) must still parse
-        assert!(
-            camera_configs("host:\n  device_id: \"x\"\ncontrol:\n  enabled: false\nsources: []\n")
-                .is_ok()
-        );
+        assert!(camera_configs("control:\n  enabled: false\nsources: []\n").is_ok());
     }
     // ── V5 [control].hmac_key_file render injection ──
 
@@ -2723,6 +2737,35 @@ control:
         assert!(
             rendered.contains(&config.to_string_lossy().into_owned()),
             "rendered apps must point at the same config path"
+        );
+    }
+
+    #[test]
+    fn host_template_documents_fsync_interval_and_stays_80_columns() {
+        let t = include_str!("host.yaml.template");
+        assert!(t.contains("fsync_interval_secs: 1"), "missing fsync field: {t}");
+        assert!(t.contains("default 1s"), "missing default comment");
+        assert!(t.contains("0=off"), "missing 0=off comment");
+        assert!(t.contains("0..=3600"), "missing legal range comment");
+        assert!(
+            t.lines().all(|l| l.chars().count() <= 80),
+            "host.yaml.template must stay within 80 columns"
+        );
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str("diag:\n  runtime:\n    fsync_interval_secs: 1\n").unwrap();
+        let rt = mediaservo_diag::config::extract_diag_runtime(&doc).unwrap();
+        assert_eq!(rt.fsync_interval_secs, 1);
+    }
+
+    #[test]
+    fn every_oxfile_app_renders_bounded_stop_timeout() {
+        let ox = to_oxfile(CFG_V0).unwrap();
+        let apps = ox.matches("[[apps]]").count();
+        assert!(apps > 0);
+        assert_eq!(
+            ox.matches("stop_timeout_secs = 5").count(),
+            apps,
+            "every app must carry one bounded stop timeout: {ox}"
         );
     }
 

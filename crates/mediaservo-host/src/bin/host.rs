@@ -554,10 +554,7 @@ fn parse_residue_cli(args: &mut impl Iterator<Item = String>) -> Result<ResidueC
             }
             "--yes" | "--force" | "--allow-live-owner" => {
                 if !cli.clean {
-                    return Err(format!(
-                        "option {} is only valid for `residue clean`",
-                        tokens[i]
-                    ));
+                    return Err(format!("option {} is only valid for `residue clean`", tokens[i]));
                 }
                 match tokens[i].as_str() {
                     "--yes" => cli.yes = true,
@@ -651,7 +648,10 @@ fn format_core_outcome(
     let mut err = Vec::new();
     let code = match o {
         Outcome::Applied { hash } => {
-            out.push(format!("{verb}: applied — fingerprint {} live and reconciled", short12(hash)));
+            out.push(format!(
+                "{verb}: applied — fingerprint {} live and reconciled",
+                short12(hash)
+            ));
             0
         }
         Outcome::NoOp { hash } => {
@@ -683,11 +683,7 @@ fn format_core_outcome(
     (out, err, code)
 }
 
-fn report_core_outcome(
-    verb: &str,
-    dir: &Path,
-    o: &mediaservo_host::config_core::Outcome,
-) -> i32 {
+fn report_core_outcome(verb: &str, dir: &Path, o: &mediaservo_host::config_core::Outcome) -> i32 {
     let (out, err, code) = format_core_outcome(verb, dir, o);
     for line in out {
         println!("{line}");
@@ -706,7 +702,8 @@ fn format_stop_survivors(
 ) -> (Vec<String>, bool) {
     let mut lines = Vec::new();
     for sv in survivors {
-        lines.push(format!("stop: SURVIVOR pid={} exe={} owner={}", sv.pid, sv.first_arg, sv.owner));
+        lines
+            .push(format!("stop: SURVIVOR pid={} exe={} owner={}", sv.pid, sv.first_arg, sv.owner));
     }
     if !survivors.is_empty() {
         lines.push(mediaservo_host::residue::residue_hint(prog, dir));
@@ -904,7 +901,75 @@ fn cmd_restart(args: &mut impl Iterator<Item = String>) -> i32 {
     }
 }
 
-/// `host stop [<dir>]`: `oxmgr stop <oxfile>` + `oxmgr delete <oxfile>` + fallback cleanup of
+fn wait_host_app_stopped(env: &[(String, String)], name: &str) -> bool {
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS);
+    loop {
+        match mediaservo_host::translate::running_host_apps(env) {
+            Ok(running) if !running.iter().any(|n| n == name) => return true,
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("stop: app state query failed while waiting for {name}: {e}");
+                return false;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn stop_running_host_apps_ordered(dir: &Path, env: &[(String, String)]) -> i32 {
+    let running = match mediaservo_host::translate::running_host_apps(env) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("stop: running app query failed: {e}");
+            return 1;
+        }
+    };
+    let mut failed = 0;
+    // Business order is fixed: non-diag (consumers -> capturer -> agent) -> diag last.
+    for name in mediaservo_host::config_core::order_teardown(&running) {
+        if name.ends_with("diag") {
+            println!("stop: stopping diag app {name} last");
+        }
+        let started = std::time::Instant::now();
+        if run_oxmgr_in(Some(dir), &["stop", &name]) != 0 {
+            failed = 1;
+        }
+        if mediaservo_diag::shutdown::stop_timeout_exceeded(started.elapsed()) {
+            eprintln!(
+                "stop: ERROR {name} exceeded {}s stop timeout — forced kill",
+                mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
+            );
+            failed = 1;
+        }
+        if !wait_host_app_stopped(env, &name) {
+            eprintln!("stop: ERROR timeout waiting for {name} to exit");
+            failed = 1;
+        }
+    }
+    failed
+}
+
+fn residual_diag_tmp_failed(dir: &Path) -> bool {
+    let diag_out =
+        mediaservo_host::translate::diag_out_dir_from_config(&dir.join("etc").join("host.yaml"))
+            .unwrap_or_else(|| dir.join("run").join("diag"));
+    let residual = mediaservo_diag::recovery::stale_slice_temp_count(&diag_out);
+    if residual > 0 {
+        eprintln!(
+            "stop: ERROR {residual} stale .mcap.tmp file(s) remain in {} — graceful diag shutdown incomplete",
+            diag_out.display()
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// `host stop [<dir>]`: ordered stop of non-diag -> diag, delete live entries, fallback cleanup of
 /// leftover host-namespace apps (from historical renames / interrupted applies) — the namespace must be empty after stop.
 ///
 /// With no run/oxfile.toml (never applied, or already deleted) → still sweep leftovers; succeed directly if none.
@@ -918,12 +983,28 @@ fn cmd_stop(args: &mut impl Iterator<Item = String>) -> i32 {
     };
     let mut failed = 0;
     let oxfile = dir.join("run").join("oxfile.toml");
+    let env = mediaservo_host::translate::oxmgr_env(&dir);
     if oxfile.exists() {
-        let oxfile = oxfile.to_str().expect("oxfile path utf8");
-        if run_oxmgr_in(Some(&dir), &["stop", oxfile]) != 0 {
+        let oxfile_s = oxfile.to_str().expect("oxfile path utf8");
+        // Parse the desired roster (reuse the oxfile parser); live/running lists
+        // decide what actually needs stopping.
+        if let Err(e) = mediaservo_host::translate::oxfile_app_names(&oxfile) {
+            eprintln!("stop: {e}");
             failed = 1;
         }
-        if run_oxmgr_in(Some(&dir), &["delete", oxfile]) != 0 {
+        let live_all = match mediaservo_host::translate::live_host_apps(&env) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("stop: live app query failed: {e}");
+                failed = 1;
+                Vec::new()
+            }
+        };
+        if stop_running_host_apps_ordered(&dir, &env) != 0 {
+            failed = 1;
+        }
+        // Delete every live entry (including any stopped rows) after the ordered stop.
+        if !live_all.is_empty() && run_oxmgr_in(Some(&dir), &["delete", oxfile_s]) != 0 {
             failed = 1;
         }
     } else {
@@ -931,10 +1012,9 @@ fn cmd_stop(args: &mut impl Iterator<Item = String>) -> i32 {
     }
     // fallback: delete leftover host-namespace apps (left behind outside the oxfile) one by one
     // (same per-instance daemon env — querying the default daemon without env returns empty, making leftover cleanup ineffective)
-    let env = mediaservo_host::translate::oxmgr_env(&dir);
     match mediaservo_host::translate::live_host_apps(&env) {
         Ok(leftovers) => {
-            for name in leftovers {
+            for name in mediaservo_host::config_core::order_teardown(&leftovers) {
                 eprintln!("stop: cleaning leftover app {name}");
                 if run_oxmgr_in(Some(&dir), &["delete", &name]) != 0 {
                     failed = 1;
@@ -945,6 +1025,11 @@ fn cmd_stop(args: &mut impl Iterator<Item = String>) -> i32 {
             eprintln!("stop: leftover query failed: {e}");
             failed = 1;
         }
+    }
+    // D5 stop contract: after graceful stop, leftover .mcap.tmp means diag did
+    // not close its current slice — report ERROR and exit non-zero.
+    if residual_diag_tmp_failed(&dir) {
+        failed = 1;
     }
     if failed == 0 {
         // start-conflict-doctor T4: stop self-proof (poll ≤5s until the family count reaches zero)
@@ -973,8 +1058,7 @@ fn cmd_stop(args: &mut impl Iterator<Item = String>) -> i32 {
     // works on name needles; this verifies against the process table itself. Any surviving
     // family process (brand-aware set, target/ dev binaries excluded) => exit non-zero.
     let survivors = mediaservo_host::conflict::stop_survivors(&dir);
-    let (survivor_lines, any_survivors) =
-        format_stop_survivors(&brand_prog(), &dir, &survivors);
+    let (survivor_lines, any_survivors) = format_stop_survivors(&brand_prog(), &dir, &survivors);
     for line in survivor_lines {
         eprintln!("{line}");
     }

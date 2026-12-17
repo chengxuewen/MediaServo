@@ -15,11 +15,51 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use mcap::{Compression, WriteOptions};
 
 /// Target uncompressed chunk size (Z3 ruling: 256 KiB).
 const CHUNK_TARGET_BYTES: u64 = 256 * 1024;
+
+/// `fsync` a directory entry (persists create/rename across power loss).
+pub(crate) fn fsync_directory(dir: &Path) -> std::io::Result<()> {
+    let f = File::open(dir)?;
+    f.sync_all()
+}
+
+/// Periodic-fsync interval from runtime seconds (`0` = disabled).
+pub fn periodic_sync_interval(secs: u64) -> Option<Duration> {
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+/// Whether a periodic sync is due at `now`.
+pub fn periodic_sync_due(interval: Option<Duration>, last: Instant, now: Instant) -> bool {
+    interval.is_some_and(|i| now.saturating_duration_since(last) >= i)
+}
+
+#[derive(Clone, Copy)]
+struct SyncFns {
+    data: fn(&File) -> std::io::Result<()>,
+    all: fn(&File) -> std::io::Result<()>,
+    dir: fn(&Path) -> std::io::Result<()>,
+}
+
+fn real_sync_data(file: &File) -> std::io::Result<()> {
+    file.sync_data()
+}
+fn real_sync_all(file: &File) -> std::io::Result<()> {
+    file.sync_all()
+}
+fn real_sync_dir(path: &Path) -> std::io::Result<()> {
+    fsync_directory(path)
+}
+
+impl Default for SyncFns {
+    fn default() -> Self {
+        Self { data: real_sync_data, all: real_sync_all, dir: real_sync_dir }
+    }
+}
 
 /// One mcap slice on disk: open (`.tmp`) or closed (readable).
 pub struct SliceWriter {
@@ -28,6 +68,9 @@ pub struct SliceWriter {
     final_path: PathBuf,
     /// The `.tmp` path currently open.
     tmp_path: PathBuf,
+    /// Handle to the same tmp file for periodic `sync_data()`.
+    sync_file: File,
+    sync: SyncFns,
 }
 
 /// Slice-level metadata context (O47 step ①): the metadata map and optional
@@ -73,12 +116,16 @@ impl SliceWriter {
     /// Open a new slice at `final_path` — writes go to `final_path.tmp`
     /// until [`Self::close`] renames it into place.
     pub fn create(final_path: &Path) -> Result<Self, SliceError> {
+        Self::create_with_sync(final_path, SyncFns::default())
+    }
+
+    fn create_with_sync(final_path: &Path, sync: SyncFns) -> Result<Self, SliceError> {
         let mut tmp_path = final_path.as_os_str().to_owned();
         tmp_path.push(".tmp");
         let tmp_path = PathBuf::from(tmp_path);
-        if let Some(parent) = final_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| SliceError::io(parent, e))?;
-        }
+        let parent =
+            final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        std::fs::create_dir_all(parent).map_err(|e| SliceError::io(parent, e))?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -86,11 +133,23 @@ impl SliceWriter {
             .truncate(true)
             .open(&tmp_path)
             .map_err(|e| SliceError::io(&tmp_path, e))?;
+        let sync_file = file.try_clone().map_err(|e| SliceError::io(&tmp_path, e))?;
         let writer = WriteOptions::new()
             .chunk_size(Some(CHUNK_TARGET_BYTES))
             .compression(Some(Compression::Lz4))
             .create(BufWriter::new(file))?;
-        Ok(Self { writer: Some(writer), final_path: final_path.to_path_buf(), tmp_path })
+        if let Err(e) = (sync.dir)(parent) {
+            drop(writer);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(SliceError::io(parent, e));
+        }
+        Ok(Self {
+            writer: Some(writer),
+            final_path: final_path.to_path_buf(),
+            tmp_path,
+            sync_file,
+            sync,
+        })
     }
 
     /// Register a channel (JSON payloads, no schema — ruling 5=A + §1.5).
@@ -160,26 +219,30 @@ impl SliceWriter {
     pub fn close(&mut self) -> Result<(), SliceError> {
         let mut writer = self.writer.take().expect("slice closed twice");
         writer.finish()?;
-        // finish() dropped the BufWriter into the File? No — finish consumes
-        // the Writer<'_, BufWriter<File>> by value and flushes it; recover the
-        // underlying File via the writer's target is not exposed. Instead we
-        // reopen the tmp file for fsync + rename.
+        // finish() consumes the mcap writer + its BufWriter; the cloned handle
+        // persists the flushed bytes to the tail file before rename.
         drop(writer);
-
-        // fsync the .tmp file before rename (must use a fresh handle; the
-        // mcap writer's BufWriter went out with finish()).
-        let f = File::open(&self.tmp_path).map_err(|e| SliceError::io(&self.tmp_path, e))?;
-        f.sync_all().map_err(|e| SliceError::io(&self.tmp_path, e))?;
-        drop(f);
+        (self.sync.all)(&self.sync_file).map_err(|e| SliceError::io(&self.tmp_path, e))?;
 
         std::fs::rename(&self.tmp_path, &self.final_path)
             .map_err(|e| SliceError::io(&self.final_path, e))?;
         // fsync the directory so the rename itself survives power loss
         // (ext4/f2fs both require this; plan §1.6.6).
-        let dir = File::open(self.final_path.parent().unwrap_or_else(|| Path::new(".")))
-            .map_err(|e| SliceError::io(self.final_path.clone(), e))?;
-        dir.sync_all().map_err(|e| SliceError::io(self.final_path.clone(), e))?;
+        let parent = self
+            .final_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        (self.sync.dir)(parent).map_err(|e| SliceError::io(&self.final_path, e))?;
         Ok(())
+    }
+
+    /// Periodically persist the current open slice (after `seal_chunk`).
+    pub fn sync_data(&mut self) -> Result<(), SliceError> {
+        if self.writer.is_none() {
+            return Ok(());
+        }
+        (self.sync.data)(&self.sync_file).map_err(|e| SliceError::io(&self.tmp_path, e))
     }
 
     /// The closed-slice destination path.
@@ -297,6 +360,58 @@ mod tests {
         let att = mcap::read::attachment(&bytes, &summary.attachment_indexes[0]).unwrap();
         assert_eq!(att.name, crate::metadata::CONFIG_ATTACHMENT_NAME);
         assert_eq!(att.data.as_ref(), b"sources: []\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn create_dir_fsync_failure_returns_error_without_open_writer() {
+        fn fail_dir(_: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::other("simulated dir fsync failure"))
+        }
+        let dir = temp_dir();
+        let path = dir.join("slice.mcap");
+        let sync = SyncFns { dir: fail_dir, ..SyncFns::default() };
+        let err = SliceWriter::create_with_sync(&path, sync).err().expect("must fail");
+        assert!(matches!(err, SliceError::Io { .. }), "{err:?}");
+        assert!(!path.exists());
+        assert!(!path.with_extension("mcap.tmp").exists(), "half-open tmp must be removed");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn periodic_sync_seam_and_disabled_interval() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static DATA_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static ALL_CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn count_data(_: &File) -> std::io::Result<()> {
+            DATA_CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn count_all(_: &File) -> std::io::Result<()> {
+            ALL_CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        DATA_CALLS.store(0, Ordering::SeqCst);
+        ALL_CALLS.store(0, Ordering::SeqCst);
+        let dir = temp_dir();
+        let path = dir.join("sync.mcap");
+        let sync = SyncFns { data: count_data, all: count_all, ..SyncFns::default() };
+        let mut sw = SliceWriter::create_with_sync(&path, sync).unwrap();
+        let ch = sw.add_channel("/diag/system").unwrap();
+        sw.write_message(ch, 1, b"{}").unwrap();
+        sw.seal_chunk().unwrap();
+        sw.sync_data().unwrap();
+        sw.sync_data().unwrap();
+        assert_eq!(DATA_CALLS.load(Ordering::SeqCst), 2);
+        sw.close().unwrap();
+        assert_eq!(ALL_CALLS.load(Ordering::SeqCst), 1, "close uses sync_all once");
+        assert_eq!(DATA_CALLS.load(Ordering::SeqCst), 2, "close does not double-sync data");
+
+        let now = Instant::now();
+        let last = now - Duration::from_secs(2);
+        assert!(periodic_sync_due(periodic_sync_interval(1), last, now));
+        assert!(!periodic_sync_due(periodic_sync_interval(5), last, now));
+        assert!(!periodic_sync_due(periodic_sync_interval(0), last, now), "0 disables");
         std::fs::remove_dir_all(&dir).ok();
     }
 

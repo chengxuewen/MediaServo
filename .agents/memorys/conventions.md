@@ -78,6 +78,8 @@
 | C80 | 零分配/零拷贝结论必须由生产路径计数器 + 稳态复用测试支撑，池类单测不等于接入 (2026-12-16) |
 | C81 | server 诊断产物统一放 run/diag 与 run/diag-capture (2026-12-17) |
 | C82 | 进程名册计数断言必须由 expected_process_names/显式名单派生，不写死固定数量 (2026-12-17) |
+| C83 | 恢复/解析器资源上限必须单条、条数、聚合字节三层同时有界 (2026-12-17) |
+| C84 | 诊断临时文件生命周期统一 owned 普通文件范围：恢复/隔离/残留检查/派生临时清理共用 is_owned_regular_file (2026-12-17) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -993,3 +995,13 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 集成测试断言 oxmgr 进程数量时，不写死历史数字（如 `6`）；必须从 `translate::expected_process_names(cfg)` 或显式含 `host-diag` 的名单派生/对比，roster 默认变化（host-diag 默认启用）时同步更新。
 - **检查**: `grep -rnE 'procs\\.len\\(\\), [0-9]+|expected [0-9]+ processes' crates/mediaservo-host/tests/`；`cargo test -p mediaservo-host --test config_push_e2e --test crash_recovery` 的进程数断言与 `translate::expected_process_names(CFG_V0)` 一致（含 host-diag 为 7）。
 - **来源**: 2026-12-17 host-config-unification 收口：`config_push_e2e.rs:435` 与 `crash_recovery.rs:242` 仍写死 6（5 fixed + capturer），实际因 host-diag 默认启用为 7；本轮只把期望修正为 7 并注明组成，后续改 roster 应直接派生名单。
+
+## C83: 恢复/解析器资源上限必须单条、条数、聚合字节三层同时有界 (2026-12-17)
+- **约束**: 读取损坏/外来 `.tmp`、metadata/attachment 等流式容器时，不能只设单 record 长度上限与条数上限；必须同时限制聚合字节数（本仓 `RECOVERY_MAX_METADATA_BYTES` / `RECOVERY_MAX_ATTACHMENT_BYTES` 各 16MiB），超限标记 lossy 并停止收集，禁止继续累加到无界内存。
+- **检查**: `grep -n 'RECOVERY_MAX_.*_BYTES\|RECOVERY_MAX_METADATA_RECORDS' crates/mediaservo-diag/src/recovery.rs`；`cargo test -p mediaservo-diag --lib recovery::tests::metadata_aggregate_bytes_cap_stops_scan_with_lossy`。
+- **来源**: 2026-12-17 代码评审 R2（256 条×16MiB 理论可累积约 4GiB）；同轮 R3/R4 统一文件范围（见 C84）。
+
+## C84: 诊断临时文件生命周期统一 owned 普通文件范围：恢复/隔离/残留检查/派生临时清理共用 is_owned_regular_file (2026-12-17)
+- **约束**: 启动恢复、quarantine 搬运、stop 残留计数、恢复派生 `.mcap.recovering.tmp` 清理全部只接受当前 euid 拥有、非 symlink 的普通文件；symlink/foreign 既不被删除也不参与 stop 失败判定；残留 `*.mcap.recovering.tmp` 在启动恢复前清理（源 `.mcap.tmp` 保留重试）。
+- **检查**: `grep -n 'is_owned_regular_file' crates/mediaservo-diag/src/recovery.rs`（stale_slice_temp_count 与 recover_stale_slice_temps 均引用）；`cargo test -p mediaservo-diag --lib recovery::tests::stale_count_uses_owned_regular_scope recovery::tests::stale_recovering_temp_cleaned_but_symlink_untouched`。
+- **来源**: 2026-12-17 代码评审 R3/R4；避免 symlink 导致 host stop 永久非零与恢复半成品堆积。

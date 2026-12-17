@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use diag_common::{
     apply_oxfile, first_closed_slice, proc_pid, read_all_messages, read_recoverable_messages,
-    require_oxmgr, sigkill, wait_until,
+    require_oxmgr, sigkill, sigterm, wait_until,
 };
 
 struct ChildGuard(Child);
@@ -175,21 +175,152 @@ fn sigkill_closed_slice_intact_bad_tmp_isolated_and_restart_continues() {
     );
 
     // Restart: must not overwrite the old closed slice, must allocate a new
-    // sequence and close a readable slice while the orphan .tmp remains.
+    // sequence and close a readable slice; startup recovery consumes old .tmp.
+    let old_tmps = tmp_slices(&out_dir);
+    let recovered_candidates: Vec<PathBuf> =
+        old_tmps.iter().map(|p| p.with_extension("")).collect();
     let log2 = inst.join("run/diag-crash2.log");
     let _guard2 = spawn_diag(&config, &log2);
-    let progressed =
-        wait_until(Duration::from_secs(15), || closed_slices(&out_dir).iter().any(|p| p != &first));
+    let is_fresh_slice = |p: &Path| {
+        p != first
+            && !recovered_candidates.contains(&p.to_path_buf())
+            && !read_all_messages(p).is_empty()
+    };
+    let progressed = wait_until(Duration::from_secs(15), || {
+        closed_slices(&out_dir).iter().any(|p| is_fresh_slice(p))
+    });
     assert!(
         progressed,
-        "restart never produced a new closed slice; log: {}",
+        "restart never produced a new readable closed slice; log: {}",
         std::fs::read_to_string(&log2).unwrap_or_default()
     );
-    let new_slice = closed_slices(&out_dir).into_iter().find(|p| p != &first).unwrap();
+    let new_slice = closed_slices(&out_dir).into_iter().find(|p| is_fresh_slice(p)).unwrap();
     assert_ne!(new_slice, first, "restart must not overwrite history");
     let new_msgs = read_all_messages(&new_slice);
     assert!(!new_msgs.is_empty(), "new slice after restart must be readable with messages");
     assert_eq!(read_all_messages(&first).len(), first_before.len());
+    assert!(!tmp_slice.exists(), "startup recovery must consume the old .tmp");
+    let quarantine = out_dir.join("quarantine").join(tmp_slice.file_name().unwrap());
+    let recovered = tmp_slice.with_extension("");
+    assert!(
+        quarantine.exists() || recovered.exists(),
+        "old tmp must be quarantined or recovered (tmp={}, q={}, r={})",
+        tmp_slice.display(),
+        quarantine.display(),
+        recovered.display()
+    );
+}
+
+#[test]
+fn restart_recovers_sealed_tmp_into_readable_mcap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (inst, config) = setup(tmp.path(), 60);
+    let out_dir = inst.join("run/diag");
+    let log = inst.join("run/diag-rec.log");
+    let mut guard = spawn_diag(&config, &log);
+    assert!(
+        wait_until(Duration::from_secs(8), || !tmp_slices(&out_dir).is_empty()),
+        "open slice never appeared; log: {}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
+    std::thread::sleep(Duration::from_millis(3500));
+    sigkill(guard.0.id() as u64);
+    let _ = guard.0.wait();
+    let old_tmps = tmp_slices(&out_dir);
+    assert!(!old_tmps.is_empty(), "SIGKILL must leave stale .tmp slices");
+    let self_tmp = old_tmps
+        .iter()
+        .find(|p| !p.to_string_lossy().contains("-log-"))
+        .expect("self-sample .tmp");
+    let expected_self = self_tmp.with_extension("");
+
+    let log2 = inst.join("run/diag-recover.log");
+    let _guard2 = spawn_diag(&config, &log2);
+    assert!(
+        wait_until(Duration::from_secs(12), || old_tmps.iter().all(|p| !p.exists())),
+        "startup recovery did not consume stale .tmp; log: {}",
+        std::fs::read_to_string(&log2).unwrap_or_default()
+    );
+    let log_text = std::fs::read_to_string(&log2).unwrap_or_default();
+    assert!(log_text.contains("startup recovery recovered="), "summary missing: {log_text}");
+    let recovered_path = if expected_self.exists() {
+        expected_self.clone()
+    } else {
+        let alt = self_tmp.with_file_name(format!(
+            "{}.recovered.1.mcap",
+            self_tmp.file_name().unwrap().to_string_lossy().trim_end_matches(".mcap.tmp")
+        ));
+        verify_or_find_recovered(&out_dir, &self_tmp, alt)
+    };
+    let msgs = read_all_messages(&recovered_path);
+    assert!(!msgs.is_empty(), "recovered slice must carry readable messages: {}", recovered_path.display());
+}
+
+fn verify_or_find_recovered(out_dir: &Path, old_tmp: &Path, alt: PathBuf) -> PathBuf {
+    if alt.exists() {
+        return alt;
+    }
+    // Recovery may choose another sequence if .recovered.1 existed; enumerate.
+    let stem = old_tmp.file_name().unwrap().to_string_lossy().trim_end_matches(".mcap.tmp").to_string();
+    if let Ok(rd) = std::fs::read_dir(out_dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(&format!("{stem}.recovered.")) && name.ends_with(".mcap") {
+                return e.path();
+            }
+        }
+    }
+    let q = out_dir.join("quarantine").join(old_tmp.file_name().unwrap());
+    panic!(
+        "stale tmp neither recovered ({}) nor quarantined ({})",
+        alt.display(),
+        q.display()
+    );
+}
+
+#[test]
+fn sigterm_host_diag_closes_current_slice_and_exits_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (inst, config) = setup(tmp.path(), 60);
+    let out_dir = inst.join("run/diag");
+    let log = inst.join("run/diag-term.log");
+    let mut guard = spawn_diag(&config, &log);
+    assert!(
+        wait_until(Duration::from_secs(8), || !tmp_slices(&out_dir).is_empty()),
+        "open slice never appeared; log: {}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    sigterm(guard.0.id() as u64);
+    let status = wait_child_exit(&mut guard.0, Duration::from_secs(2));
+    assert!(status.is_some_and(|s| s.success()), "host-diag must exit 0 after SIGTERM: {status:?}; log: {}",
+        std::fs::read_to_string(&log).unwrap_or_default());
+    assert!(
+        tmp_slices(&out_dir).is_empty(),
+        "graceful SIGTERM must close all .tmp slices: {:?}",
+        tmp_slices(&out_dir)
+    );
+    let slices = closed_slices(&out_dir);
+    assert!(!slices.is_empty(), "closed slices must exist after SIGTERM");
+    let total: usize = slices.iter().map(|p| read_all_messages(p).len()).sum();
+    assert!(total > 0, "closed slice(s) must carry readable messages");
+    let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(log_text.contains("shutdown requested"), "missing shutdown log: {log_text}");
+}
+
+fn wait_child_exit(child: &mut Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]

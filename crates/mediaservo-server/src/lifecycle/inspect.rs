@@ -347,6 +347,24 @@ pub(super) fn list_registered_apps(dir: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Running app names in this instance daemon (status == "running" only; stopped-but-not-deleted rows excluded).
+pub(super) fn running_app_names(dir: &Path) -> Result<Vec<String>, String> {
+    let ours: Vec<String> = AppKind::ALL.iter().map(|k| k.name()).collect();
+    let ns = server_namespace();
+    let rows = oxmgr_list(dir)?;
+    Ok(rows
+        .iter()
+        .filter(|p| {
+            p.get("namespace").and_then(|n| n.as_str()) == Some(ns.as_str())
+                || p.get("name")
+                    .and_then(|n| n.as_str())
+                    .is_some_and(|n| ours.iter().any(|o| o == n))
+        })
+        .filter(|p| p.get("status").and_then(|s| s.as_str()) == Some("running"))
+        .filter_map(|p| p.get("name").and_then(|n| n.as_str()).map(String::from))
+        .collect())
+}
+
 /// web port drift predicate (T6b 1; after the D-A re-judgment, drift's only alarm channel = doctor). intent = yaml > env >
 /// DEFAULT_WEB_PORT (same chain as init's rendered resolved_ports); product = Caddyfile reverse parse (the start probe's ground truth).
 /// Mismatch -> Some((caddy, intent)). Contract S2.6: Caddyfile absent/parse failure (antique/hand-broken) -> None = skip, no alarm.

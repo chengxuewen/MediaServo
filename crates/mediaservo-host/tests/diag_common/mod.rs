@@ -158,3 +158,8 @@ pub fn read_recoverable_messages(path: &Path) -> Vec<(String, Vec<u8>)> {
 pub fn sigkill(pid: u64) {
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
 }
+
+/// Send SIGTERM to a process by pid.
+pub fn sigterm(pid: u64) {
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+}

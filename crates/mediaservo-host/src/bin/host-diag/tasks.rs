@@ -13,7 +13,10 @@ use mediaservo_diag::fs_warden::{FsWarden, rotated_path};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
 use mediaservo_diag::recorder::sleep_interruptible;
 use mediaservo_diag::sampler::{MediaSample, samples_from_streamer_json};
-use mediaservo_diag::slice::{SliceMeta, SliceWriter};
+use mediaservo_diag::shutdown::{SHUTDOWN_DRAIN_GRACE, is_shutdown_requested};
+use mediaservo_diag::slice::{
+    SliceMeta, SliceWriter, periodic_sync_due, periodic_sync_interval,
+};
 use mediaservo_diag::total_bytes_of;
 use mediaservo_diag::trigger::TriggerEngine;
 use mediaservo_diag::warden::{
@@ -36,6 +39,7 @@ pub(super) struct DrainCtx {
     pub(super) slice_duration: Duration,
     pub(super) slice_max_bytes: u64,
     pub(super) used_seq: u64,
+    pub(super) fsync_interval_secs: u64,
 }
 
 /// Attach the log/telemetry subscriber and drain it into the log slice.
@@ -51,6 +55,7 @@ pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
         slice_duration,
         slice_max_bytes,
         used_seq,
+        fsync_interval_secs,
     } = ctx;
     tokio::task::spawn(async move {
         let attached = attach_log_subscriber(&topics);
@@ -83,10 +88,22 @@ pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
                 std::collections::HashMap::new();
             let slice_start = std::time::Instant::now();
             let mut last_size_check = std::time::Instant::now();
+            let fsync_interval = periodic_sync_interval(fsync_interval_secs);
+            let mut last_fsync = std::time::Instant::now();
             // Ruling 22=A: the log slice closes on size too — a log
             // storm would otherwise grow one slice to the quota.
             let mut close_by_size = false;
-            while slice_start.elapsed() < slice_duration && !early_close.load(Ordering::Relaxed) {
+            let mut drain_deadline: Option<Instant> = None;
+            while slice_start.elapsed() < slice_duration {
+                if is_shutdown_requested() {
+                    let deadline =
+                        *drain_deadline.get_or_insert_with(|| Instant::now() + SHUTDOWN_DRAIN_GRACE);
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                } else if early_close.load(Ordering::Relaxed) {
+                    break;
+                }
                 let streams_v = streams.clone();
                 let threshold = level_threshold.load(Ordering::Relaxed);
                 drain_logs(streams_v, |frame| {
@@ -209,6 +226,13 @@ pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
                     if let Err(e) = writer.seal_chunk() {
                         eprintln!("host-diag: log slice seal failed: {e}");
                     }
+                    let now = Instant::now();
+                    if periodic_sync_due(fsync_interval, last_fsync, now) {
+                        if let Err(e) = writer.sync_data() {
+                            eprintln!("host-diag: log slice fsync failed: {e}");
+                        }
+                        last_fsync = now;
+                    }
                     if writer.current_size_bytes() >= slice_max_bytes {
                         early_close.store(true, Ordering::Relaxed);
                         close_by_size = true;
@@ -222,7 +246,9 @@ pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
                     writer.current_size_bytes()
                 );
             }
-            writer.close().expect("log slice close");
+            if let Err(e) = writer.close() {
+                eprintln!("host-diag: log slice close failed: {e}");
+            }
             drop(bus);
         }
     })
@@ -355,11 +381,20 @@ pub(super) struct PollCtx<'a> {
 /// ends or the shared early-close signal fires.
 pub(super) async fn poll_slice_window(ctx: PollCtx<'_>) {
     let poll_deadline = Instant::now() + ctx.slice_duration;
+    let mut next_poll = Instant::now() + Duration::from_secs(1);
     while Instant::now() < poll_deadline {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if is_shutdown_requested() {
+            ctx.early_close.store(true, Ordering::Relaxed);
+            break;
+        }
         if ctx.early_close.load(Ordering::Relaxed) {
             break;
         }
+        if Instant::now() < next_poll {
+            continue;
+        }
+        next_poll = Instant::now() + Duration::from_secs(1);
         if ctx.watch.poll_once() {
             println!(
                 "host-diag: runtime config reloaded (hash={:#x}, rejected={})",

@@ -141,6 +141,34 @@ Every self-sample slice and log/auxiliary slice records:
 
 Server mcap Metadata: `diag.host` map (`io_semantics`, `version`, `topology={"profile":"server"}`, `runtime`, `config_sha256`); Attachment `server.yaml.snapshot` is an explicit allowlist projection (listen/limits/sfu/web/turn non-secret/diag; no psk/jwt/admin_jwt/turn.secret/registry file paths/keys). Bundle contents: locked slices (hardlinked, copy fallback), `config.snapshot.yaml`, `manifest.json`, `system.txt`, `checksums.sha256` (all members), `.complete` marker, atomic rename seal.
 
+## §8 `.tmp` 生命周期、崩溃恢复与周期 fsync（diag-slice-crash-resilience）
+
+- **打开态**：当前切片写成 `<final>.mcap.tmp`；`SliceWriter::create` 创建 `.tmp` 后对父目录
+  `fsync(dir)`（失败即返回 `SliceError`，不留半打开 writer）。正常 `close()` 仍为
+  `finish → fsync(file) → rename(.mcap) → fsync(dir)`。
+- **周期 fsync**：`diag.runtime.fsync_interval_secs` 默认 **1 秒**，`0` 关闭，合法范围
+  `0..=3600`；热加载在下一个 slice 窗口生效。host 自采样、host log drain、server 组装循环
+  在周期到期后调用 `SliceWriter::sync_data()`（`fdatasync`）。运行中的进程崩溃可从已 flush
+  的 chunk 恢复（用户态缓冲最多丢约 1s）；系统死机/断电在 `fsync_interval_secs > 0` 时损失
+  窗口 ≈ 最后 fsync 周期 + 未落盘页；设为 `0` 时不保证落盘。
+- **启动恢复**：`host-diag` / `server-diag` 启动时在写新切片前自动调用共享恢复入口，仅处理
+  `out_dir` 顶层当前用户拥有、非 symlink 的 `*.mcap.tmp`：
+  - 用官方 Rust `mcap` streaming reader（`prevalidate_chunk_crcs` + record 长度上限）读取
+    messages，校验 chunk CRC；
+  - 以有界扫描补收完整 Metadata/Attachment；文件 ≤64 MiB 走内存 reader 路径，超过上限走
+    有界流式 reader 路径；
+  - 成功则重建为 `<stem>.mcap`（目标已存在时用 `<stem>.recovered.<n>.mcap`，不覆盖历史），
+    再删除原 `.tmp`；缺失 DataEnd/尾部截断的恢复报告 `lossy=true`；
+  - 空文件、仅 header、无任何可恢复内容或解析失败的 `.tmp` 不删除，移入
+    `<out_dir>/quarantine/`（目录 0700，保留原始字节与文件名）；启动日志输出
+    `recovered / quarantined / failed / quarantined_bytes`；初版不自动清理 quarantine。
+  - **单实例前提**：恢复只在启动窗口执行；不支持两个 diag 进程共享同一 `out_dir`。
+- **有序停机**：`host stop` / `server stop` 按非 diag → diag 绝对最后停止；`host-diag` /
+  `server-diag` 收到 SIGTERM/SIGINT 后停止开启新切片，对已到达帧做有界 drain（250ms），
+  正常 `close()` 当前切片后退出。oxfile 为 diag 渲染 `stop_timeout_secs = 5`；优雅停止后
+  `out_dir` 仍残留 `*.mcap.tmp` 时 stop 报 ERROR 并非零退出（强制杀/崩溃残留由下次启动恢复
+  接住）。
+
 ## Change discipline
 
 - Channel-name change → update `channels.rs` + this file + plan §1.5 (three places in sync; channel names are a host/server shared contract).

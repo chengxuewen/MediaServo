@@ -34,7 +34,7 @@ fn doctor_healthy_dir_checks_pass() {
         return;
     }
     let dir = tmp_dir("healthy");
-    std::fs::write(dir.join("etc").join("host.yaml"), "host:\n  device_id: \"car-01\"\n").unwrap();
+    std::fs::write(dir.join("etc").join("host.yaml"), "{}\n").unwrap();
     let out = run_doctor(&dir);
     assert!(
         out.status.success(),

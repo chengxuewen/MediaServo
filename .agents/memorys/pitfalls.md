@@ -338,6 +338,11 @@
 | PIT-327 | 剥离 `diag.runtime` 留下空 `diag: {}` → 首次 runtime-only 编辑改变静态指纹并触发 teardown (2026-12-17) |
 | PIT-328 | brand env 不匹配让 residue list 报假 `(none)`——`MEDIASERVO_BRAND=msrtc` 才匹配真实 msrtc-capturer (2026-12-17) |
 | PIT-329 | `residue clean` 无目标遇 Active/Unknown 曾返回拒绝 exit 1；裁决 C：无目标 exit 0 + WARN (2026-12-17) |
+| PIT-330 | mcap::Writer 的 Drop 会自动 finish——模拟崩溃遗留 .tmp 的夹具直接 drop 会变成完整可读文件 (2026-12-17) |
+| PIT-331 | oxmgr stop_timeout_secs 超时强杀仍返回 0——stop 契约必须靠耗时/残留判定 (2026-12-17) |
+| PIT-332 | iceoryx2 服务清理窗口超过 5×5ms 固定重试——连续 server-diag 测试/快速重启报 SystemInFlux (2026-12-17) |
+| PIT-333 | 测试二进制优先用 current_exe 同目录的旧 oxmgr，而不是 PATH 新版本 (2026-12-17) |
+| PIT-334 | 临时在已有仓库目录里放测试配置后又 rm -rf 整个目录——误删 tracked 文件 (2026-12-17) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -3026,3 +3031,38 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法（用户裁决 C）**: 先算 targets；为空时一律退出 0，若 owner 为 Active/Unknown 额外输出 `WARN: owner ... state is ...; no residue targets to clean`（不发信号、不拒绝）；非空时保留 Active/Unknown 拒绝与 `--allow-live-owner --yes` 放行 WARN；同步修订 PLAN §3.8/A11。
 - **验证**: `cargo test -p mediaservo-host --lib residue`（含 `residue_clean_no_targets_active_or_unknown_exits_zero_with_warning`）；`cargo test -p mediaservo-host --test residue_cli`（含 `residue_clean_no_targets_unknown_owner_warns_and_exits_zero`）。
 - **禁止**: 零目标时因 owner 状态返回非零拒绝；零目标阻断状态静默不警告；把该例外改成只对 `--yes` 生效而不覆盖 dry-run。
+
+## PIT-330: mcap::Writer 的 Drop 会自动 finish——模拟崩溃遗留 .tmp 的夹具直接 drop 会变成完整可读文件 (2026-12-17)
+- **症状**: recovery 单测 `recovers_messages_and_preserves_metadata_attachment_and_headers` / `truncated_tail_keeps_prefix_and_marks_lossy` 最初断言 `lossy=true` 失败；用 `mcap::Writer` 写完 `flush()` 后直接 `drop(w)` 得到的 `.tmp` 实际带 DataEnd/Footer，扫描判定 `saw_data_end=true` 且无解析错误。
+- **根因**: `mcap` 0.26 `impl Drop for Writer` 调用 `let _ = self.finish();`（`write.rs:1364-1368`）；Rust 作用域结束/Drop 自动补完文件尾部，与 SIGKILL 不执行 Drop 的崩溃语义相反。
+- **解法**: 崩溃夹具在 flush 后调用 `w.into_inner()` 取出底层 writer 并 flush，阻止 `finish()` 写 DataEnd/Footer（`recovery/tests.rs::abandon_writer`）；真实 crash e2e 仍用子进程 SIGKILL 验证。
+- **验证**: `cargo test -p mediaservo-diag --lib recovery::`（断言 crash/truncated 夹具 `lossy=true`）；`grep -n 'fn drop' ~/.cargo/registry/src/*/mcap-0.26.0/src/write.rs`。
+- **禁止**: 在“模拟崩溃未关闭 `.tmp`”夹具中直接 drop `mcap::Writer`；用完整 `.mcap` 冒充崩溃残片测试 salvage。
+
+## PIT-331: oxmgr stop_timeout_secs 超时强杀仍返回 0——stop 契约必须靠耗时/残留判定 (2026-12-17)
+- **症状**: 隔离 oxmgr 0.7.0 探针（ignore SIGTERM + `stop_timeout_secs=2`）：`oxmgr stop` 耗时 2019ms 强杀进程，退出码 0，输出 `stopped x-ignore (2)`；普通优雅退出 210ms 也输出 `stopped x-fast (1)` 且 rc=0，仅凭返回码无法区分。
+- **根因**: oxmgr stop 把超时升级 SIGKILL 视作成功停止；返回值不携带“是否超时/强杀”状态码或文本标记。
+- **解法**: host/server 所有 app 渲染统一 `stop_timeout_secs = 5`；stop 侧在 `oxmgr stop` 前后计时，`stop_timeout_exceeded(elapsed)`（≥5s）即视为强制 kill 并置 failed/非零；保留 diag `.tmp` 残留检查兜底。
+- **验证**: `cargo test -p mediaservo-host --test host_stop_shutdown host_stop_marks_forced_kill_nonzero`；`cargo test -p mediaservo-diag --lib shutdown::tests::stop_timeout_boundary_is_explicit`；探针见 `docs/plans/diag-slice-crash-resilience/evidence/crash-recovery-2026-12-17.md` §4。
+- **禁止**: 只按 `oxmgr stop` 退出码判断优雅停止；不记录 stop 耗时；只给 diag 设超时而让非 diag 强杀假绿。
+
+## PIT-332: iceoryx2 服务清理窗口超过 5×5ms 固定重试——连续 server-diag 测试/快速重启报 SystemInFlux (2026-12-17)
+- **症状**: `server_diag_e2e` 三个测试串行启动/停止真实 `server-diag`，曾随机在第二个测试失败：`bus attach: bus error: open topic service failed after retries: Some("SystemInFlux")`，进程在打开 slice 前退出。
+- **根因**: `FrameBus::topic_service` 只做 5 次×5ms 固定重试；前一进程退出后 iceoryx2 服务删除/重建窗口可超过 25ms，`open_or_create` 连续命中 `SystemInFlux`。
+- **解法**: `topic_service` 改为 1s 总预算指数退避（5→10→20→40→80→100ms 上限），只对 `SystemInFlux` 重试，其他错误立即返回；新增分类/上限单测。
+- **验证**: `cargo test -p mediaservo-link --lib retry_policy_only`；隔离 iceoryx2 root 下 `cargo test -p mediaservo-server --no-default-features --test server_diag_e2e -- --test-threads=1` 连续 3 轮均 `3 passed`。
+- **禁止**: 用极短固定次数重试处理服务清理窗口；对所有错误无限重试或吞掉非瞬态错误。
+
+## PIT-333: 测试二进制优先用 current_exe 同目录的旧 oxmgr，而不是 PATH 新版本 (2026-12-17)
+- **症状**: 本地 `target/debug/oxmgr` 是旧 0.5.0，PATH 注入 0.7.0 后跑 `host_stop_shutdown`：测试用 PATH 0.7.0 apply 启动 daemon，host 二进制经 `oxmgr_cmd()` 优先 sibling `target/debug/oxmgr`(0.5.0)，报 `daemon did not become ready in time`，host stop 走失败分支。
+- **根因**: `translate::oxmgr_cmd()` 先查 `current_exe().parent()/oxmgr` 再看 PATH；`target/debug` 残留旧版本覆盖 PATH，CLI/daemon 协议/版本错配。
+- **解法**: 测试需要 PATH 版本的二进制时，把被测二进制复制到无 sibling oxmgr 的临时目录执行（`copy_host_bin`），让 `oxmgr_cmd()` 回退 PATH；生产打包目录仍保持同版本 sibling。
+- **验证**: 恢复 `target/debug/oxmgr`(0.5.0) 后 `PATH=<0.7.0> cargo test -p mediaservo-host --test host_stop_shutdown -- --test-threads=1` 仍 3 passed；`grep -n 'fn oxmgr_cmd' -A6 crates/mediaservo-host/src/translate.rs` 确认 sibling 优先逻辑。
+- **禁止**: 假设 PATH 版本优先于 `current_exe` sibling；直接在含旧 oxmgr 的 `target/debug` 里混测不同版本 daemon。
+
+## PIT-334: 临时在已有仓库目录里放测试配置后又 rm -rf 整个目录——误删 tracked 文件 (2026-12-17)
+- **症状**: 为隔离 iceoryx2 配置在 `crates/mediaservo-server/config/` 写入 `iceoryx2.toml`，测试后 `rm -rf crates/mediaservo-server/config` 清理，`git status` 出现 `D crates/mediaservo-server/config/server.conf`（该目录原本已有 tracked 配置）。
+- **根因**: 假设目录是自己创建的，没有先检查目录是否含仓库既有文件；`rm -rf` 递归删除把同目录既有 tracked 文件一并删掉。
+- **解法**: 临时配置优先放独立临时目录/唯一子目录，只删除自己创建的单个文件；若必须复用既有目录，先 `git ls-files <dir>` 确认无 tracked 文件，清理时只 `rm -f` 自己写入的文件；误删后用 `git checkout HEAD -- <path>` 恢复并核对。
+- **验证**: `git status --short | grep '^ D'` 应为空；`git ls-files crates/mediaservo-server/config/` 与 `ls crates/mediaservo-server/config/` 条目一致；`test ! -e crates/mediaservo-server/config/iceoryx2.toml`。
+- **禁止**: 对未确认由本会话创建的目录执行 `rm -rf`；把测试临时文件放进已有 tracked 目录后递归删目录。
