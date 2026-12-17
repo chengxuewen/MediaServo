@@ -179,7 +179,6 @@ _Project has entered the code implementation phase. Current state:_
 ## MEMORY DIGEST (generated -- titles only; full text in .agents/memorys/)
 
 ### decisions (last 25)
-- D291: (non-English title omitted; see memorys/decisions.md)
 - D292: wire-compat-governance — four-plane compatibility governance (2026-10-14, user-ratified; codified as C50)
 - D293: SDK artifact ABI compatibility baseline (doc 25; 2026-10-15, rulings #1-#11 user-ratified)
 - D294: ABI recipe + decode-sink contract shipped in-tree (2026-10-15, consumer-side session; commits 721f47c..9c6745a)
@@ -204,12 +203,9 @@ _Project has entered the code implementation phase. Current state:_
 - D312: (non-English title omitted; see memorys/decisions.md)
 - D313: (non-English title omitted; see memorys/decisions.md)
 - D314: (non-English title omitted; see memorys/decisions.md)
+- D315: (non-English title omitted; see memorys/decisions.md)
 
 ### pitfalls (last 15)
-- PIT-310: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-311: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-312: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-313: (non-English title omitted; see memorys/pitfalls.md)
 - PIT-314: (non-English title omitted; see memorys/pitfalls.md)
 - PIT-315: (non-English title omitted; see memorys/pitfalls.md)
 - PIT-316: (non-English title omitted; see memorys/pitfalls.md)
@@ -221,10 +217,12 @@ _Project has entered the code implementation phase. Current state:_
 - PIT-293: (non-English title omitted; see memorys/pitfalls.md)
 - PIT-294: (non-English title omitted; see memorys/pitfalls.md)
 - PIT-295: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-319: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-320: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-321: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-322: (non-English title omitted; see memorys/pitfalls.md)
 
 ### conventions (last 10)
-- C70: (non-English title omitted; see memorys/conventions.md)
-- C71: (non-English title omitted; see memorys/conventions.md)
 - C72: (non-English title omitted; see memorys/conventions.md)
 - C73: (non-English title omitted; see memorys/conventions.md)
 - C74: (non-English title omitted; see memorys/conventions.md)
@@ -233,14 +231,16 @@ _Project has entered the code implementation phase. Current state:_
 - C77: (non-English title omitted; see memorys/conventions.md)
 - C78: (non-English title omitted; see memorys/conventions.md)
 - C79: (non-English title omitted; see memorys/conventions.md)
+- C80: (non-English title omitted; see memorys/conventions.md)
+- C81: (non-English title omitted; see memorys/conventions.md)
 
 ### status (last 6)
-- 2026-12-09: (non-English title omitted; see memorys/status.md)
-- 2026-12-09: (non-English title omitted; see memorys/status.md)
 - 2026-12-14: (non-English title omitted; see memorys/status.md)
 - 2026-12-16: (non-English title omitted; see memorys/status.md)
 - 2026-12-16: repo-audit Full #6
 - 2026-12-16: (non-English title omitted; see memorys/status.md)
+- 2026-12-16: (non-English title omitted; see memorys/status.md)
+- 2026-12-17: (non-English title omitted; see memorys/status.md)
 <!-- END:agents-memory -->
 
 <!-- BEGIN:rules-index -->
