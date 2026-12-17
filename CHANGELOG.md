@@ -15,8 +15,9 @@ teams); for development process details, consult git log directly. Newest versio
   server `Role::Server` ACL publish-only namespace + `OpenPreset::ServerDiag`
   restricted subscriber; `ServerConfig.diag: Option<ServerDiagConfig>` (absent
   disabled, new templates enabled, retention 72h); server init generates
-  `etc/link/signing.pem`, `server.token`, `diag-capture.key`, commented
-  `diag.runtime.yaml`; server process publishes 1 Hz rooms, 0.1 Hz SFU
+  `etc/link/signing.pem`, `server.token`, `diag-capture.key` (runtime tuning
+  lives under `diag.runtime` in server.yaml; legacy `diag.runtime.yaml` is a
+  compatibility fallback migrated by `config migrate`); server process publishes 1 Hz rooms, 0.1 Hz SFU
   traversal, audit bypass and derived credential telemetry; server-diag writes
   aligned mcap slices (system/gpu/process/events/logs/telemetry), per-room 60s
   memory ring and trigger escalation, bounded export worker and bundle

@@ -122,3 +122,10 @@ diag:
     threshold_secs: 10
     anomaly_ratio_threshold: 2.0
     anomaly_sustain_secs: 10
+  runtime:
+    log_level: info
+    log_debug_ttl: 300
+    sample_interval_secs: 1
+    janitor_max_bytes: 1048576
+    janitor_max_generations: 3
+    janitor_period_secs: 5

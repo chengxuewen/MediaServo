@@ -331,6 +331,13 @@
 | PIT-320 | iceoryx2 service 静态配置冻结在创建时刻——改 buffer/borrowed 后 probe 与自己服务不兼容、旧残留报 Incompatible (2026-12-16) |
 | PIT-321 | spawn 测试 panic 留下 host-capturer 子进程 + 机器高负载 → timing 帧数测试假失败 (2026-12-16) |
 | PIT-322 | oxmgr --only 是白名单会停非白名单进程——apply 后健康检查必须按 expected 集合过滤 (2026-12-17) |
+| PIT-323 | `/proc/<pid>/stat` 存活判断漏 Z/X 状态——子进程已被 SIGTERM 杀成 zombie 仍被等 5s 判"still alive" (2026-12-17) |
+| PIT-324 | pidfd 必须每个 survivor 只 open 一次并复用 TERM→KILL；打开后还要复核身份 (2026-12-17) |
+| PIT-325 | owner 状态探测只看 oxmgr 注册表会假 Idle——存活 family 进程必须同时算 Active (2026-12-17) |
+| PIT-326 | 配置解析入口 grep 门只搜 turbofish 会漏 type-annotated `serde_yaml::from_str` 与 helper crate (2026-12-17) |
+| PIT-327 | 剥离 `diag.runtime` 留下空 `diag: {}` → 首次 runtime-only 编辑改变静态指纹并触发 teardown (2026-12-17) |
+| PIT-328 | brand env 不匹配让 residue list 报假 `(none)`——`MEDIASERVO_BRAND=msrtc` 才匹配真实 msrtc-capturer (2026-12-17) |
+| PIT-329 | `residue clean` 无目标遇 Active/Unknown 曾返回拒绝 exit 1；裁决 C：无目标 exit 0 + WARN (2026-12-17) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -2970,3 +2977,52 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: `expected_apps(no_web, has_wnet, has_diag)` 作为单源生成期望集合；`no_web_only_list` 从其派生（`--no-web` 白名单 = server + weaknet + diag，只去 web，用户裁决 A / D315）；失败检测只校验 expected（含缺失检测），status/logs 纳入 diag。
 - **验证**: `cargo test -p mediaservo-server --bin mediaservo-server lifecycle::`（110 通过，含 `failed_expected_apps_scopes_to_expected_names`、`no_web_only_list_keeps_weaknet_never_web`）；`./msrtc-server logs diag --lines 2` 命中 diag 日志；`./msrtc-server status` exit 0。
 - **禁止**: apply 后把 oxmgr 全量 rows 当“都应运行”；oxfile 新增 app 只改模板不改 allowlist/status/logs/expected。
+
+## PIT-323: `/proc/<pid>/stat` 存活判断漏 Z/X 状态——子进程已被 SIGTERM 杀成 zombie 仍被等 5s 判"still alive" (2026-12-17)
+- **症状**: `residue_cli` 的 `residue_clean_current_scope_terminates_fixture` 等清理测试失败：输出 `clean: pid ... still alive after TERM (no --force)`；fixture `sleep` 其实已被 SIGTERM 杀死，但测试父进程仍在 `Command::output()` 阻塞，未 `wait()` 回收子进程，进程是 zombie (state `Z`)。
+- **根因**: 退出等待只读 `/proc/<pid>/stat` 是否存在/starttime 是否匹配；zombie 在被父进程回收前仍保留 `/proc/<pid>/stat` 且 starttime 不变；之前只测注入 `wait_exit` 闭包，没有真实 SIGTERM+zombie 路径。
+- **解法**: 解析 stat 的 state 字段（在最后一个 `)` 后第一个 token），把 `Z`/`X` 视为已退出，同时保留 starttime 比对防 PID 复用；不要用 `/proc/<pid>` 目录存在性当存活判据。
+- **验证**: `cargo test -p mediaservo-host --test residue_cli residue_clean_current_scope_terminates_fixture`；`cargo test -p mediaservo-host --lib residue`（signal_tests 全绿）。
+- **禁止**: 仅凭 `/proc/<pid>` 存在或 starttime 相等判进程仍存活；假定子进程死亡后会被立即回收。
+
+## PIT-324: pidfd 必须每个 survivor 只 open 一次并复用 TERM→KILL；打开后还要复核身份 (2026-12-17)
+- **症状**: 代码评审 B1：`pidfd_send(pid, sig)` 每次信号都 `pidfd_open` 再 `close`；`terminate_survivor` 对 TERM 和 `--force` KILL 各调用一次，且打开 pidfd 后没有再次身份复核；TERM 超时后若 PID 被复用，KILL 会重新打开指向新进程的 pidfd。
+- **根因**: seam 抽象成 `send(pid, sig)` 而不是 `open(pid) -> fd` 生命周期；测试只注入发送闭包，无法发现重复 open/close 与缺少 post-open 复核。
+- **解法**: `TerminateOps` 暴露 `pidfd_open`/`pidfd_signal`/`pidfd_close`；每个 survivor 只 open 一次，打开成功后立刻复核 starttime/cmdline/owner，TERM 与 `--force` KILL 复用同一 fd（通过 `SignalChannel::Pidfd(fd)`），退出统一 close 一次；仅 Unsupported 才 WARN 降级并每次复核后 `libc::kill`。
+- **验证**: `cargo test -p mediaservo-host --lib residue::signal_tests`（断言 `(7,SIGTERM)`/`(7,SIGKILL)` 同 fd、open/close 各 1、post-open 身份变化 close 后不发信号）。
+- **禁止**: 每个信号重新 open pidfd；不等待 TERM 结果就直接 KILL；用 PID 字符串当身份；ESRCH/其他错误静默 fallback。
+
+## PIT-325: owner 状态探测只看 oxmgr 注册表会假 Idle——存活 family 进程必须同时算 Active (2026-12-17)
+- **症状**: 代码评审 B2：owner 目录存在且有一个带 `OXMGR_HOME=owner` 的存活 `capturer` fixture 时，`residue list` 仍显示 `owner_state=Idle`（因为 `oxmgr list --json` 返回空/停止状态）；默认 `clean --yes` 会绕过 `--allow-live-owner` 直接杀活实例。
+- **根因**: 把 oxmgr daemon 注册表当 "Active" 的唯一真源；daemon 重启/注册表漂移/孤儿 gateway/agent 仍可能在 /proc 存活；已有 `conflict::stop_survivors` family 扫描未接入 probe。
+- **解法**: 在 `Missing` 判定之后，先扫描 owner 匹配的存活 family 进程（归一化 owner 比较）→ 任一存在即返回 `Active`；再查询 oxmgr 区分 Idle/Active，daemon 不可达仍 `Unknown`（保守视同 Active）。
+- **验证**: `cargo test -p mediaservo-host --test residue_cli residue_list_owner_with_live_process_is_active`；手测 owner 目录存在 + live fixture 的 `residue list` 输出 `owner_state=Active`。
+- **禁止**: 仅凭 `oxmgr list --json` 为空/无 running 就判 `Idle`；把 Active 保护只挂在 oxmgr app 上。
+
+## PIT-326: 配置解析入口 grep 门只搜 turbofish 会漏 type-annotated `serde_yaml::from_str` 与 helper crate (2026-12-17)
+- **症状**: ServerConfig 两阶段解析全量迁移后 `cargo test -p mediaservo-server --test server_diag_e2e` 失败：`server-diag: server config: diag: unknown field runtime`；遗漏点是 `crates/mediaservo-diag/src/metadata.rs` 的 `let cfg: ServerConfig = serde_yaml::from_str(raw)`（类型标注写法，不是 `from_str::<ServerConfig>`），且它不在原 T2 的 host/server 文件清单里。
+- **根因**: grep 门只匹配 turbofish `from_str::<ServerConfig>`/`<HostConfig>`，且迁移清单假设所有解析都在 host/server crate；`mediaservo-diag` 的 metadata 安全快照也在解析 ServerConfig，直到 e2e 才触发。
+- **解法**: metadata 的 `server_safe_snapshot` 也走 `strip_diag_runtime` 两阶段视图，并加 `server_safe_snapshot_accepts_diag_runtime`；迁移门禁改按类型名搜所有 `serde_yaml::from_(str|slice|reader|value)` 写法并覆盖 helper crate。
+- **验证**: `grep -rnE 'serde_yaml::from_(str|slice|reader|value)' crates/mediaservo-{host,server,diag}/src | grep -E 'ServerConfig|HostConfig|DiagConfig'`（只允许共享 loader/两阶段 helper 内部）；`cargo test -p mediaservo-server --test server_diag_e2e`；`cargo test -p mediaservo-diag server_safe_snapshot_accepts_diag_runtime`。
+- **禁止**: 只用 turbofish 模式搜索解析入口；假定依赖/内核 crate 不做 consumer config 解析。
+
+## PIT-327: 剥离 `diag.runtime` 留下空 `diag: {}` → 首次 runtime-only 编辑改变静态指纹并触发 teardown (2026-12-17)
+- **症状**: 代码评审 B4：`host.yaml` 模板 `diag:` 段默认全注释；用户首次只添加 `diag:\n  runtime:\n    log_level: debug` 时，`strip_diag_runtime` 删掉 runtime 后留下 `diag: {}`，与无 `diag` 键的旧配置 canonical hash 不同，config_core 会把它当静态变更执行 teardown/apply；原有 `runtime_change_keeps_static_hash` 测试从已有静态 `diag.quota_bytes` 的配置出发，未覆盖该转换。
+- **根因**: 删除嵌套键会保留空父 mapping；host 的 `diag: {}` 与缺省语义等价，但 shared strip 同时服务 server（server 中 `diag: {}` 表示 `Some(default)` 启用，不能等同 absent），所以不能直接在共享 strip 里删空 mapping。
+- **解法**: 只在 host 静态指纹的 `canonical_static_form` 中把空/null `diag` mapping 归一化为不存在；server `config_loader` 仍用原 `strip_diag_runtime` 保留空 `diag` 以保持 `Option<ServerDiagConfig>` 语义；新增 `runtime_only_addition_to_config_without_diag_section_keeps_hash` 与 pinned canonical/SHA 向量测试。
+- **验证**: `cargo test -p mediaservo-host --lib config_core::static_hash`（6 passed，含无 diag 段添加 runtime 指纹不变与固定向量）。
+- **禁止**: 在共享解析 strip 中删除空 `diag` 影响 server 语义；静态指纹测试只覆盖已有静态 diag 字段的配置。
+
+## PIT-328: brand env 不匹配让 residue list 报假 `(none)`——`MEDIASERVO_BRAND=msrtc` 才匹配真实 msrtc-capturer (2026-12-17)
+- **症状**: 用裸 `target/debug/mediaservo-host residue list out/host` 取证时输出 `CURRENT (none)` / `UNKNOWN WARNING (none)`，误以为旧进程不存在；加上 `MEDIASERVO_BRAND=msrtc` 后同一命令列出 `/tmp/opencode/.../run/oxmgr` 的 4 个旧 `msrtc-capturer` 及 2 个新进程。
+- **根因**: residue 的 family sweep 使用 `media_brand().app_prefix`（env `MEDIASERVO_BRAND` > 编译期 > 默认 `host-`）；裸 debug 二进制是默认品牌 `host-*`，而现场实例由品牌 `msrtc-*` 进程组成。
+- **解法**: 残留现场验证/证据命令一律带部署品牌环境（本工作区 `MEDIASERVO_BRAND=msrtc`），并与 `ps -p <pids>` 交叉核对；证据文件记录品牌与二进制。
+- **验证**: `MEDIASERVO_BRAND=msrtc 3rdparty/MediaServo/target/debug/mediaservo-host residue list out/host --owner /tmp/opencode/cleanhost/run/oxmgr` 应列出预期 PID；证据见 `docs/plans/host-config-unification/evidence/residue-2026-12-16.md`。
+- **禁止**: 把默认品牌输出的空列表当作“无残留”证据；在未确认品牌前缀时下残留结论。
+
+## PIT-329: `residue clean` 无目标遇 Active/Unknown 曾返回拒绝 exit 1；裁决 C：无目标 exit 0 + WARN (2026-12-17)
+- **症状**: 代码评审 B3：`run_clean_flow()` 在 `targets.is_empty()` 前先执行 `live_guard_refusal()`；临时实例 owner 状态 `Unknown` 且无匹配 residue 进程时，`residue clean <dir> --yes` 输出 `clean: refused ...` 并退出 1，与计划 A11“无目标退出 0”冲突。
+- **根因**: 保护检查与目标选择顺序耦合，未定义“零目标 + 阻断状态”组合；单测 `residue_clean_no_targets_exits_zero` 只用了 Missing owner，未覆盖 Active/Unknown。
+- **解法（用户裁决 C）**: 先算 targets；为空时一律退出 0，若 owner 为 Active/Unknown 额外输出 `WARN: owner ... state is ...; no residue targets to clean`（不发信号、不拒绝）；非空时保留 Active/Unknown 拒绝与 `--allow-live-owner --yes` 放行 WARN；同步修订 PLAN §3.8/A11。
+- **验证**: `cargo test -p mediaservo-host --lib residue`（含 `residue_clean_no_targets_active_or_unknown_exits_zero_with_warning`）；`cargo test -p mediaservo-host --test residue_cli`（含 `residue_clean_no_targets_unknown_owner_warns_and_exits_zero`）。
+- **禁止**: 零目标时因 owner 状态返回非零拒绝；零目标阻断状态静默不警告；把该例外改成只对 `--yes` 生效而不覆盖 dry-run。

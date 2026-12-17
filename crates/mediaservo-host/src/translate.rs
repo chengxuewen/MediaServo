@@ -122,10 +122,19 @@ impl Default for WireConfig {
     }
 }
 
+/// Two-stage host static parse: parse the YAML value tree, strip the
+/// `diag.runtime` subtree (runtime-tier, never part of the host static view),
+/// then deserialize the static struct.
+fn parse_host_config(cfg: &str) -> Result<HostConfig, String> {
+    let doc: serde_yaml::Value =
+        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let static_doc = mediaservo_diag::config::strip_diag_runtime(&doc);
+    serde_yaml::from_value(static_doc).map_err(|e| format!("host.yaml parse failed: {e}"))
+}
+
 /// Parse the `[wire]` block (missing block = migration default: v0 + v1).
 pub fn wire_config(cfg: &str) -> Result<WireConfig, String> {
-    let hc: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let hc: HostConfig = parse_host_config(cfg)?;
     Ok(WireConfig { legacy_v0: hc.wire.map(|w| w.legacy_v0).unwrap_or(true) })
 }
 
@@ -155,8 +164,7 @@ pub fn security_config(cfg: &str) -> Result<SecurityConfig, String> {
 
 /// Same as [`security_config`], plus drop-in consumers from `<dir>/etc/link/consumers.d/`.
 pub fn security_config_dir(cfg: &str, dir: Option<&Path>) -> Result<SecurityConfig, String> {
-    let hc: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let hc: HostConfig = parse_host_config(cfg)?;
     let sec = hc.security;
     let mut sections = sec.consumers;
     if let Some(dir) = dir {
@@ -394,8 +402,7 @@ struct SignalingSection {
 
 /// Gateway local port ([signaling] local_port; default None → agent builtin 17980).
 pub fn signaling_local_port(cfg: &str) -> Result<Option<u16>, String> {
-    let cfg: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let cfg: HostConfig = parse_host_config(cfg)?;
     Ok(cfg.signaling.and_then(|s| s.local_port))
 }
 
@@ -413,29 +420,25 @@ pub fn system_hostname_room() -> Option<String> {
 /// fleet-safe default) > agent builtin "vehicle" (last-resort fallback).
 /// Closes the D3 TODO (gateway.rs Default) — translate is responsible for rendering the config into the oxfile.
 pub fn signaling_room(cfg: &str) -> Result<Option<String>, String> {
-    let cfg: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let cfg: HostConfig = parse_host_config(cfg)?;
     Ok(cfg.signaling.and_then(|s| s.room).or_else(system_hostname_room))
 }
 
 /// [control].hmac_key_file (V5; default None → controller zero perturbation).
 pub fn control_hmac_key_file(cfg: &str) -> Result<Option<String>, String> {
-    let cfg: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let cfg: HostConfig = parse_host_config(cfg)?;
     Ok(cfg.control.and_then(|c| c.hmac_key_file))
 }
 
 /// Remote server URL ([signaling] server_url; default None → host-agent builtin default).
 pub fn signaling_server_url(cfg: &str) -> Result<Option<String>, String> {
-    let cfg: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let cfg: HostConfig = parse_host_config(cfg)?;
     Ok(cfg.signaling.and_then(|s| s.server_url))
 }
 
 /// Signaling PSK ([signaling] psk; default None → host-agent builtin default).
 pub fn signaling_psk(cfg: &str) -> Result<Option<String>, String> {
-    let cfg: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let cfg: HostConfig = parse_host_config(cfg)?;
     Ok(cfg.signaling.and_then(|s| s.psk))
 }
 
@@ -470,8 +473,7 @@ pub(crate) fn app_name(base: &str) -> String {
 /// `diag` itself is excluded — it is the consumer (plan §5.1 "subscribed but
 /// not started").
 pub fn log_roles(cfg: &str) -> Result<Vec<String>, String> {
-    let HostConfig { sources, streams, .. } = serde_yaml::from_str::<HostConfig>(cfg)
-        .map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let HostConfig { sources, streams, .. } = parse_host_config(cfg)?;
     let mut out: Vec<String> =
         FIXED_APP_BASES.iter().filter(|b| **b != "diag").map(|b| (*b).to_string()).collect();
     out.extend(sources.iter().map(|s| instance_name("capturer", &s.id)));
@@ -682,7 +684,7 @@ pub fn apply_config_push(dir: &Path, config: &str, version: u64) -> Result<(), S
 
 /// oxmgr apply <run/oxfile.toml> (shared by CLI and agent; incremental: new Start / changed Recreate / unchanged Noop).
 /// oxmgr binary: the host CLI's own directory first (installed into bin/ by packaging), falling back to PATH.
-fn oxmgr_cmd() -> std::process::Command {
+pub(crate) fn oxmgr_cmd() -> std::process::Command {
     let bin = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("oxmgr")))
@@ -699,13 +701,19 @@ pub fn oxmgr_home(dir: &Path) -> PathBuf {
 /// Instance daemon env (OXMGR_HOME-derived port-isolated daemon — multi-instance / parallel tests do not collide).
 /// oxmgr_apply, live_host_apps and delete must share this source, otherwise list hits the default daemon and comes back empty.
 pub fn oxmgr_env(dir: &Path) -> Vec<(String, String)> {
-    let home = oxmgr_home(dir);
-    let sum: u32 = home.to_string_lossy().bytes().map(u32::from).sum();
+    oxmgr_env_for_home(&oxmgr_home(dir))
+}
+
+/// OXMGR_* env for an explicit daemon home path (also used by residue
+/// owner-state probing after owner-path normalization).
+pub fn oxmgr_env_for_home(home: &Path) -> Vec<(String, String)> {
+    let home = home.to_string_lossy();
+    let sum: u32 = home.bytes().map(u32::from).sum();
     let port = 18000 + (sum % 400);
     vec![
-        ("OXMGR_HOME".to_string(), home.to_string_lossy().into_owned()),
+        ("OXMGR_HOME".to_string(), home.to_string()),
         // C32 legacy name oxmgr remembers — set both for compat (same shape as server oxmgr_cmd :1011)
-        ("OXMGR_DATA_DIR".to_string(), home.to_string_lossy().into_owned()),
+        ("OXMGR_DATA_DIR".to_string(), home.to_string()),
         ("OXMGR_DAEMON_ADDR".to_string(), format!("127.0.0.1:{port}")),
         ("OXMGR_API_ADDR".to_string(), format!("127.0.0.1:{}", port + 1000)),
     ]
@@ -1017,18 +1025,13 @@ fn to_oxfile_with_paths(
             path_safe::push_flag(&mut cmd, "--token", &token);
             path_safe::push_flag(&mut cmd, "--config", &config_path_display);
         }
-        // diag-blackbox B2-4: host-diag carries --config (the diag: struct-tier
-        // section) + --runtime (diag.runtime.yaml, generated beside it when
-        // absent — B2-3 watch defaults handle absence). No token: the diag
-        // process subscribes read-only via attach_open (Monitor preset).
+        // diag-blackbox B2-4 + host-config-unification: host-diag watches the
+        // main host.yaml for `diag.runtime` (legacy diag.runtime.yaml sibling is
+        // derived as a compatibility fallback; no separate --runtime flag is
+        // rendered). No token: the diag process subscribes read-only via
+        // attach_open (Monitor preset).
         if name == app_name("diag") && !config_path.as_os_str().is_empty() {
             path_safe::push_flag(&mut cmd, "--config", &config_path_display);
-            let runtime = config_path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join("diag.runtime.yaml");
-            let runtime = path_safe::validate_render_path(runtime)?;
-            path_safe::push_flag(&mut cmd, "--runtime", &runtime);
         }
         push_app(&mut out, &name, &cmd, policy, log_dir.as_deref());
     }
@@ -1164,8 +1167,7 @@ pub fn expected_process_names(cfg: &str) -> Result<Vec<String>, String> {
 
 /// Extract the sources/streams id lists (reused by host init to generate ros_bridge.yaml; single parse point).
 pub fn camera_and_stream_ids(cfg: &str) -> Result<(Vec<String>, Vec<String>), String> {
-    let cfg: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let cfg: HostConfig = parse_host_config(cfg)?;
     Ok((
         cfg.sources.into_iter().map(|c| c.id).collect(),
         cfg.streams.into_iter().map(|s| s.id).collect(),
@@ -1216,8 +1218,7 @@ const DEFAULT_SOURCE_FPS: u32 = 30;
 ///
 /// `defaults.sources` is merged key-by-key here (entry > defaults > builtin, D282) — the single source-config parse point.
 pub fn camera_configs(cfg: &str) -> Result<Vec<SourceConfig>, String> {
-    let HostConfig { sources, defaults, .. } = serde_yaml::from_str::<HostConfig>(cfg)
-        .map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let HostConfig { sources, defaults, .. } = parse_host_config(cfg)?;
     let d = defaults.sources;
     let mut out = Vec::with_capacity(sources.len());
     for c in sources {
@@ -1278,8 +1279,7 @@ const DEFAULT_RECORD_DIR: &str = "/tmp/mediaservo-recordings";
 
 /// Parse the record config (for the C3 recorder). Defaults: disabled + /tmp/mediaservo-recordings.
 pub fn record_config(cfg: &str) -> Result<RecordConfig, String> {
-    let cfg: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let cfg: HostConfig = parse_host_config(cfg)?;
     let rec = cfg.record.unwrap_or(RecordSection { enabled: None, out_dir: None });
     Ok(RecordConfig {
         enabled: rec.enabled.unwrap_or(false),
@@ -1291,15 +1291,13 @@ pub fn record_config(cfg: &str) -> Result<RecordConfig, String> {
 /// Some(true)/Some(false) = explicit. The T1-e render gate trips ONLY on Some(false);
 /// record_config() keeps its `unwrap_or(false)` flattening for the process semantics.
 pub fn record_enabled_raw(cfg: &str) -> Result<Option<bool>, String> {
-    let cfg: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let cfg: HostConfig = parse_host_config(cfg)?;
     Ok(cfg.record.and_then(|r| r.enabled))
 }
 
 /// S6 `[startup] boot_delay_ms` (default 0; legal 0..=120000).
 pub fn startup_boot_delay_ms(cfg: &str) -> Result<u64, String> {
-    let hc: HostConfig =
-        serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let hc: HostConfig = parse_host_config(cfg)?;
     let ms = hc.startup.and_then(|s| s.boot_delay_ms).unwrap_or(0);
     if ms > 120_000 {
         return Err(format!("host.yaml parse failed: startup.boot_delay_ms={ms} exceeds 120000"));
@@ -1345,8 +1343,7 @@ pub struct StreamConfig {
 /// `defaults.streams` is merged key-by-key here (entry > defaults > builtin, D282) — the single stream-config parse point;
 /// the legality gate runs **after** the merge, so all three sources are checked (a bad value surfaces at deploy wherever it is written).
 pub fn stream_configs(cfg: &str) -> Result<Vec<StreamConfig>, String> {
-    let HostConfig { streams, defaults, .. } = serde_yaml::from_str::<HostConfig>(cfg)
-        .map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let HostConfig { streams, defaults, .. } = parse_host_config(cfg)?;
     let d = &defaults.streams;
     streams
         .into_iter()

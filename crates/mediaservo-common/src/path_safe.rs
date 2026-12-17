@@ -37,6 +37,23 @@ pub fn quote_oxmgr_arg(v: &str) -> String {
     out
 }
 
+/// Quote one argument for a POSIX shell (single-quote wrapper, internal `'`
+/// rendered as `'\''`). Used only for display/copyable hints; it never
+/// replaces input validation.
+pub fn quote_shell_arg(v: &str) -> String {
+    let mut out = String::with_capacity(v.len() + 2);
+    out.push('\'');
+    for c in v.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
 /// Append `flag` plus a quoted value to a command being built.
 pub fn push_flag(cmd: &mut String, flag: &str, value: &str) {
     cmd.push(' ');
@@ -391,6 +408,36 @@ mod tests {
         // Unescaped %n is silently replaced by the unit name (measured with systemctl --user);
         // the restore side is covered by the split_systemd_argv roundtrip above.
         assert_eq!(systemd_escape_percent("/tmp/a%nb"), "/tmp/a%%nb");
+    }
+
+    #[test]
+    fn quote_shell_arg_handles_spaces_chinese_single_quote_dollar_glob() {
+        assert_eq!(quote_shell_arg("a'b"), "'a'\\''b'");
+        for v in ["/tmp/a b", "/tmp/中文 目录", "/tmp/it's", "/tmp/$HOME", "/tmp/*?.png"] {
+            let q = quote_shell_arg(v);
+            assert!(q.starts_with('\'') && q.ends_with('\''));
+            if v.contains('\'') {
+                assert!(q.contains("'\\''"), "inner quote escaped: {q}");
+            }
+            // A plain (unescaped) inner single quote would break POSIX quoting.
+            let stripped = q[1..q.len() - 1].replace("'\\''", "");
+            assert!(!stripped.contains('\''), "unescaped inner quote: {q}");
+        }
+    }
+
+    #[test]
+    fn quote_shell_arg_roundtrips_via_posix_sh() {
+        use std::process::Command;
+        for v in ["/tmp/a b", "/tmp/中文 目录", "/tmp/it's", "/tmp/$HOME", "/tmp/*?.png"] {
+            let q = quote_shell_arg(v);
+            let out = Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf '%s' {q}"))
+                .output()
+                .expect("run sh");
+            assert!(out.status.success(), "sh failed for {v:?}");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), v, "roundtrip failed for {v:?}");
+        }
     }
 
     #[test]

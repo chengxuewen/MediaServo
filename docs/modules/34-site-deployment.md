@@ -264,9 +264,12 @@ before raising it.
 - **Config layering**: structure tier is `diag:` in
   `/opt/<brand>/etc/server.yaml` (defaults: enabled=true, out_dir=`run/diag`,
   slice 60s / 256 MiB, quota 4 GiB, floor 2 GiB, retention 72h=259200s,
-  lock budget 1 GiB). Runtime tier is `/opt/<brand>/etc/diag.runtime.yaml`
-  (hot-reloaded; server-diag and server-init generate a commented valid sample
-  when missing). Changing `diag:` requires `restart` (brief stream
+  lock budget 1 GiB). Runtime tier is the nested `diag.runtime:` subtree in
+  `/opt/<brand>/etc/server.yaml` (hot-reloaded by server-diag without restart;
+  invalid values keep the previous effective config, invalid startup values
+  fall back to defaults with a WARN; the legacy `etc/diag.runtime.yaml` file is
+  read only as a compatibility fallback — migrate it with `config migrate`).
+  Changing static `diag:` fields requires `restart` (brief stream
   interruption); existing `server.yaml` is never rewritten and a missing
   `diag:` section stays disabled (new install templates default enabled).
 - **Volume/backup**: add the `diag` named volume mounted at

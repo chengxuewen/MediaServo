@@ -96,11 +96,12 @@ control:
 
 # -- diag: diagnostic black-box (diag-blackbox PLAN; B2-4) ---------------------
 # Struct tier: changes here rebuild the diag recorder (apply in a stop
-# window — the documented known limitation). Runtime tier (log level,
-# sample/janitor periods) lives in diag.runtime.yaml next to this file and
-# hot-reloads without restart; an invalid runtime file at startup falls back
-# to defaults and still hot-reloads once fixed. All keys optional — absent
-# section = defaults.
+# window — the documented known limitation). Runtime tier lives nested under
+# diag.runtime in THIS file (log level, sample/janitor periods) and
+# hot-reloads without restart; invalid runtime keeps the previous values and
+# an invalid startup runtime falls back to defaults with a warning. All keys
+# optional — absent section = defaults. (A legacy sibling diag.runtime.yaml is
+# still read as a compatibility fallback; migrate it with `config migrate`.)
 # diag:
 #   enabled: true                # false = no diag process (ruling 23=A; default on)
 #   out_dir: run/diag            # mcap slice output directory
@@ -110,3 +111,10 @@ control:
 #   floor_bytes: 2147483648      # disk floor: eviction ladder priority
 #   retention_secs: 604800       # 7 days
 #   lock_budget_bytes: 1073741824
+#   runtime:                     # hot-reloaded runtime tier (no apply needed)
+#     log_level: info
+#     log_debug_ttl: 300
+#     sample_interval_secs: 1
+#     janitor_max_bytes: 1048576
+#     janitor_max_generations: 3
+#     janitor_period_secs: 5

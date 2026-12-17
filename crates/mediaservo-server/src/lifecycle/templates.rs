@@ -203,7 +203,8 @@ accounts_file: "accounts.yaml"
 
 # Server diagnostic black-box (Phase S). Absent in an existing server.yaml =
 # disabled (file is never rewritten by deploy/init); new installs get this
-# enabled default. Effective on restart; runtime tuning lives in diag.runtime.yaml.
+# enabled default. Static fields here apply on restart; runtime tuning lives
+# under diag.runtime in this file and hot-reloads without restart.
 diag:
   enabled: true
   out_dir: "run/diag"
@@ -222,6 +223,13 @@ diag:
     threshold_secs: 10
     anomaly_ratio_threshold: 2.0
     anomaly_sustain_secs: 10
+  runtime:
+    log_level: info
+    log_debug_ttl: 300
+    sample_interval_secs: 1
+    janitor_max_bytes: 1048576
+    janitor_max_generations: 3
+    janitor_period_secs: 5
 "#;
 
 /// devices.yaml empty-registry template (prod-safe -- no placeholder devices; registration goes through the admin API, C33).
@@ -405,7 +413,6 @@ pub fn render_oxfile(
         let diag_app = AppKind::Diag.name();
         let mut dcmd = path_safe::quote_oxmgr_arg(&sdiag_path) + " run";
         path_safe::push_flag(&mut dcmd, "--config", &cfg);
-        path_safe::push_flag(&mut dcmd, "--runtime", &format!("{dir}/etc/diag.runtime.yaml"));
         out.push_str(&format!(
             "\n[[apps]]\nname = {}\ncommand = {}\nrestart_policy = \"always\"\n",
             t(&diag_app),
@@ -421,7 +428,7 @@ pub fn render_oxfile(
 fn diag_enabled_for_dir(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join("etc").join("server.yaml"))
         .ok()
-        .and_then(|c| serde_yaml::from_str::<mediaservo_common::config::ServerConfig>(&c).ok())
+        .and_then(|c| mediaservo_server::config_loader::load_static_server_config(&c).ok())
         .and_then(|c| c.diag)
         .map(|d| d.enabled)
         .unwrap_or(false)
@@ -879,7 +886,7 @@ pub fn render_admin_account(user: &str, password: &str) -> String {
 
 /// server.yaml text -> listen.port (parse failure None -- the caller decides fallback/error).
 pub fn parse_listen_port(yaml: &str) -> Option<u16> {
-    serde_yaml::from_str::<mediaservo_common::config::ServerConfig>(yaml)
+    mediaservo_server::config_loader::load_static_server_config(yaml)
         .ok()
         .map(|c| c.listen.port)
 }
@@ -1544,11 +1551,62 @@ mod tests {
         assert_eq!(WEAKNET_SERVE_PORT, 9810);
         assert_eq!(DEFAULT_WEB_PORT, 8080);
         use mediaservo_common::config::{ServerConfig, SfuConfig, WebConfig};
-        let cfg: ServerConfig = serde_yaml::from_str("listen: {}").expect("parse");
+        let cfg: ServerConfig =
+            mediaservo_server::config_loader::load_static_server_config("listen: {}").expect("parse");
         assert_eq!(cfg.sfu, SfuConfig::default());
         assert_eq!(cfg.sfu.port, None);
         assert_eq!(cfg.sfu.weaknet_port, None);
         assert_eq!(cfg.web, WebConfig::default());
+    }
+
+    /// All real `ServerConfig` parse entrypoints accept a server.yaml with
+    /// `diag.runtime`: the shared loader, the file loader used by main,
+    /// template/port parsing, diagnostics path resolution, and the
+    /// server-diag binary parser path.
+    #[test]
+    fn server_config_with_diag_runtime_parses_all_entrypoints() {
+        let with_runtime = r#"
+version: 1
+listen:
+  host: "127.0.0.1"
+  port: 9800
+diag:
+  enabled: true
+  out_dir: "run/diag"
+  max_rooms_tracked: 128
+  runtime:
+    log_level: debug
+    sample_interval_secs: 4
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let etc = dir.path().join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        let path = etc.join("server.yaml");
+        std::fs::write(&path, with_runtime).unwrap();
+
+        // config_loader direct
+        let cfg = mediaservo_server::config_loader::load_static_server_config(with_runtime)
+            .expect("loader");
+        assert_eq!(cfg.listen.port, 9800);
+
+        // main entrypoint: config::load(&config_path)
+        let loaded = mediaservo_server::config::load(&path).expect("server main config load");
+        assert_eq!(loaded.listen.port, 9800);
+        assert!(loaded.diag.is_some());
+
+        // templates / lifecycle port parsing
+        assert_eq!(parse_listen_port(with_runtime), Some(9800));
+
+        // diagnostics / diag out_dir path resolution
+        assert_eq!(
+            mediaservo_diag::paths::diag_out_dir_from_config_with_default(&path, "run/diag"),
+            Some(dir.path().join("run/diag"))
+        );
+
+        // server_diag parses through the same loader
+        let sdiag_cfg = mediaservo_server::config_loader::load_static_server_config(with_runtime)
+            .expect("server_diag loader");
+        assert_eq!(sdiag_cfg.diag.expect("diag").max_rooms_tracked, 128);
     }
 
     #[test]
@@ -1556,7 +1614,8 @@ mod tests {
         // The template (with the new comment block) parses OK and all new keys are None + round-trip equal
         use mediaservo_common::config::ServerConfig;
         let yaml = render_server_yaml("p", "j");
-        let cfg: ServerConfig = serde_yaml::from_str(&yaml).expect("template must parse");
+        let cfg: ServerConfig =
+            mediaservo_server::config_loader::load_static_server_config(&yaml).expect("template must parse");
         assert_eq!(cfg.web.port, None);
         assert_eq!(cfg.web.static_root, None);
         assert_eq!(cfg.sfu.port, None);
@@ -1566,8 +1625,10 @@ mod tests {
         assert!(cfg.api_keys_file.is_none());
         assert_eq!(cfg.ws_max_message_size, 65536);
         assert_eq!(cfg.api_token_ttl_secs, 43200);
-        let re: ServerConfig =
-            serde_yaml::from_str(&serde_yaml::to_string(&cfg).unwrap()).expect("roundtrip");
+        let re: ServerConfig = mediaservo_server::config_loader::load_static_server_config(
+            &serde_yaml::to_string(&cfg).unwrap(),
+        )
+        .expect("roundtrip");
         assert_eq!(re.web, cfg.web);
         assert_eq!(re.sfu, cfg.sfu);
         // The template contains commented example shapes of the new keys (the R5 drift-prevention anchor)
@@ -1621,11 +1682,12 @@ mod tests {
     fn docker_seed_server_yaml_matches_template_diag_defaults() {
         let seed = include_str!("../../../../config/server.docker.yaml");
         let cfg: mediaservo_common::config::ServerConfig =
-            serde_yaml::from_str(seed).expect("config/server.docker.yaml must parse");
+            mediaservo_server::config_loader::load_static_server_config(seed)
+                .expect("config/server.docker.yaml must parse");
         assert_eq!(cfg.diag, Some(mediaservo_common::config::ServerDiagConfig::default()));
         let tpl = render_server_yaml("p", "j");
         let tcfg: mediaservo_common::config::ServerConfig =
-            serde_yaml::from_str(&tpl).expect("template parses");
+            mediaservo_server::config_loader::load_static_server_config(&tpl).expect("template parses");
         assert_eq!(tcfg.diag, Some(mediaservo_common::config::ServerDiagConfig::default()));
     }
 
@@ -1648,7 +1710,8 @@ mod tests {
         touch_exec_bin(dir, &server_diag_product());
         let yes = render();
         assert!(yes.contains(&format!("name = \"{}\"", server_diag_product())));
-        assert!(yes.contains("--runtime"));
+        assert!(yes.contains("--config"));
+        assert!(!yes.contains("--runtime"), "runtime lives in the main server.yaml");
         assert!(yes.contains("--token"));
         // migration expected-state detects missing diag entry and missing --token
         let tok = yes.replace("--token", "--no-token");

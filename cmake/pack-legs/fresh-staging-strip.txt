@@ -8,6 +8,5 @@ etc/devices.yaml
 etc/Caddyfile
 etc/link/
 etc/diag-capture.key
-etc/diag.runtime.yaml
 run/oxfile.toml
 run/oxfile.toml.bak

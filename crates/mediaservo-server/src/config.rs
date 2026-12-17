@@ -4,11 +4,10 @@ use std::path::Path;
 
 /// Load server configuration from a YAML file into the shared ServerConfig type.
 pub fn load(path: impl AsRef<Path>) -> Result<ServerConfig, CoreError> {
-    let file = std::fs::File::open(path.as_ref()).map_err(|e| {
+    let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| {
         CoreError::ConfigParse(format!("Cannot open {}: {}", path.as_ref().display(), e))
     })?;
-    serde_yaml::from_reader(file)
-        .map_err(|e| CoreError::ConfigParse(format!("YAML parse error: {}", e)))
+    crate::config_loader::load_static_server_config(&raw).map_err(CoreError::ConfigParse)
 }
 
 #[cfg(test)]
@@ -23,7 +22,8 @@ listen:
   host: "0.0.0.0"
   port: 9800
 "#;
-        let config: ServerConfig = serde_yaml::from_str(yaml).expect("valid yaml");
+        let config: ServerConfig =
+            crate::config_loader::load_static_server_config(yaml).expect("valid yaml");
         assert_eq!(config.version, 1);
         assert_eq!(config.listen.port, 9800);
         assert_eq!(config.room_capacity, 10);
@@ -42,14 +42,17 @@ sfu:
     - "10.144.0.3"
 "#;
         let config: mediaservo_common::config::ServerConfig =
-            serde_yaml::from_str(yaml).expect("valid yaml");
+            crate::config_loader::load_static_server_config(yaml).expect("valid yaml");
         assert_eq!(
             config.sfu.announced_ips,
             vec!["192.168.2.127".to_string(), "10.144.0.3".to_string()]
         );
         // Empty by default (env/probe fallback)
         let minimal: mediaservo_common::config::ServerConfig =
-            serde_yaml::from_str("version: 1\nlisten:\n  host: 0.0.0.0\n  port: 9800\n").unwrap();
+            crate::config_loader::load_static_server_config(
+                "version: 1\nlisten:\n  host: 0.0.0.0\n  port: 9800\n",
+            )
+            .unwrap();
         assert!(minimal.sfu.announced_ips.is_empty());
     }
 
@@ -64,7 +67,8 @@ room_capacity: 50
 psk: "secret-key"
 rate_limit: 200
 "#;
-        let config: ServerConfig = serde_yaml::from_str(yaml).expect("valid yaml");
+        let config: ServerConfig =
+            crate::config_loader::load_static_server_config(yaml).expect("valid yaml");
         assert_eq!(config.listen.host, "127.0.0.1");
         assert_eq!(config.room_capacity, 50);
         assert_eq!(config.psk, Some("secret-key".into()));

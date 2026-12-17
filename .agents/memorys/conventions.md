@@ -77,6 +77,7 @@
 | C79 | 多会话并行默认一任务一 worktree；热点单写者；子仓先合后更新父指针 (2026-12-16) |
 | C80 | 零分配/零拷贝结论必须由生产路径计数器 + 稳态复用测试支撑，池类单测不等于接入 (2026-12-16) |
 | C81 | server 诊断产物统一放 run/diag 与 run/diag-capture (2026-12-17) |
+| C82 | 进程名册计数断言必须由 expected_process_names/显式名单派生，不写死固定数量 (2026-12-17) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -987,3 +988,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: server diag 切片/bundle 默认 `out_dir` 为 `run/diag`；加密抓包目录为 `run/diag-capture`（唯一实现 `mediaservo-diag::paths::capture_dir`）；`init` 创建两目录 0700；容器 compose 挂 `diag:.../run/diag` 与 `diag-capture:.../run/diag-capture` 两个卷（共 5 卷）；旧 `var/diag`/`var/diag-capture` 不再使用。
 - **检查**: `grep -rn "var/diag" crates config scripts docs docker docker-compose.yml` 应为空；`grep -n "out_dir" crates/mediaservo-server/src/lifecycle/templates.rs` 为 `run/diag`；`cargo test -p mediaservo-server --bin mediaservo-server init_generates`；`docker-compose.yml` 含 `diag-capture:` 卷。
 - **来源**: 2026-12-17 diag 路径迁移（用户裁决 C：全量迁移）；docs/modules/34-site-deployment.md、35-container-ops-manual.md 已同步。
+
+## C82: 进程名册计数断言必须由 expected_process_names/显式名单派生，不写死固定数量 (2026-12-17)
+- **约束**: 集成测试断言 oxmgr 进程数量时，不写死历史数字（如 `6`）；必须从 `translate::expected_process_names(cfg)` 或显式含 `host-diag` 的名单派生/对比，roster 默认变化（host-diag 默认启用）时同步更新。
+- **检查**: `grep -rnE 'procs\\.len\\(\\), [0-9]+|expected [0-9]+ processes' crates/mediaservo-host/tests/`；`cargo test -p mediaservo-host --test config_push_e2e --test crash_recovery` 的进程数断言与 `translate::expected_process_names(CFG_V0)` 一致（含 host-diag 为 7）。
+- **来源**: 2026-12-17 host-config-unification 收口：`config_push_e2e.rs:435` 与 `crash_recovery.rs:242` 仍写死 6（5 fixed + capturer），实际因 host-diag 默认启用为 7；本轮只把期望修正为 7 并注明组成，后续改 roster 应直接派生名单。

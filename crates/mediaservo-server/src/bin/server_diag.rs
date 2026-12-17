@@ -330,8 +330,10 @@ fn run() -> Result<(), String> {
     });
     let config_raw = std::fs::read_to_string(&config_path)
         .map_err(|e| format!("config {}: {e} — refusing to start", config_path.display()))?;
-    let server_cfg: ServerConfig = serde_yaml::from_str(&config_raw)
-        .map_err(|e| format!("config {} parse: {e} — refusing to start", config_path.display()))?;
+    let server_cfg: ServerConfig = mediaservo_server::config_loader::load_static_server_config(
+        &config_raw,
+    )
+    .map_err(|e| format!("config {} parse: {e} — refusing to start", config_path.display()))?;
     let diag_cfg = server_cfg
         .diag
         .clone()
@@ -346,9 +348,11 @@ fn run() -> Result<(), String> {
         diag_cfg.ring_window_secs,
         runtime_budget,
     )?;
-    let mut watch = RuntimeWatch::load(&runtime_path).map_err(|e| {
-        format!("runtime config {}: {e} — refusing to start", runtime_path.display())
-    })?;
+    // Main server.yaml `diag.runtime` is the source of truth; an explicit
+    // --runtime (or the sibling diag.runtime.yaml default) is the legacy
+    // compatibility fallback. Invalid runtime at startup => defaults + WARN +
+    // continue (ruling 5=A); static server.yaml errors still refuse to start.
+    let mut watch = RuntimeWatch::load_main(&config_path, Some(&runtime_path));
     let out_dir = mediaservo_diag::paths::resolve_instance_path(&config_path, &diag_cfg.out_dir)
         .ok_or("cannot resolve diag.out_dir")?;
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
@@ -379,7 +383,7 @@ fn run() -> Result<(), String> {
     }
     let safe_snapshot = safe_config_snapshot(&config_raw, SnapshotProfile::Server)?;
     println!(
-        "server-diag: out={} slice={}s quota={}B floor={}B budget={}B({}) ring_est={}B",
+        "server-diag: out={} slice={}s quota={}B floor={}B budget={}B({}) ring_est={}B runtime_source={}",
         out_dir.display(),
         diag_cfg.slice_duration_secs,
         diag_cfg.quota_bytes,
@@ -387,6 +391,7 @@ fn run() -> Result<(), String> {
         runtime_budget,
         budget_source,
         ring_bytes,
+        watch.source().as_str(),
     );
 
     let mut trigger =
@@ -558,5 +563,21 @@ mod tests {
         let topic = room_replay_topic("r1");
         assert_eq!(topic, "diag/room/r1");
         assert_eq!(mediaservo_diag::bus_sink::mcap_channel_for_topic(&topic), "/diag/room/r1");
+    }
+
+    #[test]
+    fn startup_invalid_runtime_defaults_and_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("server.yaml");
+        std::fs::write(&main, "diag:\n  enabled: true\n  runtime:\n    sample_interval_secs: 0\n")
+            .unwrap();
+        let w = RuntimeWatch::load_main(&main, None);
+        assert_eq!(
+            w.effective(),
+            &mediaservo_diag::config::DiagRuntimeConfig::default()
+        );
+        let warning = w.last_warning().unwrap_or_default();
+        assert!(warning.contains("invalid at startup"), "{warning}");
+        assert!(warning.contains("sample_interval_secs"), "{warning}");
     }
 }

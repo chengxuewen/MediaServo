@@ -27,35 +27,27 @@ impl Drop for ChildGuard {
     }
 }
 
-fn setup(root: &Path, slice_secs: u64) -> (PathBuf, PathBuf, PathBuf) {
+fn setup(root: &Path, slice_secs: u64) -> (PathBuf, PathBuf) {
     let inst = root.join("inst");
     std::fs::create_dir_all(inst.join("etc")).unwrap();
     std::fs::create_dir_all(inst.join("run")).unwrap();
     let config = inst.join("etc/host.yaml");
-    let runtime = inst.join("etc/diag.runtime.yaml");
     std::fs::write(
         &config,
         format!(
-            "diag:\n  out_dir: run/diag\n  slice_duration_secs: {slice_secs}\n  slice_size_bytes: 1048576\n"
+            "diag:\n  out_dir: run/diag\n  slice_duration_secs: {slice_secs}\n  slice_size_bytes: 1048576\n  runtime:\n    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 30\n"
         ),
     )
     .unwrap();
-    std::fs::write(
-        &runtime,
-        "log_level: info\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
-    )
-    .unwrap();
-    (inst, config, runtime)
+    (inst, config)
 }
 
-fn spawn_diag(config: &Path, runtime: &Path, log: &Path) -> ChildGuard {
+fn spawn_diag(config: &Path, log: &Path) -> ChildGuard {
     let out = std::fs::File::create(log).unwrap();
     let err = out.try_clone().unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_host-diag"))
         .arg("--config")
         .arg(config)
-        .arg("--runtime")
-        .arg(runtime)
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .spawn()
@@ -94,17 +86,16 @@ fn diag_killed_is_restarted_by_oxmgr_with_new_pid() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let (inst, config, runtime) = setup(tmp.path(), 2);
+    let (inst, config) = setup(tmp.path(), 2);
     let app = "host-diag-itest";
     let oxfile = inst.join("run/oxfile.toml");
     let log_path = inst.join("run/oxmgr-diag.log");
     std::fs::write(
         &oxfile,
         format!(
-            "version = 1\n\n[defaults]\nnamespace = \"diag-restart-itest\"\nrestart_policy = \"always\"\n\n[[apps]]\nname = \"{app}\"\ncommand = \"{} --config {} --runtime {}\"\n\n[apps.logs]\nstdout = \"{}\"\nstderr = \"{}\"\n",
+            "version = 1\n\n[defaults]\nnamespace = \"diag-restart-itest\"\nrestart_policy = \"always\"\n\n[[apps]]\nname = \"{app}\"\ncommand = \"{} --config {}\"\n\n[apps.logs]\nstdout = \"{}\"\nstderr = \"{}\"\n",
             env!("CARGO_BIN_EXE_host-diag"),
             config.display(),
-            runtime.display(),
             log_path.display(),
             log_path.with_extension("err.log").display()
         ),
@@ -148,10 +139,10 @@ fn wait_pid(inst: &Path, app: &str, secs: u64) -> Option<u64> {
 #[test]
 fn sigkill_closed_slice_intact_bad_tmp_isolated_and_restart_continues() {
     let tmp = tempfile::tempdir().unwrap();
-    let (inst, config, runtime) = setup(tmp.path(), 2);
+    let (inst, config) = setup(tmp.path(), 2);
     let out_dir = inst.join("run/diag");
     let log = inst.join("run/diag-crash.log");
-    let mut guard = spawn_diag(&config, &runtime, &log);
+    let mut guard = spawn_diag(&config, &log);
 
     assert!(
         wait_until(Duration::from_secs(12), || first_closed_slice(&out_dir).is_some()),
@@ -186,7 +177,7 @@ fn sigkill_closed_slice_intact_bad_tmp_isolated_and_restart_continues() {
     // Restart: must not overwrite the old closed slice, must allocate a new
     // sequence and close a readable slice while the orphan .tmp remains.
     let log2 = inst.join("run/diag-crash2.log");
-    let _guard2 = spawn_diag(&config, &runtime, &log2);
+    let _guard2 = spawn_diag(&config, &log2);
     let progressed =
         wait_until(Duration::from_secs(15), || closed_slices(&out_dir).iter().any(|p| p != &first));
     assert!(
@@ -204,10 +195,10 @@ fn sigkill_closed_slice_intact_bad_tmp_isolated_and_restart_continues() {
 #[test]
 fn sigkill_keeps_sealed_chunk_data_in_open_tmp() {
     let tmp = tempfile::tempdir().unwrap();
-    let (inst, config, runtime) = setup(tmp.path(), 60);
+    let (inst, config) = setup(tmp.path(), 60);
     let out_dir = inst.join("run/diag");
     let log = inst.join("run/diag-seal.log");
-    let mut guard = spawn_diag(&config, &runtime, &log);
+    let mut guard = spawn_diag(&config, &log);
 
     assert!(
         wait_until(Duration::from_secs(8), || !tmp_slices(&out_dir).is_empty()),

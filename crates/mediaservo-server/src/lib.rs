@@ -2,11 +2,16 @@
 //!
 //! Re-exports all server modules for binary and integration test use.
 
+// Lets modules compiled into both the library and the binary crate (lifecycle)
+// use one canonical `mediaservo_server::...` path.
+extern crate self as mediaservo_server;
+
 pub mod accounts;
 pub mod admin;
 pub mod apikeys;
 pub mod audit;
 pub mod config;
+pub mod config_loader;
 pub mod devices;
 pub mod evidence;
 pub mod floor;

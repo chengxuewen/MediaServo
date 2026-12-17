@@ -316,10 +316,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Pure Residue log message with the unified CLI hint appended (P5=A). Kept
+/// separate so tests can assert hint presence without tracing capture.
+fn residue_log_message(
+    bell: &str,
+    dir: &Path,
+    survivors: &[mediaservo_host::conflict::SurvivorInfo],
+) -> String {
+    let prog = mediaservo_common::brand::media_brand().product.to_string();
+    let hint = mediaservo_host::residue::residue_hint(&prog, dir);
+    format!(
+        "config-core ({bell}): refused-residue -- {} survivor(s) still alive: {survivors:?} | {hint}",
+        survivors.len()
+    )
+}
+
 /// Shared outcome audit for the three config bells (push / local / boot).
 /// NoOp carries the "already current" meaning: the in-lock fingerprint re-check inside the core
 /// is the correctness boundary, so a bell-level short-circuit is always honest to log.
-fn log_core_outcome(bell: &str, o: &Outcome) {
+fn log_core_outcome(bell: &str, dir: &Path, o: &Outcome) {
     match o {
         Outcome::Applied { hash } => {
             tracing::info!(hash = short12(hash), "config-core ({bell}): applied")
@@ -328,10 +343,9 @@ fn log_core_outcome(bell: &str, o: &Outcome) {
             tracing::info!(hash = short12(hash), "config-core ({bell}): config already current")
         }
         Outcome::Refused { reason } => tracing::error!("config-core ({bell}): refused -- {reason}"),
-        Outcome::Residue { survivors } => tracing::error!(
-            "config-core ({bell}): refused-residue -- {} survivor(s) still alive: {survivors:?}",
-            survivors.len()
-        ),
+        Outcome::Residue { survivors } => {
+            tracing::error!("{}", residue_log_message(bell, dir, survivors));
+        }
     }
 }
 
@@ -468,7 +482,7 @@ fn spawn_config_applier(
                             tracing::error!("config-core (push): last_push record failed: {e}");
                         }
                     }
-                    log_core_outcome("push", o);
+                    log_core_outcome("push", &dir, o);
                 }
                 Err(e) => tracing::error!(version = v, "config-core (push) failed: {e}"),
             }
@@ -482,6 +496,27 @@ fn spawn_config_applier(
 /// against the push bell. This is the agent side of "edit the file on the vehicle, then apply": with the
 /// vendor oxmgr watch retired (T1b7), this bell is the sole local-edit path — the core owns every change
 /// class (content and roster) via fingerprint-gated teardown+fresh.
+/// Pure file-watch sample step: feed one raw hash sample through the debounce
+/// machine and update prev/baseline. `Some(raw_hash)` means a change was
+/// confirmed and the caller should run config-core (whose static fingerprint
+/// decides NoOp vs real apply). Extracted for deterministic tests (no 2s sleep).
+fn process_watch_sample(
+    sample: Option<String>,
+    prev: &mut Option<String>,
+    baseline: &mut String,
+) -> Option<String> {
+    let next = sample.clone();
+    let action = watch_tick(sample, prev.take(), baseline);
+    *prev = next;
+    match action {
+        WatchAction::Trigger(hash) => {
+            *baseline = hash.clone();
+            Some(hash)
+        }
+        _ => None,
+    }
+}
+
 fn spawn_config_watcher(dir: PathBuf, state: Arc<ApplyState>) {
     tokio::spawn(async move {
         let cfg_path = dir.join("etc").join("host.yaml");
@@ -501,13 +536,9 @@ fn spawn_config_watcher(dir: PathBuf, state: Arc<ApplyState>) {
                     None
                 }
             };
-            let next = cur.clone();
-            let action = watch_tick(cur, std::mem::take(&mut prev), &baseline);
-            prev = next;
-            if let WatchAction::Trigger(hash) = action {
-                baseline = hash;
+            if let Some(trigger_hash) = process_watch_sample(cur, &mut prev, &mut baseline) {
                 tracing::info!(
-                    hash = short12(&baseline),
+                    hash = short12(&trigger_hash),
                     "file-watch bell: local host.yaml change confirmed"
                 );
                 let d = dir.clone();
@@ -526,7 +557,7 @@ fn spawn_config_watcher(dir: PathBuf, state: Arc<ApplyState>) {
                 };
                 state.note(&dir, &outcome);
                 match &outcome {
-                    Ok(o) => log_core_outcome("local", o),
+                    Ok(o) => log_core_outcome("local", &dir, o),
                     Err(e) => tracing::error!("config-core (local) failed: {e}"),
                 }
             }
@@ -543,7 +574,7 @@ fn boot_config_pass(dir: &Path, state: &ApplyState) {
     let outcome = config_core::startup_reconcile_with(dir, Topology::AgentRun, "boot");
     state.note(dir, &outcome);
     match outcome {
-        Ok(o) => log_core_outcome("boot", &o),
+        Ok(o) => log_core_outcome("boot", dir, &o),
         Err(e) => tracing::warn!("config-core (boot) unavailable: {e}"),
     }
 }
@@ -619,6 +650,98 @@ mod tests {
         state.stopped_events.lock().unwrap().clear();
         state.note(dir.path(), &Ok(Outcome::NoOp { hash: "h".into() }));
         assert!(state.stopped_events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn file_watch_bell_runtime_edit_noop_without_teardown() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_cfg(root, &["cam0"]);
+        let cfg_path = root.join("etc").join("host.yaml");
+        std::fs::write(
+            &cfg_path,
+            "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\nstreams: []\ndiag:\n  out_dir: run/diag\n  runtime:\n    log_level: info\n",
+        )
+        .unwrap();
+        let v1 = std::fs::read(&cfg_path).unwrap();
+        let raw1 = file_hash(&v1);
+        let static1 = mediaservo_host::config_core::static_config_hash_bytes(&v1).unwrap();
+        let mut led = mediaservo_host::config_core::Ledger::default();
+        led.running = Some(mediaservo_host::config_core::ledger::Running {
+            hash: static1.clone(),
+            at: "t".into(),
+            origin: "cli".into(),
+            actor: None,
+        });
+        led.save(root).unwrap();
+        let ledger_before = std::fs::read(mediaservo_host::config_core::Ledger::path(root)).unwrap();
+        let state = ApplyState::new(Some(root));
+
+        // Runtime-only edit changes raw bytes (file-watch bell sees it) but not the static hash.
+        std::fs::write(
+            &cfg_path,
+            "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\nstreams: []\ndiag:\n  out_dir: run/diag\n  runtime:\n    log_level: debug\n",
+        )
+        .unwrap();
+        let v2 = std::fs::read(&cfg_path).unwrap();
+        let raw2 = file_hash(&v2);
+        assert_ne!(raw1, raw2, "raw watcher must observe the edit");
+        assert_eq!(
+            mediaservo_host::config_core::static_config_hash_bytes(&v2).unwrap(),
+            static1,
+            "static fingerprint unchanged"
+        );
+
+        let mut prev = None;
+        let mut baseline = raw1;
+        assert!(
+            process_watch_sample(Some(raw2.clone()), &mut prev, &mut baseline).is_none(),
+            "first sighting only arms the debounce"
+        );
+        let triggered = process_watch_sample(Some(raw2.clone()), &mut prev, &mut baseline);
+        assert_eq!(triggered.as_deref(), Some(raw2.as_str()));
+        assert_eq!(baseline, raw2);
+
+        let outcome = mediaservo_host::config_core::execute_with_liveness(
+            root,
+            Topology::AgentRun,
+            false,
+            &ExecuteOpts { origin: "local", actor: None },
+            &|_, _, _| true,
+        );
+        state.note(root, &outcome);
+        assert!(matches!(outcome, Ok(Outcome::NoOp { .. })), "{outcome:?}");
+        assert!(state.last_apply_error.lock().unwrap().is_none());
+        assert!(!root.join("run/oxfile.toml").exists(), "no teardown/apply");
+        assert_eq!(
+            std::fs::read(mediaservo_host::config_core::Ledger::path(root)).unwrap(),
+            ledger_before
+        );
+    }
+
+    #[test]
+    fn host_agent_residue_log_contains_hint_and_apply_error_excludes_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cfg(dir.path(), &["cam0"]);
+        let state = ApplyState::new(Some(dir.path()));
+        let survivors = vec![mediaservo_host::conflict::SurvivorInfo {
+            pid: 77,
+            first_arg: "/opt/host/bin/msrtc-capturer".into(),
+            owner: "/tmp/old/run/oxmgr".into(),
+            start_time: 1,
+        }];
+        let log = residue_log_message("local", dir.path(), &survivors);
+        assert!(log.contains("hint:"), "{log}");
+        assert!(log.contains("residue list"), "{log}");
+        assert!(log.contains("residue clean"), "{log}");
+        assert!(!log.contains("cam0"), "no credential/roster noise");
+
+        state.note(dir.path(), &Ok(Outcome::Residue { survivors }));
+        let err = state.last_apply_error.lock().unwrap().clone().unwrap();
+        assert!(err.contains("refused-residue"), "{err}");
+        assert!(!err.contains("hint:"), "state error must stay short: {err}");
+        assert!(!err.contains("residue list"), "{err}");
+        assert!(!err.contains("residue clean"), "{err}");
     }
 
     #[test]

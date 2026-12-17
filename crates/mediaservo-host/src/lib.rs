@@ -43,6 +43,8 @@ pub fn init_logging(role: &str) -> Option<crate::tee_install::TeeHandle> {
 }
 /// Device identity identity.json generation/loading (Task G4, D-H13).
 pub mod conflict;
+/// Shared residue classification, owner-state probe and safe termination.
+pub mod residue;
 /// host-agent signaling gateway (Task D1).
 pub mod gateway;
 pub mod identity;

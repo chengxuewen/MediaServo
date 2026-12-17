@@ -46,14 +46,14 @@ trap 'rm -rf "$TMP"' EXIT
 
 # ── 1. self-sampled slice closes + next slice opens (lifecycle) ─────
 note "self-sampled slice closes"
-D1="$TMP/run1"; RUNTIME1="$TMP/diag.runtime.yaml"
+D1="$TMP/run1"
 cat > "$TMP/host1.yaml" <<EOF
 diag:
   out_dir: $D1
   slice_duration_secs: 2
   slice_size_bytes: 1048576
 EOF
-timeout 6 target/debug/host-diag --config "$TMP/host1.yaml" --runtime "$RUNTIME1" >"$TMP/diag1.log" 2>&1 || true
+timeout 6 target/debug/host-diag --config "$TMP/host1.yaml" >"$TMP/diag1.log" 2>&1 || true
 leg_failed=0
 grep -q "slice 1 closed" "$TMP/diag1.log" || { echo "FAIL: no closed slice in log: $(cat "$TMP/diag1.log" | head -3)"; FAIL=1; leg_failed=1; }
 SLICE1=$(first_slice "$D1")
@@ -105,7 +105,7 @@ diag:
   quota_bytes: 1048576
   lock_budget_bytes: 1048576
 EOF
-timeout 6 target/debug/host-diag --config "$TMP/host2.yaml" --runtime "$TMP/diag.runtime.yaml" >"$TMP/diag2.log" 2>&1 || true
+timeout 6 target/debug/host-diag --config "$TMP/host2.yaml" >"$TMP/diag2.log" 2>&1 || true
 # Assertion: the older seed is evicted, the newer seed survives, and the
 # remaining .mcap total is within quota (pipefail-safe find/awk counting).
 total_mcap=$(find "$D2" -maxdepth 1 -type f -name '*.mcap' -printf '%s\n' | awk '{s+=$1} END{print s+0}')
@@ -127,7 +127,7 @@ diag:
     pre_window_secs: 60
     post_window_secs: 60
 EOF
-timeout 9 target/debug/host-diag --config "$TMP/host3.yaml" --runtime /nonexistent >"$TMP/diag3.log" 2>&1 &
+timeout 9 target/debug/host-diag --config "$TMP/host3.yaml" >"$TMP/diag3.log" 2>&1 &
 DIAG_PID=$!
 sleep 3 # first slice closes at ~2s; fire while slice 1 is in flight
 touch "$D3/trigger"
@@ -152,7 +152,7 @@ diag:
     pre_window_secs: 60
     post_window_secs: 3
 EOF
-timeout 12 target/debug/host-diag --config "$TMP/host4.yaml" --runtime /nonexistent >"$TMP/diag4.log" 2>&1 &
+timeout 12 target/debug/host-diag --config "$TMP/host4.yaml" >"$TMP/diag4.log" 2>&1 &
 DIAG_PID=$!
 sleep 3
 touch "$D4/trigger" 2>/dev/null || { mkdir -p "$D4"; touch "$D4/trigger"; }
@@ -161,8 +161,10 @@ BUNDLE=$(ls -d "$D4"/bundle-* 2>/dev/null | head -1)
 if [ -n "$BUNDLE" ] && [ -f "$BUNDLE/manifest.json" ] && [ -f "$BUNDLE/checksums.sha256" ] && [ -f "$BUNDLE/system.txt" ]; then
     n_mcap=$(ls "$BUNDLE" | grep -c "\.mcap$" || true)
     # checksums verify: every ledger line's hash matches the copied file
+    # (ledger lists all members: slices + config snapshot + manifest + system.txt)
+    n_members=$(wc -l < "$BUNDLE/checksums.sha256")
     ok_hash=$(cd "$BUNDLE" && sha256sum -c checksums.sha256 2>/dev/null | grep -c ": OK" || true)
-    if [ "$n_mcap" -ge 1 ] && [ "$ok_hash" -eq "$n_mcap" ]; then
+    if [ "$n_mcap" -ge 1 ] && [ "$ok_hash" -eq "$n_members" ]; then
         echo "OK: bundle exported ($n_mcap slice(s), checksums verified)"
     else
         echo "FAIL: bundle checksum mismatch ($ok_hash/$n_mcap verified)"; FAIL=1
@@ -204,14 +206,12 @@ diag:
   quota_bytes: 33554432
   floor_bytes: $LF_FLOOR
   lock_budget_bytes: 8388608
-EOF
-    # janitor cannot trim during the run (1h period) so the ladder is the only actor
-    cat > "$L/diag.runtime.yaml" <<EOF
-log_level: info
-sample_interval_secs: 1
-janitor_max_bytes: 1000000000
-janitor_max_generations: 32
-janitor_period_secs: 3600
+  runtime:
+    log_level: info
+    sample_interval_secs: 1
+    janitor_max_bytes: 1000000000
+    janitor_max_generations: 32
+    janitor_period_secs: 3600
 EOF
     # the child's cwd must be the scratch tree (guarded text paths derive from
     # cwd), so the binary needs an absolute path here.
@@ -275,7 +275,7 @@ diag:
   slice_duration_secs: 4
   slice_size_bytes: 1048576
 EOF
-    timeout 6 target/debug/host-diag --config "$TMP/host5.yaml" --runtime /nonexistent >/dev/null 2>&1 || true
+    timeout 6 target/debug/host-diag --config "$TMP/host5.yaml" >/dev/null 2>&1 || true
     SLICE5=$(first_slice "$D5")
     BASE=$(evread "$SLICE5" /diag/system | python3 -c "import json,sys
 vals=[json.loads(l)['cpu_percent'] for l in sys.stdin]
@@ -296,7 +296,7 @@ diag:
 EOF
     BURN=$(nproc 2>/dev/null || echo 4)
     for _ in $(seq 1 "$BURN"); do timeout 10 bash -c 'while :; do :; done' & done
-    timeout 10 target/debug/host-diag --config "$TMP/host6.yaml" --runtime /nonexistent >"$TMP/diag6.log" 2>&1 &
+    timeout 10 target/debug/host-diag --config "$TMP/host6.yaml" >"$TMP/diag6.log" 2>&1 &
     wait
     SLICE6=$(first_slice "$D6")
     INJ=$(evread "$SLICE6" /diag/system | python3 -c "import json,sys

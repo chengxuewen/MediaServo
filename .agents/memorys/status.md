@@ -434,6 +434,14 @@
 - 记忆四笔：PIT-319（S5 硬门）、PIT-320（FrameBus 静态配置/probe）、PIT-321（spawn 测试残留+高负载 timing 假失败）、C80（零分配计数/稳态复用证明）。
 - 仍挂账：CC37 真机/硬件/人工项（V4L2 D-state、F3/F5、E2/E3、B6-0/30min 黑屏、MJPG CPU、真机 systemd、E1 书面确认）；旧 SHM service Incompatible 残留风险（apply step4 可清）；`www` 缺 pnpm/node_modules 未做 TS typecheck/build；完整 workspace 与默认特性 server 测试未跑；`flow_e2e::real_capturer_flow_then_stall` 在当前高负载下失败（18 帧 vs >20，PIT-321）。
 
+## 2026-12-16: host-config-unification 实施收口（T1–T7 / T9–T12；T8 另批）
+- 配置单文件化：host.yaml/server.yaml 内 `diag.runtime` 字段级热加载；`mediaservo-diag` 两阶段解析 helper（提取/剥离 runtime，静态 `deny_unknown_fields` 不放松）、`RuntimeWatch::load_main` 主配置+legacy fallback/冲突 WARN/启动非法 defaults+WARN；`mediaservo-host` 新增 `config_core::static_hash` 规范化静态指纹并切换全部 hash 消费者（raw hash 仅留 host-agent 文件监听）；`mediaservo-server` 新增 `config_loader::load_static_server_config` 收拢所有真实 ServerConfig 入口（含 metadata 安全快照）。
+- 迁移/CLI：`mediaservo-diag::migrate` 共享矩阵（dry-run/仅 legacy/一致/冲突拒绝/prefer-main|legacy/校验失败不动文件/备份+`.legacy.<ts>`/原子替换+回滚）；host `config migrate|validate` + server `config migrate`；新 init 只生成主配置（host 模板注释 runtime，server 模板含 runtime），不再生成 `diag.runtime.yaml`；doctor 显示配置路径/legacy/runtime source。
+- 残留安全：`mediaservo-host::residue` 共享 `classify_survivor`（owner/home 同一词法规范化；UnknownOwner 不入当前门禁/默认清理）、owner 状态探测 Missing/Idle/Active/Unknown（Active/Unknown 默认拒绝，需 `--allow-live-owner --yes`；外部另需 `--owner`）、`residue list` 双区块只读输出、`residue clean` dry-run/`--yes`/`--force`/身份复核/pidfd 优先+Unsupported 降级 WARN/ESRCH 不降级/权限错误不升级；`path_safe::quote_shell_arg` + start/apply/restart/stop/host-agent residue hint（ApplyState/ledger 短 reason 不含 hint）。
+- 验证：diag 118；host config_core 39、residue lib 34、residue_cli 15、config_cli 8、host bin 45、host-agent 4、path_safe 14；server lib 248(+4 ignored)/bin 111 + server_diag_e2e；diag 四件套整合测试全绿；config_push_e2e 3 绿（进程数期望含已落地 host-diag 修正为 7）；`scripts/e2e-diag.sh` / `scripts/e2e-server-diag.sh` exit 0；DOC-LINKS ✓、父仓 `agents check` ✓、diff check ✓。
+- 只读现场证据：`docs/plans/host-config-unification/evidence/residue-2026-12-16.md`（旧 4 进程仍在，默认 list 不再误判当前实例；未杀进程）；`docs/plans/host-config-unification/PLAN.md` 状态回写，`diag-blackbox` 计划加载体指针。
+- 仍挂账：真实 `/tmp` 旧实例进程终止需用户显式 `residue clean --owner ... --yes`（Active owner 加 `--allow-live-owner`）；`crash_recovery` 在残留进程环境下 frame 等待 0 帧失败待清理后复跑；T8 legacy 移除另立/另批；`ros_bridge.yaml` 物理迁出与在线配置推送不在本轮。
+
 ## 2026-12-17: 状态/diag 路径与启动失败提示收口
 
 - `status` 增加 `msrtc-server-diag` 行；`start/restart` apply 后检测失败进程并打印 `last_error`/stderr 尾/日志路径（约 1.8s 窗口）；`logs diag` 支持。

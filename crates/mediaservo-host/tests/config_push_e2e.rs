@@ -428,11 +428,11 @@ mod oxmgr_hot_reload {
         issue_token(&dir_path, "capture", "capture-cam0", "cam0.token");
         issue_token(&dir_path, "recorder", "recorder-cam0", "recorder.token");
 
-        // (2) host start -> 6 processes (5 fixed + host-capturer-cam0) running
+        // (2) host start -> 7 processes (6 fixed incl. host-diag + host-capturer-cam0)
         assert_eq!(host_cli(&["start", dir_path.to_str().expect("dir utf8")]), 0);
         let mut guard = OxmgrGuard { dir: dir_path.clone(), done: false };
         let procs = oxmgr_host_procs(&dir_path);
-        assert_eq!(procs.len(), 6, "expected 6 processes (5 fixed + capturer), got: {procs:?}");
+        assert_eq!(procs.len(), 7, "expected 7 processes (6 fixed incl. diag + capturer), got: {procs:?}");
         let old_pid = procs
             .iter()
             .find(|(n, _, _)| n == "host-capturer-cam0")

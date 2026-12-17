@@ -123,7 +123,7 @@ published with `telemetry/stream/<id>`; host-diag writes the same frame to
 
 Every self-sample slice and log/auxiliary slice records:
 
-- Metadata `name = "diag.host"`: `io_semantics` (Linux=`block_layer_excl_page_cache`, Windows=`all_io`, others=`unsupported`), `version` (host-diag crate version), `topology` (source/stream id JSON), `runtime` (current `diag.runtime.yaml` config JSON), `config_sha256` (SHA-256 of the redacted snapshot).
+- Metadata `name = "diag.host"`: `io_semantics` (Linux=`block_layer_excl_page_cache`, Windows=`all_io`, others=`unsupported`), `version` (host-diag crate version), `topology` (source/stream id JSON), `runtime` (current effective `diag.runtime` config JSON, from the main config or legacy fallback), `config_sha256` (SHA-256 of the redacted snapshot).
 - Attachment `name = "host.yaml.snapshot"`, `media_type = application/yaml`: a **redacted snapshot** of `host.yaml` — all non-sensitive fields are kept verbatim, sensitive keys (`psk`/`password`/`secret`/`token`/`api_key`, etc.) are replaced with `redacted:sha256:<first 8 bytes hex>` (A3 records only derived values; raw credentials never enter mcap).
 
 ## §7 Server profile channels (Phase S)

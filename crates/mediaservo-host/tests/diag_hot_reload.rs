@@ -116,15 +116,14 @@ fn runtime_hot_reload_effective_invalid_kept_and_pid_unchanged() {
     let inst = tmp.path().join("inst");
     std::fs::create_dir_all(inst.join("etc")).unwrap();
     let config = inst.join("etc/host.yaml");
-    let runtime = inst.join("etc/diag.runtime.yaml");
-    std::fs::write(
-        &config,
-        "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\ndiag:\n  out_dir: run/diag\n  slice_duration_secs: 2\n  slice_size_bytes: 1048576\n",
-    )
-    .unwrap();
-    write_atomic(
-        &runtime,
-        "log_level: info\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
+    let write_host = |runtime_yaml: &str| {
+        let text = format!(
+            "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\ndiag:\n  out_dir: run/diag\n  slice_duration_secs: 2\n  slice_size_bytes: 1048576\n  runtime:\n{runtime_yaml}"
+        );
+        write_atomic(&config, &text);
+    };
+    write_host(
+        "    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 30\n",
     );
 
     let log_path = inst.join("run/diag-hot.log");
@@ -134,8 +133,6 @@ fn runtime_hot_reload_effective_invalid_kept_and_pid_unchanged() {
     let child = Command::new(env!("CARGO_BIN_EXE_host-diag"))
         .arg("--config")
         .arg(&config)
-        .arg("--runtime")
-        .arg(&runtime)
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .spawn()
@@ -158,9 +155,8 @@ fn runtime_hot_reload_effective_invalid_kept_and_pid_unchanged() {
     );
 
     // 2) Hot reload to DEBUG (same pid): marker now enters closed slices.
-    write_atomic(
-        &runtime,
-        "log_level: debug\nlog_debug_ttl: 300\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
+    write_host(
+        "    log_level: debug\n    log_debug_ttl: 300\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 30\n",
     );
     assert!(
         wait_reload_logged(&log_path, Duration::from_secs(5)),
@@ -176,9 +172,8 @@ fn runtime_hot_reload_effective_invalid_kept_and_pid_unchanged() {
     );
 
     // 3) Invalid reload keeps the old (debug) value and counts a rejection.
-    write_atomic(
-        &runtime,
-        "log_level: nope\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
+    write_host(
+        "    log_level: nope\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 30\n",
     );
     std::thread::sleep(Duration::from_millis(1500));
     // Leave the invalid file in place for at least one 1s poll tick so the
@@ -194,9 +189,8 @@ fn runtime_hot_reload_effective_invalid_kept_and_pid_unchanged() {
     // 4) Next valid reload prints a non-zero rejected counter (observable
     // rejected reload count; ruling 2=A counts each rejected content change
     // once, so the invalid file above contributes exactly one rejection).
-    write_atomic(
-        &runtime,
-        "log_level: info\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
+    write_host(
+        "    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 30\n",
     );
     let saw_rejected = wait_until(Duration::from_secs(5), || {
         last_rejected(&std::fs::read_to_string(&log_path).unwrap_or_default())

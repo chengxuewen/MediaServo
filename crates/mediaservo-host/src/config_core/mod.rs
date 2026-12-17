@@ -15,10 +15,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub use self::ledger::{Ledger, file_hash, short12};
+pub use self::static_hash::{static_config_hash, static_config_hash_bytes};
 use crate::conflict::{self, SurvivorInfo};
 use crate::translate;
 
 pub mod ledger;
+pub mod static_hash;
 
 use self::ledger::{Flags, LastPush, PendingApply, Running, now_rfc3339};
 
@@ -31,10 +33,6 @@ const GATE_TIMEOUT: Duration = Duration::from_secs(15);
 const RETRY_STEP: Duration = Duration::from_millis(500);
 /// Staging file name (activated only by the step6 rename).
 const STAGING_NAME: &str = "oxfile.toml.staging";
-/// conflict.rs writes this literal into `SurvivorInfo.owner` when the environ carries no
-/// OXMGR_HOME — the unknown-owner branch of the instance scoping keys on it.
-const OWNER_UNKNOWN: &str = "owner unknown";
-
 /// Which process runs the core (annex §2 step3/step5 dual topology).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Topology {
@@ -101,6 +99,23 @@ pub fn execute(
     force: bool,
     opts: &ExecuteOpts<'_>,
 ) -> Result<Outcome, String> {
+    execute_with_liveness(dir, topo, force, opts, &|dir, bytes, matches| {
+        noop_may_skip(dir, bytes, matches)
+    })
+}
+
+/// Test seam: `execute` with the liveness probe injected. Production callers use
+/// [`execute`] (whose probe shells out to oxmgr); deterministic tests can pass a
+/// pure closure to exercise the fingerprint/no-op/refusal paths without touching
+/// any real process.
+#[doc(hidden)]
+pub fn execute_with_liveness(
+    dir: &Path,
+    topo: Topology,
+    force: bool,
+    opts: &ExecuteOpts<'_>,
+    liveness: &dyn Fn(&Path, &[u8], bool) -> bool,
+) -> Result<Outcome, String> {
     // ── step0 — per-instance serialization (flock auto-releases on process death) ──
     let _guard = CoreLock::acquire(dir)?;
 
@@ -109,12 +124,19 @@ pub fn execute(
     let cfg_path = dir.join("etc").join("host.yaml");
     let bytes =
         std::fs::read(&cfg_path).map_err(|e| format!("read {} failed: {e}", cfg_path.display()))?;
-    let hash = file_hash(&bytes);
+    // Static fingerprint: whole-file YAML parse errors refuse without touching the
+    // ledger/running or tearing anything down (ruling 6=A).
+    let hash = match static_config_hash_bytes(&bytes) {
+        Ok(hash) => hash,
+        Err(e) => {
+            return Ok(Outcome::Refused { reason: format!("host.yaml parse failed: {e}") });
+        }
+    };
     let mut led = Ledger::load(dir);
     let pending_mismatch = led.pending_apply.as_ref().is_some_and(|p| p.hash != hash);
     let running_match = led.running.as_ref().is_some_and(|r| r.hash == hash);
     if !should_reconcile(force, running_match, pending_mismatch, false)
-        && noop_may_skip(dir, &bytes, running_match)
+        && liveness(dir, &bytes, running_match)
     {
         return Ok(Outcome::NoOp { hash });
     }
@@ -180,13 +202,9 @@ pub fn execute(
 
     // ── step5 — teardown-verification gate (hard, dual-topology). Never start over
     // corpses: a dirty gate refuses before the new config is activated. ──
-    let home = translate::oxmgr_home(dir).to_string_lossy().into_owned();
-    let dir_prefix =
-        format!("{}/", dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()).display());
-    let family = conflict::stop_sweep_names(mediaservo_common::brand::media_brand().app_prefix);
-    if let Err((survivors, registry_note)) =
-        wait_for_clean(dir, &env, topo, &dir_prefix, &home, &family)
-    {
+    let home_raw = translate::oxmgr_home(dir).to_string_lossy().into_owned();
+    let home = crate::residue::normalize_owner_path(&home_raw).unwrap_or(home_raw);
+    if let Err((survivors, registry_note)) = wait_for_clean(dir, &env, topo, &home) {
         remove_quiet(&staging); // content stays observable via the ledger history row
         let detail = format!(
             "refused-residue: survivors=[{}] registry={}",
@@ -259,8 +277,10 @@ pub fn try_commit_pending(dir: &Path) -> Result<bool, String> {
     let cfg_path = dir.join("etc").join("host.yaml");
     let cfg = std::fs::read_to_string(&cfg_path)
         .map_err(|e| format!("read {} failed: {e}", cfg_path.display()))?;
-    let hash = file_hash(cfg.as_bytes());
-    if !Ledger::load(dir).pending_apply.as_ref().is_some_and(|p| p.hash == hash) {
+    let Ok(hash) = static_config_hash(&cfg) else {
+        return Ok(false);
+    };
+    if Ledger::load(dir).pending_apply.as_ref().is_none_or(|p| p.hash != hash) {
         return Ok(false);
     }
     // An unreachable daemon cannot prove the live state: the empty registry then mismatches
@@ -280,7 +300,7 @@ fn commit_pending_fast(
     registry: &[String],
 ) -> Result<bool, String> {
     let mut led = Ledger::load(dir);
-    if !led.pending_apply.as_ref().is_some_and(|p| p.hash == hash) {
+    if led.pending_apply.as_ref().is_none_or(|p| p.hash != hash) {
         return Ok(false);
     }
     let oxfile = dir.join("run").join("oxfile.toml");
@@ -337,7 +357,8 @@ pub fn record_push(dir: &Path, actor: Option<&str>) -> Result<(), String> {
     let cfg_path = dir.join("etc").join("host.yaml");
     let bytes =
         std::fs::read(&cfg_path).map_err(|e| format!("read {} failed: {e}", cfg_path.display()))?;
-    let hash = file_hash(&bytes);
+    let hash = static_config_hash_bytes(&bytes)
+        .map_err(|e| format!("host.yaml parse failed: {e}"))?;
     let mut led = Ledger::load(dir);
     led.last_push =
         Some(LastPush { hash: hash.clone(), actor: actor.map(str::to_string), at: now_rfc3339() });
@@ -464,7 +485,12 @@ pub fn startup_reconcile_with(dir: &Path, topo: Topology, origin: &str) -> Resul
     let cfg_path = dir.join("etc").join("host.yaml");
     let bytes =
         std::fs::read(&cfg_path).map_err(|e| format!("read {} failed: {e}", cfg_path.display()))?;
-    let hash = file_hash(&bytes);
+    let hash = match static_config_hash_bytes(&bytes) {
+        Ok(hash) => hash,
+        Err(e) => {
+            return Ok(Outcome::Refused { reason: format!("host.yaml parse failed: {e}") });
+        }
+    };
     if committed {
         // the fast path committed the pending row: this config IS live (the boot-commit
         // provenance lives in the ledger history).
@@ -613,40 +639,37 @@ fn gate_clean(registry: &[String], topo: &Topology) -> bool {
     }
 }
 
-/// step5 survivor scoping (pure): an instance process is one whose cmdline first segment
-/// lives under the instance dir, OR whose daemon home (OXMGR_HOME environ) is this
-/// instance, OR whose owner is unreadable while the basename belongs to the family set.
-/// Self-pid and `/target/` dev binaries are already excluded upstream (conflict.rs).
-/// AgentRun corollary: the executor agent is self-pid-excluded there by construction.
-fn instance_scoped(s: &SurvivorInfo, dir_prefix: &str, home: &str, family: &[String]) -> bool {
-    if s.first_arg.starts_with(dir_prefix) || s.owner == home {
-        return true;
-    }
-    s.owner == OWNER_UNKNOWN
-        && family
-            .iter()
-            .any(|n| s.first_arg.rsplit('/').next().unwrap_or_default().starts_with(n.as_str()))
-}
-
-/// step5 retry loop (annex: never start over corpses): registry gate + instance-scoped
-/// survivor scan, ~15s budget in 500ms steps. An oxmgr list error counts as NOT clean
-/// (fail-closed — an unreadable registry is exactly what the gate exists to catch).
+/// step5 retry loop (annex: never start over corpses): registry gate + current-owner
+/// survivor scan, ~15s budget in 500ms steps. Only `SurvivorScope::Current` survivors
+/// block this instance's startup gate (shared classifier in `residue.rs`); foreign or
+/// unknown owners never block. An oxmgr list error counts as NOT clean (fail-closed).
 fn wait_for_clean(
     dir: &Path,
     env: &[(String, String)],
     topo: Topology,
-    dir_prefix: &str,
     home: &str,
-    family: &[String],
 ) -> Result<(), (Vec<SurvivorInfo>, String)> {
-    let deadline = Instant::now() + GATE_TIMEOUT;
+    wait_for_clean_with(home, &topo, GATE_TIMEOUT, || {
+        (translate::live_host_apps(env), conflict::stop_survivors(dir))
+    })
+}
+
+fn wait_for_clean_with(
+    home: &str,
+    topo: &Topology,
+    timeout: Duration,
+    mut scan: impl FnMut() -> (Result<Vec<String>, String>, Vec<SurvivorInfo>),
+) -> Result<(), (Vec<SurvivorInfo>, String)> {
+    let deadline = Instant::now() + timeout;
     loop {
-        let registry = translate::live_host_apps(env);
-        let survivors: Vec<SurvivorInfo> = conflict::stop_survivors(dir)
+        let (registry, all) = scan();
+        let survivors: Vec<SurvivorInfo> = all
             .into_iter()
-            .filter(|s| instance_scoped(s, dir_prefix, home, family))
+            .filter(|s| {
+                crate::residue::classify_survivor(s, home) == crate::residue::SurvivorScope::Current
+            })
             .collect();
-        if registry.as_ref().is_ok_and(|r| gate_clean(r, &topo)) && survivors.is_empty() {
+        if registry.as_ref().is_ok_and(|r| gate_clean(r, topo)) && survivors.is_empty() {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -724,42 +747,43 @@ mod tests {
         assert!(idx("msrtc-controller") < idx("msrtc-agent"));
     }
 
-    #[test]
-    fn instance_scoped_covers_dir_prefix_home_and_unknown_owner_family() {
-        let mk = |first_arg: &str, owner: &str| SurvivorInfo {
-            pid: 1,
+    fn survivor(pid: u32, first_arg: &str, owner: &str) -> SurvivorInfo {
+        SurvivorInfo {
+            pid,
             first_arg: first_arg.to_string(),
             owner: owner.to_string(),
-        };
-        let family = s(&["msrtc-streamer", "host-streamer"]);
-        // path under the instance dir wins even with a foreign daemon
-        assert!(instance_scoped(
-            &mk("/opt/host/bin/msrtc-streamer-t1", "/opt/other/run/oxmgr"),
-            "/opt/host/",
-            "/opt/host/run/oxmgr",
-            &family
-        ));
-        // same daemon home wins even with an odd path
-        assert!(instance_scoped(
-            &mk("/var/tmp/relocated-msrtc-streamer", "/opt/host/run/oxmgr"),
-            "/opt/host/",
-            "/opt/host/run/oxmgr",
-            &family
-        ));
-        // unreadable owner + family basename qualifies (per-instance fallback)
-        assert!(instance_scoped(
-            &mk("/srv/x/bin/host-streamer-old", OWNER_UNKNOWN),
-            "/opt/host/",
-            "/opt/host/run/oxmgr",
-            &family
-        ));
-        // foreign instance with a readable foreign owner and a non-family name: out
-        assert!(!instance_scoped(
-            &mk("/opt/other/bin/monitor", "/opt/other/run/oxmgr"),
-            "/opt/host/",
-            "/opt/host/run/oxmgr",
-            &family
-        ));
+            start_time: 0,
+        }
+    }
+
+    #[test]
+    fn wait_for_clean_ignores_foreign_and_unknown_survivors() {
+        let home = "/opt/host/run/oxmgr";
+        let foreign = survivor(1, "/home/shared/bin/msrtc-capturer", "/tmp/old/run/oxmgr");
+        let unknown = survivor(2, "/home/shared/bin/msrtc-capturer", "owner unknown");
+        let result = wait_for_clean_with(
+            home,
+            &Topology::CliRun,
+            Duration::from_millis(0),
+            || (Ok(vec![]), vec![foreign.clone(), unknown.clone()]),
+        );
+        assert!(result.is_ok(), "foreign/unknown survivors must not block: {result:?}");
+    }
+
+    #[test]
+    fn wait_for_clean_blocks_on_current_survivor() {
+        let home = "/opt/host/run/oxmgr";
+        let current = survivor(3, "/home/shared/bin/msrtc-capturer", home);
+        let foreign = survivor(1, "/home/shared/bin/msrtc-capturer", "/tmp/old/run/oxmgr");
+        let result = wait_for_clean_with(
+            home,
+            &Topology::CliRun,
+            Duration::from_millis(0),
+            || (Ok(vec![]), vec![foreign.clone(), current.clone()]),
+        );
+        let (survivors, _) = result.expect_err("current survivor must block");
+        assert_eq!(survivors.len(), 1);
+        assert_eq!(survivors[0].pid, 3);
     }
 
     #[test]
@@ -834,7 +858,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("etc")).unwrap();
         std::fs::create_dir_all(dir.join("run")).unwrap();
         std::fs::write(dir.join("etc").join("host.yaml"), cfg).unwrap();
-        let hash = file_hash(cfg.as_bytes());
+        let hash = static_config_hash(cfg).unwrap();
         let mut led = Ledger::default();
         if pending {
             led.pending_apply = Some(PendingApply { hash: hash.clone(), at: now_rfc3339() });
@@ -926,7 +950,7 @@ mod tests {
         let dir = tmp.path();
         std::fs::create_dir_all(dir.join("etc")).unwrap();
         std::fs::write(dir.join("etc").join("host.yaml"), "a: 1\n").unwrap();
-        let push_hash = file_hash(b"a: 1\n");
+        let push_hash = static_config_hash("a: 1\n").unwrap();
         let row = |h: String| Running {
             hash: h,
             at: now_rfc3339(),
@@ -982,6 +1006,137 @@ mod tests {
         assert_eq!(dead, vec!["b".to_string(), "c".to_string()]);
         assert!(dead_apps(&expected, &[]).len() == 3);
         assert!(dead_apps(&[], &registry).is_empty());
+    }
+
+    #[test]
+    fn runtime_only_edit_is_noop_without_teardown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        let v1 = "diag:\n  runtime:\n    log_level: info\n";
+        let hash = static_config_hash(v1).unwrap();
+        std::fs::write(dir.join("etc").join("host.yaml"), v1).unwrap();
+        let led = Ledger {
+            running: Some(Running {
+                hash: hash.clone(),
+                at: now_rfc3339(),
+                origin: "cli".into(),
+                actor: None,
+            }),
+            ..Ledger::default()
+        };
+        led.save(dir).unwrap();
+        let ledger_before = std::fs::read(Ledger::path(dir)).unwrap();
+
+        let v2 = "diag:\n  runtime:\n    log_level: debug\n";
+        std::fs::write(dir.join("etc").join("host.yaml"), v2).unwrap();
+        assert_ne!(file_hash(v1.as_bytes()), file_hash(v2.as_bytes()), "raw changed");
+        assert_eq!(static_config_hash(v2).unwrap(), hash, "static unchanged");
+
+        let probed = std::cell::Cell::new(false);
+        let outcome = execute_with_liveness(
+            dir,
+            Topology::CliRun,
+            false,
+            &ExecuteOpts { origin: "local", actor: None },
+            &|_, _, _| {
+                probed.set(true);
+                true
+            },
+        )
+        .unwrap();
+        assert!(matches!(outcome, Outcome::NoOp { .. }), "{outcome:?}");
+        assert!(probed.get());
+        assert!(!dir.join("run/oxfile.toml").exists(), "no apply/teardown happened");
+        assert_eq!(std::fs::read(Ledger::path(dir)).unwrap(), ledger_before);
+    }
+
+    #[test]
+    fn static_edit_changes_fingerprint_requires_apply() {
+        let a = static_config_hash("diag:\n  quota_bytes: 4294967296\n").unwrap();
+        let b = static_config_hash("diag:\n  quota_bytes: 8589934592\n").unwrap();
+        assert_ne!(a, b);
+        assert!(should_reconcile(false, false, false, false), "changed static => apply");
+    }
+
+    #[test]
+    fn parse_error_refuses_without_state_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::write(dir.join("etc").join("host.yaml"), "diag: [unclosed\n").unwrap();
+        let led = Ledger {
+            running: Some(Running {
+                hash: "old".into(),
+                at: now_rfc3339(),
+                origin: "cli".into(),
+                actor: None,
+            }),
+            ..Ledger::default()
+        };
+        led.save(dir).unwrap();
+        let ledger_before = std::fs::read(Ledger::path(dir)).unwrap();
+
+        let outcome = execute(
+            dir,
+            Topology::CliRun,
+            false,
+            &ExecuteOpts { origin: "cli", actor: None },
+        )
+        .unwrap();
+        assert!(
+            matches!(&outcome, Outcome::Refused { reason } if reason.contains("parse failed")),
+            "{outcome:?}"
+        );
+        assert_eq!(std::fs::read(Ledger::path(dir)).unwrap(), ledger_before);
+        assert!(!dir.join("run/oxfile.toml").exists());
+        assert!(
+            !dir.join("run/oxfile.toml.staging").exists(),
+            "parse failure must not leave staging"
+        );
+    }
+
+    #[test]
+    fn old_raw_ledger_hash_reconciles_once() {
+        let cfg = "diag:\n  runtime:\n    log_level: info\n";
+        let raw_hash = file_hash(cfg.as_bytes());
+        let static_h = static_config_hash(cfg).unwrap();
+        assert_ne!(raw_hash, static_h, "old raw ledger hash differs from static");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::write(dir.join("etc").join("host.yaml"), cfg).unwrap();
+        let led = Ledger {
+            running: Some(Running {
+                hash: raw_hash,
+                at: now_rfc3339(),
+                origin: "cli".into(),
+                actor: None,
+            }),
+            ..Ledger::default()
+        };
+        led.save(dir).unwrap();
+        assert!(
+            gate_needs_reconcile(&Ledger::load(dir), &static_h),
+            "old raw ledger forces one controlled reconcile"
+        );
+        // After the controlled rebuild writes the static fingerprint, the gate is quiet.
+        let mut led = Ledger::load(dir);
+        led.running.as_mut().unwrap().hash = static_h.clone();
+        led.save(dir).unwrap();
+        assert!(!gate_needs_reconcile(&Ledger::load(dir), &static_h));
+        assert!(!try_commit_pending(dir).unwrap(), "no pending_apply => no fast-path churn");
+        let ledger_before = std::fs::read(Ledger::path(dir)).unwrap();
+        let outcome = execute_with_liveness(
+            dir,
+            Topology::CliRun,
+            false,
+            &ExecuteOpts { origin: "cli", actor: None },
+            &|_, _, _| true,
+        )
+        .unwrap();
+        assert!(matches!(outcome, Outcome::NoOp { .. }), "{outcome:?}");
+        assert_eq!(std::fs::read(Ledger::path(dir)).unwrap(), ledger_before);
     }
 
     #[test]

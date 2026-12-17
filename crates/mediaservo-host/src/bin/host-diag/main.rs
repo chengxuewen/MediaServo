@@ -9,8 +9,9 @@
 //! - janitor cycle: caps the text logs by external rename
 //! - config faces (B2-3): struct tier from `host.yaml`'s `diag:` section
 //!   (read once at startup — changes need the stop-window apply), runtime
-//!   tier from `diag.runtime.yaml` polled every second (10=B: changes
-//!   take effect on the next cycle, effective hash observable)
+//!   tier from `diag.runtime` in the same `host.yaml` polled every second
+//!   (10=B: changes take effect on the next cycle, effective hash
+//!   observable; a legacy sibling `diag.runtime.yaml` is a fallback)
 //!
 //! B2-4 wires the fd takeover into init_logging (ruling-8 boundary) and
 //! the oxfile/roster faces (text paths for janitor/warden).
@@ -63,11 +64,8 @@ fn load_struct_config(path: &Path) -> (DiagConfig, String) {
     };
     let parsed = (|| {
         let doc: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|e| e.to_string())?;
-        let diag = doc.get("diag").cloned().unwrap_or(serde_yaml::Value::Null);
-        let cfg: DiagConfig =
-            serde_yaml::from_value(diag).map_err(|e| format!("host.yaml diag: section: {e}"))?;
-        cfg.validate()?;
-        Ok::<DiagConfig, String>(cfg)
+        mediaservo_diag::config::parse_static_diag_config(&doc)
+            .map_err(|e| format!("host.yaml {e}"))
     })();
     let cfg = match parsed {
         Ok(cfg) => cfg,
@@ -211,7 +209,7 @@ fn fail_exit(msg: &str, code: i32) -> ! {
 }
 
 fn main() {
-    // Args: host-diag [--config <host.yaml>] [--runtime <diag.runtime.yaml>]
+    // Args: host-diag [--config <host.yaml>] [--runtime <legacy diag.runtime.yaml>]
     let mut config_arg = None;
     let mut runtime_arg = None;
     let mut args = path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter();
@@ -234,12 +232,13 @@ fn main() {
             eprintln!("host-diag: log roles from config failed ({e}) — roster bases only");
             LOG_ROLES.iter().map(|r| (*r).to_string()).collect()
         });
-    let runtime_path =
-        runtime_arg.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("diag.runtime.yaml"));
-    let mut watch = RuntimeWatch::load(&runtime_path).unwrap_or_else(|e| {
-        eprintln!("host-diag: {e} — using runtime defaults");
-        RuntimeWatch::defaults(&runtime_path)
+    // Main config `diag.runtime` is the source of truth; `--runtime` (or the
+    // sibling etc/diag.runtime.yaml default) is the legacy compatibility
+    // fallback. Invalid runtime at startup => defaults + WARN + continue.
+    let legacy_path = runtime_arg.map(PathBuf::from).unwrap_or_else(|| {
+        config_path.parent().unwrap_or_else(|| Path::new(".")).join("diag.runtime.yaml")
     });
+    let mut watch = RuntimeWatch::load_main(&config_path, Some(&legacy_path));
 
     // Ruling 40=A: resolve out_dir from the config file's instance root, never
     // from the process cwd (shared resolver with tee/status/translate).
@@ -276,12 +275,13 @@ fn main() {
     // Ruling 22=A: the size half of "close by duration OR size, whichever first".
     let slice_max_bytes = struct_cfg.slice_size_bytes;
     println!(
-        "host-diag: out={} slice={}s quota={}B floor={}B runtime_watch={}",
+        "host-diag: out={} slice={}s quota={}B floor={}B runtime_watch={} runtime_source={}",
         out_dir.display(),
         struct_cfg.slice_duration_secs,
         struct_cfg.quota_bytes,
         struct_cfg.floor_bytes,
-        runtime_path.display()
+        config_path.display(),
+        watch.source().as_str()
     );
 
     let export_worker = ExportWorker::new(4);
@@ -467,6 +467,18 @@ mod tests {
 
     /// Ruling 31=A: a bad `diag:` section falls back only the diag config;
     /// the raw config stays available so log_roles still sees capturer/streamer.
+    #[test]
+    fn startup_invalid_runtime_defaults_and_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("host.yaml");
+        std::fs::write(&main, "diag:\n  runtime:\n    sample_interval_secs: 0\n").unwrap();
+        let w = RuntimeWatch::load_main(&main, None);
+        assert_eq!(w.effective(), &DiagRuntimeConfig::default());
+        let warning = w.last_warning().unwrap_or_default();
+        assert!(warning.contains("invalid at startup"), "{warning}");
+        assert!(warning.contains("sample_interval_secs"), "{warning}");
+    }
+
     #[test]
     fn invalid_diag_section_keeps_raw_for_log_roles() {
         let dir = tempfile::tempdir().unwrap();

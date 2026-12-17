@@ -18,6 +18,7 @@ pub mod fs_warden;
 pub mod gpu;
 pub mod janitor;
 pub mod metadata;
+pub mod migrate;
 pub mod paths;
 pub mod recorder;
 pub mod room_ring;

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::config_core::{Ledger, file_hash, short12};
+use crate::config_core::{Ledger, short12, static_config_hash_bytes};
 use crate::gateway::{ChildStatus, GatewayHandle, GatewayStatus};
 use crate::monitor::flow::{FlowMonitor, FlowSnapshot, StreamFlow, TopicFlow};
 use crate::monitor::topology::{DEFAULT_GRACE, Mismatch, TopologyMonitor, TopologySnapshot};
@@ -285,7 +285,8 @@ impl ConfigEcho {
         let ledger = Ledger::load(dir);
         let file = std::fs::read(dir.join("etc").join("host.yaml"))
             .ok()
-            .map(|bytes| short12(&file_hash(&bytes)).to_owned());
+            .and_then(|bytes| static_config_hash_bytes(&bytes).ok())
+            .map(|hash| short12(&hash).to_owned());
         Self {
             running: ledger.running.as_ref().map(|r| short12(&r.hash).to_owned()),
             file,
@@ -661,9 +662,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("run")).unwrap();
         std::fs::create_dir_all(dir.path().join("etc")).unwrap();
-        let yaml = b"sources: [];\n";
+        let yaml = b"sources: []\n";
         std::fs::write(dir.path().join("etc").join("host.yaml"), yaml).unwrap();
-        let full = file_hash(yaml); // 64 hex; the echo carries the short12 display form
+        let full = static_config_hash_bytes(yaml).unwrap(); // 64 hex; echo carries short12
         std::fs::write(
             Ledger::path(dir.path()),
             format!(
@@ -710,5 +711,48 @@ mod tests {
             }
             other => panic!("expected StatusReport, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn runtime_edit_keeps_status_and_echo_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("run")).unwrap();
+        std::fs::create_dir_all(dir.path().join("etc")).unwrap();
+        let v1 = "sources: []\ndiag:\n  runtime:\n    log_level: info\n";
+        let full = crate::config_core::static_config_hash(v1).unwrap();
+        std::fs::write(dir.path().join("etc").join("host.yaml"), v1).unwrap();
+        let led = Ledger {
+            running: Some(crate::config_core::ledger::Running {
+                hash: full.clone(),
+                at: "t".into(),
+                origin: "cli".into(),
+                actor: None,
+            }),
+            last_push: Some(crate::config_core::ledger::LastPush {
+                hash: full.clone(),
+                actor: None,
+                at: "t".into(),
+            }),
+            ..Ledger::default()
+        };
+        led.save(dir.path()).unwrap();
+
+        // Runtime-only edit: static fingerprint unchanged, no conflict/drift.
+        let v2 = "sources: []\ndiag:\n  runtime:\n    log_level: debug\n";
+        std::fs::write(dir.path().join("etc").join("host.yaml"), v2).unwrap();
+        let echo = ConfigEcho::collect(dir.path());
+        assert_eq!(echo.file.as_deref(), Some(short12(&full)));
+        assert_eq!(echo.running.as_deref(), Some(short12(&full)));
+        assert_eq!(echo.last_push.as_deref(), Some(short12(&full)));
+        assert_eq!(
+            echo.flags,
+            Some(ConfigFlagsEcho { pending: false, error: false, conflict: false })
+        );
+        let now = crate::config_core::static_config_hash(v2).unwrap();
+        let lines = crate::config_core::ledger::config_status_lines(&Ledger::load(dir.path()), &now);
+        let joined = lines.join("\n");
+        assert!(joined.contains("= matches"), "status file row: {joined}");
+        assert!(joined.contains("[consistent]"), "last push consistent: {joined}");
+        assert!(!joined.contains("CONFLICT") && !joined.contains("PENDING: edited"));
     }
 }

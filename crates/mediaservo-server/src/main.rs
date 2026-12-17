@@ -12,10 +12,11 @@ use tower_http::timeout::TimeoutLayer;
 mod lifecycle;
 
 /// Usage table -- brand replace reuses the host.rs USAGE pattern (T15; default brand mediaservo-server).
-const USAGE: &str = "Usage: mediaservo-server <init|start|stop|restart|status|doctor|logs|startup|monit|ps|run|version> [<dir>] (dir is a positional arg, default .server/)
+const USAGE: &str = "Usage: mediaservo-server <init|start|stop|restart|status|doctor|config|logs|startup|monit|ps|run|version> [<dir>] (dir is a positional arg, default .server/)
 Subcommands:
   init [<dir>]       Create an instance: etc/{server,devices,accounts}.yaml + Caddyfile + run/oxfile.toml
                      + PSK/JWT secret bootstrap (0600, idempotent; compose entrypoint logic folded in -- both tracks share semantics)
+  config migrate [<dir>] [--yes] [--prefer-main|--prefer-legacy]  migrate legacy etc/diag.runtime.yaml into server.yaml
   start [<dir>] [--no-web]
                      oxmgr apply brings up the process cluster (mediaservo-server + caddy web); port conflict = interactive takeover /
                      non-interactive exit; --no-web = backend only (dev form); caddy missing from PATH -> warn + automatic degradation

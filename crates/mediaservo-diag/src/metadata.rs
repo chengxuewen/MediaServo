@@ -73,7 +73,11 @@ pub fn safe_config_snapshot(raw: &str, profile: SnapshotProfile) -> Result<Strin
 
 fn server_safe_snapshot(raw: &str) -> Result<String, String> {
     use mediaservo_common::config::ServerConfig;
-    let cfg: ServerConfig = serde_yaml::from_str(raw).map_err(|e| format!("server config: {e}"))?;
+    let doc: serde_yaml::Value =
+        serde_yaml::from_str(raw).map_err(|e| format!("server config: {e}"))?;
+    let static_doc = crate::config::strip_diag_runtime(&doc);
+    let cfg: ServerConfig =
+        serde_yaml::from_value(static_doc).map_err(|e| format!("server config: {e}"))?;
     let mut map = serde_yaml::Mapping::new();
     let mut put = |k: &str, v: serde_yaml::Value| {
         map.insert(serde_yaml::Value::String(k.to_string()), v);
@@ -276,6 +280,14 @@ mod tests {
         assert!(snap.contains("127.0.0.1"));
         assert!(snap.contains("turn:x"));
         assert!(snap.contains("run/diag"));
+    }
+
+    #[test]
+    fn server_safe_snapshot_accepts_diag_runtime() {
+        let raw = "version: 1\nlisten:\n  host: 127.0.0.1\n  port: 9800\ndiag:\n  enabled: true\n  runtime:\n    log_level: debug\n";
+        let snap = safe_config_snapshot(raw, SnapshotProfile::Server).expect("snapshot");
+        assert!(snap.contains("listen"), "{snap}");
+        assert!(!snap.contains("psk"), "{snap}");
     }
 
     #[test]

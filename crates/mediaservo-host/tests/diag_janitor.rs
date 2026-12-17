@@ -21,37 +21,25 @@ impl Drop for ChildGuard {
     }
 }
 
-fn write_instance(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+fn write_instance(root: &std::path::Path) -> std::path::PathBuf {
     let inst = root.join("inst");
     std::fs::create_dir_all(inst.join("etc")).unwrap();
     std::fs::create_dir_all(inst.join("run/logs")).unwrap();
     let config = inst.join("etc/host.yaml");
-    let runtime = inst.join("etc/diag.runtime.yaml");
     std::fs::write(
         &config,
-        "diag:\n  out_dir: run/diag\n  slice_duration_secs: 6\n  slice_size_bytes: 1048576\n",
+        "diag:\n  out_dir: run/diag\n  slice_duration_secs: 6\n  slice_size_bytes: 1048576\n  runtime:\n    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 65536\n    janitor_max_generations: 3\n    janitor_period_secs: 1\n",
     )
     .unwrap();
-    std::fs::write(
-        &runtime,
-        "log_level: info\nsample_interval_secs: 1\njanitor_max_bytes: 65536\njanitor_max_generations: 3\njanitor_period_secs: 1\n",
-    )
-    .unwrap();
-    (config, runtime)
+    config
 }
 
-fn spawn_host_diag(
-    config: &std::path::Path,
-    runtime: &std::path::Path,
-    log: &std::path::Path,
-) -> ChildGuard {
+fn spawn_host_diag(config: &std::path::Path, log: &std::path::Path) -> ChildGuard {
     let out = std::fs::File::create(log).unwrap();
     let err = out.try_clone().unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_host-diag"))
         .arg("--config")
         .arg(config)
-        .arg("--runtime")
-        .arg(runtime)
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .spawn()
@@ -65,7 +53,7 @@ fn janitor_rotates_oxmgr_log_and_oxmgr_reopens_new_file() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let (config, runtime) = write_instance(tmp.path());
+    let config = write_instance(tmp.path());
     let inst = tmp.path().join("inst");
     let log_path = inst.join("run/logs/host-agent.out.log");
     let err_path = inst.join("run/logs/host-agent.err.log");
@@ -102,7 +90,7 @@ fn janitor_rotates_oxmgr_log_and_oxmgr_reopens_new_file() {
     );
 
     let diag_log = inst.join("run/diag-selftest.log");
-    let _diag = spawn_host_diag(&config, &runtime, &diag_log);
+    let _diag = spawn_host_diag(&config, &diag_log);
 
     let gen1 = inst.join("run/logs/host-agent.out.log.1");
     assert!(
@@ -125,7 +113,7 @@ fn janitor_rotates_oxmgr_log_and_oxmgr_reopens_new_file() {
 #[test]
 fn janitor_degrades_when_writer_keeps_old_fd_open() {
     let tmp = tempfile::tempdir().unwrap();
-    let (config, runtime) = write_instance(tmp.path());
+    let config = write_instance(tmp.path());
     let inst = tmp.path().join("inst");
     let log_path = inst.join("run/logs/host-agent.out.log");
     // Seed over the 64 KiB cap: first janitor cycle rotates immediately.
@@ -146,7 +134,7 @@ fn janitor_degrades_when_writer_keeps_old_fd_open() {
     let _writer = ChildGuard(writer);
 
     let diag_log = inst.join("run/diag-selftest.log");
-    let _diag = spawn_host_diag(&config, &runtime, &diag_log);
+    let _diag = spawn_host_diag(&config, &diag_log);
 
     let saw = wait_until(Duration::from_secs(15), || {
         std::fs::read_to_string(&diag_log).map(|s| s.contains("janitor degraded")).unwrap_or(false)

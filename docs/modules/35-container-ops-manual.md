@@ -191,8 +191,9 @@ done
 # Disk sizing: diag quota default 4 GiB + 2 GiB floor + 1 GiB lock budget;
 # run/diag-capture has hard caps (64 MiB/file, 256 MiB/dir) and 24h TTL.
 # Server diagnostics config: etc/server.yaml `diag:` (structure, restart;
-# absent = disabled on old volumes, new installs default enabled) and
-# etc/diag.runtime.yaml (hot-reloaded). diag volumes = /opt/msrtc/run/diag and
+# absent = disabled on old volumes, new installs default enabled) and nested
+# `diag.runtime:` (hot-reloaded; legacy etc/diag.runtime.yaml is a fallback,
+# migrate with `config migrate`). diag volumes = /opt/msrtc/run/diag and
 # /opt/msrtc/run/diag-capture.
 # Capture-window control file (run as mediaservo, 0600):
 #   docker compose --env-file .env exec --user mediaservo server sh -c \

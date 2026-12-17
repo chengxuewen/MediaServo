@@ -239,7 +239,7 @@ async fn capturer_kill9_restart_resumes_frames_to_subscribers() {
     assert_eq!(host_cli(&["start", dir_path.to_str().expect("dir utf8")]), 0);
     let mut guard = OxmgrGuard { dir: dir_path.clone(), done: false };
     let procs = oxmgr_host_procs(&dir_path);
-    assert_eq!(procs.len(), 6, "expected 6 processes (5 fixed + capturer), got: {procs:?}");
+    assert_eq!(procs.len(), 7, "expected 7 processes (6 fixed incl. diag + capturer), got: {procs:?}");
     let capturer_pid = procs
         .iter()
         .find(|(n, _, _)| n == "host-capturer-cam0")

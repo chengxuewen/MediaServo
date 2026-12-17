@@ -10,9 +10,13 @@ use std::path::Path;
 
 /// Load host configuration from a YAML file path.
 pub fn load<P: AsRef<Path>>(path: P) -> Result<HostConfig, CoreError> {
-    let f = fs::File::open(path)
+    let raw = fs::read_to_string(path.as_ref())
         .map_err(|e| CoreError::ConfigParse(format!("cannot open config: {e}")))?;
-    serde_yaml::from_reader(f).map_err(|e| CoreError::ConfigParse(format!("YAML parse error: {e}")))
+    let doc: serde_yaml::Value = serde_yaml::from_str(&raw)
+        .map_err(|e| CoreError::ConfigParse(format!("YAML parse error: {e}")))?;
+    let static_doc = mediaservo_diag::config::strip_diag_runtime(&doc);
+    serde_yaml::from_value(static_doc)
+        .map_err(|e| CoreError::ConfigParse(format!("YAML parse error: {e}")))
 }
 
 #[cfg(test)]

@@ -2231,10 +2231,10 @@ mod imp {
             unsafe {
                 std::env::remove_var("MEDIASERVO_SFU_ANNOUNCED_IP");
             }
-            let cfg: mediaservo_common::config::ServerConfig = serde_yaml::from_str(
-            "version: 1\nlisten:\n  host: 0.0.0.0\n  port: 9800\nsfu:\n  announced_ips:\n    - 10.144.0.3\n",
-        )
-        .unwrap();
+            let cfg: mediaservo_common::config::ServerConfig = crate::config_loader::load_static_server_config(
+                "version: 1\nlisten:\n  host: 0.0.0.0\n  port: 9800\nsfu:\n  announced_ips:\n    - 10.144.0.3\ndiag:\n  runtime:\n    log_level: debug\n",
+            )
+            .unwrap();
             assert_eq!(announced_ips(Some(&cfg)), vec!["10.144.0.3".to_string()]);
             assert!(!fallback.is_empty(), "the fallback probe should return a non-empty IP list");
 

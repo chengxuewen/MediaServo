@@ -504,6 +504,26 @@ pub(super) fn cmd_doctor(args: &mut dyn Iterator<Item = String>) -> i32 {
         "server.yaml fully valid",
         "ServerConfig deserialization failed (start would refuse)",
     );
+    // Unified config discovery: main config path, legacy runtime presence and
+    // the effective runtime source (host-config-unification §3.7).
+    let legacy_rt = dir.join("etc").join("diag.runtime.yaml");
+    println!("[info] config file: {}", cfg_path.display());
+    if legacy_rt.exists() {
+        println!("[info] legacy runtime: present ({})", legacy_rt.display());
+    } else {
+        println!("[info] legacy runtime: absent");
+    }
+    if cfg_path.exists() {
+        match mediaservo_diag::watch::load_runtime_from_files(&cfg_path, Some(&legacy_rt)) {
+            Ok(load) => {
+                println!("[info] runtime source: {}", load.source.as_str());
+                for w in &load.warnings {
+                    println!("[warn] {w}");
+                }
+            }
+            Err(e) => println!("[warn] runtime config invalid ({e}) — startup uses defaults"),
+        }
+    }
     for f in ["devices.yaml", "accounts.yaml"] {
         let p = dir.join("etc").join(f);
         let ok = std::fs::read_to_string(&p)

@@ -163,13 +163,24 @@ pub fn stop_sweep_names(app_prefix: &str) -> Vec<String> {
 }
 
 /// T1-k10 (host-ops-hardening R16): a family process that outlived cmd_stop's sweep.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurvivorInfo {
     pub pid: u32,
     /// Cmdline first segment (full path; comm-truncation-safe per PIT-15).
     pub first_arg: String,
     /// OXMGR_HOME from the process environ (same-uid readable), else "owner unknown".
     pub owner: String,
+    /// `/proc/<pid>/stat` starttime (field 22) — PID-reuse identity check.
+    pub start_time: u64,
+}
+
+/// Read `/proc/<pid>/stat` field 22 (starttime in clock ticks since boot).
+pub fn proc_start_time(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // comm is parenthesized and may contain spaces/parens; locate the LAST ')'.
+    let rest = stat.rsplit_once(')')?.1;
+    // After comm, field 3 is the first token; starttime is field 22 -> index 19.
+    rest.split_whitespace().nth(19)?.parse::<u64>().ok()
 }
 
 /// Pure name predicate: basename of the cmdline first segment starts with ANY family
@@ -184,7 +195,7 @@ fn survivor_match(first_arg: &str, family: &[String]) -> bool {
 }
 
 /// Extract OXMGR_HOME from a NUL-separated /proc/<pid>/environ blob (KEY=VALUE entries).
-fn parse_oxmgr_home(environ: &[u8]) -> Option<String> {
+pub fn parse_oxmgr_home(environ: &[u8]) -> Option<String> {
     environ.split(|b| *b == 0).find_map(|kv| {
         let v = kv.strip_prefix(b"OXMGR_HOME=")?;
         (!v.is_empty()).then(|| String::from_utf8_lossy(v).into_owned())
@@ -221,7 +232,8 @@ pub fn stop_survivors(_dir: &std::path::Path) -> Vec<SurvivorInfo> {
             .ok()
             .and_then(|env| parse_oxmgr_home(&env))
             .unwrap_or_else(|| "owner unknown".to_string());
-        out.push(SurvivorInfo { pid, first_arg: first.to_string(), owner });
+        let start_time = proc_start_time(pid).unwrap_or(0);
+        out.push(SurvivorInfo { pid, first_arg: first.to_string(), owner, start_time });
     }
     out
 }

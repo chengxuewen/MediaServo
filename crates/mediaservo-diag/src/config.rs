@@ -6,7 +6,8 @@
 //!   output dir, slice duration/size, quota, floor, lock budget — changes
 //!   rebuild the recorder (offline semantics: a controlled stop-window
 //!   change; documented known-limitation, plan §1.8.3).
-//! - **Runtime tier** (`DiagRuntimeConfig`, `diag.runtime.yaml`): log
+//! - **Runtime tier** (`DiagRuntimeConfig`, nested `diag.runtime` in the main
+//!   config; legacy `diag.runtime.yaml` only as compatibility fallback): log
 //!   level, sample interval, janitor caps/period, warden params — changes
 //!   take effect on the next cycle, seconds-level, no restart, no apply.
 //!
@@ -126,7 +127,7 @@ impl DiagConfig {
     }
 }
 
-/// Runtime-tier config (`diag.runtime.yaml`) — C2=B: changes take effect
+/// Runtime-tier config (`diag.runtime`) — C2=B: changes take effect
 /// on the next cycle without restarting anything.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,9 +213,120 @@ impl DiagRuntimeConfig {
     }
 }
 
+/// Extract the `diag.runtime` subtree from a parsed main-config YAML value.
+/// `Ok(None)` means the main config carries no `diag.runtime` (legacy fallback
+/// or defaults apply); a present but invalid subtree is an error naming the
+/// field.
+pub fn extract_diag_runtime_opt(
+    doc: &serde_yaml::Value,
+) -> Result<Option<DiagRuntimeConfig>, String> {
+    let Some(diag) = doc.get("diag") else { return Ok(None) };
+    if diag.is_null() {
+        return Ok(None);
+    }
+    let Some(runtime) = diag.get("runtime") else { return Ok(None) };
+    if runtime.is_null() {
+        return Ok(None);
+    }
+    let cfg: DiagRuntimeConfig =
+        serde_yaml::from_value(runtime.clone()).map_err(|e| format!("diag.runtime: {e}"))?;
+    cfg.validate()?;
+    Ok(Some(cfg))
+}
+
+/// Extract the runtime config from a main-config YAML value, falling back to
+/// defaults when the subtree is absent.
+pub fn extract_diag_runtime(doc: &serde_yaml::Value) -> Result<DiagRuntimeConfig, String> {
+    Ok(extract_diag_runtime_opt(doc)?.unwrap_or_default())
+}
+
+/// Return a copy of the main-config value tree with `diag.runtime` removed, so
+/// the static structs (`DiagConfig` / `ServerConfig`) can be deserialized
+/// without seeing the runtime-only key. The input is never mutated.
+pub fn strip_diag_runtime(doc: &serde_yaml::Value) -> serde_yaml::Value {
+    let mut out = doc.clone();
+    if let Some(diag) = out.get_mut("diag")
+        && let Some(map) = diag.as_mapping_mut()
+    {
+        map.remove(serde_yaml::Value::String("runtime".to_string()));
+    }
+    out
+}
+
+/// Two-stage static parse of the host `diag:` section: strip `runtime`, then
+/// deserialize `DiagConfig` (static unknown keys are still denied).
+pub fn parse_static_diag_config(doc: &serde_yaml::Value) -> Result<DiagConfig, String> {
+    let static_doc = strip_diag_runtime(doc);
+    let diag = static_doc.get("diag").cloned().unwrap_or(serde_yaml::Value::Null);
+    if diag.is_null() {
+        return Ok(DiagConfig::default());
+    }
+    let cfg: DiagConfig = serde_yaml::from_value(diag).map_err(|e| format!("diag: section: {e}"))?;
+    cfg.validate()?;
+    Ok(cfg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_diag_runtime_from_main_value() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "version: 1\ndiag:\n  enabled: true\n  runtime:\n    log_level: debug\n    sample_interval_secs: 7\n",
+        )
+        .unwrap();
+        let rt = extract_diag_runtime(&doc).expect("extract");
+        assert_eq!(rt.log_level, "debug");
+        assert_eq!(rt.sample_interval_secs, 7);
+    }
+
+    #[test]
+    fn strips_diag_runtime_before_static_parse() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "version: 1\ndiag:\n  enabled: true\n  quota_bytes: 4294967296\n  runtime:\n    log_level: debug\n",
+        )
+        .unwrap();
+        let static_doc = strip_diag_runtime(&doc);
+        assert!(static_doc.get("diag").unwrap().get("runtime").is_none());
+        assert!(doc.get("diag").unwrap().get("runtime").is_some(), "input untouched");
+        let cfg: DiagConfig = serde_yaml::from_value(static_doc.get("diag").unwrap().clone())
+            .expect("static parse after strip");
+        assert!(cfg.enabled);
+        assert_eq!(cfg.quota_bytes, 4 * 1024 * 1024 * 1024);
+        let parsed = parse_static_diag_config(&doc).expect("two-stage parse");
+        assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn static_unknown_field_still_denied() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "diag:\n  enabled: true\n  runtime:\n    log_level: debug\n  bogus_static: 1\n",
+        )
+        .unwrap();
+        let err = parse_static_diag_config(&doc).expect_err("static unknown key must fail");
+        assert!(err.contains("bogus_static"), "error names field: {err}");
+    }
+
+    #[test]
+    fn runtime_extract_absent_returns_defaults() {
+        let doc: serde_yaml::Value = serde_yaml::from_str("version: 1\ndiag:\n  enabled: false\n").unwrap();
+        assert!(extract_diag_runtime_opt(&doc).unwrap().is_none());
+        assert_eq!(extract_diag_runtime(&doc).unwrap(), DiagRuntimeConfig::default());
+    }
+
+    #[test]
+    fn runtime_extract_invalid_names_field() {
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str("diag:\n  runtime:\n    sample_interval_secs: 0\n").unwrap();
+        let err = extract_diag_runtime(&doc).unwrap_err();
+        assert!(err.contains("sample_interval_secs"), "range error names field: {err}");
+
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str("diag:\n  runtime:\n    bogus_runtime: 1\n").unwrap();
+        let err = extract_diag_runtime(&doc).unwrap_err();
+        assert!(err.contains("bogus_runtime"), "unknown key names field: {err}");
+    }
 
     #[test]
     fn struct_config_defaults_validate() {
@@ -322,8 +434,9 @@ mod server_conversion_tests {
     }
 }
 
-/// Valid, loadable `diag.runtime.yaml` sample with comments (generated once
-/// at init when missing; never overwritten). Kept in sync with defaults.
+/// Valid, loadable legacy `diag.runtime.yaml` sample with comments (kept for
+/// compatibility/migration tests; new installs no longer generate it). Kept
+/// in sync with defaults.
 pub fn runtime_yaml_template() -> String {
     let d = DiagRuntimeConfig::default();
     format!(

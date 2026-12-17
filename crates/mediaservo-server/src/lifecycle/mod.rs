@@ -61,8 +61,8 @@ fn test_env_guard() -> TestEnvGuard {
 
 /// Admin-plane subcommand table (main.rs dispatch predicate). `run` is not listed -- it goes to daemon mode (explicit form).
 pub const LIFECYCLE_CMDS: &[&str] = &[
-    "init", "start", "stop", "restart", "status", "doctor", "logs", "startup", "monit", "ps",
-    "version",
+    "init", "start", "stop", "restart", "status", "doctor", "config", "logs", "startup", "monit",
+    "ps", "version",
 ];
 
 pub fn is_lifecycle_cmd(c: &str) -> bool {
@@ -77,6 +77,7 @@ pub fn dispatch(cmd: &str, args: &mut dyn Iterator<Item = String>) -> i32 {
         "restart" => cmd_restart(args),
         "status" => inspect::cmd_status(args),
         "doctor" => inspect::cmd_doctor(args),
+        "config" => cmd_config(args),
         "logs" => inspect::cmd_logs(args),
         "startup" => startup::cmd_startup(args),
         "monit" => cmd_oxmgr_proxy(&["ui"], args),
@@ -174,6 +175,61 @@ fn resolve_dir_guard(cwd: &[String], arg: &[String]) -> GuardDecision {
         return GuardDecision::UseCwdNested(nested.join(arg.iter().collect::<PathBuf>()));
     }
     GuardDecision::UseArg
+}
+
+// ── config ───────────────────────────────────────────────────────────────────
+
+fn cmd_config(args: &mut dyn Iterator<Item = String>) -> i32 {
+    let Some(sub) = args.next() else {
+        eprintln!("config: missing subcommand (migrate)");
+        return 2;
+    };
+    match sub.as_str() {
+        "migrate" => cmd_config_migrate(args),
+        other => {
+            eprintln!("config: unknown subcommand: {other}");
+            2
+        }
+    }
+}
+
+fn server_static_validate(raw: &str) -> Result<(), String> {
+    let cfg = mediaservo_server::config_loader::load_static_server_config(raw)?;
+    if let Some(diag) = &cfg.diag {
+        diag.validate()?;
+    }
+    Ok(())
+}
+
+fn cmd_config_migrate(args: &mut dyn Iterator<Item = String>) -> i32 {
+    let parsed = match mediaservo_diag::migrate::parse_migrate_cli_args(args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("config migrate: {e}");
+            return 2;
+        }
+    };
+    let dir = match parse_dir(&mut parsed.positional.into_iter()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("config migrate: {e}");
+            return 2;
+        }
+    };
+    let main = dir.join("etc").join("server.yaml");
+    let legacy = dir.join("etc").join("diag.runtime.yaml");
+    let report = mediaservo_diag::migrate::migrate_config(
+        &main,
+        &legacy,
+        parsed.yes,
+        parsed.prefer,
+        &mediaservo_diag::migrate::timestamp_now(),
+        &server_static_validate,
+    );
+    for m in &report.messages {
+        println!("{m}");
+    }
+    report.exit_code
 }
 
 // ── init ─────────────────────────────────────────────────────────────────────
@@ -296,7 +352,7 @@ fn init_instance(dir: &Path) -> Result<(), String> {
     let caddy_path = etc.join("Caddyfile");
     let yaml_cfg = std::fs::read_to_string(&cfg_path)
         .ok()
-        .and_then(|c| serde_yaml::from_str::<mediaservo_common::config::ServerConfig>(&c).ok());
+        .and_then(|c| mediaservo_server::config_loader::load_static_server_config(&c).ok());
     let (web_port, web_root_override, weaknet_port) = resolved_ports(yaml_cfg.as_ref());
     let backend_port =
         std::fs::read_to_string(&cfg_path).ok().and_then(|c| parse_listen_port(&c)).unwrap_or(9800);
@@ -342,8 +398,9 @@ fn write_private_init(path: &Path, data: &[u8]) -> Result<(), String> {
     f.write_all(data).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-/// Generate/reuse link signing key + server.token (Server role), machine capture key
-/// (0600, header key id) and the commented diag.runtime.yaml sample (all idempotent).
+/// Generate/reuse link signing key + server.token (Server role) and machine
+/// capture key (0600, header key id) (all idempotent). diag.runtime lives in
+/// server.yaml now.
 fn init_link_and_diag_files(dir: &Path) -> Result<(), String> {
     use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
     use mediaservo_link::{
@@ -414,18 +471,8 @@ fn init_link_and_diag_files(dir: &Path) -> Result<(), String> {
         println!("generated {} (0600, header key id)", key_path.display());
     }
 
-    let runtime_path = dir.join("etc").join("diag.runtime.yaml");
-    if runtime_path.exists() {
-        eprintln!("init: {} already exists, skipping", runtime_path.display());
-    } else {
-        let sample = mediaservo_diag::config::runtime_yaml_template();
-        let parsed: mediaservo_diag::config::DiagRuntimeConfig =
-            serde_yaml::from_str(&sample).map_err(|e| format!("runtime sample invalid: {e}"))?;
-        parsed.validate().map_err(|e| format!("runtime sample invalid: {e}"))?;
-        std::fs::write(&runtime_path, sample)
-            .map_err(|e| format!("write {}: {e}", runtime_path.display()))?;
-        println!("generated {}", runtime_path.display());
-    }
+    // diag.runtime now lives inside server.yaml (single main config); new
+    // installs no longer generate the legacy etc/diag.runtime.yaml.
     Ok(())
 }
 
@@ -513,7 +560,7 @@ fn write_oxfile(run_dir: &Path) -> Result<(), String> {
     let bin = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
     let yaml_cfg = std::fs::read_to_string(dir.join("etc").join("server.yaml"))
         .ok()
-        .and_then(|c| serde_yaml::from_str::<mediaservo_common::config::ServerConfig>(&c).ok());
+        .and_then(|c| mediaservo_server::config_loader::load_static_server_config(&c).ok());
     let (_, _, weaknet_port) = resolved_ports(yaml_cfg.as_ref());
     let new_text = render_oxfile(
         &absolute(dir),
@@ -1799,13 +1846,22 @@ mod tests {
         let key = mediaservo_diag::capture_key::CaptureKey::load(&dir.join("etc/diag-capture.key"))
             .expect("capture key loads");
         assert!(!key.key_id.is_empty());
-        // runtime sample is valid and loadable
-        let rt = dir.join("etc/diag.runtime.yaml");
-        let rt_raw = std::fs::read_to_string(&rt).unwrap();
-        let parsed: mediaservo_diag::config::DiagRuntimeConfig =
-            serde_yaml::from_str(&rt_raw).expect("runtime sample parses");
+        // main config carries the runtime sample; legacy diag.runtime.yaml is NOT generated
+        let cfg_path = dir.join("etc/server.yaml");
+        assert!(
+            !dir.join("etc/diag.runtime.yaml").exists(),
+            "init must not generate the legacy diag.runtime.yaml"
+        );
+        let cfg_raw = std::fs::read_to_string(&cfg_path).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&cfg_raw).unwrap();
+        let parsed = mediaservo_diag::config::extract_diag_runtime(&doc)
+            .expect("server.yaml diag.runtime parses");
         parsed.validate().expect("runtime sample validates");
-        let _watch = mediaservo_diag::watch::RuntimeWatch::load(&rt).expect("runtime watch load");
+        let watch = mediaservo_diag::watch::RuntimeWatch::load_main(
+            &cfg_path,
+            Some(&dir.join("etc/diag.runtime.yaml")),
+        );
+        assert_eq!(watch.effective().log_level, "info");
         // second init idempotent: capture key + token preserved; deleted token reissued
         init_instance(dir).expect("second init");
         assert_eq!(std::fs::read(dir.join("etc/diag-capture.key")).unwrap(), key_before);
@@ -1836,6 +1892,52 @@ mod tests {
         assert!(after.contains("  admin:"));
         serde_yaml::from_str::<serde_yaml::Value>(&after)
             .expect("still valid YAML after bootstrap");
+    }
+
+    #[test]
+    fn init_generates_only_server_yaml_and_migrate_merges_legacy() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("inst");
+        init_instance(&dir).expect("init");
+        assert!(dir.join("etc/server.yaml").exists());
+        assert!(
+            !dir.join("etc/diag.runtime.yaml").exists(),
+            "init must not generate legacy diag.runtime.yaml"
+        );
+        let cfg_raw = std::fs::read_to_string(dir.join("etc/server.yaml")).unwrap();
+        let cfg = mediaservo_server::config_loader::load_static_server_config(&cfg_raw)
+            .expect("template parses through loader");
+        assert!(cfg.diag.is_some());
+
+        // Equivalent server migrate path (same shared helper the CLI calls).
+        let mtmp = tempfile::tempdir().unwrap();
+        let etc = mtmp.path().join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        let main = etc.join("server.yaml");
+        let legacy = etc.join("diag.runtime.yaml");
+        std::fs::write(
+            &main,
+            "version: 1\nlisten: {host: 127.0.0.1, port: 9800}\ndiag:\n  enabled: true\n",
+        )
+        .unwrap();
+        std::fs::write(&legacy, "log_level: debug\nsample_interval_secs: 2\n").unwrap();
+        let report = mediaservo_diag::migrate::migrate_config(
+            &main,
+            &legacy,
+            true,
+            None,
+            "TS",
+            &server_static_validate,
+        );
+        assert_eq!(report.exit_code, 0, "{:?}", report.messages);
+        assert!(!legacy.exists());
+        let merged_raw = std::fs::read_to_string(&main).unwrap();
+        mediaservo_server::config_loader::load_static_server_config(&merged_raw)
+            .expect("merged server.yaml parses through loader");
+        let doc: serde_yaml::Value = serde_yaml::from_str(&merged_raw).unwrap();
+        let rt = mediaservo_diag::config::extract_diag_runtime(&doc).unwrap();
+        assert_eq!(rt.log_level, "debug");
+        assert_eq!(rt.sample_interval_secs, 2);
     }
 
     #[test]

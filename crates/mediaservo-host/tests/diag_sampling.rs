@@ -97,15 +97,9 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
     std::fs::create_dir_all(inst.join("etc")).unwrap();
     std::fs::create_dir_all(inst.join("run")).unwrap();
     let config = inst.join("etc/host.yaml");
-    let runtime = inst.join("etc/diag.runtime.yaml");
     std::fs::write(
         &config,
-        "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\nsignaling:\n  psk: \"topsecret-psk\"\n  server_url: \"ws://example/ws\"\ndiag:\n  out_dir: run/diag\n  slice_duration_secs: 2\n  slice_size_bytes: 1048576\n",
-    )
-    .unwrap();
-    std::fs::write(
-        &runtime,
-        "log_level: info\nsample_interval_secs: 1\njanitor_max_bytes: 1048576\njanitor_max_generations: 3\njanitor_period_secs: 30\n",
+        "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\nsignaling:\n  psk: \"topsecret-psk\"\n  server_url: \"ws://example/ws\"\ndiag:\n  out_dir: run/diag\n  slice_duration_secs: 2\n  slice_size_bytes: 1048576\n  runtime:\n    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 30\n",
     )
     .unwrap();
 
@@ -115,8 +109,6 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
     let child = Command::new(env!("CARGO_BIN_EXE_host-diag"))
         .arg("--config")
         .arg(&config)
-        .arg("--runtime")
-        .arg(&runtime)
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .spawn()

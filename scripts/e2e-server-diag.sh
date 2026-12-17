@@ -41,7 +41,7 @@ sed -i 's/port: 9800/port: 19876/' "$OUT/etc/server.yaml"
 
 # start server-diag first so the restricted subscriber is attached before the
 # server's first 1 Hz/0.1 Hz publish tick
-./target/debug/server-diag run --config "$OUT/etc/server.yaml" --runtime "$OUT/etc/diag.runtime.yaml" \
+./target/debug/server-diag run --config "$OUT/etc/server.yaml" \
     >"$TMP/diag.log" 2>&1 &
 DIAG_PID=$!
 DIAG_READY=0
