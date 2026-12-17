@@ -163,6 +163,21 @@ mcp-serena = "bash scripts/agents/serena-launch.sh"
 mcp-probe = "python3 scripts/agents/mcp_probe.py"  # end-to-end: real browser_navigate snapshot
 mcp-selftest = "python3 scripts/agents/mcp_selftest.py"  # full acceptance incl. negative proofs
 
+# local-mcap MCP: local MCAP read/write/verify leg on its own Python env.
+[feature.mcap.dependencies]
+python = "3.12.*"
+
+[feature.mcap.pypi-dependencies]
+mcp = "==2.3.0"
+mcap = "==1.7.0"
+lz4 = "==4.4.5"
+zstandard = "==0.26.0"
+
+[feature.mcap.tasks]
+mcp-mcap = "python scripts/agents/mcp-mcap.py"
+mcp-selftest-mcap = "python scripts/agents/mcp_selftest_mcap.py"
+mcp-perf-mcap = "python scripts/agents/mcp_perf_mcap.py"
+
 [environments]
 runtime = { features = ["media"] }
 dev = { features = ["media", "dev"] }
@@ -170,6 +185,7 @@ test = { features = ["media", "dev", "test", "book"] }
 ci = { features = ["media", "dev", "test", "ci", "book"] }
 default = { features = ["media", "dev", "test", "book"] }
 serena = { features = ["serena"] }
+mcap = { features = ["mcap"] }
 # isolated fill for the gui-deps provider lane (no media/dev stack; discipline 1)
 gui-deps = { features = ["gui-deps"], no-default-feature = true }
 

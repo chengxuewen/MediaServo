@@ -206,40 +206,40 @@ _Project has entered the code implementation phase. Current state:_
 - D315: (non-English title omitted; see memorys/decisions.md)
 
 ### pitfalls (last 15)
-- PIT-314: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-315: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-316: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-317: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-318: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-290: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-291: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-292: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-293: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-294: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-295: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-319: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-320: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-321: (non-English title omitted; see memorys/pitfalls.md)
-- PIT-322: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-327: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-328: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-329: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-330: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-331: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-332: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-333: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-334: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-335: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-336: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-337: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-338: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-339: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-340: (non-English title omitted; see memorys/pitfalls.md)
+- PIT-341: (non-English title omitted; see memorys/pitfalls.md)
 
 ### conventions (last 10)
-- C72: (non-English title omitted; see memorys/conventions.md)
-- C73: (non-English title omitted; see memorys/conventions.md)
-- C74: (non-English title omitted; see memorys/conventions.md)
-- C75: (non-English title omitted; see memorys/conventions.md)
 - C76: (non-English title omitted; see memorys/conventions.md)
 - C77: (non-English title omitted; see memorys/conventions.md)
 - C78: (non-English title omitted; see memorys/conventions.md)
 - C79: (non-English title omitted; see memorys/conventions.md)
 - C80: (non-English title omitted; see memorys/conventions.md)
 - C81: (non-English title omitted; see memorys/conventions.md)
+- C82: (non-English title omitted; see memorys/conventions.md)
+- C83: (non-English title omitted; see memorys/conventions.md)
+- C84: (non-English title omitted; see memorys/conventions.md)
+- C85: (non-English title omitted; see memorys/conventions.md)
 
 ### status (last 6)
-- 2026-12-14: (non-English title omitted; see memorys/status.md)
-- 2026-12-16: (non-English title omitted; see memorys/status.md)
-- 2026-12-16: repo-audit Full #6
 - 2026-12-16: (non-English title omitted; see memorys/status.md)
 - 2026-12-16: (non-English title omitted; see memorys/status.md)
+- 2026-12-16: (non-English title omitted; see memorys/status.md)
+- 2026-12-17: (non-English title omitted; see memorys/status.md)
+- 2026-12-17: (non-English title omitted; see memorys/status.md)
 - 2026-12-17: (non-English title omitted; see memorys/status.md)
 <!-- END:agents-memory -->
 
@@ -250,6 +250,21 @@ Paths are relative to this file's directory.
 
 | Rule | When to read |
 |------|--------------|
+| `.agents/rules/php/coding-style.md` | php work |
+| `.agents/rules/php/hooks.md` | php work |
+| `.agents/rules/php/patterns.md` | php work |
+| `.agents/rules/php/security.md` | php work |
+| `.agents/rules/php/testing.md` | php work |
+| `.agents/rules/cpp/coding-style.md` | cpp work |
+| `.agents/rules/cpp/hooks.md` | cpp work |
+| `.agents/rules/cpp/patterns.md` | cpp work |
+| `.agents/rules/cpp/security.md` | cpp work |
+| `.agents/rules/cpp/testing.md` | cpp work |
+| `.agents/rules/swift/coding-style.md` | swift work |
+| `.agents/rules/swift/hooks.md` | swift work |
+| `.agents/rules/swift/patterns.md` | swift work |
+| `.agents/rules/swift/security.md` | swift work |
+| `.agents/rules/swift/testing.md` | swift work |
 | `.agents/rules/web/coding-style.md` | web work |
 | `.agents/rules/web/design-quality.md` | web work |
 | `.agents/rules/web/hooks.md` | web work |
@@ -257,46 +272,31 @@ Paths are relative to this file's directory.
 | `.agents/rules/web/performance.md` | web work |
 | `.agents/rules/web/security.md` | web work |
 | `.agents/rules/web/testing.md` | web work |
-| `.agents/rules/java/coding-style.md` | java work |
-| `.agents/rules/java/hooks.md` | java work |
-| `.agents/rules/java/patterns.md` | java work |
-| `.agents/rules/java/security.md` | java work |
-| `.agents/rules/java/testing.md` | java work |
-| `.agents/rules/php/coding-style.md` | php work |
-| `.agents/rules/php/hooks.md` | php work |
-| `.agents/rules/php/patterns.md` | php work |
-| `.agents/rules/php/security.md` | php work |
-| `.agents/rules/php/testing.md` | php work |
-| `.agents/rules/kotlin/coding-style.md` | kotlin work |
-| `.agents/rules/kotlin/hooks.md` | kotlin work |
-| `.agents/rules/kotlin/patterns.md` | kotlin work |
-| `.agents/rules/kotlin/security.md` | kotlin work |
-| `.agents/rules/kotlin/testing.md` | kotlin work |
-| `.agents/rules/cpp/coding-style.md` | cpp work |
-| `.agents/rules/cpp/hooks.md` | cpp work |
-| `.agents/rules/cpp/patterns.md` | cpp work |
-| `.agents/rules/cpp/security.md` | cpp work |
-| `.agents/rules/cpp/testing.md` | cpp work |
-| `.agents/rules/dart/coding-style.md` | dart work |
-| `.agents/rules/dart/hooks.md` | dart work |
-| `.agents/rules/dart/patterns.md` | dart work |
-| `.agents/rules/dart/security.md` | dart work |
-| `.agents/rules/dart/testing.md` | dart work |
-| `.agents/rules/python/coding-style.md` | python work |
-| `.agents/rules/python/hooks.md` | python work |
-| `.agents/rules/python/patterns.md` | python work |
-| `.agents/rules/python/security.md` | python work |
-| `.agents/rules/python/testing.md` | python work |
-| `.agents/rules/csharp/coding-style.md` | csharp work |
-| `.agents/rules/csharp/hooks.md` | csharp work |
-| `.agents/rules/csharp/patterns.md` | csharp work |
-| `.agents/rules/csharp/security.md` | csharp work |
-| `.agents/rules/csharp/testing.md` | csharp work |
 | `.agents/rules/typescript/coding-style.md` | typescript work |
 | `.agents/rules/typescript/hooks.md` | typescript work |
 | `.agents/rules/typescript/patterns.md` | typescript work |
 | `.agents/rules/typescript/security.md` | typescript work |
 | `.agents/rules/typescript/testing.md` | typescript work |
+| `.agents/rules/perl/coding-style.md` | perl work |
+| `.agents/rules/perl/hooks.md` | perl work |
+| `.agents/rules/perl/patterns.md` | perl work |
+| `.agents/rules/perl/security.md` | perl work |
+| `.agents/rules/perl/testing.md` | perl work |
+| `.agents/rules/java/coding-style.md` | java work |
+| `.agents/rules/java/hooks.md` | java work |
+| `.agents/rules/java/patterns.md` | java work |
+| `.agents/rules/java/security.md` | java work |
+| `.agents/rules/java/testing.md` | java work |
+| `.agents/rules/kotlin/coding-style.md` | kotlin work |
+| `.agents/rules/kotlin/hooks.md` | kotlin work |
+| `.agents/rules/kotlin/patterns.md` | kotlin work |
+| `.agents/rules/kotlin/security.md` | kotlin work |
+| `.agents/rules/kotlin/testing.md` | kotlin work |
+| `.agents/rules/golang/coding-style.md` | golang work |
+| `.agents/rules/golang/hooks.md` | golang work |
+| `.agents/rules/golang/patterns.md` | golang work |
+| `.agents/rules/golang/security.md` | golang work |
+| `.agents/rules/golang/testing.md` | golang work |
 | `.agents/rules/common/agents.md` | common work |
 | `.agents/rules/common/code-review.md` | common work |
 | `.agents/rules/common/coding-style.md` | common work |
@@ -314,21 +314,21 @@ Paths are relative to this file's directory.
 | `.agents/rules/common/security.md` | common work |
 | `.agents/rules/common/testing.md` | common work |
 | `.agents/rules/common/tool-routing.md` | common work |
-| `.agents/rules/swift/coding-style.md` | swift work |
-| `.agents/rules/swift/hooks.md` | swift work |
-| `.agents/rules/swift/patterns.md` | swift work |
-| `.agents/rules/swift/security.md` | swift work |
-| `.agents/rules/swift/testing.md` | swift work |
-| `.agents/rules/golang/coding-style.md` | golang work |
-| `.agents/rules/golang/hooks.md` | golang work |
-| `.agents/rules/golang/patterns.md` | golang work |
-| `.agents/rules/golang/security.md` | golang work |
-| `.agents/rules/golang/testing.md` | golang work |
-| `.agents/rules/perl/coding-style.md` | perl work |
-| `.agents/rules/perl/hooks.md` | perl work |
-| `.agents/rules/perl/patterns.md` | perl work |
-| `.agents/rules/perl/security.md` | perl work |
-| `.agents/rules/perl/testing.md` | perl work |
+| `.agents/rules/dart/coding-style.md` | dart work |
+| `.agents/rules/dart/hooks.md` | dart work |
+| `.agents/rules/dart/patterns.md` | dart work |
+| `.agents/rules/dart/security.md` | dart work |
+| `.agents/rules/dart/testing.md` | dart work |
+| `.agents/rules/csharp/coding-style.md` | csharp work |
+| `.agents/rules/csharp/hooks.md` | csharp work |
+| `.agents/rules/csharp/patterns.md` | csharp work |
+| `.agents/rules/csharp/security.md` | csharp work |
+| `.agents/rules/csharp/testing.md` | csharp work |
+| `.agents/rules/python/coding-style.md` | python work |
+| `.agents/rules/python/hooks.md` | python work |
+| `.agents/rules/python/patterns.md` | python work |
+| `.agents/rules/python/security.md` | python work |
+| `.agents/rules/python/testing.md` | python work |
 | `.agents/rules/rust/coding-style.md` | rust work |
 | `.agents/rules/rust/hooks.md` | rust work |
 | `.agents/rules/rust/patterns.md` | rust work |

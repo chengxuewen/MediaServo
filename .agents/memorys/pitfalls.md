@@ -343,6 +343,13 @@
 | PIT-332 | iceoryx2 服务清理窗口超过 5×5ms 固定重试——连续 server-diag 测试/快速重启报 SystemInFlux (2026-12-17) |
 | PIT-333 | 测试二进制优先用 current_exe 同目录的旧 oxmgr，而不是 PATH 新版本 (2026-12-17) |
 | PIT-334 | 临时在已有仓库目录里放测试配置后又 rm -rf 整个目录——误删 tracked 文件 (2026-12-17) |
+| PIT-335 | MCP Python SDK 2.3.0 的 ToolError 会被包上一层前缀；精确错误 JSON 需直接返回 CallToolResult 并 override 未知工具 (2026-12-17) |
+| PIT-336 | mcap Python 1.7 Writer.register_channel 无显式 id 参数——稀疏 channel id 需注入 pinned 私有字段并双向验证 (2026-12-17) |
+| PIT-337 | mcap Python 流式校验必须显式调 breakup_chunk(validate_crc=True)；CRCValidationError 不是 McapError 且损坏 chunk 会级联噪声 (2026-12-17) |
+| PIT-338 | MCP Python SDK 2.3.0 对非法 JSON 行静默丢弃、对 schema 失败返回 isError——协议错误需在接受层显式映射 (2026-12-17) |
+| PIT-339 | 脚本化函数拆分把尾部调用同时留在两段——selftest 检查数 131 变 137；拆分后必须对照基线检查数 (2026-12-17) |
+| PIT-340 | 读允许根并集若盲目包含写根 env，无效写根（如 /etc）会静默扩大读面 (2026-12-17) |
+| PIT-341 | MCAP 消息字段有 uint 宽度上限；边界不校验会让越界值在 writer 打包时才报 struct.error 并误归 write_failed (2026-12-17) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -3066,3 +3073,52 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: 临时配置优先放独立临时目录/唯一子目录，只删除自己创建的单个文件；若必须复用既有目录，先 `git ls-files <dir>` 确认无 tracked 文件，清理时只 `rm -f` 自己写入的文件；误删后用 `git checkout HEAD -- <path>` 恢复并核对。
 - **验证**: `git status --short | grep '^ D'` 应为空；`git ls-files crates/mediaservo-server/config/` 与 `ls crates/mediaservo-server/config/` 条目一致；`test ! -e crates/mediaservo-server/config/iceoryx2.toml`。
 - **禁止**: 对未确认由本会话创建的目录执行 `rm -rf`；把测试临时文件放进已有 tracked 目录后递归删目录。
+
+## PIT-335: MCP Python SDK 2.3.0 的 ToolError 会被包上一层前缀；精确错误 JSON 需直接返回 CallToolResult 并 override 未知工具 (2026-12-17)
+- **症状**: `mcp-mcap.py` 工具内 raise `ToolError('{"error":...}')` 后，MCP 结果 content.text 变成 `Error executing tool <name>: {"error":...}`，不是契约要求的单个 JSON 对象；未知工具默认返回 `result.isError=true`，不是 JSON-RPC `-32602`。
+- **根因**: SDK `ToolBase.run` 对 `ToolError` 加 `Error executing tool {name}: ` 前缀，`_handle_call_tool` 再把 `ToolError` 转成 `CallToolResult(is_error=True)`；`ToolManager` 对未知工具也抛 `ToolError`；而 `MCPServer.convert_result` 对直接返回的 `CallToolResult` 原样透传。
+- **解法**: 工具包装捕获自身 `ToolError` 并返回 `CallToolResult(content=[TextContent(text=str(exc))], is_error=True)`；覆盖 `_handle_call_tool`，对未知工具抛 `MCPError(code=INVALID_PARAMS, message=...)`；schema/校验错误走 `-32602` 映射（review #1=C，待实施）。
+- **验证**: `pixi run -e mcap mcp-selftest-mcap` 的 `access_denied` 错误可 `json.loads` 成功且 `unknown tool` 返回 `error.code == -32602`；直接对 stdio 发 `tools/call describe_slice /etc/passwd` 检查 text 无 `Error executing tool` 前缀。
+- **禁止**: 在要求固定 JSON 错误负载的工具里直接 raise `ToolError` 而不接管；假设未知工具默认就是 JSON-RPC error。
+
+## PIT-336: mcap Python 1.7 Writer.register_channel 无显式 id 参数——稀疏 channel id 需注入 pinned 私有字段并双向验证 (2026-12-17)
+- **症状**: `write_slice` 允许 channel id 1..65535 任意唯一值，但 `mcap.writer.Writer.register_channel(topic, encoding, schema_id)` 返回内部递增 id（1..N），无法按输入 id=7/9 创建通道。
+- **根因**: 上游 Python `mcap` 1.7.0 公开 API 没有 channel id 参数，id 由 `len(self.__channels)+1` 决定；消息打包按传入 channel_id 写入，重编号会导致读写不一致。
+- **解法**: 固定 `mcap==1.7.0`，在 `_write_mcap` 注入 `writer._Writer__channels`、`_Writer__chunk_builder.add_channel`、`_Writer__statistics.channel_count` 并调用 `_Writer__maybe_finalize_chunk`/record builder；代码写 `shortcut:` 注释并记录升级条件（上游公开显式 id 参数时替换）；Python selftest 用稀疏 id 7/9 round-trip，Rust `mcap 0.26` 读回校验。
+- **验证**: `pixi run -e mcap mcp-selftest-mcap` 的 `write_slice no schema and requested ids`/round-trip；`grep -n 'shortcut: mcap 1.7' scripts/agents/mcp_mcap_store.py`；本机 Rust `mcap 0.26 MessageReader` 读 fixture.mcap `count=2 first=1 1000 {...}`。
+- **禁止**: 静默把请求的 channel id 重排成连续 id；用私有字段却不钉版本、不留 shortcut 说明、不做跨语言读回验证。
+
+## PIT-337: mcap Python 流式校验必须显式调 breakup_chunk(validate_crc=True)；CRCValidationError 不是 McapError 且损坏 chunk 会级联噪声 (2026-12-17)
+- **症状**: `verify_slice` 初版把 CRC 错映射成 `container_malformed`（漏 catch `CRCValidationError`）；对坏 chunk 若继续扫描，后续消息引用被跳过的 channel 记录，产生 100+ 条 `message references unknown channel` 级联 `container_malformed`，且在 DataEnd 再报一次 data-section CRC mismatch。
+- **根因**: `mcap.stream_reader.CRCValidationError` 继承 `ValueError` 而非 `McapError`；`StreamReader(emit_chunks=True, validate_crcs=True)` 只校验 data-section CRC，chunk 压缩/CRC 校验发生在 `breakup_chunk(record, validate_crc=True)`；坏 chunk 内的 Channel 定义丢失后继续解析后续 chunk 会连锁报错。
+- **解法**: `verify` 用 `StreamReader(emit_chunks=True, validate_crcs=True, record_size_limit=...)` + 显式 `breakup_chunk(record, validate_crc=True)`；异常映射顺序先 `CRCValidationError` 再 `McapError`/`struct.error`；记录第一个致命 chunk 错误（crc_mismatch/unsupported_compression/truncated_record）后停止扫描，避免级联；逐 code 夹具覆盖。
+- **验证**: `pixi run -e mcap mcp-selftest-mcap` 的 `7 verify crc-bad.mcap -> crc_mismatch` 等逐 code 断言；`grep -n 'breakup_chunk(record, validate_crc=True)' scripts/agents/mcp_mcap_verify.py`。
+- **禁止**: 只捕获 `McapError` 映射 CRC 错；在致命 chunk 错误后继续扫描并把级联 unknown-channel 噪声当独立错误；依赖 `validate_crcs=True` 自动校验 chunk CRC。
+
+## PIT-338: MCP Python SDK 2.3.0 对非法 JSON 行静默丢弃、对 schema 失败返回 isError——协议错误需在接受层显式映射 (2026-12-17)
+- **症状**: 向 `mcp-mcap.py` stdio 发 `{bad json\n` 或缺 `method` 的 JSON 帧：无任何响应、进程存活；发 `tools/call describe_slice {}`（缺必填 path）返回 `result.isError=true` 的 pydantic 校验文本，而不是 JSON-RPC `-32602`；Java SDK 社区 issue #1172 也记录非法 JSON 行期望 `-32700`。
+- **根因**: pinned `mcp==2.3.0` 的 stdio 传输/调度层不把非法行转成 JSON-RPC parse error；`ToolBase.run` 把 schema 校验 `ValidationError` 包成 `ToolError`，`_handle_call_tool` 再转 `CallToolResult(isError=True)`；只有 unknown tool 可由配置层 override。
+- **解法**: review #1 裁决 C：在 `_LocalMcapServer._handle_call_tool` 识别 `ValidationError` 并抛 `MCPError(code=INVALID_PARAMS, ...)`；原始非法 JSON 帧明确记为 SDK 传输层限制（不宣称支持 `-32700`），selftest 固定“坏帧后 server 存活且后续 tools/list 成功”；如未来要求完整 `-32700` 再评估自建传输层。
+- **验证**: 复现命令发送 `{bad json` + 后续 `tools/list`；修复后 selftest 断言缺必填/错类型返回 JSON-RPC error、坏帧后连接可用；`grep -n '_handle_call_tool' scripts/agents/mcp-mcap.py`。
+- **禁止**: 把 schema `ValidationError` 当业务 `isError` 返回却宣称协议级错误完整；假设 SDK stdio 会自动回复 `-32700` 或在坏帧后给出错误。
+
+## PIT-339: 脚本化函数拆分把尾部调用同时留在两段——selftest 检查数 131 变 137；拆分后必须对照基线检查数 (2026-12-17)
+- **症状**: 用脚本按标记把 `check_write_edges` 拆成 `check_write_existing_and_outside` / `check_write_special_targets` 并插入 wrapper 调用后，`mcp-selftest-mcap` 通过但输出 `== 137/137 passed ==`（基线 131）；多出的 6 条正是 `check_write_invalid_args` 被两段各调用一次。
+- **根因**: 按行号切分时尾部的 `check_write_invalid_args(ctx)` 留在第二段，模板又在第一段/wrapper 补了调用；selftest 只断言最终 rc=0，没有把检查数作为显式基线差异审阅。
+- **解法**: 脚本化拆分/移动代码后，立刻对比拆分前后的 PASS 计数与检查清单，确认 delta 全部来自预期新增；移除非预期重复调用（恢复到 131/131）并重跑 ruff/unittest/selftest。
+- **验证**: `pixi run -e mcap mcp-selftest-mcap | tail -1` 的 `== N/N passed ==` 与拆分前基线对照；`grep -n 'check_write_invalid_args(ctx)' scripts/agents/mcp_selftest_mcap_write.py` 应只有 wrapper 一处调用（+ 定义）。
+- **禁止**: 拆分后只看 rc=0 就认为无回归；不处理 PASS 数变化；用脚本按行切割移动多行函数后不复核尾部语句归属。
+
+## PIT-340: 读允许根并集若盲目包含写根 env，无效写根（如 /etc）会静默扩大读面 (2026-12-17)
+- **症状**: `code-review-and-quality` 评审发现 `allowed_read_roots()` 直接 `_read_root_entries()+_write_root_entries()`；设置 `MEDIASERVO_MCAP_WRITE_ROOTS=/etc` 后，读工具 `--describe /etc/definitely-missing.mcap` 返回 `not_found`（已过根白名单），而不是 `access_denied`；写操作本身仍会因非 owner 拒绝。
+- **根因**: 读根集合把所有配置写根无差别并入，未复用写根有效性校验（存在/非 symlink 目录/当前 euid 属主/可写/不与读根重叠）；环境变量错误因此只影响写边界、却静默扩大读边界。
+- **解法**: review #2 裁决 B（待实施）：`allowed_read_roots()` 先通过无副作用的写根结构校验过滤，无效写根不并入读允许根；`list_roots` 只展示有效根或明确标记；补 selftest 反例。
+- **验证**: 修复后 `MEDIASERVO_MCAP_WRITE_ROOTS=/etc pixi run -e mcap python scripts/agents/mcp-mcap.py --describe /etc/definitely-missing.mcap` 应返回 `access_denied`；`pixi run -e mcap mcp-selftest-mcap` 新增反例通过。
+- **禁止**: 从 env 收集的目录不经有效性检查就并入读允许根；只校验写操作而让同一配置在读路径生效。
+
+## PIT-341: MCAP 消息字段有 uint 宽度上限；边界不校验会让越界值在 writer 打包时才报 struct.error 并误归 write_failed (2026-12-17)
+- **症状**: `code-review-and-quality` 评审发现 `write_slice` 的 `messages[]` 只校验 `>=0`；传 `sequence=2**32` 时校验通过，写入阶段 `writer.add_message` 抛 `struct.error: 'I' format requires 0 <= number <= 4294967295`，最终返回 `write_failed` 而非 `invalid_argument`。
+- **根因**: MCAP Message 记录 `channel_id` uint16、`sequence` uint32、`log_time/publish_time` uint64；`_validate_messages` 未校验上界，底层 `struct.pack` 在已创建临时文件后才失败；MCP 规范要求值越界属于工具输入校验错误（`isError:true` 可读反馈）。
+- **解法**: review #3 裁决 B（待实施）：在 `_validate_messages` 显式校验 `sequence <= 2**32-1`、`log_time_ns/publish_time_ns <= 2**64-1`，越界在打开临时文件前返回 `invalid_argument`；补边界夹具。
+- **验证**: 修复后 `write_slice_data(..., sequence=2**32)` 返回 `invalid_argument` 且无 tmp/final 残留；selftest 新增边界用例；`pixi run -e mcap mcp-selftest-mcap` 全绿。
+- **禁止**: 把字段越界留给 writer 打包异常兜底成 `write_failed`；只校验下界不校验格式宽度上界。

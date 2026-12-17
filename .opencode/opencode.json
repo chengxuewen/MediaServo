@@ -53,6 +53,15 @@
           "local-serena"
         ],
         "protocol": "2026-07-28"
+      },
+      "local-mcap": {
+        "type": "local",
+        "disabled": false,
+        "command": [
+          "bash",
+          "scripts/agents/mcp-launch.sh",
+          "local-mcap"
+        ]
       }
     }
   },

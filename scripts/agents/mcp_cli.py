@@ -196,6 +196,44 @@ def serena_bin(spec):
     return os.path.join(ROOT, ".pixi", "envs", spec["pixi_env"], "bin", "serena")
 
 
+def pixi_env(spec):
+    env_bin = os.path.join(ROOT, ".pixi", "envs", spec["pixi_env"], "bin")
+    env = dict(os.environ)
+    if os.path.isdir(env_bin):
+        env["PATH"] = env_bin + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def probe_command(spec):
+    probe = spec.get("probe")
+    if (
+        not isinstance(probe, list)
+        or not probe
+        or not all(isinstance(part, str) and part for part in probe)
+    ):
+        return None
+    return probe
+
+
+def run_probe(spec):
+    """Run the registry `probe` in the server's pixi env; return (version, status)."""
+    probe = probe_command(spec)
+    if probe is None:
+        return None, "missing"
+    try:
+        proc = run(probe, ROOT, timeout=30, env=pixi_env(spec))
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, subprocess.TimeoutExpired):
+        return None, "error"
+    if proc.returncode != 0:
+        return None, "error"
+    text = (proc.stdout or proc.stderr).strip()
+    if not text:
+        return None, "unknown"
+    return text.splitlines()[0].strip(), None
+
+
 def codegraph_bin():
     return os.path.join(server_prefix("local-codegraph"), "node_modules", ".bin", "codegraph")
 
@@ -213,17 +251,17 @@ def cmd_status() -> int:
             installed = npm_version(name, spec) or "missing"
             print(f"  {name:16s} npm  pin={spec['version']:10s} installed={installed}")
         elif spec.get("kind") == "pixi":
-            binary = serena_bin(spec)
-            version = "missing"
-            if os.path.isfile(binary):
-                try:
-                    proc = run([binary, "--version"], ROOT, timeout=30)
-                    version = (proc.stdout or proc.stderr).strip().splitlines()[0] if (proc.stdout or proc.stderr).strip() else "unknown"
-                except (OSError, subprocess.TimeoutExpired):
-                    version = "error"
-            cache = os.path.join(PROJECT, ".serena", "cache")
-            langs = ",".join(sorted(os.listdir(cache))) if os.path.isdir(cache) else "empty"
-            print(f"  {name:16s} pixi pin={spec['version']:10s} reported={version:10s} env={spec['pixi_env']} cache=[{langs}]")
+            version, probe_status = run_probe(spec)
+            reported = version if probe_status is None else probe_status
+            line = (
+                f"  {name:16s} pixi pin={spec['version']:10s} "
+                f"reported={reported:10s} env={spec['pixi_env']}"
+            )
+            if spec.get("serena_index"):
+                cache = os.path.join(PROJECT, ".serena", "cache")
+                langs = ",".join(sorted(os.listdir(cache))) if os.path.isdir(cache) else "empty"
+                line += f" cache=[{langs}]"
+            print(line)
     binary = codegraph_bin()
     if os.path.isfile(binary):
         try:
@@ -363,7 +401,7 @@ def cmd_index() -> int:
         return 1
     failures = 0
     for name, spec in spec.items():
-        if spec.get("kind") == "pixi":
+        if spec.get("kind") == "pixi" and spec.get("serena_index"):
             failures += 1 if serena_index(spec) else 0
     if failures:
         print(f"{PREFIX} ✗ {failures} index failure(s)")
@@ -387,7 +425,7 @@ def cmd_sync() -> int:
         return 1
     failures = 0
     for name, spec in specs().items():
-        if spec.get("kind") == "pixi":
+        if spec.get("kind") == "pixi" and spec.get("serena_index"):
             failures += 1 if serena_index(spec) else 0
     if failures:
         print(f"{PREFIX} ✗ {failures} sync failure(s)")

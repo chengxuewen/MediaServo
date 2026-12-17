@@ -46,6 +46,7 @@ gate "build mediaservo-gates"      cargo build -q -p mediaservo-gates
 gate "agent single source"         python3 scripts/agents/cli.py check
 gate "agent toolchain"             bash scripts/agents/tools-check.sh
 gate "mcp registry"               python3 scripts/agents/gate_mcp.py
+gate "mcp mcap selftest"          "$PIXI" run -e mcap mcp-selftest-mcap
 gate "design-library tests"       python3 -m unittest discover -s .agents/skills/design-library/scripts/tests -q
 # Book structure: check-only; SKIPs when build/book-src/SUMMARY.md is absent (bare clone).
 gate "book structure"              python3 scripts/book/book-check.py --structure
@@ -160,6 +161,7 @@ if [ "$FULL" = 1 ]; then
     gate "server diag e2e"        bash scripts/e2e-server-diag.sh
     gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
     gate "diag delivery e2e"      bash scripts/e2e-deliver-diag.sh
+    gate "mcp mcap perf"          "$PIXI" run -e mcap mcp-perf-mcap
     # Packaging lane (host + sdk-field tars, extraction, doctor + start/stop
     # smoke). oxmgr is a hard packaging dependency (the host tree ships the
     # process manager): a box with it in PATH or ~/.cache/oxmgr runs the gate,

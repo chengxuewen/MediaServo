@@ -1,0 +1,27 @@
+{
+  "channels": [
+    {"id": 1, "topic": "/fixture/a", "message_encoding": "application/json"},
+    {"id": 2, "topic": "/fixture/b", "message_encoding": "application/json"}
+  ],
+  "messages": [
+    {
+      "channel_id": 1,
+      "log_time_ns": 1000,
+      "publish_time_ns": 1000,
+      "sequence": 1,
+      "payload": {"value": 1, "label": "first"}
+    },
+    {
+      "channel_id": 2,
+      "log_time_ns": 2000,
+      "publish_time_ns": 2000,
+      "sequence": 2,
+      "payload": {"value": 2, "label": "second"}
+    }
+  ],
+  "options": {
+    "compression": "lz4",
+    "chunk_size_bytes": 262144,
+    "crc_enabled": true
+  }
+}

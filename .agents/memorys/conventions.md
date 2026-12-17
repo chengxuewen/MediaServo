@@ -80,6 +80,7 @@
 | C82 | 进程名册计数断言必须由 expected_process_names/显式名单派生，不写死固定数量 (2026-12-17) |
 | C83 | 恢复/解析器资源上限必须单条、条数、聚合字节三层同时有界 (2026-12-17) |
 | C84 | 诊断临时文件生命周期统一 owned 普通文件范围：恢复/隔离/残留检查/派生临时清理共用 is_owned_regular_file (2026-12-17) |
+| C85 | MCP server 依赖/钉版/登记/probe/宿主面单源：独立 pixi env + registry 完整条目 + mcp_cli 在 env 内跑 probe + 同步两仓 + selftest 按 targets.json 断言 (2026-12-17) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -1005,3 +1006,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 启动恢复、quarantine 搬运、stop 残留计数、恢复派生 `.mcap.recovering.tmp` 清理全部只接受当前 euid 拥有、非 symlink 的普通文件；symlink/foreign 既不被删除也不参与 stop 失败判定；残留 `*.mcap.recovering.tmp` 在启动恢复前清理（源 `.mcap.tmp` 保留重试）。
 - **检查**: `grep -n 'is_owned_regular_file' crates/mediaservo-diag/src/recovery.rs`（stale_slice_temp_count 与 recover_stale_slice_temps 均引用）；`cargo test -p mediaservo-diag --lib recovery::tests::stale_count_uses_owned_regular_scope recovery::tests::stale_recovering_temp_cleaned_but_symlink_untouched`。
 - **来源**: 2026-12-17 代码评审 R3/R4；避免 symlink 导致 host stop 永久非零与恢复半成品堆积。
+
+## C85: MCP server 依赖/钉版/登记/probe/宿主面单源：独立 pixi env + registry 完整条目 + mcp_cli 在 env 内跑 probe + 同步两仓 + selftest 按 targets.json 断言 (2026-12-17)
+- **约束**: 新增 MCP server 必须走独立 `[feature.<name>]` env（`[feature.<name>.pypi-dependencies]` 钉死版本、`[environments]` 显式列出、`[feature.<name>.tasks]` 声明 task；不得依赖宿主系统 python）；`scripts/agents/mcp-servers.json` 条目必须含 `kind`/`pixi_env`/`task`/钉版 `version`/`probe`；`mcp_cli.py` 只按 `probe` 在声明 pixi_env 的 PATH 内执行版本探测，不再写死 `serena`；`index/sync` 只对显式 `serena_index: true` 的条目跑 LSP 索引；`.agents/mcp.json` 为源，同步必须覆盖两仓所有 targets.json 声明的 `mcp` surface；`mcp_selftest_mcap` 必须按 `.agents/targets.json` 枚举全部 `mcp` surface 自动断言。
+- **检查**: `grep -n 'feature.mcap.pypi-dependencies\|mcp == 2.3.0\|mcap == 1.7.0\|lz4 == 4.4.5\|zstandard == 0.26.0' pixi.toml`；`python3 scripts/agents/gate_mcp.py`；`python3 scripts/agents/mcp_cli.py status` 显示 `local-mcap` 版本而非 `missing`；`python3 scripts/agents/cli.py sync` + `./msrtc.sh agents sync` 后 `pixi run -e mcap mcp-selftest-mcap` 含宿主面断言通过。
+- **来源**: 2026-12-17 diag-mcap-mcp M3/R1/O-10；mcp_cli 曾写死 `serena_bin`，新 pixi server 登记后 `status/index/sync` 全部误报或失败。

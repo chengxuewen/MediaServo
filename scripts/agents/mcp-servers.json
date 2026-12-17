@@ -20,6 +20,14 @@
     "pixi_env": "serena",
     "task": "mcp-serena",
     "version": "2.1.0",
-    "probe": ["serena", "--version"]
+    "probe": ["serena", "--version"],
+    "serena_index": true
+  },
+  "local-mcap": {
+    "kind": "pixi",
+    "pixi_env": "mcap",
+    "task": "mcp-mcap",
+    "version": "2.3.0",
+    "probe": ["python3", "scripts/agents/mcp-mcap.py", "--probe"]
   }
 }
