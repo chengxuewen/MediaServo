@@ -4721,6 +4721,8 @@ version = "0.1.6"
 name = "mediaservo-diag"
 version = "0.1.6"
 dependencies = [
+ "foxglove",
+ "futures-util",
  "hmac",
  "libc",
  "mcap",
@@ -4736,7 +4738,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-tungstenite 0.24.0",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4787,7 +4791,6 @@ dependencies = [
  "bytes",
  "chrono",
  "ed25519-dalek",
- "foxglove",
  "futures-util",
  "gstreamer",
  "gstreamer-app",

@@ -14,6 +14,8 @@ pub mod channels;
 pub mod config;
 pub mod export;
 pub mod export_worker;
+#[cfg(feature = "foxglove-bridge")]
+pub mod foxglove_bridge;
 pub mod foxglove_log;
 pub mod fs_warden;
 pub mod gpu;

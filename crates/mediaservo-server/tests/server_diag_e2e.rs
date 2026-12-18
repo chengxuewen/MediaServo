@@ -2,7 +2,28 @@
 //! publisher -> closed mcap with /diag/system, /diag/sfu, /diag/audit and the
 //! aggregated foxglove.Log /diag/log channel.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+/// Process-wide isolated iceoryx2 workdir (PIT-346): temporary project-local
+/// `config/iceoryx2.toml` with distinct root-path/prefix, never the live root.
+fn isolated_bus_workdir() -> &'static std::path::Path {
+    static WORK: OnceLock<tempfile::TempDir> = OnceLock::new();
+    WORK.get_or_init(|| {
+        let tmp = tempfile::tempdir().expect("isolated bus tempdir");
+        let cfg_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let iox = tmp.path().join("iox2");
+        std::fs::write(
+            cfg_dir.join("iceoryx2.toml"),
+            format!("[global]\nroot-path = \"{}\"\nprefix = \"iox2srvdiag_\"\n", iox.display()),
+        )
+        .unwrap();
+        std::env::set_current_dir(tmp.path()).expect("chdir isolated bus workdir");
+        tmp
+    })
+    .path()
+}
 
 use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
 use mediaservo_link::{
@@ -28,6 +49,7 @@ fn test_token() -> Vec<u8> {
 
 #[test]
 fn server_diag_records_bus_topics_into_readable_slice() {
+    let work = isolated_bus_workdir();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("etc")).unwrap();
@@ -44,6 +66,7 @@ fn server_diag_records_bus_topics_into_readable_slice() {
         .arg("run")
         .arg("--config")
         .arg(root.join("etc/server.yaml"))
+        .current_dir(work)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::inherit())
         .spawn()
@@ -111,10 +134,7 @@ fn server_diag_records_bus_topics_into_readable_slice() {
     assert!(topics.contains("/diag/log"), "topics: {topics:?}");
     assert!(!topics.contains("/diag/log/server"), "topics: {topics:?}");
     assert!(topics.contains("/diag/rooms"), "topics: {topics:?}");
-    assert_eq!(
-        log_schema,
-        Some(("foxglove.Log".to_string(), "jsonschema".to_string()))
-    );
+    assert_eq!(log_schema, Some(("foxglove.Log".to_string(), "jsonschema".to_string())));
     let hello = log_payloads
         .iter()
         .find(|value| value["message"] == "hello")
@@ -139,9 +159,7 @@ fn write_server_config(root: &std::path::Path, slice_secs: u64) {
 }
 
 fn signal_term_and_wait(child: &mut std::process::Child) {
-    let _ = std::process::Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status();
+    let _ = std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if let Ok(Some(_)) = child.try_wait() {
@@ -153,24 +171,10 @@ fn signal_term_and_wait(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn attach_test_bus() -> (
-    mediaservo_link::FrameBus,
-    Vec<u8>,
-) {
-    let token_bytes = test_token();
-    let (vk, token) = TokenFile::decode(&token_bytes).unwrap();
-    let bus = FrameBus::attach("", &token, &vk).unwrap();
-    (bus, token_bytes)
-}
-
 fn write_crashed_tmp(path: &std::path::Path) {
     use std::io::Write as _;
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
-        .unwrap();
+    let file =
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path).unwrap();
     let mut w = mcap::WriteOptions::new()
         .chunk_size(Some(4096))
         .compression(Some(mcap::Compression::Lz4))
@@ -196,6 +200,7 @@ fn write_crashed_tmp(path: &std::path::Path) {
 
 #[test]
 fn server_diag_startup_recovers_and_quarantines_stale_temps() {
+    let work = isolated_bus_workdir();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     write_server_config(root, 60);
@@ -205,12 +210,12 @@ fn server_diag_startup_recovers_and_quarantines_stale_temps() {
     write_crashed_tmp(&good);
     let bad = out_dir.join("broken.mcap.tmp");
     std::fs::write(&bad, b"not an mcap").unwrap();
-    let _bus_and_token = attach_test_bus();
     let log_path = root.join("run/diag.log");
     let out = std::fs::File::create(&log_path).unwrap();
     let err = out.try_clone().unwrap();
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_server-diag"))
         .args(["run", "--config", root.join("etc/server.yaml").to_str().unwrap()])
+        .current_dir(work)
         .stdout(std::process::Stdio::from(out))
         .stderr(std::process::Stdio::from(err))
         .spawn()
@@ -228,11 +233,14 @@ fn server_diag_startup_recovers_and_quarantines_stale_temps() {
     assert!(!bad.exists(), "unrecoverable tmp must move to quarantine");
     assert!(out_dir.join("quarantine/broken.mcap.tmp").exists());
     let recovered = out_dir.join("stale-000001.mcap");
-    assert!(recovered.exists(), "recovered mcap missing; log: {}", std::fs::read_to_string(&log_path).unwrap_or_default());
+    assert!(
+        recovered.exists(),
+        "recovered mcap missing; log: {}",
+        std::fs::read_to_string(&log_path).unwrap_or_default()
+    );
     let file = std::fs::File::open(&recovered).unwrap();
-    let count = mcap::io::MessageReader::new(std::io::BufReader::new(file))
-        .filter(Result::is_ok)
-        .count();
+    let count =
+        mcap::io::MessageReader::new(std::io::BufReader::new(file)).filter(Result::is_ok).count();
     assert_eq!(count, 2, "recovered slice must preserve messages");
     let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
     assert!(log_text.contains("startup recovery recovered=1 quarantined=1"), "log: {log_text}");
@@ -240,16 +248,17 @@ fn server_diag_startup_recovers_and_quarantines_stale_temps() {
 
 #[test]
 fn server_diag_sigterm_closes_current_slice_and_exits_cleanly() {
+    let work = isolated_bus_workdir();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     write_server_config(root, 60);
-    let _bus_and_token = attach_test_bus();
     let log_path = root.join("run/diag-term.log");
     std::fs::create_dir_all(root.join("run")).unwrap();
     let out = std::fs::File::create(&log_path).unwrap();
     let err = out.try_clone().unwrap();
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_server-diag"))
         .args(["run", "--config", root.join("etc/server.yaml").to_str().unwrap()])
+        .current_dir(work)
         .stdout(std::process::Stdio::from(out))
         .stderr(std::process::Stdio::from(err))
         .spawn()
@@ -264,11 +273,13 @@ fn server_diag_sigterm_closes_current_slice_and_exits_cleanly() {
     while Instant::now() < deadline && !has_tmp() {
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(has_tmp(), "server-diag never opened a slice; log: {}", std::fs::read_to_string(&log_path).unwrap_or_default());
+    assert!(
+        has_tmp(),
+        "server-diag never opened a slice; log: {}",
+        std::fs::read_to_string(&log_path).unwrap_or_default()
+    );
     std::thread::sleep(Duration::from_millis(1500));
-    let _ = std::process::Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status();
+    let _ = std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
     let deadline = Instant::now() + Duration::from_secs(2);
     let status = loop {
         if let Ok(Some(s)) = child.try_wait() {
@@ -279,7 +290,11 @@ fn server_diag_sigterm_closes_current_slice_and_exits_cleanly() {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert!(status.is_some_and(|s| s.success()), "server-diag must exit 0 after SIGTERM: {status:?}; log: {}", std::fs::read_to_string(&log_path).unwrap_or_default());
+    assert!(
+        status.is_some_and(|s| s.success()),
+        "server-diag must exit 0 after SIGTERM: {status:?}; log: {}",
+        std::fs::read_to_string(&log_path).unwrap_or_default()
+    );
     assert!(!has_tmp(), "SIGTERM must close current .tmp slice");
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&out_dir)
         .unwrap()
@@ -293,12 +308,120 @@ fn server_diag_sigterm_closes_current_slice_and_exits_cleanly() {
         .iter()
         .map(|p| {
             let f = std::fs::File::open(p).unwrap();
-            mcap::io::MessageReader::new(std::io::BufReader::new(f))
-                .filter(Result::is_ok)
-                .count()
+            mcap::io::MessageReader::new(std::io::BufReader::new(f)).filter(Result::is_ok).count()
         })
         .sum();
     assert!(total > 0, "closed slice must carry readable messages");
     let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
     assert!(log_text.contains("shutdown requested"), "log: {log_text}");
+}
+
+#[test]
+fn server_diag_bad_bridge_config_keeps_recording_and_marks_failed() {
+    let work = isolated_bus_workdir();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    let cfg_path = root.join("etc/server.yaml");
+    let cfg = format!(
+        "listen: {{host: 127.0.0.1, port: 19876}}\nroom_capacity: 10\nrate_limit: 100\ndiag:\n  enabled: true\n  out_dir: \"run/diag\"\n  slice_duration_secs: 1\n  slice_size_bytes: 1048576\n  quota_bytes: 16777216\n  floor_bytes: 1048576\n  retention_secs: 3600\n  lock_budget_bytes: 1048576\n  foxglove_bridge:\n    enabled: true\n    bind_host: [1, 2]\n    port: 8765\n  runtime:\n    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 5\n    fsync_interval_secs: 1\n"
+    );
+    std::fs::write(&cfg_path, cfg).unwrap();
+    let log_path = root.join("run/diag-bad-bridge.log");
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    let out = std::fs::File::create(&log_path).unwrap();
+    let err = out.try_clone().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_server-diag"))
+        .args(["run", "--config", cfg_path.to_str().unwrap()])
+        .current_dir(work)
+        .stdout(std::process::Stdio::from(out))
+        .stderr(std::process::Stdio::from(err))
+        .spawn()
+        .expect("spawn server-diag");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut log_text = String::new();
+    while Instant::now() < deadline {
+        log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if log_text.contains("foxglove_bridge=failed: invalid config") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        log_text.contains("foxglove_bridge=failed: invalid config"),
+        "invalid bridge status missing; log: {log_text}"
+    );
+    let out_dir = root.join("run/diag");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut has_recording = false;
+    while Instant::now() < deadline {
+        if let Ok(rd) = std::fs::read_dir(&out_dir)
+            && rd.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.ends_with(".mcap") || name.ends_with(".mcap.tmp")
+            })
+        {
+            has_recording = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(has_recording, "recording must continue after bad bridge config; log: {log_text}");
+    let status = {
+        let _ =
+            std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(Some(s)) = child.try_wait() {
+                break Some(s);
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert!(status.is_some_and(|s| s.success()), "SIGTERM exit: {status:?}; log: {log_text}");
+}
+
+#[test]
+fn server_diag_other_static_error_still_refuses_start() {
+    let work = isolated_bus_workdir();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("etc")).unwrap();
+    let cfg_path = root.join("etc/server.yaml");
+    std::fs::write(
+        &cfg_path,
+        "listen: {host: 127.0.0.1, port: 19876}\ndiag:\n  enabled: true\n  out_dir: \"run/diag\"\n  mysterious_key: 1\n",
+    )
+    .unwrap();
+    let log_path = root.join("run/static-error.log");
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    let out = std::fs::File::create(&log_path).unwrap();
+    let err = out.try_clone().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_server-diag"))
+        .args(["run", "--config", cfg_path.to_str().unwrap()])
+        .current_dir(work)
+        .stdout(std::process::Stdio::from(out))
+        .stderr(std::process::Stdio::from(err))
+        .spawn()
+        .expect("spawn server-diag");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Ok(Some(s)) = child.try_wait() {
+            break Some(s);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.is_some(), "invalid config must refuse to stay running");
+    assert!(!status.unwrap().success(), "invalid config must exit non-zero");
+    let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(
+        log_text.contains("mysterious_key") || log_text.contains("YAML parse error"),
+        "log: {log_text}"
+    );
 }

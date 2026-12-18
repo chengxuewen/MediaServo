@@ -9,9 +9,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mediaservo_common::config::ServerConfig;
+use mediaservo_common::config::{FoxgloveBridgeConfig, ServerConfig, ServerFoxgloveChannelsConfig};
 use mediaservo_common::path_safe;
 use mediaservo_diag::budget::{resolve_memory_budget_now, validate_ring_budget};
 use mediaservo_diag::bus_sink::{
@@ -21,6 +22,8 @@ use mediaservo_diag::capture::sweep_capture_dir;
 use mediaservo_diag::channels::channel;
 use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, ExportOptions, SnapshotProfile};
 use mediaservo_diag::export_worker::{ExportEvent, ExportWorker};
+use mediaservo_diag::foxglove_bridge::FoxgloveBridge;
+use mediaservo_diag::foxglove_bridge::server::server_profile;
 use mediaservo_diag::fs_warden::{FsWarden, rotated_path};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
 use mediaservo_diag::metadata::{
@@ -114,6 +117,7 @@ struct DiagLoop<'a> {
     anomaly: &'a mut AnomalyTracker,
     gap: &'a mut SeqGapTracker,
     writer: &'a mut SliceWriter,
+    bridge: Option<&'a FoxgloveBridge>,
     chans: &'a mut HashMap<String, u16>,
     sys: &'a mut sysinfo::System,
     proc_sampler: &'a mut ProcessSampler,
@@ -203,21 +207,30 @@ impl DiagLoop<'_> {
         let ts = wall_ns();
         let system = sample_system(self.sys);
         let cpu = system.cpu_percent;
-        if let Ok(json) = serde_json::to_string(&system)
-            && let Ok(ch) = self.writer.add_channel(channel::SYSTEM)
-        {
-            let _ = self.writer.write_message(ch, ts, json.as_bytes());
+        if let Ok(json) = serde_json::to_string(&system) {
+            if let Ok(ch) = self.writer.add_channel(channel::SYSTEM) {
+                let _ = self.writer.write_message(ch, ts, json.as_bytes());
+            }
+            if let Some(b) = self.bridge {
+                b.publish(channel::SYSTEM, ts, json.as_bytes());
+            }
         }
-        if let Ok(json) = serde_json::to_string(&sample_gpu())
-            && let Ok(ch) = self.writer.add_channel(channel::GPU)
-        {
-            let _ = self.writer.write_message(ch, ts, json.as_bytes());
+        if let Ok(json) = serde_json::to_string(&sample_gpu()) {
+            if let Ok(ch) = self.writer.add_channel(channel::GPU) {
+                let _ = self.writer.write_message(ch, ts, json.as_bytes());
+            }
+            if let Some(b) = self.bridge {
+                b.publish(channel::GPU, ts, json.as_bytes());
+            }
         }
         let snapshot = self.proc_sampler.sample(self.sys, self.proc_cfg);
-        if let Ok(json) = serde_json::to_string(&snapshot)
-            && let Ok(ch) = self.writer.add_channel(channel::PROCESS)
-        {
-            let _ = self.writer.write_message(ch, ts, json.as_bytes());
+        if let Ok(json) = serde_json::to_string(&snapshot) {
+            if let Ok(ch) = self.writer.add_channel(channel::PROCESS) {
+                let _ = self.writer.write_message(ch, ts, json.as_bytes());
+            }
+            if let Some(b) = self.bridge {
+                b.publish(channel::PROCESS, ts, json.as_bytes());
+            }
         }
         if let Some(rec) = self.trigger.feed_cpu(cpu) {
             self.handle_trigger(rec);
@@ -243,12 +256,14 @@ impl DiagLoop<'_> {
         for (rid, samples) in flush {
             let topic = room_replay_topic(&rid);
             let Ok(ch) = self.chan(&topic) else { continue };
+            let bridge_topic = mcap_channel_for_topic(&topic);
             for s in samples {
-                let _ = self.writer.write_message(
-                    ch,
-                    s.ts_ms.saturating_mul(1_000_000),
-                    s.payload.as_bytes(),
-                );
+                let ts_ns = s.ts_ms.saturating_mul(1_000_000);
+                let bytes = s.payload.as_bytes();
+                let _ = self.writer.write_message(ch, ts_ns, bytes);
+                if let Some(b) = self.bridge {
+                    b.publish(&bridge_topic, ts_ns, bytes);
+                }
             }
         }
     }
@@ -297,8 +312,18 @@ impl DiagLoop<'_> {
                 )
                 .to_string();
                 let _ = self.writer.write_message(ch, ts, payload.as_bytes());
+                if let Some(b) = self.bridge {
+                    b.publish(
+                        mediaservo_diag::foxglove_log::FOXGLOVE_LOG_CHANNEL,
+                        ts,
+                        payload.as_bytes(),
+                    );
+                }
             } else {
                 let _ = self.writer.write_message(ch, ts, &frame.payload);
+                if let Some(b) = self.bridge {
+                    b.publish(&mcap_channel_for_topic(&frame.topic), ts, &frame.payload);
+                }
             }
         }
     }
@@ -343,12 +368,15 @@ impl DiagLoop<'_> {
         self.write_self_samples();
         // Write any engine-queued trigger records (record/result) to /diag/event.
         let pending = mediaservo_diag::trigger::take_pending(&self.trigger.pending());
-        if !pending.is_empty()
-            && let Ok(ch) = self.writer.add_channel(channel::EVENT)
-        {
+        if !pending.is_empty() {
             let ts = wall_ns();
             for json in pending {
-                let _ = self.writer.write_message(ch, ts, json.as_bytes());
+                if let Ok(ch) = self.writer.add_channel(channel::EVENT) {
+                    let _ = self.writer.write_message(ch, ts, json.as_bytes());
+                }
+                if let Some(b) = self.bridge {
+                    b.publish(channel::EVENT, ts, json.as_bytes());
+                }
             }
         }
         self.run_janitor_tick();
@@ -398,14 +426,44 @@ fn parse_args() -> Result<Args, String> {
     Ok(Args { config_path, runtime_path })
 }
 
+fn parse_server_bridge_config(
+    doc: &serde_yaml::Value,
+) -> (FoxgloveBridgeConfig, ServerFoxgloveChannelsConfig, Option<String>) {
+    let mut invalid = None;
+    let bridge = match mediaservo_diag::config::parse_foxglove_bridge_subtree(doc) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => FoxgloveBridgeConfig::default(),
+        Err(e) => {
+            invalid = Some(e);
+            FoxgloveBridgeConfig::default()
+        }
+    };
+    let channels = match mediaservo_diag::config::parse_server_foxglove_channels_subtree(doc) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => ServerFoxgloveChannelsConfig::default(),
+        Err(e) => {
+            if invalid.is_none() {
+                invalid = Some(e);
+            }
+            ServerFoxgloveChannelsConfig::default()
+        }
+    };
+    (bridge, channels, invalid)
+}
+
 fn run(args: Args) -> Result<(), String> {
     let Args { config_path, runtime_path } = args;
     let config_raw = std::fs::read_to_string(&config_path)
         .map_err(|e| format!("config {}: {e} — refusing to start", config_path.display()))?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&config_raw).map_err(|e| {
+        format!("config {} parse: YAML parse error: {e} — refusing to start", config_path.display())
+    })?;
+    let (bridge_config, channels_config, bridge_invalid) = parse_server_bridge_config(&doc);
+    let strict_doc = mediaservo_diag::config::strip_foxglove_bridge_subtrees(&doc);
     let server_cfg: ServerConfig =
-        mediaservo_server::config_loader::load_static_server_config(&config_raw).map_err(|e| {
-            format!("config {} parse: {e} — refusing to start", config_path.display())
-        })?;
+        mediaservo_server::config_loader::load_static_server_config_value(&strict_doc).map_err(
+            |e| format!("config {} parse: {e} — refusing to start", config_path.display()),
+        )?;
     let diag_cfg = server_cfg
         .diag
         .clone()
@@ -453,8 +511,38 @@ fn run(args: Args) -> Result<(), String> {
     let recovery = mediaservo_diag::recovery::recover_stale_slice_temps(&out_dir);
     recovery.log_startup("server-diag");
     let safe_snapshot = safe_config_snapshot(&config_raw, SnapshotProfile::Server)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut bridge_status = String::from("disabled");
+    let mut bridge: Option<Arc<FoxgloveBridge>> = None;
+    if let Some(e) = &bridge_invalid {
+        tracing::error!(
+            field = "diag.foxglove_bridge",
+            "server-diag: invalid diag.foxglove_bridge config: {e} — recording continues, bridge disabled"
+        );
+        bridge_status = "failed: invalid config".to_string();
+    } else {
+        match rt
+            .block_on(FoxgloveBridge::from_config(&bridge_config, server_profile(&channels_config)))
+        {
+            Ok(Some(b)) => {
+                bridge_status = b.url();
+                bridge = Some(Arc::new(b));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!(
+                    "server-diag: foxglove bridge start failed: {e} — recording continues"
+                );
+                bridge_status = format!("failed: {e}");
+            }
+        }
+    }
     tracing::info!(
-        "server-diag: out={} slice={}s quota={}B floor={}B budget={}B({}) ring_est={}B runtime_source={}",
+        "server-diag: out={} slice={}s quota={}B floor={}B budget={}B({}) ring_est={}B runtime_source={} foxglove_bridge={}",
         out_dir.display(),
         diag_cfg.slice_duration_secs,
         diag_cfg.quota_bytes,
@@ -463,6 +551,7 @@ fn run(args: Args) -> Result<(), String> {
         budget_source,
         ring_bytes,
         watch.source().as_str(),
+        bridge_status,
     );
 
     let mut trigger =
@@ -481,10 +570,6 @@ fn run(args: Args) -> Result<(), String> {
     let mut proc_sampler = ProcessSampler::system();
     let mut sys = sysinfo::System::new();
     sys.refresh_all();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
 
     let mut topics: Vec<String> =
         SERVER_LOG_ROLES.iter().map(|r| format!("diag/log/{r}")).collect();
@@ -498,6 +583,9 @@ fn run(args: Args) -> Result<(), String> {
     loop {
         if is_shutdown_requested() {
             tracing::info!("server-diag: shutdown requested — exiting before next slice");
+            if let Some(b) = &bridge {
+                rt.block_on(b.stop());
+            }
             return Ok(());
         }
         let slice_start = Instant::now();
@@ -524,6 +612,7 @@ fn run(args: Args) -> Result<(), String> {
             anomaly: &mut anomaly,
             gap: &mut gap,
             writer: &mut writer,
+            bridge: bridge.as_deref(),
             chans: &mut chans,
             sys: &mut sys,
             proc_sampler: &mut proc_sampler,
@@ -556,6 +645,9 @@ fn run(args: Args) -> Result<(), String> {
         drop(loop_ctx);
         writer.close().map_err(|e| e.to_string())?;
         if shutdown_requested {
+            if let Some(b) = &bridge {
+                rt.block_on(b.stop());
+            }
             tracing::info!("server-diag: shutdown requested — slice closed; exiting");
             return Ok(());
         }

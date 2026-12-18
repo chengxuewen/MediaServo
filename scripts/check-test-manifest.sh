@@ -47,7 +47,7 @@ suite_command() {
         tool:test_manifest_selftest) echo "bash 3rdparty/MediaServo/scripts/check-test-manifest.sh --self-test" ;;
         tool:on_demand_docs_check) echo "bash 3rdparty/MediaServo/scripts/check-on-demand-docs.sh" ;;
         regression:common_sig_vectors) echo "cargo test -p mediaservo-common --test sig_vector --test sig_vector_sf" ;;
-        regression:server_full) echo "cargo test -p mediaservo-server --features sfu-mediasoup -- --test-threads=1 --skip server_diag_records_bus_topics_into_readable_slice" ;;
+        regression:server_full) echo "cargo test -p mediaservo-server --features sfu-mediasoup -- --test-threads=1" ;;
         regression:field_push_full) echo "bash 3rdparty/MediaServo/scripts/e2e-on-demand-env.sh with -- cargo test -p mediaservo-field --test push_e2e -- --test-threads=1" ;;
         regression:host_streamer_gateway) echo "bash 3rdparty/MediaServo/scripts/e2e-on-demand-env.sh with -- cargo test -p mediaservo-host --test translate --test streamer_e2e --test gateway_e2e --test e2e_sfu -- --test-threads=1" ;;
         regression:ts_client_test) echo "./msrtc.sh pixi pnpm --dir www --filter @mediaservo/client test" ;;

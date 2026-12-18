@@ -30,9 +30,19 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== synthetic disconnect drill (local; not a field replay)"
+ROOT="$PWD"
 cargo build -p mediaservo-server --no-default-features --bin mediaservo-server --bin server-diag >/dev/null
 OUT=$(mktemp -d "${TMP}/tree-XXXXXX")
 mkdir -p "$OUT/etc" "$OUT/run"
+# Isolated iceoryx2 bus (project-local config, PIT-346): never touches a live
+# server/host instance's shared /tmp/iceoryx2 services.
+WORK="$TMP/work"
+mkdir -p "$WORK/config" "$WORK/iox2"
+cat > "$WORK/config/iceoryx2.toml" <<EOF
+[global]
+root-path = "$WORK/iox2"
+prefix = "iox2srvdiag_"
+EOF
 # 1. init real instance (keys/token/runtime/config)
 MEDIASERVO_ADMIN_PASSWORD=drillpass ./target/debug/mediaservo-server init "$OUT" >/dev/null
 # shorten slice duration for the drill only
@@ -41,7 +51,7 @@ sed -i 's/port: 9800/port: 19876/' "$OUT/etc/server.yaml"
 
 # start server-diag first so the restricted subscriber is attached before the
 # server's first 1 Hz/0.1 Hz publish tick
-./target/debug/server-diag run --config "$OUT/etc/server.yaml" \
+(cd "$WORK" && exec "$ROOT/target/debug/server-diag" run --config "$OUT/etc/server.yaml") \
     >"$TMP/diag.log" 2>&1 &
 DIAG_PID=$!
 DIAG_READY=0
@@ -57,7 +67,7 @@ if [ "$DIAG_READY" -ne 1 ]; then
     tail -20 "$TMP/diag.log" >&2 || true
     exit 1
 fi
-./target/debug/mediaservo-server run --config "$OUT/etc/server.yaml" --token "$OUT/etc/link/server.token" \
+(cd "$WORK" && exec "$ROOT/target/debug/mediaservo-server" run --config "$OUT/etc/server.yaml" --token "$OUT/etc/link/server.token") \
     >"$TMP/server.log" 2>&1 &
 SERVER_PID=$!
 HEALTHY=0

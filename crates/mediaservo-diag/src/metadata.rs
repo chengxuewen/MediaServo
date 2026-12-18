@@ -76,8 +76,16 @@ fn server_safe_snapshot(raw: &str) -> Result<String, String> {
     let doc: serde_yaml::Value =
         serde_yaml::from_str(raw).map_err(|e| format!("server config: {e}"))?;
     let static_doc = crate::config::strip_diag_runtime(&doc);
-    let cfg: ServerConfig =
-        serde_yaml::from_value(static_doc).map_err(|e| format!("server config: {e}"))?;
+    let cfg: ServerConfig = match serde_yaml::from_value(static_doc.clone()) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            // A malformed optional bridge subtree must not break slice
+            // snapshots for a fail-open direct server-diag start; other static
+            // errors still fail through the stripped parse with the original error.
+            let stripped = crate::config::strip_foxglove_bridge_subtrees(&static_doc);
+            serde_yaml::from_value(stripped).map_err(|_| format!("server config: {e}"))?
+        }
+    };
     let mut map = serde_yaml::Mapping::new();
     let mut put = |k: &str, v: serde_yaml::Value| {
         map.insert(serde_yaml::Value::String(k.to_string()), v);

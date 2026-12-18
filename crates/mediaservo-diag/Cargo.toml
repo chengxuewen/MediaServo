@@ -35,7 +35,17 @@ sha2 = "0.10"
 ring = "0.17"
 rand_core = { version = "0.6", features = ["getrandom"] }
 hmac = "0.12"
+# Phase 5 live Foxglove bridge (shared host/server profile): official SDK,
+# pinned; default-features=false trims aws-lc-rs/derive/lz4/zstd.
+foxglove = { version = "=0.33.0", default-features = false, features = ["websocket"], optional = true }
 
+[features]
+default = ["foxglove-bridge"]
+foxglove-bridge = ["dep:foxglove"]
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.24", features = ["connect"] }
+futures-util = "0.3"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }

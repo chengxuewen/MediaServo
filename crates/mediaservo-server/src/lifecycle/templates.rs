@@ -233,6 +233,17 @@ diag:
     threshold_secs: 10
     anomaly_ratio_threshold: 2.0
     anomaly_sustain_secs: 10
+  # Optional live Foxglove WebSocket bridge (default off; no auth/TLS --
+  # enable only on trusted networks; bind_host must be numeric IPv4/IPv6).
+  foxglove_bridge:
+    enabled: false
+    bind_host: 127.0.0.1
+    port: 8765
+  # Explicit opt-in for sensitive/dynamic server channels (default all false).
+  foxglove_bridge_channels:
+    include_audit: false
+    include_cred: false
+    include_room_replay: false
   runtime:
     log_level: info
     log_debug_ttl: 300
@@ -1778,5 +1789,26 @@ diag:
         let cfg = mediaservo_server::config_loader::load_static_server_config(&rendered)
             .expect("server template parses");
         assert!(cfg.diag.is_some(), "template carries diag section");
+    }
+
+    #[test]
+    fn server_template_documents_bridge_defaults_and_channel_opt_in() {
+        assert!(SERVER_YAML_TEMPLATE.contains("foxglove_bridge:"));
+        assert!(SERVER_YAML_TEMPLATE.contains("foxglove_bridge_channels:"));
+        assert!(SERVER_YAML_TEMPLATE.contains("include_audit: false"));
+        assert!(SERVER_YAML_TEMPLATE.contains("include_cred: false"));
+        assert!(SERVER_YAML_TEMPLATE.contains("include_room_replay: false"));
+        let rendered = SERVER_YAML_TEMPLATE
+            .replace("__PSK__", "test-psk-0123456789")
+            .replace("__JWT__", "test-jwt-secret");
+        let cfg = mediaservo_server::config_loader::load_static_server_config(&rendered)
+            .expect("server template parses");
+        let diag = cfg.diag.expect("diag section");
+        assert!(!diag.foxglove_bridge.enabled, "template bridge defaults off");
+        assert_eq!(diag.foxglove_bridge.bind_host, "127.0.0.1");
+        assert_eq!(diag.foxglove_bridge.port, 8765);
+        assert!(!diag.foxglove_bridge_channels.include_audit);
+        assert!(!diag.foxglove_bridge_channels.include_cred);
+        assert!(!diag.foxglove_bridge_channels.include_room_replay);
     }
 }

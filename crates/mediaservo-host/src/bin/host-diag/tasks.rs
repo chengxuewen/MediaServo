@@ -23,8 +23,8 @@ use mediaservo_diag::warden::{
 };
 use mediaservo_diag::watch::RuntimeWatch;
 
-use super::foxglove_bridge::FoxgloveBridge;
 use super::{DRAIN_POLL, LevelGate};
+use mediaservo_diag::foxglove_bridge::FoxgloveBridge;
 
 /// Everything one host slice-window task needs: one MCAP writer carrying
 /// self-sampled system/gpu/process/event plus log/telemetry frames.

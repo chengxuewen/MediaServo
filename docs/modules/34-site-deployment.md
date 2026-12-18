@@ -408,3 +408,20 @@ and open it in the host firewall (`firewall-cmd --permanent --add-port=40000-401
 - After ConfigPush/config change of publish_mode, restart the stream via oxmgr
   Recreate and re-Produce (not an online switch). Rollback to always by editing
   the key and restarting the stream.
+
+## Server Foxglove live bridge (deployment manual)
+
+- `server.yaml` `diag.foxglove_bridge` (default `enabled: false`,
+  `bind_host: 127.0.0.1`, `port: 8765`) embeds the shared Foxglove WebSocket
+  bridge in `server-diag`. `bind_host` must be a numeric IPv4/IPv6 literal;
+  there is no auth/TLS, so non-loopback binds are only for trusted
+  networks/firewalls (use loopback + SSH tunnel otherwise).
+- Default server profile exposes `/diag/log`, `/diag/system`, `/diag/gpu`,
+  `/diag/process`, `/diag/event`, `/diag/rooms`, `/diag/sfu`;
+  `/diag/audit`, `/diag/cred`, dynamic `/diag/room/<room_id>` require explicit
+  `diag.foxglove_bridge_channels` opt-in (`include_audit`, `include_cred`,
+  `include_room_replay`, all default false).
+- `server validate` / `server apply` and the server daemon reject malformed
+  bridge config; a directly started `server-diag` keeps recording and reports
+  `foxglove_bridge=failed: invalid config` (other static errors still refuse
+  startup). Disable/rollback by setting `enabled: false` and restarting diag.

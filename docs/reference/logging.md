@@ -32,7 +32,7 @@ and line fields. Host roles use the thin wrapper
 | host-legacy | `mediaservo_common::logging::init(LoggingConfig::default())` | First thing in `main` |
 | host-diag | `mediaservo_common::logging::init(LoggingConfig::default())` | `parse_args → logging::init → load_struct_config → recovery.log_startup → runtime`; never attaches its own `diag/log` bus |
 | server daemon | `mediaservo_common::logging::init(...)` | Panic hook installed before init |
-| server_diag | `mediaservo_common::logging::init(LoggingConfig::default())` | `parse_args → logging::init → config/recovery/runtime` |
+| server_diag | `mediaservo_common::logging::init(LoggingConfig::default())` | `parse_args → logging::init → config/recovery/runtime`; may host the optional Foxglove bridge (`diag.foxglove_bridge`), default off |
 | `mediaservo-host` CLI, server lifecycle CLI | Not initialized | CLI surface only |
 
 Library code (`mediaservo-diag`) may emit `tracing` events and assumes the

@@ -253,6 +253,87 @@ impl TriggerConfig {
     }
 }
 
+/// Live Foxglove bridge config (`diag.foxglove_bridge` in host.yaml/server.yaml).
+///
+/// Default disabled and loopback-bound. `bind_host` accepts a numeric IPv4/IPv6
+/// literal (loopback such as `127.0.0.1`/`::1`, or a LAN address such as
+/// `10.144.0.15` for direct access on a trusted network); hostnames are
+/// rejected. The Foxglove WebSocket protocol has no auth/TLS, so non-loopback
+/// binds are only appropriate on a trusted network or behind a firewall.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoxgloveBridgeConfig {
+    /// `false` (default) = no bridge constructed, no listener bound.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Numeric IPv4/IPv6 bind address (default `127.0.0.1`; IPv6 supported).
+    #[serde(default = "default_foxglove_bind_host")]
+    pub bind_host: String,
+    /// TCP port, 1..=65535 (default 8765).
+    #[serde(default = "default_foxglove_port")]
+    pub port: u16,
+}
+
+impl Default for FoxgloveBridgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_host: default_foxglove_bind_host(),
+            port: default_foxglove_port(),
+        }
+    }
+}
+
+fn default_foxglove_bind_host() -> String {
+    "127.0.0.1".into()
+}
+
+fn default_foxglove_port() -> u16 {
+    8765
+}
+
+impl FoxgloveBridgeConfig {
+    /// Parse `bind_host` as a numeric IPv4/IPv6 address literal (rejects
+    /// hostnames such as `localhost` and malformed values). Non-loopback
+    /// addresses are allowed for explicit trusted-network direct access.
+    pub fn parse_bind_ip(&self) -> Result<std::net::IpAddr, String> {
+        self.bind_host.parse().map_err(|_| {
+            format!(
+                "diag.foxglove_bridge.bind_host must be a numeric IPv4/IPv6 address (got {:?}; hostnames such as localhost are rejected)",
+                self.bind_host
+            )
+        })
+    }
+
+    /// Normalized bind `SocketAddr` (IPv6 displays as `[::1]:port`).
+    pub fn socket_addr(&self) -> Result<std::net::SocketAddr, String> {
+        Ok(std::net::SocketAddr::new(self.parse_bind_ip()?, self.port))
+    }
+
+    /// Validate port and numeric bind address (static config gate).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.port == 0 {
+            return Err("diag.foxglove_bridge.port must be in 1..=65535".into());
+        }
+        self.parse_bind_ip()?;
+        Ok(())
+    }
+}
+
+/// Server-only opt-in switches for sensitive/dynamic Foxglove bridge channels.
+/// Default all false: `/diag/audit`, `/diag/cred` and dynamic
+/// `/diag/room/<room_id>` stay unadvertised/unpublished unless explicitly enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ServerFoxgloveChannelsConfig {
+    #[serde(default)]
+    pub include_audit: bool,
+    #[serde(default)]
+    pub include_cred: bool,
+    #[serde(default)]
+    pub include_room_replay: bool,
+}
+
 /// Server-specific diagnostic config (`server.yaml` `diag:` section).
 /// Defaults follow host placeholders except retention = 72h (A6).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -282,6 +363,12 @@ pub struct ServerDiagConfig {
     pub ring_window_secs: u64,
     #[serde(default = "default_diag_trigger")]
     pub trigger: TriggerConfig,
+    /// Optional live Foxglove WebSocket bridge (default disabled).
+    #[serde(default)]
+    pub foxglove_bridge: FoxgloveBridgeConfig,
+    /// Explicit opt-in for sensitive/dynamic server bridge channels (default all false).
+    #[serde(default)]
+    pub foxglove_bridge_channels: ServerFoxgloveChannelsConfig,
 }
 
 fn default_diag_enabled() -> bool {
@@ -332,6 +419,8 @@ impl Default for ServerDiagConfig {
             max_rooms_tracked: default_server_diag_max_rooms(),
             ring_window_secs: default_diag_ring_window_secs(),
             trigger: default_diag_trigger(),
+            foxglove_bridge: FoxgloveBridgeConfig::default(),
+            foxglove_bridge_channels: ServerFoxgloveChannelsConfig::default(),
         }
     }
 }
@@ -363,6 +452,7 @@ impl ServerDiagConfig {
             return Err("diag.ring_window_secs must be in 1..=3600".into());
         }
         self.trigger.validate()?;
+        self.foxglove_bridge.validate()?;
         Ok(())
     }
 }
@@ -1118,6 +1208,44 @@ sfu:
         let mut bad = d.clone();
         bad.max_rooms_tracked = 0;
         assert!(bad.validate().unwrap_err().contains("max_rooms_tracked"));
+    }
+
+    #[test]
+    fn server_diag_foxglove_bridge_config_and_channels_parse_strictly() {
+        let d = ServerDiagConfig::default();
+        assert!(!d.foxglove_bridge.enabled, "server bridge defaults off");
+        assert_eq!(d.foxglove_bridge.bind_host, "127.0.0.1");
+        assert_eq!(d.foxglove_bridge.port, 8765);
+        assert!(!d.foxglove_bridge_channels.include_audit);
+        assert!(!d.foxglove_bridge_channels.include_cred);
+        assert!(!d.foxglove_bridge_channels.include_room_replay);
+
+        let parsed: ServerDiagConfig = serde_yaml::from_str(
+            "foxglove_bridge:\n  enabled: true\n  bind_host: \"::1\"\n  port: 9000\nfoxglove_bridge_channels:\n  include_audit: true\n  include_cred: false\n  include_room_replay: true\n",
+        )
+        .unwrap();
+        assert!(parsed.foxglove_bridge.enabled);
+        assert_eq!(parsed.foxglove_bridge.socket_addr().unwrap().to_string(), "[::1]:9000");
+        assert!(parsed.foxglove_bridge_channels.include_audit);
+        assert!(!parsed.foxglove_bridge_channels.include_cred);
+        assert!(parsed.foxglove_bridge_channels.include_room_replay);
+
+        let unknown_channels: Result<ServerDiagConfig, _> =
+            serde_yaml::from_str("foxglove_bridge_channels:\n  bogus: true\n");
+        let e = unknown_channels.expect_err("unknown channel key must fail");
+        assert!(e.to_string().contains("bogus"), "error names unknown key: {e}");
+
+        let unknown_bridge: Result<ServerDiagConfig, _> =
+            serde_yaml::from_str("foxglove_bridge:\n  bogus: 1\n");
+        let e = unknown_bridge.expect_err("unknown bridge key must fail");
+        assert!(e.to_string().contains("bogus"), "error names unknown key: {e}");
+
+        let mut bad_port = parsed.clone();
+        bad_port.foxglove_bridge.port = 0;
+        assert!(bad_port.validate().unwrap_err().contains("port"));
+        let mut bad_host = parsed;
+        bad_host.foxglove_bridge.bind_host = "localhost".into();
+        assert!(bad_host.validate().unwrap_err().contains("bind_host"));
     }
 
     #[test]

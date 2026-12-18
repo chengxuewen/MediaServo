@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig, FoxgloveBridgeConfig};
+use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
 use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, ExportOptions, SnapshotProfile};
 use mediaservo_diag::export_worker::{ExportEvent, ExportWorker};
 use mediaservo_diag::janitor::JanitorParams;
@@ -34,9 +34,8 @@ use mediaservo_diag::metadata::{
 use mediaservo_diag::sampler::{DEFAULT_EXTERNAL_TOP_N, ProcessSampleConfig};
 use mediaservo_diag::slice::SliceMeta;
 
-mod foxglove_bridge;
 mod tasks;
-use foxglove_bridge::FoxgloveBridge;
+use mediaservo_diag::foxglove_bridge::{FoxgloveBridge, host_profile};
 use mediaservo_diag::trigger::{EventQueue, SliceLockOutcome, TriggerEngine};
 use mediaservo_diag::warden::WardenParams;
 use mediaservo_diag::watch::RuntimeWatch;
@@ -87,14 +86,9 @@ fn load_struct_config(path: &Path) -> (DiagConfig, String, Option<String>) {
 /// the bridge as `failed: invalid config` instead of looking disabled.
 fn bridge_config_error(raw: &str) -> Option<String> {
     let doc: serde_yaml::Value = serde_yaml::from_str(raw).ok()?;
-    let bridge = doc.get("diag")?.get("foxglove_bridge")?;
-    if bridge.is_null() {
-        return None;
-    }
-    match serde_yaml::from_value::<FoxgloveBridgeConfig>(bridge.clone()) {
-        Ok(cfg) => cfg.validate().err().map(|e| format!("host.yaml {e}")),
-        Err(e) => Some(format!("host.yaml diag.foxglove_bridge: {e}")),
-    }
+    mediaservo_diag::config::parse_foxglove_bridge_subtree(&doc)
+        .err()
+        .map(|e| format!("host.yaml {e}"))
 }
 
 /// Slice filename timestamp: UTC `YYYYMMDD-HHMMSS` for an epoch-second value
@@ -317,7 +311,8 @@ fn main() {
         );
         bridge_status = "failed: invalid config".to_string();
     } else {
-        match rt.block_on(FoxgloveBridge::from_config(&struct_cfg.foxglove_bridge)) {
+        match rt.block_on(FoxgloveBridge::from_config(&struct_cfg.foxglove_bridge, host_profile()))
+        {
             Ok(Some(b)) => {
                 bridge_status = b.url();
                 bridge = Some(Arc::new(b));

@@ -122,6 +122,17 @@ diag:
     threshold_secs: 10
     anomaly_ratio_threshold: 2.0
     anomaly_sustain_secs: 10
+  # Optional live Foxglove WebSocket bridge (default off; no auth/TLS --
+  # enable only on trusted networks; bind_host must be numeric IPv4/IPv6).
+  foxglove_bridge:
+    enabled: false
+    bind_host: 127.0.0.1
+    port: 8765
+  # Explicit opt-in for sensitive/dynamic server channels (default all false).
+  foxglove_bridge_channels:
+    include_audit: false
+    include_cred: false
+    include_room_replay: false
   runtime:
     log_level: info
     log_debug_ttl: 300
@@ -129,3 +140,5 @@ diag:
     janitor_max_bytes: 1048576
     janitor_max_generations: 3
     janitor_period_secs: 5
+    # periodic fsync: default 1s; 0=off; legal 0..=3600; next slice
+    fsync_interval_secs: 1

@@ -1,12 +1,13 @@
-//! Host-diag live Foxglove WebSocket bridge (unified-logging Phase 5).
+//! Live Foxglove WebSocket bridge (unified-logging Phase 5), shared by
+//! host-diag and server-diag.
 //!
 //! Owns one `Arc<foxglove::Context>` shared by the `WebSocketServer` and all
-//! eight `RawChannel`s so clients see exactly the topics written to mcap.
+//! profile `RawChannel`s so clients see exactly the topics written to mcap.
 //! Disabled by default (`diag.foxglove_bridge.enabled: false`); no listener,
 //! context, or channel is constructed when disabled.
 //!
-//! Publishing follows the mcap slice window: host-diag calls [`publish`] at
-//! the same point where it writes a message into the open slice; gaps between
+//! Publishing follows the mcap slice window: diag processes call [`publish`] at
+//! the same point where they write a message into the open slice; gaps between
 //! slice windows (warden/rebuild) are not bridged in v1 (P5-8 / O-9).
 
 use std::collections::BTreeMap;
@@ -15,11 +16,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foxglove::{Context, PartialMetadata, RawChannel, Schema};
-use mediaservo_diag::channels::channel;
-use mediaservo_diag::config::FoxgloveBridgeConfig;
-use mediaservo_diag::foxglove_log::{
-    FOXGLOVE_LOG_CHANNEL, FOXGLOVE_LOG_SCHEMA, FOXGLOVE_LOG_SCHEMA_NAME,
-};
+
+use crate::channels::channel;
+use crate::config::FoxgloveBridgeConfig;
+use crate::foxglove_log::{FOXGLOVE_LOG_CHANNEL, FOXGLOVE_LOG_SCHEMA, FOXGLOVE_LOG_SCHEMA_NAME};
+
+pub mod server;
 
 /// Default per-client outgoing queue (SDK drops oldest when saturated).
 const BRIDGE_MESSAGE_BACKLOG: usize = 1024;
@@ -238,50 +240,87 @@ const RTP_SCHEMA: &str = r#"{
   "additionalProperties": true
 }"#;
 
-/// The eight bridged `/diag/*` topics with schema name and JSON Schema text.
-struct TopicSpec {
-    topic: &'static str,
-    schema_name: &'static str,
-    schema: &'static str,
+/// One bridged `/diag/*` topic with schema name and JSON Schema text.
+#[derive(Clone, Copy)]
+pub struct ChannelSpec {
+    pub topic: &'static str,
+    pub schema_name: &'static str,
+    pub schema: &'static str,
 }
 
-const TOPICS: [TopicSpec; 8] = [
-    TopicSpec {
+/// Dynamic per-topic channel template (e.g. `/diag/room/<room_id>`).
+#[derive(Clone, Copy)]
+pub struct DynamicChannelSpec {
+    pub topic_prefix: &'static str,
+    pub schema_name: &'static str,
+    pub schema: &'static str,
+}
+
+/// Per-process channel profile passed to the bridge at startup.
+#[derive(Clone)]
+pub struct BridgeProfile {
+    pub server_name: &'static str,
+    pub channels: Vec<ChannelSpec>,
+    pub dynamic_room_replay: Option<DynamicChannelSpec>,
+}
+
+/// The eight host bridged `/diag/*` topics with schema name and JSON Schema text.
+const HOST_CHANNELS: [ChannelSpec; 8] = [
+    ChannelSpec {
         topic: FOXGLOVE_LOG_CHANNEL,
         schema_name: FOXGLOVE_LOG_SCHEMA_NAME,
         schema: FOXGLOVE_LOG_SCHEMA,
     },
-    TopicSpec {
+    ChannelSpec {
         topic: channel::SYSTEM,
         schema_name: "mediaservo.diag.System",
         schema: SYSTEM_SCHEMA,
     },
-    TopicSpec { topic: channel::GPU, schema_name: "mediaservo.diag.Gpu", schema: GPU_SCHEMA },
-    TopicSpec {
+    ChannelSpec { topic: channel::GPU, schema_name: "mediaservo.diag.Gpu", schema: GPU_SCHEMA },
+    ChannelSpec {
         topic: channel::PROCESS,
         schema_name: "mediaservo.diag.Process",
         schema: PROCESS_SCHEMA,
     },
-    TopicSpec { topic: channel::EVENT, schema_name: "mediaservo.diag.Event", schema: EVENT_SCHEMA },
-    TopicSpec {
+    ChannelSpec {
+        topic: channel::EVENT,
+        schema_name: "mediaservo.diag.Event",
+        schema: EVENT_SCHEMA,
+    },
+    ChannelSpec {
         topic: channel::MEDIA_STREAM,
         schema_name: "mediaservo.diag.MediaStream",
         schema: MEDIA_STREAM_SCHEMA,
     },
-    TopicSpec {
+    ChannelSpec {
         topic: channel::MEDIA_SOURCE,
         schema_name: "mediaservo.diag.MediaSource",
         schema: MEDIA_SOURCE_SCHEMA,
     },
-    TopicSpec { topic: channel::RTP, schema_name: "mediaservo.diag.Rtp", schema: RTP_SCHEMA },
+    ChannelSpec { topic: channel::RTP, schema_name: "mediaservo.diag.Rtp", schema: RTP_SCHEMA },
 ];
 
-/// Live bridge handle owned by host-diag for one process lifetime.
-pub(super) struct FoxgloveBridge {
+/// Host-diag 8-channel profile (unchanged external behavior).
+pub fn host_profile() -> BridgeProfile {
+    BridgeProfile {
+        server_name: "mediaservo-host-diag",
+        channels: HOST_CHANNELS.to_vec(),
+        dynamic_room_replay: None,
+    }
+}
+
+// Shared core channels reused by both host and server profiles.
+pub(crate) fn shared_core_schemas()
+-> (ChannelSpec, ChannelSpec, ChannelSpec, ChannelSpec, ChannelSpec) {
+    (HOST_CHANNELS[0], HOST_CHANNELS[1], HOST_CHANNELS[2], HOST_CHANNELS[3], HOST_CHANNELS[4])
+}
+
+/// Live bridge handle owned by a diag process for one process lifetime.
+pub struct FoxgloveBridge {
     /// Kept alive for the process lifetime: raw channels hold `Weak<Context>`.
-    #[allow(dead_code)]
     ctx: Arc<Context>,
-    channels: BTreeMap<String, Arc<RawChannel>>,
+    channels: Mutex<BTreeMap<String, Arc<RawChannel>>>,
+    dynamic_room_replay: Option<DynamicChannelSpec>,
     server: Mutex<Option<foxglove::WebSocketServerHandle>>,
     endpoint: SocketAddr,
 }
@@ -289,18 +328,21 @@ pub(super) struct FoxgloveBridge {
 impl FoxgloveBridge {
     /// Construct and start the bridge only when enabled; disabled returns
     /// `Ok(None)` without creating a context or binding a port.
-    pub(super) async fn from_config(config: &FoxgloveBridgeConfig) -> Result<Option<Self>, String> {
+    pub async fn from_config(
+        config: &FoxgloveBridgeConfig,
+        profile: BridgeProfile,
+    ) -> Result<Option<Self>, String> {
         if !config.enabled {
             return Ok(None);
         }
-        Self::start(config).await.map(Some)
+        Self::start(config, profile).await.map(Some)
     }
 
-    async fn start(config: &FoxgloveBridgeConfig) -> Result<Self, String> {
+    async fn start(config: &FoxgloveBridgeConfig, profile: BridgeProfile) -> Result<Self, String> {
         let addr = config.socket_addr()?;
         let ctx = Context::new();
         let mut channels = BTreeMap::new();
-        for spec in &TOPICS {
+        for spec in &profile.channels {
             let ch = ctx
                 .channel_builder(spec.topic)
                 .message_encoding(MESSAGE_ENCODING)
@@ -321,37 +363,69 @@ impl FoxgloveBridge {
         };
         let server = ctx
             .websocket_server()
-            .name("mediaservo-host-diag")
+            .name(profile.server_name)
             .bind(bind_host, config.port)
             .message_backlog_size(BRIDGE_MESSAGE_BACKLOG)
             .start()
             .await
             .map_err(|e| format!("bind {addr}: {e}"))?;
         let endpoint = SocketAddr::new(ip, server.port());
-        Ok(Self { ctx, channels, server: Mutex::new(Some(server)), endpoint })
+        Ok(Self {
+            ctx,
+            channels: Mutex::new(channels),
+            dynamic_room_replay: profile.dynamic_room_replay,
+            server: Mutex::new(Some(server)),
+            endpoint,
+        })
     }
 
     /// Publish one message with the same payload and `log_time` as mcap.
-    /// No-op when no clients subscribe; the SDK handles per-client backlog.
-    pub(super) fn publish(&self, topic: &str, ts_ns: u64, payload: &[u8]) {
-        if let Some(ch) = self.channels.get(topic) {
+    /// No-op when the topic is not in the profile or no clients subscribe;
+    /// the SDK handles per-client backlog.
+    pub fn publish(&self, topic: &str, ts_ns: u64, payload: &[u8]) {
+        let Ok(mut channels) = self.channels.lock() else { return };
+        if !channels.contains_key(topic) {
+            let Some(spec) = self.dynamic_room_replay.as_ref() else { return };
+            if !topic.starts_with(spec.topic_prefix) {
+                return;
+            }
+            let ch = match self
+                .ctx
+                .channel_builder(topic)
+                .message_encoding(MESSAGE_ENCODING)
+                .schema(Schema::new(
+                    spec.schema_name,
+                    SCHEMA_ENCODING,
+                    spec.schema.as_bytes().to_vec(),
+                ))
+                .build_raw()
+            {
+                Ok(ch) => ch,
+                Err(e) => {
+                    tracing::warn!("foxglove bridge: dynamic channel {topic} failed: {e}");
+                    return;
+                }
+            };
+            channels.insert(topic.to_string(), ch);
+        }
+        if let Some(ch) = channels.get(topic) {
             ch.log_with_meta(payload, PartialMetadata::with_log_time(ts_ns));
         }
     }
 
     /// Actual bound endpoint (`SocketAddr::Display` brackets IPv6).
     #[cfg(test)]
-    pub(super) fn endpoint(&self) -> SocketAddr {
+    fn endpoint(&self) -> SocketAddr {
         self.endpoint
     }
 
     /// `ws://<endpoint>` URL for startup logs and docs.
-    pub(super) fn url(&self) -> String {
+    pub fn url(&self) -> String {
         format!("ws://{}", self.endpoint)
     }
 
     /// Gracefully stop the WebSocket server and release the listener.
-    pub(super) async fn stop(&self) {
+    pub async fn stop(&self) {
         let handle = self.server.lock().ok().and_then(|mut guard| guard.take());
         if let Some(server) = handle {
             let shutdown = server.stop();
@@ -464,10 +538,8 @@ mod tests {
     }
 
     fn sample_payloads() -> Vec<(&'static str, Vec<u8>)> {
-        use mediaservo_diag::sampler::{
-            GpuSampleOut, MediaSample, ProcessSnapshot, RtpSample, SystemSample,
-        };
-        use mediaservo_diag::trigger::{TriggerRecord, TriggerSource};
+        use crate::sampler::{GpuSampleOut, MediaSample, ProcessSnapshot, RtpSample, SystemSample};
+        use crate::trigger::{TriggerRecord, TriggerSource};
 
         let system = SystemSample {
             ts_wall: 1.0,
@@ -528,7 +600,7 @@ mod tests {
             frame_height: 480,
             fps: 30.0,
         };
-        let source = mediaservo_diag::sampler::source_sample_payload(
+        let source = crate::sampler::source_sample_payload(
             "cam0",
             br#"{"state":"running","reason":null,"message":null}"#,
             1.0,
@@ -541,7 +613,7 @@ mod tests {
             locked_refused: 0,
             package: "pending".into(),
         };
-        let log = mediaservo_diag::foxglove_log::foxglove_log_payload(
+        let log = crate::foxglove_log::foxglove_log_payload(
             br#"{"role":"agent","stream":"out","line":"{\"level\":\"INFO\",\"fields\":{\"message\":\"hello\"}}"}"#,
             "diag/log/agent",
             1_700_000_000_000_000_000,
@@ -560,7 +632,7 @@ mod tests {
 
     #[test]
     fn schemas_are_valid_json_with_object_root_and_extra_properties() {
-        for spec in &TOPICS {
+        for spec in &host_profile().channels {
             let schema: Value = serde_json::from_str(spec.schema)
                 .unwrap_or_else(|e| panic!("{} schema JSON: {e}", spec.topic));
             assert_eq!(schema["type"], "object", "{} root type", spec.topic);
@@ -583,14 +655,17 @@ mod tests {
     #[tokio::test]
     async fn starts_with_eight_channels_on_one_context_and_advertises_them() {
         let port = free_loopback_port();
-        let bridge = FoxgloveBridge::start(&enabled_config(port)).await.expect("bridge start");
-        assert_eq!(bridge.channels.len(), 8);
-        for spec in &TOPICS {
+        let bridge = FoxgloveBridge::start(&enabled_config(port), host_profile())
+            .await
+            .expect("bridge start");
+        assert_eq!(bridge.channels.lock().unwrap().len(), 8);
+        for spec in &host_profile().channels {
             let from_ctx = bridge
                 .ctx
                 .get_channel_by_topic(spec.topic)
                 .unwrap_or_else(|| panic!("{} visible on shared context", spec.topic));
-            let from_map = bridge.channels.get(spec.topic).expect("channel map");
+            let channels = bridge.channels.lock().unwrap();
+            let from_map = channels.get(spec.topic).expect("channel map");
             assert!(Arc::ptr_eq(&from_ctx, from_map), "{} uses same Context channel", spec.topic);
             assert_eq!(from_map.message_encoding(), "json");
             let schema = from_map.schema().expect("schema present");
@@ -601,7 +676,7 @@ mod tests {
         let mut ws = connect(bridge.endpoint()).await;
         let channels = read_advertise(&mut ws).await;
         assert_eq!(channels.len(), 8, "advertise must list all eight topics");
-        for spec in &TOPICS {
+        for spec in &host_profile().channels {
             let row = channels
                 .iter()
                 .find(|c| c["topic"].as_str() == Some(spec.topic))
@@ -621,7 +696,9 @@ mod tests {
     #[tokio::test]
     async fn publishes_payloads_with_matching_ts_and_schema_payloads() {
         let port = free_loopback_port();
-        let bridge = FoxgloveBridge::start(&enabled_config(port)).await.expect("bridge start");
+        let bridge = FoxgloveBridge::start(&enabled_config(port), host_profile())
+            .await
+            .expect("bridge start");
         let mut ws = connect(bridge.endpoint()).await;
         let advertise = read_advertise(&mut ws).await;
         let topic_by_id: BTreeMap<u64, (String, Value)> = advertise
@@ -642,7 +719,7 @@ mod tests {
             .map(|(i, (_, channel_id))| serde_json::json!({"id": i + 1, "channelId": channel_id}))
             .collect();
         let subscribe = serde_json::json!({"op": "subscribe", "subscriptions": subscriptions});
-        ws.send(Message::Text(subscribe.to_string().into())).await.expect("send subscribe");
+        ws.send(Message::Text(subscribe.to_string())).await.expect("send subscribe");
         tokio::time::sleep(Duration::from_millis(150)).await;
 
         let payloads = sample_payloads();
@@ -689,7 +766,9 @@ mod tests {
     async fn disabled_does_not_bind_or_construct() {
         let port = free_loopback_port();
         let cfg = FoxgloveBridgeConfig { enabled: false, port, ..Default::default() };
-        assert!(FoxgloveBridge::from_config(&cfg).await.expect("disabled ok").is_none());
+        assert!(
+            FoxgloveBridge::from_config(&cfg, host_profile()).await.expect("disabled ok").is_none()
+        );
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(300), TcpStream::connect(addr))
@@ -703,7 +782,9 @@ mod tests {
     #[tokio::test]
     async fn stop_releases_listener_port() {
         let port = free_loopback_port();
-        let bridge = FoxgloveBridge::start(&enabled_config(port)).await.expect("bridge start");
+        let bridge = FoxgloveBridge::start(&enabled_config(port), host_profile())
+            .await
+            .expect("bridge start");
         let addr = bridge.endpoint();
         assert!(TcpStream::connect(addr).await.is_ok(), "listener up before stop");
         bridge.stop().await;
@@ -723,7 +804,9 @@ mod tests {
     #[tokio::test]
     async fn bridge_emits_nothing_without_a_publish_call() {
         let port = free_loopback_port();
-        let bridge = FoxgloveBridge::start(&enabled_config(port)).await.expect("bridge start");
+        let bridge = FoxgloveBridge::start(&enabled_config(port), host_profile())
+            .await
+            .expect("bridge start");
         let mut ws = connect(bridge.endpoint()).await;
         let advertise = read_advertise(&mut ws).await;
         let system_id = advertise
@@ -736,8 +819,7 @@ mod tests {
                 "op": "subscribe",
                 "subscriptions": [{"id": 1, "channelId": system_id}],
             })
-            .to_string()
-            .into(),
+            .to_string(),
         ))
         .await
         .expect("subscribe");
@@ -773,7 +855,9 @@ mod tests {
         }
 
         let port = free_loopback_port();
-        let bridge = FoxgloveBridge::start(&enabled_config(port)).await.expect("bridge start");
+        let bridge = FoxgloveBridge::start(&enabled_config(port), host_profile())
+            .await
+            .expect("bridge start");
         let mut slow = connect(bridge.endpoint()).await;
         let advertise = read_advertise(&mut slow).await;
         let system_id = advertise
@@ -786,8 +870,7 @@ mod tests {
                 "op": "subscribe",
                 "subscriptions": [{"id": 1, "channelId": system_id}],
             })
-            .to_string()
-            .into(),
+            .to_string(),
         ))
         .await
         .expect("slow subscribe");
@@ -826,8 +909,7 @@ mod tests {
                     "op": "subscribe",
                     "subscriptions": [{"id": 7, "channelId": sys2}],
                 })
-                .to_string()
-                .into(),
+                .to_string(),
             ))
             .await
             .expect("healthy subscribe");

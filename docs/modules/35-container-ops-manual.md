@@ -336,3 +336,16 @@ configuration via the admin UI, or edit inside the volume and recreate).
   keyFramesEncoded; stream still always after upgrade -> stale oxfile/command or
   old server negotiated<5. rollback: switch publish_mode back to always,
   restart the stream, and redeploy previous server if needed.
+
+## Server Foxglove bridge operations (troubleshoot and rollback)
+
+- Observe `server-diag` startup summary `foxglove_bridge=disabled|ws://...|failed: ...`.
+  Default server bridge exposes 7 operational channels; audit/cred/room replay
+  need `diag.foxglove_bridge_channels` opt-in and are unadvertised by default.
+- Troubleshoot: cannot connect -> confirm `diag.enabled: true` and bridge
+  `enabled: true`, loopback vs trusted LAN bind, and container port exposure;
+  missing sensitive channel -> set its opt-in flag and restart server-diag;
+  bad config -> fix `diag.foxglove_bridge` (server validate/apply rejects it;
+  direct server-diag records with `failed: invalid config`).
+- Rollback: set `foxglove_bridge.enabled: false` (and opt-in flags false) in
+  `server.yaml`, restart server-diag; no MCAP recorder format changes.

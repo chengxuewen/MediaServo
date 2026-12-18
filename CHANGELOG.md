@@ -18,6 +18,18 @@ teams); for development process details, consult git log directly. Newest versio
   the same slice context and publishing on each mcap slice window. Bind
   failure is fail-open and visible in startup status. There is no
   token/TLS/Origin authentication: enable only on trusted networks/firewalls.
+- **Server Foxglove live bridge (opt-in)**: shared bridge kernel in
+  `mediaservo-diag` (`foxglove-bridge` default feature; `foxglove` optional
+  pinned dependency); `server.yaml` `diag.foxglove_bridge` plus server-only
+  `diag.foxglove_bridge_channels` opt-in (`include_audit`, `include_cred`,
+  `include_room_replay`, all default false). Default server profile exposes
+  `/diag/log`, `/diag/system`, `/diag/gpu`, `/diag/process`, `/diag/event`,
+  `/diag/rooms`, `/diag/sfu` with frozen JSON schemas; server validate/apply
+  and daemon reject invalid bridge config, direct `server-diag` keeps recording
+  with `foxglove_bridge=failed: invalid config` (other static errors strict).
+  Server-diag and `server_diag_e2e` use isolated temporary iceoryx2 buses; new
+  `scripts/e2e-foxglove-bridge-server.sh` covers clean-bus WebSocket/schema/
+  opt-in/disabled/slow-client checks.
 - **On-demand publishing (signaling dialect v5)**: signaling adds
   `PublishDemand` (S->C), `PublishState` (C->S), `CloseConsumer` (C->S),
   `ConsumerClosed` (S->C), and optional `Produce.publish_mode`

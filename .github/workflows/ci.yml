@@ -187,6 +187,8 @@ jobs:
         run: |
           rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
           bash scripts/e2e-foxglove-bridge.sh
+      - name: Server Foxglove bridge e2e (clean bus)
+        run: bash scripts/e2e-foxglove-bridge-server.sh
 
   test-cxx:
     # cxx header-only family compile+run gate (four SDK test programs) + C ABI symbol inspection

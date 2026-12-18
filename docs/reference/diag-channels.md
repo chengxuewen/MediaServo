@@ -207,10 +207,12 @@ Server mcap Metadata: `diag.host` map (`io_semantics`, `version`, `topology={"pr
 
 ## §9 Foxglove live WebSocket bridge (Phase 5, default off)
 
-`host-diag` can expose a live Foxglove WebSocket endpoint for interactive
-analysis in Foxglove Studio. It is disabled by default; with the switch off no
-bridge context is constructed and no port is bound. Enable it in the static
-`diag:` section of `host.yaml` (struct tier: restart/`apply` required):
+`host-diag` and `server-diag` can expose a live Foxglove WebSocket endpoint for
+interactive analysis in Foxglove Studio. The shared bridge kernel lives in
+`mediaservo-diag` (`foxglove-bridge` default feature). It is disabled by
+default; with the switch off no bridge context is constructed and no port is
+bound. Enable it in the static `diag:` section of `host.yaml` (struct tier:
+restart/`apply` required):
 
 ```yaml
 diag:
@@ -243,7 +245,53 @@ diag:
   `ws://[::1]:8765`).
 - **Connection**: open Foxglove Studio → Open connection → Foxglove WebSocket,
   URL `ws://127.0.0.1:8765` (or `ws://[::1]:8765`). The server negotiates
-  `foxglove.sdk.v1` and advertises all eight `/diag/*` channels.
+  `foxglove.sdk.v1`; host-diag advertises all eight host `/diag/*` channels,
+  while server-diag advertises the server profile below.
+
+### Server profile (`server.yaml`)
+
+`server.yaml` uses the same `foxglove_bridge` block plus a server-only
+sensitive/dynamic channel opt-in block (all three default false):
+
+```yaml
+diag:
+  enabled: true
+  foxglove_bridge:
+    enabled: false           # default false
+    bind_host: "127.0.0.1"   # numeric IPv4/IPv6 only
+    port: 8765
+  foxglove_bridge_channels:  # opt-in only; default all false
+    include_audit: false
+    include_cred: false
+    include_room_replay: false
+```
+
+| Bridge topic | Schema name | Schema encoding | Message encoding | Exposure |
+|---|---|---|---|---|
+| `/diag/log` | `foxglove.Log` | `jsonschema` | `json` | default |
+| `/diag/system` | `mediaservo.diag.System` | `jsonschema` | `json` | default |
+| `/diag/gpu` | `mediaservo.diag.Gpu` | `jsonschema` | `json` | default |
+| `/diag/process` | `mediaservo.diag.Process` | `jsonschema` | `json` | default |
+| `/diag/event` | `mediaservo.diag.Event` | `jsonschema` | `json` | default |
+| `/diag/rooms` | `mediaservo.diag.Rooms` | `jsonschema` | `json` | default |
+| `/diag/sfu` | `mediaservo.diag.Sfu` | `jsonschema` | `json` | default |
+| `/diag/audit` | `mediaservo.diag.Audit` | `jsonschema` | `json` | opt-in `include_audit` |
+| `/diag/cred` | `mediaservo.diag.Cred` | `jsonschema` | `json` | opt-in `include_cred` |
+| `/diag/room/<room_id>` | `mediaservo.diag.RoomReplay` | `jsonschema` | `json` | opt-in `include_room_replay` (created on replay) |
+
+- **Server failure policy**: `server validate` / `server apply` and the server
+  daemon reject malformed bridge config (fail-closed). A directly started
+  `server-diag` treats only the optional bridge subtrees as fail-open: it logs
+  a field-level `ERROR`, reports `foxglove_bridge=failed: invalid config`, and
+  continues recording with the rest of `server.yaml` strictly validated. Other
+  unknown static keys still refuse startup. Bind/start failures are fail-open
+  (`foxglove_bridge=failed: ...`), and disabled shows `foxglove_bridge=disabled`.
+- **Server verification**: `cargo test -p mediaservo-server
+  --no-default-features --test foxglove_bridge -- --test-threads=1` covers
+  default whitelist/schema payloads, opt-in audit/cred/dynamic room replay,
+  disabled no-listener, slow-client recording; `server_diag_e2e` covers
+  invalid-config fail-open and strict other-key
+  refusal; `scripts/e2e-foxglove-bridge-server.sh` runs both clean-bus legs.
 
 | Bridge topic | Schema name | Schema encoding | Message encoding |
 |---|---|---|---|
@@ -273,15 +321,17 @@ the same payload and `log_time` as the mcap slice written at the same point.
   non-blocking for the recorder; a healthy client continues to receive fresh
   messages while a slow client is connected.
 - **Verification**: quick unit/config tests run via `cargo test -p
-  mediaservo-host --bin host-diag` and `--test foxglove_config`; full-lane
-  `cargo test -p mediaservo-host --test foxglove_bridge_security` covers
-  fail-open, invalid-config status, disabled no-listener, IPv6 loopback, and
-  slow-client slice production; `scripts/e2e-foxglove-bridge.sh` runs the
-  live WebSocket + Python `jsonschema` validation across all eight channels
-  using an isolated project-local iceoryx2 bus (`config/iceoryx2.toml`
-  `root-path`/`prefix` under the script temp dir, so it never touches a live
-  host instance's SHM services). Real Foxglove Studio acceptance is recorded
-  separately (O-4).
+  mediaservo-diag --lib foxglove_bridge`, `cargo test -p mediaservo-host
+  --bin host-diag`, and `--test foxglove_config`; full-lane `cargo test -p
+  mediaservo-host --test foxglove_bridge_security` covers fail-open,
+  invalid-config status, disabled no-listener, IPv6 loopback, and slow-client
+  slice production; `scripts/e2e-foxglove-bridge.sh` runs the live WebSocket +
+  Python `jsonschema` validation across all eight host channels using an
+  isolated project-local iceoryx2 bus (`config/iceoryx2.toml` `root-path`/
+  `prefix` under the script temp dir, so it never touches a live host
+  instance's SHM services). Server profile is covered by
+  `scripts/e2e-foxglove-bridge-server.sh`. Real Foxglove Studio acceptance is
+  recorded separately (O-4).
 
 ## Change discipline
 
