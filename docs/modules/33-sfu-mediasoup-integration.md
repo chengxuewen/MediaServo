@@ -268,3 +268,17 @@ The Host connects through mediaservo-webrtc (webrtc-sys/libwebrtc); libwebrtc ha
 2. **DTLS fingerprint validation**: the Server validates the client DTLS fingerprint at `transport.connect()`
 3. **SRTP replay protection**: enabled by default, preventing RTP packet replay attacks
 4. **Port range restriction**: narrow the UDP port range to reduce the attack surface
+
+## On-demand SFU stats and keyframes
+
+- Keyframe confirmation uses W3C stats `keyFramesEncoded` / `keyFramesDecoded`;
+  server consumer creation uses mediasoup `requestKeyFrame`.
+- `FrameMetadata.keyframe` reports true only when the decode backend proves it;
+  the default libwebrtc (`webrtc-sys`) path has no per-frame keyframe flag and
+  reports honest false. Acceptance verifies decoded keyframes through W3C
+  `keyFramesDecoded` (`PullSession::receiver_stats()`), never a time-gap guess.
+- Monotonic RTP counters prefer ingest/event-level totals; the fallback sampler
+  applies `epoch_base + last_cumulative` with a 100ms sampling period and reset
+  handling (empty stats keep totals unchanged).
+
+Counters are monotonic across active/idle/resume windows.

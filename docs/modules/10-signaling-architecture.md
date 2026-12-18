@@ -400,3 +400,16 @@ Historical note (superseded by D289/F13): the original Phase 2+ MQTT 5.0 proposa
 - `room_kind(room_id)` replaces the `audio-` prefix check: explicit room metadata first, then legacy fallbacks (`audio-<id>` → `meet, video=false`; `<device>_<stream>` → `stream`, deprecated) with a once-per-room warning.
 - Floor commands are accepted only in `talk` rooms from account sessions at dialect >= 4; queue/denial responses go privately over the per-connection registry, grants/idle broadcast to eligible connections (never the flat room channel).
 - Media reconcile runs after the decision succeeds: resume granted participants' producers, pause the other participants, and never touch non-participant media (device/legacy producers) or non-`talk` rooms.
+
+## On-demand demand reconciliation
+
+- DemandController maintains `desired` vs `observed` state with a monotonic
+  `generation` per producer (starts at 0; only desired active changes bump it;
+  drain-cancel keeps the generation). `PublishDemand` commands are retried with
+  capped backoff while a sink exists; a fresh producer receives an explicit
+  inactive snapshot (`generation=0`).
+- keyframe pending queue: on-demand activation queues video consumers and fans
+  out `requestKeyFrame` after the matching `streaming` ack; cascading `PublishState`
+  acks for stale generations are ignored.
+
+On-demand (`on_demand`) reconciliation is keyed by consumer demand; see section above.

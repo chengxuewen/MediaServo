@@ -310,6 +310,9 @@ struct Stream {
     /// Keyframe interval seconds (GOP; default 2 — field PushConfig default).
     #[serde(default)]
     keyframe_interval: Option<u32>,
+    /// Publish mode (always | on_demand; default always; immutable per producer).
+    #[serde(default)]
+    publish_mode: Option<String>,
 }
 
 /// `defaults:` section (host-stream-defaults D282) — shared defaults for the streams / sources subsections.
@@ -347,6 +350,9 @@ struct StreamDefaults {
     min_bitrate_kbps: Option<u32>,
     #[serde(default)]
     keyframe_interval: Option<u32>,
+    /// Publish mode (always | on_demand; default always).
+    #[serde(default)]
+    publish_mode: Option<String>,
 }
 
 /// `defaults.sources` — platform/tuning keys (width/height/fps/reconnect_ms/backend).
@@ -1144,6 +1150,7 @@ fn to_oxfile_with_paths(
             if let Some(g) = sc.keyframe_interval {
                 path_safe::push_flag(&mut cmd, "--keyframe-interval", &g.to_string());
             }
+            path_safe::push_flag(&mut cmd, "--publish-mode", &sc.publish_mode);
         }
         if !config_path.as_os_str().is_empty() {
             let token = format!("{token_dir_abs}/{stream}-stream.token");
@@ -1349,6 +1356,8 @@ pub struct StreamConfig {
     pub min_bitrate_kbps: Option<u32>,
     /// Keyframe interval seconds GOP (None=field default 2).
     pub keyframe_interval: Option<u32>,
+    /// Publish mode: always (default) | on_demand.
+    pub publish_mode: String,
 }
 
 /// Parse all stream configs (for the C2 streamer).
@@ -1378,6 +1387,15 @@ pub fn stream_configs(cfg: &str) -> Result<Vec<StreamConfig>, String> {
                     "host.yaml parse failed: stream {id} codec={codec} illegal (legal: vp8|h264|vp9|av1)"
                 ));
             }
+            let publish_mode = s
+                .publish_mode
+                .or_else(|| d.publish_mode.clone())
+                .unwrap_or_else(|| "always".into());
+            if !matches!(publish_mode.as_str(), "always" | "on_demand") {
+                return Err(format!(
+                    "host.yaml parse failed: stream {id} publish_mode={publish_mode} illegal (legal: always|on_demand)"
+                ));
+            }
             Ok(StreamConfig {
                 id,
                 source: s.source.unwrap_or(s.id),
@@ -1387,6 +1405,7 @@ pub fn stream_configs(cfg: &str) -> Result<Vec<StreamConfig>, String> {
                 stream_mode,
                 min_bitrate_kbps: s.min_bitrate_kbps.or(d.min_bitrate_kbps),
                 keyframe_interval: s.keyframe_interval.or(d.keyframe_interval),
+                publish_mode,
             })
         })
         .collect()
@@ -2381,6 +2400,7 @@ defaults:
                 stream_mode: None,
                 min_bitrate_kbps: None,
                 keyframe_interval: None,
+                publish_mode: "always".into(),
             }],
             "an absent defaults section must equal the builtin per-field defaults"
         );

@@ -73,6 +73,74 @@ struct Args {
     min_bitrate_kbps: Option<u32>,
     /// keyframe interval seconds GOP (None = field default 2).
     keyframe_interval: Option<u32>,
+    /// v5 on-demand publish mode (always | on_demand; rendered by translate as --publish-mode).
+    publish_mode: mediaservo_field::PublishMode,
+}
+
+fn parse_publish_mode(v: &str) -> Result<mediaservo_field::PublishMode, String> {
+    match v {
+        "always" => Ok(mediaservo_field::PublishMode::Always),
+        "on_demand" => Ok(mediaservo_field::PublishMode::OnDemand),
+        other => Err(format!(
+            "--publish-mode={other} illegal (legal: always|on_demand)"
+        )),
+    }
+}
+
+fn outbound_counters(
+    session: &mediaservo_field::PushSession,
+    track_id: &str,
+) -> (u32, u32) {
+    use mediaservo_webrtc::traits::PeerConnectionApi;
+    let Some(pc) = session.peer_connection() else {
+        return (0, 0);
+    };
+    pc.sender_get_stats(track_id)
+        .into_iter()
+        .find_map(|s| match s {
+            mediaservo_webrtc::stats::RTCStats::OutboundRtp(o) => {
+                Some((o.frames_encoded, o.key_frames_encoded))
+            }
+            _ => None,
+        })
+        .unwrap_or((0, 0))
+}
+
+fn emit_on_demand_state(
+    session: &mediaservo_field::PushSession,
+    gate: &mediaservo_field::PublishGate,
+    track_id: &str,
+    producer_id: &str,
+) {
+    let (frames_encoded, keyframes_encoded) = outbound_counters(session, track_id);
+    let pc_connection_state = session
+        .peer_connection()
+        .map(|pc| format!("{:?}", pc.connection_state()).to_lowercase())
+        .unwrap_or_else(|| "closed".into());
+    let pc_created_count: u64 = u64::from(session.peer_connection().is_some());
+    let publish_state = match gate.state() {
+        mediaservo_field::PublishingState::Dormant => "dormant",
+        mediaservo_field::PublishingState::Resuming => "resuming",
+        mediaservo_field::PublishingState::Streaming => "streaming",
+        mediaservo_field::PublishingState::Failed => "failed",
+        _ => "failed",
+    };
+    let state_generation = gate.generation();
+    let gate_pid = gate.producer_id();
+    let pid = if producer_id.is_empty() { gate_pid } else { producer_id.to_string() };
+    let line = mediaservo_host::on_demand_state::state_line(
+        mediaservo_common::time::monotonic_us(),
+        publish_state,
+        state_generation,
+        &pc_connection_state,
+        pc_created_count,
+        &pid,
+        frames_encoded,
+        keyframes_encoded,
+        gate.demand_recv_ts_us(),
+        gate.first_idr_ts_us(),
+    );
+    eprintln!("{line}");
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -87,6 +155,7 @@ fn parse_args() -> Result<Args, String> {
     let mut content_hint: Option<mediaservo_webrtc::rtp::RTCRtpContentHint> = None;
     let mut min_bitrate_kbps: Option<u32> = None;
     let mut keyframe_interval: Option<u32> = None;
+    let mut publish_mode = mediaservo_field::PublishMode::Always;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stream" => stream = Some(args.next().ok_or("--stream missing value")?),
@@ -140,6 +209,10 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| "--keyframe-interval must be a number")?,
                 )
             }
+            "--publish-mode" => {
+                let v = args.next().ok_or("--publish-mode missing value")?;
+                publish_mode = parse_publish_mode(&v)?;
+            }
             _ => return Err(format!("unknown argument: {arg}")),
         }
     }
@@ -154,6 +227,7 @@ fn parse_args() -> Result<Args, String> {
         content_hint,
         min_bitrate_kbps,
         keyframe_interval,
+        publish_mode,
     })
 }
 /// gateway WS address (D2): `--gateway` argument > default local gateway.
@@ -802,17 +876,22 @@ async fn main() -> ExitCode {
         encoder_backend: effective_backend.clone(),
         label: Some(stream.id.clone()), // producer-label T3: the stream id is the label
     };
-    if let Err(e) = session.publish_video(&cfg, &opts).await {
-        tracing::error!("streamer: publish_video failed: {e}");
+    if let Err(e) = session.set_publish_mode(args.publish_mode) {
+        tracing::error!("streamer: set_publish_mode failed: {e}");
         return ExitCode::from(1);
     }
-    let sender = match session.video_sender() {
-        Some(s) => s,
-        None => {
-            tracing::error!("streamer: no video sender after publish");
+    let track_id = match session.publish_video(&cfg, &opts).await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::error!("streamer: publish_video failed: {e}");
             return ExitCode::from(1);
         }
     };
+    let gate = session.publish_gate();
+    if session.video_sender().is_none() {
+        tracing::error!("streamer: no video sender after publish");
+        return ExitCode::from(1);
+    }
     tracing::info!(
         "streamer ready: stream={} topic={} {}x{}@{} codec={} room={} vision={}",
         stream.id,
@@ -834,9 +913,16 @@ async fn main() -> ExitCode {
     let mut proc_sampler = ProcSampler::new();
     let mut last_capture_stats = Instant::now();
     let streamer_extra = format!("role=streamer stream={} topic={}", stream.id, topic.as_str());
+    let mut producer_id = String::new();
+    let mut od_heartbeat = tokio::time::interval(Duration::from_secs(1));
+    od_heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    emit_on_demand_state(&session, &gate, &track_id, &producer_id);
     'run: loop {
         let wait_start = Instant::now();
         tokio::select! {
+            _ = od_heartbeat.tick() => {
+                emit_on_demand_state(&session, &gate, &track_id, &producer_id);
+            },
             sig = shutdown_signal() => match sig {
                 Ok(()) => break 'run,
                 Err(e) => {
@@ -863,12 +949,22 @@ async fn main() -> ExitCode {
                     exit_code = 1;
                     break 'run;
                 }
+                Some(SessionEvent::PublishingStateChanged { .. }) => {
+                    emit_on_demand_state(&session, &gate, &track_id, &producer_id);
+                }
+                Some(SessionEvent::Message(mediaservo_common::protocol::SignalingMessage::Produced {
+                    producer_id: pid,
+                    ..
+                })) => {
+                    producer_id = pid;
+                    emit_on_demand_state(&session, &gate, &track_id, &producer_id);
+                }
                 None => {
                     tracing::error!("session event stream closed");
                     exit_code = 1;
                     break 'run;
                 }
-                _ => {} // Message/Connected/TrackPublished ignored
+                _ => {} // other messages/connected/track-published ignored
             },
             frame = tokio::time::timeout(NO_FRAME_TIMEOUT, frames.recv()) => match frame {
                 Ok(Some(f)) => {
@@ -884,8 +980,8 @@ async fn main() -> ExitCode {
                     // C17: timestamp passthrough — the capturer already anchors a monotonic clock (ts_mono_ns)
                     let ts_us = (meta.ts_mono_ns / 1000) as i64;
                     let encode_start = Instant::now();
-                    let write_result = sender
-                        .write_raw_i420_with_ts(
+                    let write_result = gate
+                        .submit_video_i420(
                             f.payload(),
                             meta.width,
                             meta.height,
@@ -896,7 +992,7 @@ async fn main() -> ExitCode {
                     let subscribe_wait_ns = wait_start.elapsed().as_nanos() as u64;
                     streamer_stats.record_streamer_frame(subscribe_wait_ns, encode_entry_ns);
                     if let Err(e) = write_result {
-                        tracing::warn!(seq = meta.seq, "write frame: {e}");
+                        tracing::warn!(seq = meta.seq, "submit frame: {e}");
                     }
                     if last_capture_stats.elapsed() >= Duration::from_secs(5) {
                         tracing::info!(

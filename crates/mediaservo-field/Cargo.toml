@@ -18,5 +18,9 @@ mediaservo-link = { path = "../mediaservo-link" }
 mediaservo-webrtc = { path = "../mediaservo-webrtc", features = ["backend-webrtc-sys"] }
 mediaservo-codec = { path = "../mediaservo-codec" }
 
+[features]
+# Test-only fault-injection hooks (disabled in production builds; enabled by acceptance suite mappings).
+test-hooks = []
+
 [dev-dependencies]
 tracing-subscriber = "0.3"

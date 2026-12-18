@@ -418,6 +418,7 @@ async fn e2e_sfu_host_produce() {
             }),
             transport_id: None, // legacy path regression
             label: None,
+            publish_mode: None,
         };
         ws.send(WsMsg::Text(serde_json::to_string(&produce).unwrap())).await.unwrap();
         let produced: SignalingMessage = loop {
@@ -695,6 +696,7 @@ async fn e2e_sfu_full_pipeline() {
             }),
             transport_id: None, // legacy path regression
             label: None,
+            publish_mode: None,
         };
         ws.send(WsMsg::Text(serde_json::to_string(&produce).unwrap())).await.unwrap();
         let produced: SignalingMessage = loop {

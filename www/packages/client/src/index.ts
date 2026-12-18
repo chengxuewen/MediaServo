@@ -3,6 +3,7 @@
 // From P1 on, transport swaps its core to mediasoup-client (resilience layer kept); see docs/plans/client-dual-form/.
 
 export * from './transport/sfu-client';
+export * from './protocol';
 export * from './auth';
 export * from './types';
 export * from './floor';

@@ -121,6 +121,8 @@ pub struct SignalingServer {
     /// §3.2 rate guard: per-conn fixed one-minute window `(window_start, count)`
     /// (requests over the room's `rate_limit_per_min` are denied RateLimited).
     pub floor_rate: Arc<dashmap::DashMap<String, (std::time::Instant, u32)>>,
+    /// v5 on-demand publishing hub (connection/producer/consumer registry + controllers + stats).
+    pub on_demand: Arc<crate::on_demand::OnDemandHub>,
 }
 
 impl SignalingServer {
@@ -276,6 +278,7 @@ impl SignalingServer {
             floor_registry: Arc::new(crate::floor::ConnRegistry::default()),
             floor_rooms: Arc::new(seed_floor_rooms()),
             floor_rate: Arc::new(dashmap::DashMap::new()),
+            on_demand: Arc::new(crate::on_demand::OnDemandHub::default()),
         }
     }
 
@@ -322,6 +325,7 @@ impl SignalingServer {
             floor_registry: Arc::new(crate::floor::ConnRegistry::default()),
             floor_rooms: Arc::new(seed_floor_rooms()),
             floor_rate: Arc::new(dashmap::DashMap::new()),
+            on_demand: Arc::new(crate::on_demand::OnDemandHub::default()),
         }
     }
 
@@ -1658,6 +1662,13 @@ async fn handle_socket(
 
     // Clone ws_sender for direct responses (SFU + G3 authorization-denial replies) and relay
     let direct_sender = Arc::clone(&ws_sender);
+    server.on_demand.register_connection(
+        relay_peer_id.clone(),
+        Arc::clone(&direct_sender),
+        relay_peer_id.clone(),
+        relay_room.clone(),
+        negotiated,
+    );
     let hb_sender = Arc::clone(&ws_sender); // a1: used by the ping task (ws_sender is about to be moved by the pump)
     let relay_sender = ws_sender;
 
@@ -2736,6 +2747,59 @@ fn floor_rate_check(
 
 /// P2: apply one floor event and deliver its signals (public state broadcast; queue/denial private).
 /// Also the timer pipeline's entry (floor/timer.rs fires `Timeout` through here).
+#[cfg(feature = "sfu-mediasoup")]
+fn floor_room_handle(
+    server: &SignalingServer,
+    room_id: &str,
+) -> Option<std::sync::Arc<tokio::sync::Mutex<crate::floor::FloorRoom>>> {
+    server.floor_rooms.get(room_id).map(|e| std::sync::Arc::clone(e.value()))
+}
+
+/// Recompute floor peer-level media watchdog state from all producers owned by that peer.
+/// Aggregation avoids one dormant on-demand producer suppressing an always producer's watchdog.
+#[cfg(feature = "sfu-mediasoup")]
+async fn refresh_floor_media_states(server: &SignalingServer, room_id: &str) {
+    use mediaservo_common::protocol::PublishMode;
+    let Some(room) = floor_room_handle(server, room_id) else {
+        return;
+    };
+    let producers = server.sfu_manager.list_producers(room_id).unwrap_or_default();
+    // peer -> (has_always, has_streaming_on_demand, has_activating_on_demand)
+    let mut states: std::collections::HashMap<String, (bool, bool, bool)> =
+        std::collections::HashMap::new();
+    for (producer_id, _kind, _peer, _label) in &producers {
+        let owner = server.producer_owners.get(producer_id).map(|v| v.value().clone());
+        let od = server.on_demand.producer(producer_id);
+        let peer_key = owner
+            .as_deref()
+            .and_then(|o| o.strip_prefix("session:"))
+            .map(str::to_string)
+            .or_else(|| od.as_ref().map(|e| e.owner_conn.clone()))
+            .unwrap_or_default();
+        if peer_key.is_empty() {
+            continue;
+        }
+        let agg = states.entry(peer_key).or_default();
+        match od {
+            Some(entry) if entry.mode == PublishMode::OnDemand => {
+                match entry.observed_state().await {
+                    crate::demand::DemandState::Streaming => agg.1 = true,
+                    crate::demand::DemandState::Activating => agg.2 = true,
+                    crate::demand::DemandState::Dormant | crate::demand::DemandState::Draining => {}
+                }
+            }
+            _ => agg.0 = true,
+        }
+    }
+    if states.is_empty() {
+        return;
+    }
+    let mut g = room.lock().await;
+    for (peer, (has_always, streaming, activating)) in states {
+        g.media_apply_peer_aggregate(&peer, has_always, streaming, activating);
+    }
+}
+
 pub(crate) async fn apply_floor_event(
     server: &SignalingServer,
     room_id: &str,
@@ -2827,21 +2891,17 @@ pub(crate) async fn apply_floor_event(
             let producers = server.sfu_manager.list_producers(room_id).unwrap_or_default();
             for (producer_id, _kind, _peer, _label) in &producers {
                 let owner = server.producer_owners.get(producer_id).map(|v| v.value().clone());
-                let granted = owner.as_ref().is_some_and(|o| granted_owners.contains(o));
+                let mut granted = owner.as_ref().is_some_and(|o| granted_owners.contains(o));
+                if let Some(entry) = server.on_demand.producer(producer_id) {
+                    granted = granted || grants.iter().any(|g| g == &entry.owner_conn);
+                }
                 let result = if granted {
                     server.sfu_manager.resume_producer(room_id, producer_id).await
                 } else {
                     server.sfu_manager.pause_producer(room_id, producer_id).await
                 };
                 match result {
-                    Ok(()) if granted => {
-                        // resume success arms the media-grace clock for the owner peer
-                        if let Some(peer) =
-                            owner.as_deref().and_then(|o| o.strip_prefix("session:"))
-                        {
-                            room.lock().await.media_confirm(peer);
-                        }
-                    }
+                    Ok(()) if granted => {}
                     Err(e) if granted => {
                         // O23: a failed resume rolls the grant back (the Release
                         // promotes the queue head); this round's collective truth
@@ -2861,6 +2921,14 @@ pub(crate) async fn apply_floor_event(
                         // O23: a failed pause closes the producer and is audited.
                         tracing::warn!("floor reconcile: pause producer {producer_id} failed: {e}");
                         let closed = server.sfu_manager.close_producer(room_id, producer_id);
+                        server.producer_owners.remove(producer_id);
+                        cleanup_producer_hub(
+                            server,
+                            &server.sfu_manager,
+                            producer_id,
+                            "pause_fail_close",
+                        )
+                        .await;
                         audit::log_event(AuditEvent::FloorAction {
                             action: "pause_fail_close".into(),
                             actor: "reconcile".into(),
@@ -2872,6 +2940,7 @@ pub(crate) async fn apply_floor_event(
                     Ok(()) => {}
                 }
             }
+            refresh_floor_media_states(server, room_id).await;
         }
         if rolled_back {
             superseded = true;
@@ -3023,9 +3092,26 @@ async fn disconnect_session(
     relay_room: String,
     tx: tokio::sync::broadcast::Sender<String>,
 ) {
+    // Hub connections are registered in every build (including stub/no-SFU); always unregister.
+    server.on_demand.unregister_connection(&relay_peer_id);
     // Clean up SFU resources for the disconnecting peer
     #[cfg(feature = "sfu-mediasoup")]
     {
+        // v5 on-demand: unified owner cleanup (consumers/producers owned by this connection).
+        // Every removal goes through the same close+targeted-notice path; other still-connected
+        // owners of consumers attached to this connection's producers receive ConsumerClosed (v5 gated).
+        let od_cleanup = server.on_demand.connection_gone(&relay_peer_id, now_ms()).await;
+        let consumer_cleanup_count = od_cleanup.consumers.len();
+        let producer_cleanup_count = od_cleanup.producers.len();
+        for removal in od_cleanup.consumers {
+            finish_consumer_removal(&server, &server.sfu_manager, removal, "owner_disconnected")
+                .await;
+        }
+        tracing::debug!(
+            "on-demand disconnect cleanup: {} consumers, {} producers",
+            consumer_cleanup_count,
+            producer_cleanup_count
+        );
         // H1 fix: producers register under each stream room's sfu peers (relay_room = the vehicle room != their rooms;
         // a single-room remove_peer cannot reach them -- dead-producer leaks). Remove across rooms and broadcast ProducerClosed per room.
         let binding_dev = server.device_bindings.get(&relay_peer_id).map(|e| e.value().clone());
@@ -3247,6 +3333,147 @@ fn status_report_denial(
     Some(SignalingMessage::Error { code: 4031, message: detail })
 }
 
+fn now_ms() -> i64 {
+    mediaservo_common::time::monotonic_us() / 1000
+}
+
+/// Apply immediate DemandActions (send PublishDemand, request keyframes, audit).
+/// Timer scheduling is driven solely by the controller's next_deadline_ms.
+#[cfg(feature = "sfu-mediasoup")]
+async fn apply_demand_actions(
+    server: &SignalingServer,
+    sfu: &Arc<crate::sfu::SfuManager>,
+    producer_id: &str,
+    actions: Vec<crate::demand::DemandAction>,
+) {
+    use crate::demand::DemandAction;
+    for action in actions {
+        match action {
+            DemandAction::SendPublishDemand { active, generation, reason } => {
+                let Some(producer) = server.on_demand.producer(producer_id) else {
+                    continue;
+                };
+                let msg = SignalingMessage::PublishDemand {
+                    room_id: producer.room_id.clone(),
+                    producer_id: producer.producer_id.clone(),
+                    label: producer.label.clone(),
+                    active,
+                    generation,
+                    reason: Some(reason),
+                };
+                if !server.on_demand.send_to_conn(&producer.owner_conn, &msg).await {
+                    tracing::debug!(
+                        "PublishDemand not delivered (owner gone): producer={producer_id} gen={generation} active={active}"
+                    );
+                }
+            }
+            DemandAction::RequestKeyFrame { consumer_id } => {
+                if let Err(e) = sfu.request_key_frame_any(&consumer_id).await {
+                    tracing::warn!("on-demand keyframe request failed for {consumer_id}: {e}");
+                }
+            }
+            DemandAction::ScheduleRetry { .. }
+            | DemandAction::ScheduleGrace { .. }
+            | DemandAction::CancelRetry
+            | DemandAction::CancelGrace => {}
+            DemandAction::AuditFailure { generation, reason } => {
+                tracing::warn!(
+                    "on-demand publish failure: producer={producer_id} generation={generation} reason={reason}"
+                );
+            }
+        }
+    }
+}
+
+/// Execute DemandController actions and replace the producer's single reconciliation timer.
+#[cfg(feature = "sfu-mediasoup")]
+async fn run_demand_actions(
+    server: &SignalingServer,
+    sfu: &Arc<crate::sfu::SfuManager>,
+    producer_id: &str,
+    actions: Vec<crate::demand::DemandAction>,
+) {
+    apply_demand_actions(server, sfu, producer_id, actions).await;
+    let Some(deadline) = server.on_demand.next_deadline_ms(producer_id).await else {
+        server.on_demand.cancel_timer(producer_id);
+        return;
+    };
+    let delay_ms = deadline.saturating_sub(now_ms() as u64).max(1);
+    let srv = server.clone();
+    let sfu = Arc::clone(sfu);
+    let pid = producer_id.to_string();
+    let handle = tokio::spawn(async move {
+        let mut next_delay = delay_ms;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(next_delay)).await;
+            let actions = srv.on_demand.tick_producer(&pid, now_ms()).await;
+            if !actions.is_empty() {
+                apply_demand_actions(&srv, &sfu, &pid, actions).await;
+            }
+            match srv.on_demand.next_deadline_ms(&pid).await {
+                Some(deadline) => {
+                    next_delay = deadline.saturating_sub(now_ms() as u64).max(1);
+                }
+                None => break,
+            }
+        }
+    });
+    server.on_demand.replace_timer(producer_id, handle);
+}
+
+/// v5-only downlink notice requires a connected owner that negotiated dialect >= 5.
+#[cfg(feature = "sfu-mediasoup")]
+fn owner_accepts_v5_notice(negotiated: Option<u32>) -> bool {
+    negotiated.is_some_and(|n| n >= mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND)
+}
+
+/// Unified consumer removal side effects: close the SFU consumer, send targeted
+/// ConsumerClosed to the owner connection (drop+debug if gone, never broadcast),
+/// and run producer demand actions.
+#[cfg(feature = "sfu-mediasoup")]
+async fn finish_consumer_removal(
+    server: &SignalingServer,
+    sfu: &Arc<crate::sfu::SfuManager>,
+    removal: crate::on_demand::ConsumerRemoval,
+    reason: &str,
+) {
+    let closed = sfu.close_consumer(&removal.consumer_id);
+    let msg = SignalingMessage::ConsumerClosed {
+        room_id: removal.room_id.clone(),
+        consumer_id: removal.consumer_id.clone(),
+        producer_id: removal.producer_id.clone(),
+        reason: Some(reason.to_string()),
+    };
+    let owner_accepts_v5 =
+        owner_accepts_v5_notice(server.on_demand.connection_negotiated(&removal.owner_conn));
+    if !owner_accepts_v5 {
+        tracing::debug!("ConsumerClosed drop: owner gone or negotiated<5 {}", removal.owner_conn);
+    } else if !server.on_demand.send_to_conn(&removal.owner_conn, &msg).await {
+        tracing::debug!("ConsumerClosed drop: owner gone {}", removal.owner_conn);
+    }
+    run_demand_actions(server, sfu, &removal.producer_id, removal.producer_actions).await;
+    tracing::debug!(
+        "remove_consumer: {}{} (producer={})",
+        removal.consumer_id,
+        if closed { "" } else { " (sfuless)" },
+        removal.producer_id
+    );
+}
+
+/// Producer-close cleanup: drop hub mappings + close consumer bookkeeping.
+#[cfg(feature = "sfu-mediasoup")]
+async fn cleanup_producer_hub(
+    server: &SignalingServer,
+    sfu: &Arc<crate::sfu::SfuManager>,
+    producer_id: &str,
+    reason: &str,
+) {
+    let removals = server.on_demand.remove_producer(producer_id, now_ms()).await;
+    for removal in removals {
+        finish_consumer_removal(server, sfu, removal, reason).await;
+    }
+}
+
 /// Handle SFU transport negotiation and produce/consume messages.
 /// Returns the response message to send, or None if not handled.
 /// Caller is responsible for sending the response (avoids sender lock contention with relay loop).
@@ -3427,7 +3654,9 @@ pub(crate) async fn handle_sfu_message(
             rtp_parameters,
             transport_id,
             label,
+            publish_mode,
         } => {
+            let _ = publish_mode;
             // PIT-65: use the message peer_id -- consistent with create/connect/consume
             let sfu_peer_id = msg_peer_id.as_str();
             tracing::info!(
@@ -3491,13 +3720,51 @@ pub(crate) async fn handle_sfu_message(
                         .device_id_of(peer_id)
                         .unwrap_or_else(|| format!("session:{peer_id}"));
                     server.producer_owners.insert(result.producer_id.clone(), owner);
+                    // v5 on-demand: register producer owner/mode/controller in the hub.
+                    let requested_mode =
+                        if negotiated >= mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND {
+                            *publish_mode
+                        } else {
+                            None
+                        };
+                    let result_kind = result.kind.clone();
+                    let result_pid = result.producer_id.clone();
+                    let od_actions = server.on_demand.register_producer(
+                        peer_id,
+                        room_id,
+                        &result_pid,
+                        sfu_peer_id,
+                        label.clone(),
+                        result_kind.clone(),
+                        requested_mode,
+                        negotiated,
+                        now_ms(),
+                    );
+                    if server.on_demand.claim_sampler() {
+                        let srv = server.clone();
+                        let sfu_sampler = Arc::clone(sfu);
+                        tokio::spawn(async move {
+                            let mut ticker =
+                                tokio::time::interval(std::time::Duration::from_millis(100));
+                            loop {
+                                ticker.tick().await;
+                                for pid in srv.on_demand.producer_ids() {
+                                    if let Ok((_kind, bytes, packets, _score)) =
+                                        sfu_sampler.producer_stats(&pid).await
+                                    {
+                                        srv.on_demand.sample_rtp(&pid, packets, bytes, Some(0));
+                                    }
+                                }
+                            }
+                        });
+                    }
                     // Broadcast NewProducer to all peers in room
                     // producer-label T1.2: the label passes through from the Produce request (None = the old host form)
                     let broadcast = SignalingMessage::NewProducer {
                         room_id: room_id.clone(),
                         producer_id: result.producer_id.clone(),
                         peer_id: peer_id.to_string(),
-                        kind: result.kind,
+                        kind: result_kind,
                         label: label.clone(),
                     };
                     // H1 root-cause fix: the broadcast must go to the produce target room's channel (not the calling session's own
@@ -3520,10 +3787,21 @@ pub(crate) async fn handle_sfu_message(
                         peer_id,
                         room_id
                     );
-                    Some(SignalingMessage::Produced {
+                    let produced = SignalingMessage::Produced {
                         room_id: room_id.clone(),
                         producer_id: result.producer_id,
-                    })
+                    };
+                    // Produce response must reach the client (and any gateway mapping) BEFORE the
+                    // initial gen0 PublishDemand; otherwise the gateway drops the demand as unknown producer.
+                    if server.on_demand.send_to_conn(peer_id, &produced).await {
+                        run_demand_actions(server, sfu, &result_pid, od_actions).await;
+                        None
+                    } else {
+                        tracing::warn!(
+                            "SFU: direct Produced response failed for peer={peer_id}; deferring demand"
+                        );
+                        Some(produced)
+                    }
                 }
                 Err(e) => {
                     tracing::error!("SFU: Producer creation failed: {e}");
@@ -3567,13 +3845,28 @@ pub(crate) async fn handle_sfu_message(
                 )
                 .await
             {
-                Ok(result) => Some(SignalingMessage::Consumed {
-                    room_id: room_id.clone(),
-                    consumer_id: result.consumer_id,
-                    producer_id: result.producer_id,
-                    kind: result.kind,
-                    rtp_parameters: result.rtp_parameters_json,
-                }),
+                Ok(result) => {
+                    let od_actions = server
+                        .on_demand
+                        .register_consumer(
+                            peer_id,
+                            room_id,
+                            producer_id,
+                            sfu_peer_id,
+                            &result.consumer_id,
+                            result.kind.clone(),
+                            now_ms(),
+                        )
+                        .await;
+                    run_demand_actions(server, sfu, producer_id, od_actions).await;
+                    Some(SignalingMessage::Consumed {
+                        room_id: room_id.clone(),
+                        consumer_id: result.consumer_id,
+                        producer_id: result.producer_id,
+                        kind: result.kind,
+                        rtp_parameters: result.rtp_parameters_json,
+                    })
+                }
                 Err(e) => Some(SignalingMessage::Error {
                     code: 5000,
                     message: format!("Consumer creation failed: {e}"),
@@ -3826,6 +4119,75 @@ pub(crate) async fn handle_sfu_message(
             } else {
                 announce_producers_closed(server, room_id, gone_peer, Some(&device), closed);
             }
+            // v5 on-demand: clean producer/consumer mappings for the gone sub-session.
+            let pids = server.on_demand.producers_for_publisher(room_id, gone_peer).await;
+            for pid in pids {
+                cleanup_producer_hub(server, sfu, &pid, "downstream_gone").await;
+            }
+            None
+        }
+        // v5 on-demand: host state acknowledgement (owner/generation/mode validated in hub).
+        SignalingMessage::PublishState { room_id, producer_id, generation, state, reason } => {
+            if negotiated < mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND {
+                tracing::warn!(
+                    "PublishState dropped: negotiated={negotiated} < v5 (peer={peer_id})"
+                );
+                return None;
+            }
+            match server
+                .on_demand
+                .ack_publish_state(
+                    peer_id,
+                    room_id,
+                    producer_id,
+                    *generation,
+                    *state,
+                    reason.clone(),
+                    now_ms(),
+                )
+                .await
+            {
+                crate::on_demand::AckOutcome::Applied(actions) => {
+                    run_demand_actions(server, sfu, producer_id, actions).await;
+                    refresh_floor_media_states(server, room_id).await;
+                }
+                crate::on_demand::AckOutcome::Ignored(why) => {
+                    if why == "stale_generation" || why == "always_mode" {
+                        tracing::debug!(
+                            "PublishState ignored: {why} (producer={producer_id} gen={generation})"
+                        );
+                    } else {
+                        tracing::warn!(
+                            "PublishState rejected: {why} (peer={peer_id} producer={producer_id} room={room_id})"
+                        );
+                    }
+                }
+            }
+            None
+        }
+        // v5 on-demand: explicit consumer close (owner-validated, idempotent, no error code).
+        SignalingMessage::CloseConsumer { room_id, consumer_id } => {
+            if negotiated < mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND {
+                tracing::warn!(
+                    "CloseConsumer dropped: negotiated={negotiated} < v5 (peer={peer_id})"
+                );
+                return None;
+            }
+            match server.on_demand.close_consumer(peer_id, room_id, consumer_id, now_ms()).await {
+                crate::on_demand::CloseConsumerOutcome::Removed(removal) => {
+                    finish_consumer_removal(server, sfu, removal, "closed").await;
+                }
+                crate::on_demand::CloseConsumerOutcome::Ignored(why) => {
+                    tracing::warn!(
+                        "CloseConsumer ignored: {why} (peer={peer_id} consumer={consumer_id} room={room_id})"
+                    );
+                }
+            }
+            None
+        }
+        // Server->client only: inbound misuse is ignored + debug (never relayed/executed).
+        SignalingMessage::PublishDemand { .. } | SignalingMessage::ConsumerClosed { .. } => {
+            tracing::debug!("ignoring client-sent server-only v5 message from peer {peer_id}");
             None
         }
         _ => None,
@@ -3943,6 +4305,15 @@ mod tests {
         {
             SignalingServer::new(1 << 20, None)
         }
+    }
+
+    #[test]
+    #[cfg(feature = "sfu-mediasoup")]
+    fn consumer_closed_notice_requires_negotiated_v5() {
+        assert!(!owner_accepts_v5_notice(None), "disconnected/gone owner must not receive notice");
+        assert!(!owner_accepts_v5_notice(Some(4)), "v4 owner must not receive v5 ConsumerClosed");
+        assert!(owner_accepts_v5_notice(Some(5)));
+        assert!(owner_accepts_v5_notice(Some(9)));
     }
 
     /// A13 (acceptance port, P6-2): producers in NON-designated rooms are

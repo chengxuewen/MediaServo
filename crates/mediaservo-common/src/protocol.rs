@@ -13,7 +13,7 @@ use crate::floor::{DenyReason, FloorMode};
 // (legacy shape byte-identical); v2 = the datachannel.control domain (F8 control DC gate) opens;
 // v3 = session resume (S0.5: resume/session_nonce - integer monotonicity is what makes dialect exact:
 /// Highest dialect supported by the endpoints in this repo.
-pub const SIGNALING_PROTOCOL_VERSION: u32 = 4;
+pub const SIGNALING_PROTOCOL_VERSION: u32 = 5;
 /// Lowest dialect accepted for a connection (legacy clients that do not declare protocol = v1; below this -> Error 4101).
 pub const SIGNALING_PROTOCOL_MIN_SUPPORTED: u32 = 1;
 /// Lowest dialect needed to open the control DC domain (create_data_producer).
@@ -22,6 +22,27 @@ pub const PROTOCOL_MIN_CONTROL_DC: u32 = 2;
 pub const PROTOCOL_MIN_RESUME: u32 = 3;
 /// Lowest dialect needed for floor-control messages (additive family, P2).
 pub const PROTOCOL_MIN_FLOOR: u32 = 4;
+/// Lowest dialect needed for on-demand publishing (PublishDemand/PublishState/Produce.publish_mode/CloseConsumer/ConsumerClosed).
+pub const PROTOCOL_MIN_ON_DEMAND: u32 = 5;
+
+/// Publishing mode declared by a producer (default Always; immutable for a producer's lifetime).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishMode {
+    #[default]
+    Always,
+    OnDemand,
+}
+
+/// Host-reported publishing state (closed enum; wire values dormant/streaming/failed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishStateKind {
+    Dormant,
+    Streaming,
+    Failed,
+}
 
 /// Negotiation result = min(client claim (None = v1), server max). The reject-low shape is handled up front by the
 /// caller (claim < MIN_SUPPORTED -> 4101); this function only converges.
@@ -216,6 +237,43 @@ pub enum SignalingMessage {
         /// None = no label (old host shape) - the consumer side falls back to matching "the first stream in the room".
         #[serde(skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+        /// v5 on-demand: sole publish-mode declaration; omitted/None = Always (legacy wire compatible).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        publish_mode: Option<PublishMode>,
+    },
+
+    /// v5 on-demand: server -> host publisher demand command (initial snapshot and reconciliations).
+    PublishDemand {
+        room_id: String,
+        producer_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        active: bool,
+        generation: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+
+    /// v5 on-demand: host -> server state acknowledgement (dormant/streaming/failed).
+    PublishState {
+        room_id: String,
+        producer_id: String,
+        generation: u64,
+        state: PublishStateKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+
+    /// v5 on-demand: puller -> server explicit consumer close.
+    CloseConsumer { room_id: String, consumer_id: String },
+
+    /// v5 on-demand: server -> puller owner notice that a consumer was closed.
+    ConsumerClosed {
+        room_id: String,
+        consumer_id: String,
+        producer_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
 
     /// Server confirms producer created.
@@ -1276,16 +1334,18 @@ mod tests {
             rtp_parameters: serde_json::json!({"codecs": [{"mimeType": "video/VP8"}]}),
             transport_id: Some("transport-9".into()),
             label: Some("fl".into()),
+            publish_mode: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"produce""#));
         assert!(json.contains("transport-9"), "transport_id must go on the wire: {json}");
         let parsed: SignalingMessage = serde_json::from_str(&json).unwrap();
         match parsed {
-            SignalingMessage::Produce { room_id, kind, transport_id, .. } => {
+            SignalingMessage::Produce { room_id, kind, transport_id, publish_mode, .. } => {
                 assert_eq!(room_id, "room-1");
                 assert_eq!(kind, MediaKind::Video);
                 assert_eq!(transport_id.as_deref(), Some("transport-9"));
+                assert_eq!(publish_mode, None);
             }
             _ => panic!("expected Produce"),
         }
@@ -2066,7 +2126,7 @@ mod tests {
 
     #[test]
     fn floor_variants_roundtrip_and_version_is_4() {
-        assert_eq!(SIGNALING_PROTOCOL_VERSION, 4);
+        assert_eq!(SIGNALING_PROTOCOL_VERSION, 5);
         assert_eq!(PROTOCOL_MIN_FLOOR, 4);
 
         let variants = vec![

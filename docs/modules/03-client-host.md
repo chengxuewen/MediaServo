@@ -129,3 +129,10 @@ decoded-frame callback). There is **no in-band clock-offset correction**.
   then, NTP/PTP discipline is the only cross-machine guarantee.
 - The web receiver LAT (unified trailer) maps the sender wall-clock stamp into the
   receiver `performance` domain; cross-machine web viewing inherits the same sync requirement.
+
+## Host publishing modes
+
+- `always`: continuous encode/push. `on_demand`: idle without watchers without
+  encoding/sending media, keeping the PeerConnection/Producer warm; media resumes
+  on consumer demand with an IDR keyframe. host-streamer exposes state via
+  `ON_DEMAND_STATE` stderr lines.

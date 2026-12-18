@@ -323,3 +323,16 @@ docker compose --env-file .env up -d             # recreate after upgrade/rollba
 inspect` output + `docker compose config` result → hand to the delivering
 engineering team. Do **not** edit files inside the container on site (change
 configuration via the admin UI, or edit inside the volume and recreate).
+
+## On-demand publishing operations (troubleshoot and rollback)
+
+- Day-2 state observation: `/api/admin/sfu/stats` fields `producer_exists`,
+  `transport_state` (`connected`|`unknown`), `rtp_packets_total`, `rtp_bytes_total`,
+  `consume_recv_us`, `demand_observed_state`
+  (`dormant`|`activating`|`streaming`|`draining`), `dormant_ack_ts_us`, plus
+  host-streamer `ON_DEMAND_STATE` stderr lines (state_generation, first_idr_ts_us).
+- Troubleshoot: no media while on_demand -> verify a consumer exists and that
+  the host negotiated v5; slow first frame -> check requestKeyFrame and
+  keyFramesEncoded; stream still always after upgrade -> stale oxfile/command or
+  old server negotiated<5. rollback: switch publish_mode back to always,
+  restart the stream, and redeploy previous server if needed.

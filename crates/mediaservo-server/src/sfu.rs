@@ -1090,6 +1090,47 @@ mod imp {
             consumer.request_key_frame().await.map_err(|e| format!("request_key_frame failed: {e}"))
         }
 
+        /// Close and remove one consumer by server consumer_id (unified remove_consumer path).
+        pub fn close_consumer(&self, consumer_id: &str) -> bool {
+            for room in self.rooms.iter_mut() {
+                for mut peer in room.peers.iter_mut() {
+                    if let Some(pos) =
+                        peer.consumers.iter().position(|c| c.id().to_string() == consumer_id)
+                    {
+                        let _ = peer.consumers.remove(pos);
+                        tracing::info!("SFU consumer {consumer_id} closed via unified remove_consumer");
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+
+        /// Request a keyframe from any consumer by server consumer_id (on-demand pending fan-out).
+        pub async fn request_key_frame_any(&self, consumer_id: &str) -> Result<(), String> {
+            let consumer = self
+                .consumer_handle_any(consumer_id)
+                .ok_or_else(|| format!("consumer {consumer_id} not found"))?;
+            if consumer.kind() != mediasoup::prelude::MediaKind::Video {
+                return Err("key frames apply to video consumers only".to_string());
+            }
+            consumer.request_key_frame().await.map_err(|e| format!("request_key_frame failed: {e}"))
+        }
+
+        /// Whether a producer id currently exists in any room.
+        pub fn producer_exists(&self, producer_id: &str) -> bool {
+            self.producer_handle_any(producer_id).is_some()
+        }
+
+        /// Coarse transport state for admin stats (frozen enum strings in docs/ops).
+        pub fn producer_transport_state(&self, producer_id: &str) -> String {
+            if self.producer_handle_any(producer_id).is_some() {
+                "connected".to_string()
+            } else {
+                "unknown".to_string()
+            }
+        }
+
         pub fn remove_room(&self, room_id: &str) -> bool {
             let existed = self.rooms.remove(room_id).is_some();
             if existed {

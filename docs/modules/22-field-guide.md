@@ -88,3 +88,16 @@ Full example: `examples/c/field/vehicle_push.c`
 - **Single video track**: MVP supports one video track (a duplicate publish reports InvalidState).
 - **Stream content**: currently the Squares test pattern (when a real camera is attached, swap
   VideoFrameGenerator's pattern for a camera frame source — the interface is `VideoSource::add_or_update_sink`).
+
+## On-demand publishing configuration
+
+- `streams[].publish_mode: always | on_demand` (also allowed under
+  `defaults.streams.publish_mode`; entry wins over defaults over builtin
+  `always`). This differs from `stream_mode` (picture-quality preset
+  `smooth|balanced|quality`).
+- `translate` rejects illegal values and renders `--publish-mode <value>` into
+  the host-streamer command/oxfile so a mode change triggers oxmgr Recreate;
+  host-streamer forwards the flag to `PushSession::set_publish_mode`.
+- In `on_demand` mode the built-in `PushSession::start_video_frames` generator
+  is rejected with `InvalidState` (it bypasses the publish gate); submit frames
+  through `PublishGate::submit_video_i420` or keep `always` mode.

@@ -55,6 +55,8 @@ pub struct RTCInboundRtpStreamStats {
     pub packets_lost: u64,
     pub bytes_received: u64,
     pub frames_decoded: u32,
+    /// W3C keyFramesDecoded: cumulative successfully decoded key frames (subset of frames_decoded).
+    pub key_frames_decoded: u32,
     pub frame_width: u32,
     pub frame_height: u32,
     pub frames_per_second: f64,
@@ -88,6 +90,8 @@ pub struct RTCOutboundRtpStreamStats {
     pub packets_sent: u64,
     pub bytes_sent: u64,
     pub frames_encoded: u32,
+    /// W3C keyFramesEncoded: cumulative successfully encoded key frames (subset of frames_encoded).
+    pub key_frames_encoded: u32,
     pub frame_width: u32,
     pub frame_height: u32,
     pub frames_per_second: f64,

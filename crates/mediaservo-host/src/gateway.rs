@@ -87,6 +87,8 @@ pub const DEFAULT_LOCAL_PORT: u16 = 17980;
 const ERR_GATEWAY_DISCONNECTED: u16 = 5001;
 /// Echo cache capacity (recently forwarded relay message texts, FIFO).
 const ECHO_CACHE_CAP: usize = 256;
+/// How long a finished or ICE-only negotiation may still receive untagged late candidates.
+const NEGOTIATION_RECENT_TTL: Duration = Duration::from_secs(10);
 
 /// A single local child-process connection.
 #[derive(Clone)]
@@ -102,6 +104,8 @@ struct Conn {
     /// F1/T4: the real SFU host key (peer, room self-reported by the message) this downstream produced with — env.src drifts
     /// with the last message (e.g. a vision sub-connection src=xx-vision); cleanup must use produce's real key.
     producer_key: Option<(String, String)>,
+    /// Effective end-to-end negotiated dialect = min(child claim, upstream negotiated).
+    effective_protocol: u32,
     tx: mpsc::UnboundedSender<LocalEnvelope>,
 }
 
@@ -128,9 +132,38 @@ struct State {
     vehicle_room: String,
     /// ConfigPush pending application (E4: server-side cloud config push; the agent polls to consume, newest overwrites older).
     pending_config: Option<SignalingMessage>,
+    /// v5 on-demand: producer_id -> child conn_id (from FIFO Produced responses).
+    producer_conns: HashMap<String, u64>,
+    /// v5 on-demand: consumer_id -> child conn_id (from FIFO Consumed responses).
+    consumer_conns: HashMap<String, u64>,
+    /// Explicit per-child Sdp/ICE negotiation tags: rewritten `target` -> child conn_id.
+    negotiations: HashMap<String, u64>,
+    /// Cons whose SDP negotiation is currently active (untagged fallback candidates).
+    active_negotiations: HashMap<u64, Instant>,
+    /// Cons with ICE-only activity (legacy single-owner fallback, bounded by TTL).
+    candidate_only: HashMap<u64, Instant>,
+    /// Recently completed SDP negotiations (late trickle candidates, bounded by TTL).
+    completed_negotiations: HashMap<u64, Instant>,
+    /// Cons that have completed at least one SDP negotiation (late ICE must not re-arm fallback).
+    sdp_completed_ever: std::collections::HashSet<u64>,
+    negotiation_seq: u64,
 }
 
 impl State {
+    /// Attach an explicit gateway-local negotiation tag to an outgoing Sdp/ICE message so the
+    /// downstream answer/candidates can be routed to the originating child without a global slot.
+    fn register_negotiation_tag(&mut self, conn_id: u64, msg: &mut SignalingMessage) {
+        let target = match msg {
+            SignalingMessage::Sdp { target, .. }
+            | SignalingMessage::RTCIceCandidate { target, .. } => target,
+            _ => return,
+        };
+        self.negotiation_seq = self.negotiation_seq.saturating_add(1);
+        let tag = format!("gw-{conn_id}-{}", self.negotiation_seq);
+        *target = Some(tag.clone());
+        self.negotiations.insert(tag, conn_id);
+    }
+
     /// Child-process upstream message → action (forward / reply locally / drop).
     fn upstream(&mut self, conn_id: u64, msg: SignalingMessage) -> UpstreamAction {
         // F1/T4: record this downstream's producer host key (produce messages self-report peer — video streams are often
@@ -143,15 +176,17 @@ impl State {
         match msg {
             SignalingMessage::RoomJoin { room_id, protocol: child_claim, .. } => {
                 // (a) interception: the vehicle join is done by the agent; child processes get a locally synthesized RoomJoined
+                let effective = child_claim.unwrap_or(1).min(self.upstream_negotiated);
                 if let Some(c) = self.conns.get_mut(&conn_id) {
                     c.room = room_id.clone();
+                    c.effective_protocol = effective;
                 }
                 if self.joined {
                     UpstreamAction::Reply(SignalingMessage::RoomJoined {
                         room_id,
                         peer_id: self.vehicle_peer_id.clone(),
                         // S0: the child sees the end-to-end cap = min(child claim (default v1), upstream negotiated).
-                        protocol: Some(child_claim.unwrap_or(1).min(self.upstream_negotiated)),
+                        protocol: Some(effective),
                         server_version: None,
                         session_nonce: None,
                     })
@@ -187,6 +222,59 @@ impl State {
                 UpstreamAction::Forward(m)
             }
             mut m => {
+                let child_protocol =
+                    self.conns.get(&conn_id).map(|c| c.effective_protocol).unwrap_or(1);
+                let v5_child =
+                    child_protocol >= mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND;
+                // v5 on-demand: v5-only upstream messages are gated by the child's effective protocol
+                // and must come from the resource owner child connection.
+                match &mut m {
+                    SignalingMessage::PublishState { producer_id, .. } => {
+                        if !v5_child {
+                            tracing::warn!(
+                                conn_id,
+                                producer_id = %producer_id,
+                                "gateway: PublishState from child protocol <5 dropped"
+                            );
+                            return UpstreamAction::Drop;
+                        }
+                        if self.producer_conns.get(producer_id) != Some(&conn_id) {
+                            tracing::warn!(
+                                conn_id,
+                                producer_id = %producer_id,
+                                "gateway: PublishState from non-owner child dropped"
+                            );
+                            return UpstreamAction::Drop;
+                        }
+                    }
+                    SignalingMessage::CloseConsumer { consumer_id, .. } => {
+                        if !v5_child {
+                            tracing::warn!(
+                                conn_id,
+                                consumer_id = %consumer_id,
+                                "gateway: CloseConsumer from child protocol <5 dropped"
+                            );
+                            return UpstreamAction::Drop;
+                        }
+                        if self.consumer_conns.get(consumer_id) != Some(&conn_id) {
+                            tracing::warn!(
+                                conn_id,
+                                consumer_id = %consumer_id,
+                                "gateway: CloseConsumer from non-owner child dropped"
+                            );
+                            return UpstreamAction::Drop;
+                        }
+                    }
+                    SignalingMessage::Produce { publish_mode, .. } if !v5_child => {
+                        if publish_mode.take().is_some() {
+                            tracing::warn!(
+                                conn_id,
+                                "gateway: ignored Produce.publish_mode from child protocol <5"
+                            );
+                        }
+                    }
+                    _ => {}
+                }
                 rewrite_room(&mut m, &self.vehicle_room);
                 // CRITICAL-1: the joined check precedes all state recording — requests inside the disconnect window
                 // must not leave pending slots (otherwise after reconnect [A stale, C real] → C's response pops A
@@ -200,7 +288,24 @@ impl State {
                 if is_sfu_request(&m) {
                     self.pending.push_back(conn_id);
                 }
-                // all-SFU (D decision 2026-08-25): no P2P negotiation ownership — downstream Sdp routes by room
+                if matches!(
+                    m,
+                    SignalingMessage::Sdp { .. } | SignalingMessage::RTCIceCandidate { .. }
+                ) {
+                    let now = Instant::now();
+                    if matches!(m, SignalingMessage::Sdp { .. }) {
+                        self.negotiations.retain(|_, c| *c != conn_id);
+                        self.active_negotiations.insert(conn_id, now);
+                        self.candidate_only.remove(&conn_id);
+                        self.completed_negotiations.remove(&conn_id);
+                        self.sdp_completed_ever.remove(&conn_id);
+                    } else if !self.active_negotiations.contains_key(&conn_id)
+                        && !self.sdp_completed_ever.contains(&conn_id)
+                    {
+                        self.candidate_only.entry(conn_id).or_insert(now);
+                    }
+                    self.register_negotiation_tag(conn_id, &mut m);
+                }
                 if is_relay_msg(&m) {
                     let text = serde_json::to_string(&m).unwrap_or_default();
                     self.echo_cache.push_back(text);
@@ -237,6 +342,16 @@ impl State {
                 match self.conns.get(&conn_id) {
                     Some(conn) => {
                         let mut m = msg;
+                        // v5 on-demand: record resource ownership from FIFO responses.
+                        match &m {
+                            SignalingMessage::Produced { producer_id, .. } => {
+                                self.producer_conns.insert(producer_id.clone(), conn_id);
+                            }
+                            SignalingMessage::Consumed { consumer_id, .. } => {
+                                self.consumer_conns.insert(consumer_id.clone(), conn_id);
+                            }
+                            _ => {}
+                        }
                         rewrite_room(&mut m, &conn.room);
                         vec![(conn_id, m)]
                     }
@@ -246,11 +361,124 @@ impl State {
                     }
                 }
             }
+            // v5 on-demand: targeted producer demand (never falls into the broadcast arm).
+            SignalingMessage::PublishDemand { ref producer_id, ref room_id, .. } => {
+                let Some(&conn_id) = self.producer_conns.get(producer_id) else {
+                    tracing::warn!(producer_id = %producer_id, "gateway: PublishDemand for unknown producer dropped");
+                    return Vec::new();
+                };
+                let Some(conn) = self.conns.get(&conn_id) else {
+                    tracing::warn!(producer_id = %producer_id, "gateway: PublishDemand target child gone; dropped");
+                    return Vec::new();
+                };
+                if *room_id != self.vehicle_room && *room_id != conn.room {
+                    tracing::warn!(producer_id = %producer_id, room = %room_id, "gateway: PublishDemand room mismatch dropped");
+                    return Vec::new();
+                }
+                if conn.effective_protocol < mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND {
+                    tracing::warn!(conn_id, producer_id = %producer_id, "gateway: PublishDemand skipped for child protocol <5");
+                    return Vec::new();
+                }
+                let mut m = msg;
+                rewrite_room(&mut m, &conn.room);
+                vec![(conn_id, m)]
+            }
+            // v5 on-demand: targeted consumer close notice (never broadcast).
+            SignalingMessage::ConsumerClosed { ref consumer_id, .. } => {
+                let Some(&conn_id) = self.consumer_conns.get(consumer_id) else {
+                    tracing::warn!(consumer_id = %consumer_id, "gateway: ConsumerClosed for unknown consumer dropped");
+                    return Vec::new();
+                };
+                let Some(conn) = self.conns.get(&conn_id) else {
+                    self.consumer_conns.remove(consumer_id);
+                    tracing::warn!(consumer_id = %consumer_id, "gateway: ConsumerClosed target child gone; mapping cleared");
+                    return Vec::new();
+                };
+                if conn.effective_protocol < mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND {
+                    tracing::warn!(conn_id, consumer_id = %consumer_id, "gateway: ConsumerClosed skipped for child protocol <5");
+                    return Vec::new();
+                }
+                self.consumer_conns.remove(consumer_id);
+                let mut m = msg;
+                rewrite_room(&mut m, &conn.room);
+                vec![(conn_id, m)]
+            }
+            SignalingMessage::ProducerClosed { ref producer_id, .. } => {
+                self.producer_conns.remove(producer_id);
+                let mut m = msg;
+                rewrite_room(&mut m, &self.vehicle_room);
+                self.conns
+                    .iter()
+                    .map(|(id, conn)| {
+                        let mut c = m.clone();
+                        rewrite_room(&mut c, &conn.room);
+                        (*id, c)
+                    })
+                    .collect()
+            }
             // Sdp/ICE downstream: all-SFU mode routes by room (all conns whose post-rewrite room matches)
             // — concurrent multi-stream negotiations are isolated per room; no match → drop (C15 logging).
             SignalingMessage::Sdp { .. } | SignalingMessage::RTCIceCandidate { .. } => {
                 let mut m = msg;
                 rewrite_room(&mut m, &self.vehicle_room);
+                let target_tag = match &m {
+                    SignalingMessage::Sdp { target: Some(t), .. }
+                    | SignalingMessage::RTCIceCandidate { target: Some(t), .. } => Some(t.clone()),
+                    _ => None,
+                };
+                let is_sdp = matches!(m, SignalingMessage::Sdp { .. });
+                let matched = target_tag
+                    .as_deref()
+                    .and_then(|t| self.negotiations.get(t).copied())
+                    .filter(|id| self.conns.contains_key(id));
+                let now = Instant::now();
+                let unique_owner = || {
+                    let mut owners: Vec<u64> = self
+                        .active_negotiations
+                        .iter()
+                        .filter_map(|(id, t)| {
+                            (now.duration_since(*t) <= NEGOTIATION_RECENT_TTL).then_some(*id)
+                        })
+                        .chain(self.candidate_only.iter().filter_map(|(id, t)| {
+                            (now.duration_since(*t) <= NEGOTIATION_RECENT_TTL).then_some(*id)
+                        }))
+                        .filter(|id| self.conns.contains_key(id))
+                        .collect();
+                    if owners.is_empty() {
+                        owners = self
+                            .completed_negotiations
+                            .iter()
+                            .filter_map(|(id, t)| {
+                                (now.duration_since(*t) <= NEGOTIATION_RECENT_TTL).then_some(*id)
+                            })
+                            .filter(|id| self.conns.contains_key(id))
+                            .collect();
+                    }
+                    owners.sort_unstable();
+                    owners.dedup();
+                    (owners.len() == 1).then_some(owners[0])
+                };
+                if let Some(conn_id) = matched.or_else(unique_owner) {
+                    if is_sdp {
+                        self.negotiations.retain(|_, c| *c != conn_id);
+                        self.active_negotiations.remove(&conn_id);
+                        self.candidate_only.remove(&conn_id);
+                        self.sdp_completed_ever.insert(conn_id);
+                        self.completed_negotiations.insert(conn_id, Instant::now());
+                    }
+                    if let Some(conn) = self.conns.get(&conn_id) {
+                        let mut out = m;
+                        rewrite_room(&mut out, &conn.room);
+                        return vec![(conn_id, out)];
+                    }
+                }
+                if !self.negotiations.is_empty() {
+                    tracing::warn!(
+                        "Sdp/ICE downstream with ambiguous negotiation owner (active={}); dropping",
+                        self.negotiations.len()
+                    );
+                    return Vec::new();
+                }
                 let target_room = msg_room_id(&m).unwrap_or_default().to_string();
                 let room_matches: Vec<(u64, SignalingMessage)> = self
                     .conns
@@ -298,6 +526,13 @@ impl State {
 
     fn remove_conn(&mut self, conn_id: u64) {
         self.conns.remove(&conn_id);
+        self.producer_conns.retain(|_, c| *c != conn_id);
+        self.consumer_conns.retain(|_, c| *c != conn_id);
+        self.negotiations.retain(|_, c| *c != conn_id);
+        self.active_negotiations.remove(&conn_id);
+        self.candidate_only.remove(&conn_id);
+        self.completed_negotiations.remove(&conn_id);
+        self.sdp_completed_ever.remove(&conn_id);
         // IMPORTANT-4: do not remove from pending (mark-dead, strict FIFO consumption) — a disconnected
         // connection's request may still be in flight at the server, and its response must pop the dead slot in order; removing
         // the slot would shift the queue ([A,B] minus A → [B]), and A's response would pop B → crossed wires
@@ -312,6 +547,18 @@ impl State {
         self.vehicle_peer_id.clear();
         self.upstream_negotiated = 1;
         self.pending_resume = None;
+        self.producer_conns.clear();
+        self.consumer_conns.clear();
+        self.negotiations.clear();
+        self.active_negotiations.clear();
+        self.candidate_only.clear();
+        self.completed_negotiations.clear();
+        self.sdp_completed_ever.clear();
+        self.negotiation_seq = 0;
+        for c in self.conns.values_mut() {
+            c.producer_key = None;
+            c.effective_protocol = 1;
+        }
     }
 }
 
@@ -362,6 +609,10 @@ fn msg_room_id(msg: &SignalingMessage) -> Option<&str> {
         | ConnectWebRtcTransport { room_id, .. }
         | Frame { room_id, .. }
         | Produce { room_id, .. }
+        | PublishDemand { room_id, .. }
+        | PublishState { room_id, .. }
+        | CloseConsumer { room_id, .. }
+        | ConsumerClosed { room_id, .. }
         | Produced { room_id, .. }
         | NewProducer { room_id, .. }
         | ProducerClosed { room_id, .. }
@@ -407,6 +658,10 @@ fn rewrite_room(msg: &mut SignalingMessage, room: &str) {
         | ConnectWebRtcTransport { room_id, .. }
         | Frame { room_id, .. }
         | Produce { room_id, .. }
+        | PublishDemand { room_id, .. }
+        | PublishState { room_id, .. }
+        | CloseConsumer { room_id, .. }
+        | ConsumerClosed { room_id, .. }
         | Produced { room_id, .. }
         | NewProducer { room_id, .. }
         | ProducerClosed { room_id, .. }
@@ -627,6 +882,14 @@ pub async fn run_gateway(config: GatewayConfig) -> Result<(u16, GatewayHandle), 
         remote_since: None,
         vehicle_room: config.room.clone(),
         pending_config: None,
+        producer_conns: HashMap::new(),
+        consumer_conns: HashMap::new(),
+        negotiations: HashMap::new(),
+        active_negotiations: HashMap::new(),
+        candidate_only: HashMap::new(),
+        completed_negotiations: HashMap::new(),
+        sdp_completed_ever: std::collections::HashSet::new(),
+        negotiation_seq: 0,
     }));
     let (upstream, remote_hi_rx, remote_lo_rx) = UpstreamQueue::new();
     let handle = GatewayHandle { state: Arc::clone(&state), upstream: upstream.clone() };
@@ -664,6 +927,7 @@ pub async fn run_gateway(config: GatewayConfig) -> Result<(u16, GatewayHandle), 
                         src: String::new(),
                         last_msg: None,
                         producer_key: None,
+                        effective_protocol: 1,
                         tx,
                     },
                 );
@@ -973,6 +1237,14 @@ mod tests {
             remote_since: None,
             vehicle_room: "vehicle-1".into(),
             pending_config: None,
+            producer_conns: HashMap::new(),
+            consumer_conns: HashMap::new(),
+            negotiations: HashMap::new(),
+            active_negotiations: HashMap::new(),
+            candidate_only: HashMap::new(),
+            completed_negotiations: HashMap::new(),
+            sdp_completed_ever: std::collections::HashSet::new(),
+            negotiation_seq: 0,
         }))
     }
 
@@ -1002,6 +1274,7 @@ mod tests {
                     src: "host-streamer".into(),
                     last_msg: Some(Instant::now()),
                     producer_key: None,
+                    effective_protocol: 5,
                     tx: mpsc::unbounded_channel().0,
                 },
             );
@@ -1013,6 +1286,7 @@ mod tests {
                     src: "host-capturer".into(),
                     last_msg: None,
                     producer_key: None,
+                    effective_protocol: 5,
                     tx: mpsc::unbounded_channel().0,
                 },
             );

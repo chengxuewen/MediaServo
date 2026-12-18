@@ -11,7 +11,7 @@
 //
 // Wire facts reused here (floor.ts header + spike):
 // - JWT travels as the sec-websocket-protocol subprotocol (raw token, PIT-49).
-// - After open: {type:'room_join', room_id, peer_role, protocol:4}; the server
+// - After open: {type:'room_join', room_id, peer_role, protocol: SIGNALING_PROTOCOL_VERSION}; the server
 //   answers room_joined (carries our peer_id — embeds the username) and pushes
 //   a floor_state snapshot for late joiners; floor events fan out room-wide.
 // - generation is monotonic per server lifetime; stale frames are discarded by
@@ -21,6 +21,7 @@
 
 import { FloorClient, type FloorCommand, type FloorServerEvent } from './floor';
 import { getToken } from './auth';
+import { SIGNALING_PROTOCOL_VERSION } from './protocol';
 
 export type RoomConnState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
@@ -228,7 +229,7 @@ export class BoardStore {
 
     ws.onopen = () => {
       // peer_role is the media role; floor eligibility is account-based server-side.
-      ws.send(JSON.stringify({ type: 'room_join', room_id: conn.roomId, peer_role: 'consumer', protocol: 4 }));
+      ws.send(JSON.stringify({ type: 'room_join', room_id: conn.roomId, peer_role: 'consumer', protocol: SIGNALING_PROTOCOL_VERSION }));
     };
 
     ws.onmessage = (e: MessageEvent) => {

@@ -90,6 +90,12 @@ pub trait FrameSink: Send + Sync + 'static {
     /// Called when a decoded I420 frame arrives.
     /// data layout: Y plane (w*h) + U plane (w*h/4) + V plane (w*h/4).
     fn on_frame(&self, data: &[u8], width: u32, height: u32);
+    /// Frame metadata variant: ts_us = CLOCK_MONOTONIC microseconds at decode delivery;
+    /// keyframe is true only when the backend can prove the decoded frame is a keyframe.
+    /// Default falls back to on_frame for existing sinks.
+    fn on_frame_meta(&self, data: &[u8], width: u32, height: u32, _ts_us: i64, _keyframe: bool) {
+        self.on_frame(data, width, height);
+    }
 }
 
 /// Sender-side video/audio track.

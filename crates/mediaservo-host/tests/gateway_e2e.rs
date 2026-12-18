@@ -238,8 +238,8 @@ async fn multiple_clients_forward_with_room_rewrite() {
         let m2: SignalingMessage =
             serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert!(
-            matches!(&m2, SignalingMessage::EncoderStatus { room_id, .. } if room_id == VEHICLE_ROOM),
-            "the EncoderStatus room should be rewritten to the vehicle room, got {m2:?}"
+            matches!(&m2, SignalingMessage::EncoderStatus { room_id, .. } if room_id == "room-b"),
+            "EncoderStatus keeps the stream sub-room (browser consumers subscribe there), got {m2:?}"
         );
 
         // downstream room-level broadcast: each child process receives the rewrite for its own room
@@ -569,6 +569,213 @@ async fn p2p_sdp_ice_single_negotiation_routing() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn late_ice_after_completed_sdp_does_not_pollute_owner_fallback() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut ws, _r, _role) = mock_handshake(&listener).await;
+        // A offer -> explicit-tag answer completes A.
+        let m = ws.next().await.unwrap().unwrap();
+        let tag_a = match serde_json::from_str::<SignalingMessage>(m.to_text().unwrap()).unwrap() {
+            SignalingMessage::Sdp { target: Some(t), .. } => t,
+            other => panic!("expected A offer, got {other:?}"),
+        };
+        ws.send(Message::Text(
+            serde_json::to_string(&SignalingMessage::Sdp {
+                room_id: VEHICLE_ROOM.into(),
+                target: Some(tag_a),
+                sdp: "a-answer".into(),
+            })
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+        // A sends a late trickle candidate after its SDP already completed.
+        let m = ws.next().await.unwrap().unwrap();
+        match serde_json::from_str::<SignalingMessage>(m.to_text().unwrap()).unwrap() {
+            SignalingMessage::RTCIceCandidate { candidate, target: Some(_), .. } => {
+                assert_eq!(candidate, "a-late");
+            }
+            other => panic!("expected A late ICE, got {other:?}"),
+        }
+        // B starts a fresh negotiation; its untagged answer must still route to B (A's stale tag ignored).
+        let m = ws.next().await.unwrap().unwrap();
+        match serde_json::from_str::<SignalingMessage>(m.to_text().unwrap()).unwrap() {
+            SignalingMessage::Sdp { target: Some(_), .. } => {}
+            other => panic!("expected B offer, got {other:?}"),
+        }
+        ws.send(Message::Text(
+            serde_json::to_string(&SignalingMessage::Sdp {
+                room_id: VEHICLE_ROOM.into(),
+                target: None,
+                sdp: "b-answer".into(),
+            })
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    });
+    let (port, _handle) = run_gateway(cfg(addr)).await.unwrap();
+    let mut a = local(port).await;
+    let mut b = local(port).await;
+    join(&mut a, "room-a").await;
+    join(&mut b, "room-b").await;
+
+    a.send(Message::Text(env(
+        "a",
+        SignalingMessage::Sdp { room_id: "room-a".into(), target: None, sdp: "a-offer".into() },
+    )))
+    .await
+    .unwrap();
+    let (_, ma) = read_env(&mut a).await;
+    assert!(matches!(&ma, SignalingMessage::Sdp { sdp, .. } if sdp == "a-answer"));
+
+    a.send(Message::Text(env(
+        "a",
+        SignalingMessage::RTCIceCandidate {
+            room_id: "room-a".into(),
+            target: None,
+            candidate: "a-late".into(),
+            sdp_mid: Some("0".into()),
+            sdp_mline_index: Some(0),
+        },
+    )))
+    .await
+    .unwrap();
+    b.send(Message::Text(env(
+        "b",
+        SignalingMessage::Sdp { room_id: "room-b".into(), target: None, sdp: "b-offer".into() },
+    )))
+    .await
+    .unwrap();
+    let (_, mb) = read_env(&mut b).await;
+    assert!(
+        matches!(&mb, SignalingMessage::Sdp { sdp, room_id, .. } if sdp == "b-answer" && room_id == "room-b"),
+        "B must receive its own untagged answer despite A's stale late-ICE tag, got {mb:?}"
+    );
+    let extra_a = tokio::time::timeout(Duration::from_millis(300), read_env(&mut a)).await;
+    assert!(extra_a.is_err(), "A must not receive B's answer: {:?}", extra_a.ok());
+    server.await.unwrap();
+}
+
+// -- (5b) concurrent Sdp/ICE negotiations route by explicit gateway negotiation tag --────────────────
+
+#[tokio::test]
+async fn concurrent_sdp_negotiations_route_by_explicit_tag() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut ws, _r, _role) = mock_handshake(&listener).await;
+        let mut offers = Vec::new();
+        for _ in 0..2 {
+            let m = ws.next().await.unwrap().unwrap();
+            let msg: SignalingMessage = serde_json::from_str(m.to_text().unwrap()).unwrap();
+            match msg {
+                SignalingMessage::Sdp { sdp, target, .. } => {
+                    let tag = target.expect("gateway must stamp an explicit negotiation tag");
+                    offers.push((sdp, tag));
+                }
+                other => panic!("expected Sdp offer, got {other:?}"),
+            }
+        }
+        // Answer in reverse order: without explicit tags the single-owner gateway would cross-route.
+        for (sdp, tag) in offers.iter().rev() {
+            ws.send(Message::Text(
+                serde_json::to_string(&SignalingMessage::Sdp {
+                    room_id: VEHICLE_ROOM.into(),
+                    target: Some(tag.clone()),
+                    sdp: format!("{sdp}-answer"),
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    });
+
+    let (port, _handle) = run_gateway(cfg(addr)).await.unwrap();
+    let mut a = local(port).await;
+    let mut b = local(port).await;
+    join(&mut a, "room-a").await;
+    join(&mut b, "room-b").await;
+    a.send(Message::Text(env(
+        "a",
+        SignalingMessage::Sdp { room_id: "room-a".into(), target: None, sdp: "a-offer".into() },
+    )))
+    .await
+    .unwrap();
+    b.send(Message::Text(env(
+        "b",
+        SignalingMessage::Sdp { room_id: "room-b".into(), target: None, sdp: "b-offer".into() },
+    )))
+    .await
+    .unwrap();
+
+    let (_, ma) = read_env(&mut a).await;
+    let (_, mb) = read_env(&mut b).await;
+    assert!(
+        matches!(&ma, SignalingMessage::Sdp { sdp, room_id, .. }
+            if sdp == "a-offer-answer" && room_id == "room-a"),
+        "A must receive only its own answer, got {ma:?}"
+    );
+    assert!(
+        matches!(&mb, SignalingMessage::Sdp { sdp, room_id, .. }
+            if sdp == "b-offer-answer" && room_id == "room-b"),
+        "B must receive only its own answer, got {mb:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn ambiguous_untagged_sdp_answer_is_dropped_not_misrouted() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut ws, _r, _role) = mock_handshake(&listener).await;
+        for _ in 0..2 {
+            let _ = ws.next().await.unwrap().unwrap();
+        }
+        ws.send(Message::Text(
+            serde_json::to_string(&SignalingMessage::Sdp {
+                room_id: VEHICLE_ROOM.into(),
+                target: None,
+                sdp: "orphan-answer".into(),
+            })
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    });
+
+    let (port, _handle) = run_gateway(cfg(addr)).await.unwrap();
+    let mut a = local(port).await;
+    let mut b = local(port).await;
+    join(&mut a, "room-a").await;
+    join(&mut b, "room-b").await;
+    a.send(Message::Text(env(
+        "a",
+        SignalingMessage::Sdp { room_id: "room-a".into(), target: None, sdp: "a-offer".into() },
+    )))
+    .await
+    .unwrap();
+    b.send(Message::Text(env(
+        "b",
+        SignalingMessage::Sdp { room_id: "room-b".into(), target: None, sdp: "b-offer".into() },
+    )))
+    .await
+    .unwrap();
+
+    let extra_a = tokio::time::timeout(Duration::from_millis(300), read_env(&mut a)).await;
+    let extra_b = tokio::time::timeout(Duration::from_millis(300), read_env(&mut b)).await;
+    assert!(extra_a.is_err(), "A must not receive ambiguous answer: {:?}", extra_a.ok());
+    assert!(extra_b.is_err(), "B must not receive ambiguous answer: {:?}", extra_b.ok());
+    server.await.unwrap();
+}
+
 // -- CRITICAL-1 regression: a disconnect-window 5001 must not leave a stale pending slot --───────────
 
 #[tokio::test]
@@ -632,6 +839,8 @@ async fn disconnect_window_stale_pending_not_cross_routed() {
         }
     }
     assert!(saw_5001, "A should hit the disconnect window (5001)");
+    // Drain any additional 5001 replies from requests sent inside the same disconnect window.
+    while tokio::time::timeout(Duration::from_millis(150), read_env(&mut a)).await.is_ok() {}
 
     // release mock2 -> the agent completes its reconnect
     gate_tx.send(true).unwrap();
@@ -656,13 +865,22 @@ async fn disconnect_window_stale_pending_not_cross_routed() {
         "B should receive the response to its own request, got {resp:?}"
     );
 
-    // A must not receive any response (before the fix: the stale slot pops -> A gets B's response = crossing)
-    let extra = tokio::time::timeout(Duration::from_millis(300), read_env(&mut a)).await;
-    assert!(
-        extra.is_err(),
-        "A should not receive a response (stale pending crossing), got {:?}",
-        extra.ok().map(|(_, m)| m)
-    );
+    // A must not receive B's response (before the fix: the stale slot pops -> A gets B's response = crossing).
+    // A late Error 5001 from A's own pre-reconnect retry is harmless.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, read_env(&mut a)).await {
+            Ok((_, SignalingMessage::Error { code: 5001, .. })) => continue,
+            Ok((_, m)) => {
+                panic!("A should not receive a response (stale pending crossing), got {m:?}")
+            }
+            Err(_) => break,
+        }
+    }
     server.await.unwrap();
 }
 

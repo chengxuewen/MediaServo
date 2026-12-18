@@ -111,6 +111,8 @@ fn parse_inbound_stats_json(json: &str) -> Vec<crate::stats::RTCStats> {
                     .unwrap_or(0),
                 bytes_received: v.get("bytesReceived").and_then(|x| x.as_u64()).unwrap_or(0),
                 frames_decoded: v.get("framesDecoded").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                key_frames_decoded: v.get("keyFramesDecoded").and_then(|x| x.as_u64()).unwrap_or(0)
+                    as u32,
                 frame_width: v.get("frameWidth").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
                 frame_height: v.get("frameHeight").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
                 frames_per_second: v.get("framesPerSecond").and_then(|x| x.as_f64()).unwrap_or(0.0),
@@ -146,6 +148,8 @@ fn parse_outbound_stats_json(json: &str) -> Vec<crate::stats::RTCStats> {
                 packets_sent: v.get("packetsSent").and_then(|x| x.as_u64()).unwrap_or(0),
                 bytes_sent: v.get("bytesSent").and_then(|x| x.as_u64()).unwrap_or(0),
                 frames_encoded: v.get("framesEncoded").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                key_frames_encoded: v.get("keyFramesEncoded").and_then(|x| x.as_u64()).unwrap_or(0)
+                    as u32,
                 frame_width: v.get("frameWidth").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
                 frame_height: v.get("frameHeight").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
                 frames_per_second: v.get("framesPerSecond").and_then(|x| x.as_f64()).unwrap_or(0.0),
@@ -2086,7 +2090,14 @@ impl webrtc_sys::peer_connection_factory::PeerConnectionObserver for RealObserve
                                     }
                                 }
                             }
-                            sink.on_frame(&data, w as u32, h as u32);
+                            // libwebrtc's decoded VideoFrame exposes no keyframe flag; stay honest.
+                            sink.on_frame_meta(
+                                &data,
+                                w as u32,
+                                h as u32,
+                                mediaservo_common::time::monotonic_us(),
+                                false,
+                            );
                         }
                     }
                     fn on_discarded_frame(&self) {

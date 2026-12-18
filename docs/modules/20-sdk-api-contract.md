@@ -362,3 +362,30 @@ struct sizes, error codes and version fields live in the headers and are never c
 | Deprecations are registered | `keyframe_interval`/`auto_subscribe` are `#[deprecated]` (NOT WIRED); removal is scheduled for the next MAJOR and tracked in this ledger |
 | E2E pins behavior | Observable behaviors like message order/retry intervals go into E2E scripts |
 | Checks | `cargo doc --no-deps`, serde roundtrip tests, `cargo tree -d` empty |
+
+## On-demand additive Rust SDK
+
+- `PublishMode` (`always`/`on_demand`), `PublishingState`
+  (`dormant`/`resuming`/`streaming`/`failed`), `FrameSubmit`
+  (`submitted`/`skipped`), `PushSession::set_publish_mode`,
+  `publishing_state`, `publish_gate`.
+- `PublishGate` exposes `state`, `is_active`, `wait_state_change`,
+  `submit_video_i420`. `SessionEvent` adds `PublishingStateChanged` and
+  `FrameMetadata`; `PullSession` generates an internal unique peer identity
+  `{role_base}-{pid}-{session_seq}` (no PullConfig field changes) and exposes
+  `receiver_stats()` for W3C inbound stats.
+- `FrameMetadata` is a boundary event: emitted for the first frame after
+  subscribe/resume and whenever the decoding backend can prove a keyframe;
+  per-frame timestamps are carried by `PullFrame.ts_us`. `keyframe` is `true`
+  only when the backend proves it (webrtc-sys currently reports honest `false`;
+  webrtc-rs/codec propagate decoded keyframe state). First-frame keyframe
+  acceptance is verified via W3C `keyFramesDecoded` stats.
+- `start_video_frames` is rejected with `InvalidState` in `on_demand` mode;
+  callers submit frames via `PublishGate::submit_video_i420` (or use `always`).
+- Activation waits for a real outbound-rtp stats baseline (missing stats is
+  never treated as zero: bounded wait then `Failed("stats_unavailable")` with
+  server same-generation retry), then confirms the first new encoded keyframe
+  (stats `keyFramesEncoded` delta); after a 3000 ms activation timeout the gate
+  reports `Failed` and the server's same-generation retry drives re-activation.
+- Other language bindings stay Always and track this additive contract in a
+  later round; `publish_mode` is immutable per producer.

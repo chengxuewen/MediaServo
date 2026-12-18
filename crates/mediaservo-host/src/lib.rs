@@ -47,6 +47,8 @@ pub mod conflict;
 pub mod residue;
 /// host-agent signaling gateway (Task D1).
 pub mod gateway;
+/// Frozen ON_DEMAND_STATE stderr line schema.
+pub mod on_demand_state;
 pub mod identity;
 
 /// Topology monitoring (Task E1: declarative expectation vs discovered reality).

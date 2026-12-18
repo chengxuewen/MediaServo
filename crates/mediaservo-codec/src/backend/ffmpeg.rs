@@ -163,6 +163,10 @@ mod imp {
                         let v_stride = avframe.stride(2) as usize;
                         let y_n = y_stride * h as usize;
                         let uv_n = u_stride * (h / 2) as usize;
+                        let keyframe = matches!(
+                            avframe.kind(),
+                            ffmpeg::util::picture::Type::I | ffmpeg::util::picture::Type::SI
+                        );
                         self.frames.push(VideoFrame {
                             format: crate::codec::VideoFormat {
                                 width: w,
@@ -184,7 +188,7 @@ mod imp {
                                 },
                             ],
                             pts: 0,
-                            keyframe: false,
+                            keyframe,
                         });
                     }
                     Err(_) => break,

@@ -229,6 +229,7 @@ async fn publish_audio(
             // C1: explicitly bind this session's send transport (host children share peer_id; prevent cross-talk)
             transport_id: Some(send_tid),
             label: None, // producer-label T3: audio carries no business label yet
+            publish_mode: None,
         })
         .await
         .map_err(|e| format!("produce: {e}"))?;

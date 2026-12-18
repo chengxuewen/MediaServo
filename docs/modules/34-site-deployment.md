@@ -398,3 +398,13 @@ legacy image that needs the range, re-add under `services.server.ports`:
 
 and open it in the host firewall (`firewall-cmd --permanent --add-port=40000-40100/udp`
 + `--reload`, or the Appendix A equivalent for your distro).
+
+## On-demand publishing (deployment manual)
+
+- host.yaml `publish_mode: on_demand` (default `always`; legal values
+  `always|on_demand`, entry overrides `defaults.streams.publish_mode`). Requires
+  signaling dialect v5 on server/host/gateway; mixed old endpoints fall back to
+  always.
+- After ConfigPush/config change of publish_mode, restart the stream via oxmgr
+  Recreate and re-Produce (not an online switch). Rollback to always by editing
+  the key and restarting the stream.

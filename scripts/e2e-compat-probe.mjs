@@ -1,4 +1,4 @@
-// e2e-compat P1 方言探针：legacy(缺字段)→1 / claim2→2 / claim99→钳3 / claim0→4101。
+// e2e-compat P1 方言探针：legacy(缺字段)→1 / claim2→2 / claim4→4 / claim5→5 / claim99→钳5 / claim0→4101。
 // 用法: MS_PSK=<psk> [MS_WS=ws://...] node --experimental-websocket e2e-compat-probe.mjs
 const PSK = process.env.MS_PSK || process.exit(2);
 const URL = process.env.MS_WS || "ws://127.0.0.1:9800/ws";
@@ -33,5 +33,7 @@ async function probe(name, joinPatch) {
 
 await probe("legacy-v1", {});
 await probe("v2", { protocol: 2 });
+await probe("claim4", { protocol: 4 });
+await probe("claim5", { protocol: 5 });
 await probe("claim99", { protocol: 99 });
 await probe("claim0", { protocol: 0 });

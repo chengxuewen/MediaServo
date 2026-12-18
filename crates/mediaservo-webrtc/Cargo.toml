@@ -12,6 +12,7 @@ cxx = { version = "1", optional = true }
 webrtc-sys = { version = "0.3", optional = true }
 mediaservo-codec = { path = "../mediaservo-codec", optional = true }
 mediaservo-media = { path = "../mediaservo-media" }
+mediaservo-common = { path = "../mediaservo-common" }
 tracing = "0.1"
 thiserror = "2"
 bytes = "1"

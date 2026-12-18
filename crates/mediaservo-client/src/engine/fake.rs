@@ -326,6 +326,7 @@ impl PcHandle for FakePc {
             packets_lost: 0,
             bytes_received: stats.bytes,
             frames_decoded: stats.frames,
+            key_frames_decoded: u32::from(stats.frames > 0),
             frame_width: stats.width,
             frame_height: stats.height,
             frames_per_second: 30.0,

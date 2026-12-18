@@ -15,11 +15,14 @@
 
 pub mod config;
 pub mod error;
+pub mod gate;
 pub mod session;
 pub mod sfu;
 
 pub use config::{PresetBundle, PublishOptions, PullConfig, PushConfig, StreamMode};
 pub use error::FieldError;
+pub use gate::{FrameSubmit, PublishGate, PublishingState};
+pub use mediaservo_common::protocol::PublishMode;
 
 pub use session::{PullSession, PushSession, SessionEvent, SessionEvents};
 

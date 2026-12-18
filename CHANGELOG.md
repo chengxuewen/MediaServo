@@ -18,6 +18,7 @@ teams); for development process details, consult git log directly. Newest versio
   the same slice context and publishing on each mcap slice window. Bind
   failure is fail-open and visible in startup status. There is no
   token/TLS/Origin authentication: enable only on trusted networks/firewalls.
+- **On-demand publishing (v5)**: `host.yaml publish_mode: always|on_demand` (default always; `--publish-mode` rendered into host-streamer), server `demand.*` config (`demand.grace_ms`, `demand.retry_initial_ms`, `demand.retry_max_ms`, strict unknown keys), signaling dialect v5 PublishDemand/PublishState/CloseConsumer/ConsumerClosed/Produce.publish_mode, PublishGate SDK, admin stats demand fields and ON_DEMAND_STATE host stderr observability.
 - **Phase C/H (host diag) delivered**: host black-box slices, FrameBus log tee,
   janitor/warden, trigger/export bundles, sampling and M-verification gates
   (existing v0.1.6 tree; see plan §4 history).

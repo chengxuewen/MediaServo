@@ -199,3 +199,17 @@ Instance 3: blue → green (starts after instance 2's green is ready)
 - If the health check fails within 60s of the new binary starting → systemd rolls back to the old version.
 
 > Implementation complete (Phase 3)
+
+## Upgrading to signaling v5 (on-demand)
+
+- Upgrading keeps default `always` behavior (missing publish_mode = always).
+  Protocol dialect v5 activates on-demand only when negotiated >= 5; old host or
+  old server endpoints negotiate <= 4, so new host falls back to always
+  deterministically (no timeout capability probe).
+- Rollback: stop new hosts/server, restore binaries; producers re-Produce under
+  the old dialect. Changing `publish_mode` restarts the stream and re-produces
+  (brief interruption; no online hot-switch).
+
+On-demand (`on_demand`) mode keeps default always behavior when not configured.
+
+Mixed-version fallback: negotiated<5 hosts always.

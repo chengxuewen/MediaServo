@@ -24,6 +24,35 @@ fn is_transient_topic_open_error(debug: &str) -> bool {
     debug.contains("SystemInFlux")
 }
 
+/// Build the iceoryx2 config with optional per-run isolation overrides.
+/// `MEDIASERVO_FRAMEBUS_ROOT` selects a private runtime root (trailing slash added) and
+/// `MEDIASERVO_FRAMEBUS_PREFIX` selects a private file/service prefix. Both are set by
+/// `scripts/e2e-on-demand-env.sh` for isolated acceptance runs; production keeps defaults.
+fn framebus_config() -> Config {
+    let mut config = Config::global_config().clone();
+    if let Ok(root) = std::env::var("MEDIASERVO_FRAMEBUS_ROOT")
+        && !root.is_empty()
+    {
+        let root = if root.ends_with('/') { root } else { format!("{root}/") };
+        if let Err(e) = std::fs::create_dir_all(&root) {
+            tracing::warn!("FrameBus root {root} create failed: {e}");
+        }
+        match Path::new(root.as_bytes()) {
+            Ok(path) => config.global.set_root_path(&path),
+            Err(e) => tracing::warn!("FrameBus root {root} invalid: {e:?}"),
+        }
+    }
+    if let Ok(prefix) = std::env::var("MEDIASERVO_FRAMEBUS_PREFIX")
+        && !prefix.is_empty()
+    {
+        match FileName::new(prefix.as_bytes()) {
+            Ok(name) => config.global.prefix = name,
+            Err(e) => tracing::warn!("FrameBus prefix {prefix} invalid: {e:?}"),
+        }
+    }
+    config
+}
+
 fn next_topic_open_backoff_ms(current_ms: u64) -> u64 {
     current_ms.saturating_mul(2).min(TOPIC_OPEN_RETRY_MAX_MS)
 }
@@ -98,7 +127,8 @@ impl FrameBus {
     /// publisher-process liveness is decided by the caller (host monitor) combined with oxmgr.
     pub fn list_topics() -> Result<Vec<DiscoveredTopic>, LinkError> {
         let mut out = Vec::new();
-        ipc_threadsafe::Service::list(Config::global_config(), |service| {
+        let config = framebus_config();
+        ipc_threadsafe::Service::list(&config, |service| {
             let static_cfg = &service.static_details;
             if matches!(
                 static_cfg.messaging_pattern(),
@@ -181,7 +211,9 @@ impl FrameBus {
         let node_id = NodeId::new(claims.node_id.clone());
         let wire_major =
             claims.wire_versions.iter().copied().max().unwrap_or(0).min(FrameMeta::WIRE_MAJOR_MAX);
+        let config = framebus_config();
         let node = NodeBuilder::new()
+            .config(&config)
             .create::<ipc_threadsafe::Service>()
             .map_err(|e| LinkError::Attach(format!("create iceoryx2 node: {e:?}")))?;
         Registry::register(&NodeInfo::from_claims(&claims))
@@ -218,7 +250,9 @@ impl FrameBus {
     /// ceiling). `publishes` stays empty: credential-free buses never publish, and switching to
     /// `acl.publish_allow.clone()` would alter registry data for future callers.
     fn attach_with_acl(acl: NodeAcl, wire_major: u8) -> Result<Self, LinkError> {
+        let config = framebus_config();
         let node = NodeBuilder::new()
+            .config(&config)
             .create::<ipc_threadsafe::Service>()
             .map_err(|e| LinkError::Attach(format!("create iceoryx2 node: {e:?}")))?;
         Registry::register(&NodeInfo {

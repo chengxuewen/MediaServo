@@ -187,3 +187,18 @@ docker-compose.yml:
 ## 13.11 Floor Control Module (2026-11-09)
 
 `crates/mediaservo-server/src/floor/` landed with the talkservo-port plan: a connection registry (per-connection floor delivery keyed by `conn_id`), a per-room single-writer reducer wrapper around the pure `FloorState`, and per-room policy (default OFF). Kind-gated dispatch, authz, timers, and media reconcile land with the P2 slice — see [26-room-model.md](26-room-model.md).
+
+## On-demand server wiring
+
+- Floor owns mediasoup `producer.pause`/`producer.resume` exclusively; on-demand
+  demand never writes producer pause/resume. The floor watchdog exempts dormant
+  on-demand peers from `media_missing` and re-arms on activation; repeated Failed
+  acks keep the first media-grace deadline instead of extending it.
+- A connection-level owner registry maps `producer_id`/`consumer_id` to the owner
+  connection (mode, negotiated protocol). `consumer_id` is the primary key for
+  consumer cleanup (CloseConsumer/ConsumerClosed, disconnect, DownstreamGone,
+  producer close) via one unified remove path; floor pause-fail producer close
+  also runs the unified hub cleanup, and WS disconnect unregisters the hub
+  connection in every build (including stub/no-SFU).
+
+On-demand (`on_demand`) server wiring uses the connection owner registry above.

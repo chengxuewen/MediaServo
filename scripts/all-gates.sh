@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 FULL=0; [ "${1:-}" = "--full" ] && FULL=1
 # PIT-193: MESON vars inherited from the parent shell change the build fingerprint → rebuild conflicts; clear inside the task
 unset MESON_ARGS MESON 2>/dev/null || true
-declare -a RESULTS=() FAILS=0 SKIPS=0
+declare -a RESULTS=() FAILS=0 SKIPS=0 REQ_SKIPS=0
 GATE_FACE="${MEDIASERVO_GATE_FACE:-host-pixi}"
 WORK_TMP="${TMPDIR:-/tmp}"
 mkdir -p "$WORK_TMP"
@@ -18,6 +18,7 @@ PIXI="${PIXI_BIN:-pixi}"
 PASS() { RESULTS+=("✅ $1"); }
 FAIL() { RESULTS+=("❌ $1"); FAILS=$((FAILS+1)); }
 SKIP() { RESULTS+=("⏭️ $1 (skip: $2)"); SKIPS=$((SKIPS+1)); }
+REQ_SKIP() { RESULTS+=("⏭️ $1 (REQUIRED skip: $2)"); SKIPS=$((SKIPS+1)); REQ_SKIPS=$((REQ_SKIPS+1)); FAILS=$((FAILS+1)); }
 gate() {  # gate <name> <command...> (per-gate mktemp log — first run caught a shared-name race)
     local name=$1 log fail_log; shift
     log=$(mktemp "$WORK_TMP/all-gate.XXXXXX")
@@ -121,6 +122,11 @@ else
 fi
 gate "clippy -D --workspace"      cargo clippy --workspace -- -D warnings
 gate "server stub --all-targets"  cargo test -p mediaservo-server --no-default-features --all-targets -- --test-threads=1 # known g3 parallel-race flake (09-11/09-18 double evidence); gate = deterministic verdict
+if [ "$FULL" = 1 ]; then
+    gate "on-demand publish (isolated required)" bash scripts/e2e-on-demand-publish.sh
+else
+    gate "on-demand publish (isolated required)" bash scripts/e2e-on-demand-publish.sh --quick
+fi
 
 # ── test surface ──
 gate "test --workspace (lib)"     cargo test --workspace --lib
@@ -194,7 +200,7 @@ if [ "$FULL" = 1 ]; then
     gate "viewer ui layout"       bash scripts/e2e-viewer-ui.sh
     gate "framebus tools (G4)"    bash scripts/e2e-framebus-tools.sh
     gate "gstreamer"              "$PIXI" run test-gstreamer
-    if port_busy; then SKIP "mediasoup e2e" "live instance on 9800, PIT-192"
+    if port_busy; then REQ_SKIP "mediasoup e2e" "live instance on 9800, PIT-192"
     else gate "mediasoup"         cargo test -p mediaservo-server --features sfu-mediasoup; fi
 else
     SKIP "7 heavy gates" "--full not given"
@@ -211,9 +217,9 @@ echo "════════════════════════�
 # census row (C46 extension): pass/skip/fail counts + skip list + execution
 # face — skips must never read as green (vacuous-green family), the counts make
 # them loud; evidence lines elsewhere name this face.
-echo "ALL-GATES: PASS" | { [ "$FAILS" = 0 ] && cat || true; }
-[ "$FAILS" = 0 ] || echo "ALL-GATES: $FAILS FAILED"
+if [ "$FAILS" = 0 ] && [ "$REQ_SKIPS" = 0 ]; then echo "ALL-GATES: PASS"; fi
+[ "$FAILS" = 0 ] || echo "ALL-GATES: $FAILS FAILED (required skips=$REQ_SKIPS)"
 _np=0; for r in "${RESULTS[@]}"; do case "$r" in ✅*) _np=$(( _np + 1 ));; esac; done
-echo "census (face=$GATE_FACE): pass=$_np skip=$SKIPS fail=$FAILS"
+echo "census (face=$GATE_FACE): pass=$_np skip=$SKIPS required_skips=$REQ_SKIPS fail=$FAILS"
 for r in "${RESULTS[@]}"; do case "$r" in ⏭️*) echo "  $r";; esac; done
-[ "$FAILS" = 0 ] || exit 1
+[ "$FAILS" = 0 ] && [ "$REQ_SKIPS" = 0 ] || exit 1

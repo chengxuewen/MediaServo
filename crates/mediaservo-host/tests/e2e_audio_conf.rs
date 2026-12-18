@@ -364,6 +364,7 @@ where
         transport_id: None, // legacy path regression
 
         label: None,
+        publish_mode: None,
     };
     ws.send(WsMsg::Text(serde_json::to_string(&produce).unwrap())).await.unwrap();
     let producer_id = {
@@ -711,6 +712,7 @@ async fn e2e_audio_room_rejects_video_produce() {
             transport_id: None, // legacy path regression
 
             label: None,
+            publish_mode: None,
         })
         .unwrap(),
     ))

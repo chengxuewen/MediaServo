@@ -6,6 +6,8 @@ use axum::body::Body;
 use http::{Method, Request, StatusCode};
 use mediaservo_common::auth::JwtClaims;
 use mediaservo_common::protocol::PeerRole;
+#[cfg(feature = "sfu-mediasoup")]
+use mediaservo_common::protocol::{MediaKind, PublishMode, PublishStateKind};
 use mediaservo_server::accounts::AccountRegistry;
 use mediaservo_server::admin::{AdminState, admin_router};
 use mediaservo_server::signaling::SignalingServer;
@@ -109,6 +111,88 @@ fn admin_token(state: &AdminState) -> String {
         ),
     )
     .unwrap()
+}
+
+#[cfg(feature = "sfu-mediasoup")]
+#[tokio::test]
+async fn sfu_stats_exposes_on_demand_frozen_fields() {
+    let state = make_state().await;
+    let transport = state
+        .sfu_manager
+        .create_webrtc_transport("room-od", "peer-a", "send")
+        .await
+        .expect("transport");
+    let rtp = serde_json::json!({
+        "mid": "0",
+        "codecs": [{"mimeType": "video/VP8", "payloadType": 100, "clockRate": 90000}],
+        "headerExtensions": [],
+        "encodings": [{"ssrc": 12345}],
+        "rtcp": {"reducedSize": true}
+    });
+    let created = state
+        .sfu_manager
+        .create_producer(
+            "room-od",
+            "peer-a",
+            &MediaKind::Video,
+            rtp,
+            Some(&transport.transport_id),
+            None,
+            false,
+        )
+        .await
+        .expect("producer");
+    let pid = created.producer_id.clone();
+    let hub = &state.signaling.on_demand;
+    let _ = hub.register_producer(
+        "connA",
+        "room-od",
+        &pid,
+        "host",
+        Some("fl".into()),
+        MediaKind::Video,
+        Some(PublishMode::OnDemand),
+        5,
+        0,
+    );
+    let _ = hub.sample_rtp(&pid, 3, 300, Some(0));
+    hub.set_consume_recv_us(&pid, 123_456);
+    let ack = hub
+        .ack_publish_state("connA", "room-od", &pid, 0, PublishStateKind::Dormant, None, 10)
+        .await;
+    assert!(
+        matches!(ack, mediaservo_server::on_demand::AckOutcome::Applied(_)),
+        "initial dormant ack must apply: {ack:?}"
+    );
+
+    let token = admin_token(&state);
+    let app = admin_router(state);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/admin/sfu/stats?producer_id={pid}"))
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(body["producer_id"], pid);
+    assert_eq!(body["producer_exists"], true);
+    assert_eq!(body["transport_state"], "connected");
+    assert_eq!(body["rtp_packets_total"], 3);
+    assert_eq!(body["rtp_bytes_total"], 300);
+    assert_eq!(body["consume_recv_us"], 123_456);
+    assert_eq!(body["demand_observed_state"], "dormant");
+    assert!(
+        body["dormant_ack_ts_us"].as_i64().is_some_and(|v| v > 0),
+        "dormant ack timestamp must be present: {}",
+        body["dormant_ack_ts_us"]
+    );
 }
 
 // ── Test 1: admin_list_devices_empty ─────────────────────────────────────────

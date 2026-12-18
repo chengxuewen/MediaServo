@@ -54,6 +54,11 @@ pub enum SessionEvent {
     Lagged { dropped: u64 },
     /// Error.
     Error(FieldError),
+    /// Push session: publishing gate state changed (generation = demand generation).
+    PublishingStateChanged { state: crate::gate::PublishingState, generation: u64 },
+    /// Pull session: boundary frame metadata (first frame after subscribe/resume, or a backend-proven
+    /// keyframe) with CLOCK_MONOTONIC microsecond timestamp. Per-frame timestamps live on `PullFrame.ts_us`.
+    FrameMetadata { keyframe: bool, ts_us: i64 },
 }
 
 /// Session event receiver.
@@ -73,6 +78,12 @@ pub struct PushSession {
     frame_generator: Option<VideoFrameGenerator>,
     events: EventSender,
     closed: Arc<AtomicBool>,
+    /// Publish mode (declared before publish_video; immutable afterwards).
+    publish_mode: mediaservo_common::protocol::PublishMode,
+    /// Source-side publish gate (state machine + serialized frame submission).
+    gate: crate::gate::PublishGate,
+    /// Background PublishDemand pump task (aborted on close so SignalSession::close can finish).
+    gate_pump: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Bridge the link event stream into the SDK's [`SessionEvent`] stream (shared by Push and Pull).
@@ -133,6 +144,10 @@ impl PushSession {
 
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
         spawn_event_bridge(signal.events(), events_tx.clone());
+        let gate = crate::gate::PublishGate::new(
+            mediaservo_common::protocol::PublishMode::Always,
+            events_tx.clone(),
+        );
 
         let session = Self {
             signal,
@@ -141,8 +156,52 @@ impl PushSession {
             frame_generator: None,
             events: events_tx,
             closed: Arc::new(AtomicBool::new(false)),
+            publish_mode: mediaservo_common::protocol::PublishMode::Always,
+            gate,
+            gate_pump: None,
         };
         Ok((session, events_rx))
+    }
+
+    /// Select the publish mode; must be called before `publish_video` (afterwards returns InvalidState).
+    pub fn set_publish_mode(
+        &mut self,
+        mode: mediaservo_common::protocol::PublishMode,
+    ) -> Result<(), FieldError> {
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(FieldError::Closed);
+        }
+        // Deterministic old-endpoint fallback: negotiated < v5 has no on-demand dialect.
+        let effective = if self.signal.negotiated_protocol()
+            < mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND
+            && mode == mediaservo_common::protocol::PublishMode::OnDemand
+        {
+            tracing::warn!(
+                negotiated = self.signal.negotiated_protocol(),
+                "on-demand not negotiated (<5); falling back to always publish mode"
+            );
+            mediaservo_common::protocol::PublishMode::Always
+        } else {
+            mode
+        };
+        self.gate.set_mode(effective)?;
+        self.publish_mode = effective;
+        Ok(())
+    }
+
+    /// Current publish mode.
+    pub fn publish_mode(&self) -> mediaservo_common::protocol::PublishMode {
+        self.publish_mode
+    }
+
+    /// Current gate publishing state.
+    pub fn publishing_state(&self) -> crate::gate::PublishingState {
+        self.gate.state()
+    }
+
+    /// Cloneable publish gate handle for frame submission and state observation.
+    pub fn publish_gate(&self) -> crate::gate::PublishGate {
+        self.gate.clone()
     }
 
     /// Publish one video: SFU transport setup + answer negotiation + produce + encoder config.
@@ -160,6 +219,18 @@ impl PushSession {
                 "MVP PushSession supports a single video — an active track already exists".into(),
             ));
         }
+        // Deterministic old-endpoint fallback: negotiated < v5 means no on-demand dialect support.
+        if self.signal.negotiated_protocol() < mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND
+            && self.publish_mode == mediaservo_common::protocol::PublishMode::OnDemand
+        {
+            tracing::warn!(
+                negotiated = self.signal.negotiated_protocol(),
+                "on-demand not negotiated (<5); falling back to always publish mode"
+            );
+            self.publish_mode = mediaservo_common::protocol::PublishMode::Always;
+            let _ = self.gate.set_mode(self.publish_mode);
+        }
+        let gate_events = self.signal.events();
 
         // 1. Subscribe to signaling events first (before sending CreateWebRtcTransport — avoids the server
         // responding faster than subscribe and losing WebRtcTransportCreated; broadcast has no history replay)
@@ -300,9 +371,26 @@ impl PushSession {
             transport_id: Some(transport_id.clone()),
             // producer-label T3: publish label pass-through (None = legacy form)
             label: opts.label.clone(),
+            publish_mode: match self.publish_mode {
+                mediaservo_common::protocol::PublishMode::OnDemand => {
+                    Some(mediaservo_common::protocol::PublishMode::OnDemand)
+                }
+                mediaservo_common::protocol::PublishMode::Always => None,
+                _ => None,
+            },
         };
         self.signal.send(produce).await.map_err(FieldError::Link)?;
 
+        self.gate.attach(
+            cfg.room.clone(),
+            pc.clone(),
+            sender.clone(),
+            track_id.clone(),
+            self.signal.sender(),
+        );
+        if self.publish_mode == mediaservo_common::protocol::PublishMode::OnDemand {
+            self.gate_pump = Some(self.gate.spawn_pump(gate_events));
+        }
         self.pc = Some(pc);
         self.video_sender = Some(sender);
         let _ = self.events.send(SessionEvent::TrackPublished { track: track_id.clone() });
@@ -342,6 +430,12 @@ impl PushSession {
     pub fn start_video_frames(&mut self, cfg: &PushConfig) -> Result<(), FieldError> {
         if self.closed.load(Ordering::Relaxed) {
             return Err(FieldError::Closed);
+        }
+        if self.publish_mode == mediaservo_common::protocol::PublishMode::OnDemand {
+            return Err(FieldError::InvalidState(
+                "start_video_frames is not supported in OnDemand mode; submit frames via PublishGate::submit_video_i420 or use Always"
+                    .into(),
+            ));
         }
         if self.frame_generator.is_some() {
             return Err(FieldError::InvalidState("frames already running".into()));
@@ -384,9 +478,14 @@ impl PushSession {
         }
     }
 
-    /// Close the session: close signaling + mark closed (media sending is stopped by the frame task).
-    pub async fn close(self) -> Result<(), FieldError> {
+    /// Close the session: abort the gate pump, drop its sender handle, close signaling.
+    pub async fn close(mut self) -> Result<(), FieldError> {
         self.closed.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.gate_pump.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+        self.gate.shutdown();
         self.signal.close().await.map_err(FieldError::Link)
     }
 }
@@ -410,6 +509,12 @@ pub struct PullSession {
     pc: Option<RTCPeerConnection>,
     events: EventSender,
     closed: Arc<AtomicBool>,
+    /// Unique internal peer identity `{role_base}-{pid}-{session_seq}` (not a public PullConfig field).
+    peer_id: String,
+    /// Consumer id returned by Consumed (used for v5 CloseConsumer).
+    consumer_id: Option<String>,
+    /// Remote receiver track id (captured in on_track) for W3C inbound stats queries.
+    receiver_track_id: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Decoded frame output by the pull session (I420 planar: Y + U + V).
@@ -434,10 +539,33 @@ impl PullSession {
 
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
         spawn_event_bridge(signal.events(), events_tx.clone());
+        let peer_id = format!(
+            "{}-{}-{}",
+            role_base(&cfg.role),
+            std::process::id(),
+            PULL_SESSION_SEQ.fetch_add(1, Ordering::Relaxed)
+        );
 
-        let session =
-            Self { signal, pc: None, events: events_tx, closed: Arc::new(AtomicBool::new(false)) };
+        let session = Self {
+            signal,
+            pc: None,
+            events: events_tx,
+            closed: Arc::new(AtomicBool::new(false)),
+            peer_id,
+            consumer_id: None,
+            receiver_track_id: Arc::new(std::sync::Mutex::new(None)),
+        };
         Ok((session, events_rx))
+    }
+
+    /// Internal unique peer id for this pull session (`{role_base}-{pid}-{session_seq}`).
+    pub fn peer_id(&self) -> &str {
+        &self.peer_id
+    }
+
+    /// Server consumer id after a successful subscribe.
+    pub fn consumer_id(&self) -> Option<&str> {
+        self.consumer_id.as_deref()
     }
 
     /// Subscribe to one producer video stream: Recv transport → standard answerer negotiation →
@@ -465,7 +593,7 @@ impl PullSession {
         self.signal
             .send(SignalingMessage::CreateWebRtcTransport {
                 room_id: cfg.room.clone(),
-                peer_id: pull_peer_id(&cfg.role),
+                peer_id: self.peer_id.clone(),
                 direction: TransportDirection::Recv,
             })
             .await
@@ -514,6 +642,7 @@ impl PullSession {
         // not depend on client (client forbids the reverse dependency, so no shared helper can live
         // on either side); keep the two copies in sync instead of extracting one.
         let frame_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let events_for_sink = self.events.clone();
         {
             let cell = std::sync::Arc::clone(&frame_cell);
             let notify = std::sync::Arc::clone(&frame_notify);
@@ -535,17 +664,22 @@ impl PullSession {
                 }
             });
         }
+        let receiver_track_id_for_cb = Arc::clone(&self.receiver_track_id);
         pc.on_track(move |receiver| {
             tracing::info!(
                 "PullSession on_track: kind={:?} id={}",
                 receiver.kind,
                 receiver.track_id
             );
+            *receiver_track_id_for_cb.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(receiver.track_id.clone());
             if let TrackRef::Receiver(r) = receiver.track {
                 tracing::info!("PullSession attaching FrameSink to receiver {}", r.id);
                 r.set_frame_sink(Box::new(PullFrameSink {
                     cell: std::sync::Arc::clone(&frame_cell),
                     notify: std::sync::Arc::clone(&frame_notify),
+                    events: events_for_sink.clone(),
+                    first_frame_sent: AtomicBool::new(false),
                 }));
             }
         });
@@ -555,7 +689,7 @@ impl PullSession {
         self.signal
             .send(SignalingMessage::Consume {
                 room_id: cfg.room.clone(),
-                peer_id: pull_peer_id(&cfg.role),
+                peer_id: self.peer_id.clone(),
                 producer_id: producer_id.to_string(),
                 rtp_capabilities: serde_json::json!({
                     // Keep the minimal codec verified by e2e_sfu D2 (adding fields triggers a mediasoup
@@ -574,7 +708,8 @@ impl PullSession {
             })
             .await
             .map_err(FieldError::Link)?;
-        let consumer_rtp = self.await_consumed(&mut transport_events).await?;
+        let (consumer_id, consumer_rtp) = self.await_consumed(&mut transport_events).await?;
+        self.consumer_id = Some(consumer_id);
 
         // 6. Build the remote SDP containing the consumer ssrc (a=ssrc declares the received stream)
         let codec = sfu::codec_spec("vp8");
@@ -625,7 +760,7 @@ impl PullSession {
         self.signal
             .send(SignalingMessage::ConnectWebRtcTransport {
                 room_id: cfg.room.clone(),
-                peer_id: pull_peer_id(&cfg.role),
+                peer_id: self.peer_id.clone(),
                 transport_id: transport_id.clone(),
                 dtls_parameters: DtlsParameters {
                     fingerprints: vec![Fingerprint {
@@ -648,22 +783,23 @@ impl PullSession {
         Ok(frame_rx)
     }
 
-    /// Consume signaling until the `Consumed` ack; returns the consumer's rtp_parameters (including ssrc).
+    /// Consume signaling until the `Consumed` ack; returns (consumer_id, rtp_parameters incl. ssrc).
     async fn await_consumed(
         &self,
         events: &mut tokio::sync::broadcast::Receiver<SignalEvent>,
-    ) -> Result<serde_json::Value, FieldError> {
+    ) -> Result<(String, serde_json::Value), FieldError> {
         loop {
             match events.recv().await {
                 Ok(SignalEvent::Message(SignalingMessage::Consumed {
                     producer_id,
+                    consumer_id,
                     rtp_parameters,
                     ..
                 })) => {
                     tracing::info!(
-                        "PullSession consumer created for {producer_id} rtp={rtp_parameters}"
+                        "PullSession consumer {consumer_id} created for {producer_id} rtp={rtp_parameters}"
                     );
-                    return Ok(rtp_parameters);
+                    return Ok((consumer_id, rtp_parameters));
                 }
                 // transport_connected is the Connect ack (not a real error)
                 Ok(SignalEvent::Message(SignalingMessage::Error { code: 0, message }))
@@ -691,9 +827,35 @@ impl PullSession {
         self.pc.as_ref()
     }
 
-    /// Close the session.
+    /// W3C inbound-rtp stats for this pull session's receiver (empty before subscription/stats).
+    pub fn receiver_stats(&self) -> Vec<mediaservo_webrtc::stats::RTCStats> {
+        let Some(pc) = self.pc.as_ref() else {
+            return Vec::new();
+        };
+        let track_id = self.receiver_track_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match track_id {
+            Some(id) => pc.receiver_get_stats(&id),
+            None => Vec::new(),
+        }
+    }
+
+    /// Close the session: v5 sends CloseConsumer before closing signaling (best effort).
     pub async fn close(self) -> Result<(), FieldError> {
         self.closed.store(true, Ordering::Relaxed);
+        if self.signal.negotiated_protocol() >= mediaservo_common::protocol::PROTOCOL_MIN_ON_DEMAND
+            && let Some(consumer_id) = self.consumer_id.clone()
+        {
+            let msg = SignalingMessage::CloseConsumer {
+                room_id: self.signal.room_id().to_string(),
+                consumer_id,
+            };
+            if let Err(e) = self.signal.send(msg).await {
+                tracing::warn!("CloseConsumer send failed: {e}");
+            } else {
+                // Give the writer task a short window to flush CloseConsumer before closing the WS.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
         self.signal.close().await.map_err(FieldError::Link)
     }
 }
@@ -703,18 +865,23 @@ impl PullSession {
 struct PullFrameSink {
     cell: std::sync::Arc<std::sync::Mutex<Option<PullFrame>>>,
     notify: std::sync::Arc<tokio::sync::Notify>,
+    events: EventSender,
+    first_frame_sent: AtomicBool,
 }
 
 impl mediaservo_webrtc::track::FrameSink for PullFrameSink {
     fn on_frame(&self, data: &[u8], width: u32, height: u32) {
+        self.on_frame_meta(data, width, height, mediaservo_common::time::monotonic_us(), false);
+    }
+
+    fn on_frame_meta(&self, data: &[u8], width: u32, height: u32, ts_us: i64, keyframe: bool) {
+        let first = !self.first_frame_sent.swap(true, Ordering::Relaxed);
         {
             let mut slot = self.cell.lock().unwrap_or_else(|e| e.into_inner());
-            *slot = Some(PullFrame {
-                width,
-                height,
-                data: data.to_vec(),
-                ts_us: 0, // Decoded frames carry no timestamp source (webrtc-sys does not expose one); consumers use arrival order
-            });
+            *slot = Some(PullFrame { width, height, data: data.to_vec(), ts_us });
+        }
+        if first || keyframe {
+            let _ = self.events.send(SessionEvent::FrameMetadata { keyframe, ts_us });
         }
         self.notify.notify_one();
     }
@@ -758,17 +925,15 @@ async fn await_transport_created_msg(
     }
 }
 
-/// peer_id: reuses SignalClient's role semantics (host uses "host"),
-/// `cfg.peer_suffix` appends a unique suffix (required in device rooms with multiple streams in one room — six streamers with
-/// peer_id="host" replace each other and produce fails with "Peer host not found" (same class as PIT-65,
-/// the 2026-10-09 generator3/5 black-screen root cause).
-fn pull_peer_id(role: &PeerRole) -> String {
+/// Process-wide monotonic sequence for PullSession unique peer identities.
+static PULL_SESSION_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn role_base(role: &PeerRole) -> &'static str {
     match role {
         PeerRole::Host => "host",
         PeerRole::Remote => "remote",
         PeerRole::Consumer => "consumer",
     }
-    .to_string()
 }
 
 fn peer_id(role: &PeerRole, cfg: &PushConfig) -> String {
@@ -782,7 +947,6 @@ fn peer_id(role: &PeerRole, cfg: &PushConfig) -> String {
         None => base.to_string(),
     }
 }
-
 
 #[cfg(test)]
 mod tests {

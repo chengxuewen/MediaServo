@@ -201,6 +201,16 @@ accounts_file: "accounts.yaml"
 #   uris: ""
 #   ttl_secs: 3600
 
+# On-demand publishing reconciliation (v5; optional, defaults shown).
+# Unknown keys in this section are rejected at startup (deny_unknown_fields).
+# grace_ms:        default 3000, range 0..=60000 -- 0 = stop media immediately after last consumer leaves.
+# retry_initial_ms: default 250, range 50..=5000 -- initial retry backoff while a consumer exists.
+# retry_max_ms:    default 2000, range 100..=30000 -- capped retry backoff; must be >= retry_initial_ms.
+# demand:
+#   grace_ms: 3000
+#   retry_initial_ms: 250
+#   retry_max_ms: 2000
+
 # Server diagnostic black-box (Phase S). Absent in an existing server.yaml =
 # disabled (file is never rewritten by deploy/init); new installs get this
 # enabled default. Static fields here apply on restart; runtime tuning lives

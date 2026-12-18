@@ -6,10 +6,9 @@ use mediaservo_server::config;
 use mediaservo_server::floor;
 use mediaservo_server::monitor;
 use mediaservo_server::signaling;
+use mediaservo_server::lifecycle;
 use std::time::Duration;
 use tower_http::timeout::TimeoutLayer;
-
-mod lifecycle;
 
 /// Usage table -- brand replace reuses the host.rs USAGE pattern (T15; default brand mediaservo-server).
 const USAGE: &str = "Usage: mediaservo-server <init|start|stop|restart|status|doctor|config|logs|startup|monit|ps|run|version> [<dir>] (dir is a positional arg, default .server/)
@@ -389,6 +388,9 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                     config.ws_max_message_size,
                     jwt_auth.clone(),
                 );
+                srv.on_demand = std::sync::Arc::new(mediaservo_server::on_demand::OnDemandHub::new(
+                    config.demand,
+                ));
                 srv.device_registry = std::sync::Arc::clone(&device_registry);
                 srv.allow_dev_enroll =
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(allow_dev_enroll));

@@ -62,3 +62,11 @@ Tooling: `cargo tarpaulin --workspace --out xml`
 Every SDD acceptance criterion maps to a `#[test]`. Naming: `test_{sdd_id}_{scenario}`. AAA pattern (Arrange/Act/Assert) enforced.
 
 > Implementation complete (Phase 3)
+
+## On-demand publish acceptance
+
+- Quick/Full tiers run through the isolated helper `e2e-on-demand-env.sh`
+  (`with --`, `up --print-env`, `down`); test names/counts are frozen in
+  `docs/plans/on-demand-publish/acceptance-manifest.tsv` and checked by
+  `scripts/check-test-manifest.sh`. Full requires a 120s idle window and a
+  600s soak before closure; required lanes never pass via SKIP.

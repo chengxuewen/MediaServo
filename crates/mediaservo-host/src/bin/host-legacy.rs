@@ -503,6 +503,7 @@ async fn main() -> anyhow::Result<()> {
             // C1: bind by name to this session's send transport (prevents cross-talk when multiple sessions share peer_id)
             transport_id: Some(transport_id.clone()),
             label: None, // producer-label T3: the legacy chain keeps the old shape
+            publish_mode: None,
         };
         let json = serde_json::to_string(&produce)?;
         match tokio::time::timeout(Duration::from_secs(10), ws_sender.send(Message::Text(json)))

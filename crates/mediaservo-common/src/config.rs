@@ -115,6 +115,10 @@ pub struct ServerConfig {
     #[serde(default)]
     pub sfu: SfuConfig,
 
+    /// On-demand publishing reconciliation config (strict keys; defaults/bounds validated at load).
+    #[serde(default)]
+    pub demand: DemandConfig,
+
     /// Web static layer (caddy) config. All-None default = current behavior (8080 + instance `web/`).
     #[serde(default)]
     pub web: WebConfig,
@@ -151,6 +155,7 @@ impl Default for ServerConfig {
             allow_dev_enroll: false,
             api_token_ttl_secs: default_api_token_ttl(),
             sfu: SfuConfig::default(),
+            demand: DemandConfig::default(),
             web: WebConfig::default(),
             turn: TurnConfig::default(),
             diag: None,
@@ -447,6 +452,72 @@ pub struct SfuConfig {
 impl Default for SfuConfig {
     fn default() -> Self {
         Self { announced_ips: Vec::new(), port: None, weaknet_port: None }
+    }
+}
+
+/// On-demand publishing reconciliation config (`demand:` section of server.yaml).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DemandConfig {
+    /// Grace period before stopping media after the last consumer leaves (0 = stop immediately), 0..=60000 ms.
+    #[serde(default = "default_demand_grace_ms")]
+    pub grace_ms: u64,
+    /// Initial retry backoff while a sink exists, 50..=5000 ms.
+    #[serde(default = "default_demand_retry_initial_ms")]
+    pub retry_initial_ms: u64,
+    /// Maximum retry backoff, 100..=30000 ms, must be >= retry_initial_ms.
+    #[serde(default = "default_demand_retry_max_ms")]
+    pub retry_max_ms: u64,
+}
+
+fn default_demand_grace_ms() -> u64 {
+    3000
+}
+fn default_demand_retry_initial_ms() -> u64 {
+    250
+}
+fn default_demand_retry_max_ms() -> u64 {
+    2000
+}
+
+impl Default for DemandConfig {
+    fn default() -> Self {
+        Self {
+            grace_ms: default_demand_grace_ms(),
+            retry_initial_ms: default_demand_retry_initial_ms(),
+            retry_max_ms: default_demand_retry_max_ms(),
+        }
+    }
+}
+
+impl DemandConfig {
+    /// Validate bounds and cross-field constraints; returns a startup diagnostic on failure.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.grace_ms > 60_000 {
+            return Err(format!(
+                "demand.grace_ms={} out of range (allowed 0..=60000)",
+                self.grace_ms
+            ));
+        }
+        if !(50..=5000).contains(&self.retry_initial_ms) {
+            return Err(format!(
+                "demand.retry_initial_ms={} out of range (allowed 50..=5000)",
+                self.retry_initial_ms
+            ));
+        }
+        if !(100..=30_000).contains(&self.retry_max_ms) {
+            return Err(format!(
+                "demand.retry_max_ms={} out of range (allowed 100..=30000)",
+                self.retry_max_ms
+            ));
+        }
+        if self.retry_max_ms < self.retry_initial_ms {
+            return Err(format!(
+                "demand.retry_max_ms={} must be >= demand.retry_initial_ms={}",
+                self.retry_max_ms, self.retry_initial_ms
+            ));
+        }
+        Ok(())
     }
 }
 

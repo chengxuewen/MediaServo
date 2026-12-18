@@ -365,7 +365,13 @@ fn feed_and_drain(
         let raw = flatten_i420_planes(&frame);
         if let Ok(guard) = receiver.sink.lock() {
             if let Some(ref sink) = *guard {
-                sink.on_frame(&raw, frame.format.width, frame.format.height);
+                sink.on_frame_meta(
+                    &raw,
+                    frame.format.width,
+                    frame.format.height,
+                    mediaservo_common::time::monotonic_us(),
+                    frame.keyframe,
+                );
             }
         }
     }

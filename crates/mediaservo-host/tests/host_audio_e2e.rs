@@ -178,6 +178,7 @@ async fn audio_through_gateway_reaches_audio_room() {
             transport_id: None, // legacy path regression
 
             label: None,
+            publish_mode: None,
         })
         .await
         .expect("probe produce");

@@ -22,6 +22,9 @@ pub struct FloorRoom {
     /// Granted peers whose media was never confirmed, with when the clock armed
     /// — past `media_grace_secs` the supervisor fires `MediaDown{peer}`.
     media_missing: HashMap<String, Instant>,
+    /// v5 on-demand: granted peers exempt from media_missing while their producer is
+    /// dormant/draining (no media expected); media_rearm re-arms once demand activates.
+    media_exempt: HashSet<String>,
 }
 
 impl FloorRoom {
@@ -33,6 +36,7 @@ impl FloorRoom {
             granted_at: None,
             media_confirmed: HashSet::new(),
             media_missing: HashMap::new(),
+            media_exempt: HashSet::new(),
         }
     }
 
@@ -57,7 +61,44 @@ impl FloorRoom {
     /// (resume success) — clears the missing-media clock.
     pub fn media_confirm(&mut self, peer: &str) {
         self.media_missing.remove(peer);
+        self.media_exempt.remove(peer);
         self.media_confirmed.insert(peer.to_string());
+    }
+
+    /// v5 on-demand: exempt an on-demand peer whose producer is dormant/draining
+    /// (no media is expected, so the media_missing watchdog must not fire).
+    pub fn media_exempt(&mut self, peer: &str) {
+        self.media_missing.remove(peer);
+        self.media_exempt.insert(peer.to_string());
+    }
+
+    /// v5 on-demand: re-arm the media watchdog when demand activates (start a new
+    /// media_grace window; no media within grace still triggers MediaDown). Repeated
+    /// re-arms (e.g. Failed acks on retry backoff) must not extend the first deadline.
+    pub fn media_rearm(&mut self, peer: &str) {
+        self.media_exempt.remove(peer);
+        self.media_confirmed.remove(peer);
+        self.media_missing.entry(peer.to_string()).or_insert_with(Instant::now);
+    }
+
+    /// Apply the owner's aggregated producer state to this granted peer's media watchdog.
+    pub fn media_apply_peer_aggregate(
+        &mut self,
+        peer: &str,
+        has_always: bool,
+        has_streaming_on_demand: bool,
+        has_activating_on_demand: bool,
+    ) {
+        if !self.state.is_granted(&peer.to_string()) {
+            return;
+        }
+        if has_always || has_streaming_on_demand {
+            self.media_confirm(peer);
+        } else if has_activating_on_demand {
+            self.media_rearm(peer);
+        } else {
+            self.media_exempt(peer);
+        }
     }
 
     /// Granted peers missing confirmed media for >= `media_grace_secs` — the
@@ -83,19 +124,23 @@ impl FloorRoom {
             // an empty window resets the media bookkeeping wholesale
             self.media_confirmed.clear();
             self.media_missing.clear();
+            self.media_exempt.clear();
         } else {
             if self.granted_at.is_none() {
                 self.granted_at = Some(Instant::now());
             }
             // media-grace bookkeeping: granted peers without confirmed media
             // arm the clock; confirmed or released peers leave it
+            self.media_exempt.retain(|peer| self.state.is_granted(peer));
             for g in self.state.grants() {
-                if !self.media_confirmed.contains(g) {
+                if !self.media_confirmed.contains(g) && !self.media_exempt.contains(g) {
                     self.media_missing.entry(g.clone()).or_insert_with(Instant::now);
                 }
             }
             self.media_missing.retain(|peer, _| {
-                self.state.is_granted(peer) && !self.media_confirmed.contains(peer)
+                self.state.is_granted(peer)
+                    && !self.media_confirmed.contains(peer)
+                    && !self.media_exempt.contains(peer)
             });
         }
         out
@@ -175,6 +220,56 @@ mod tests {
         assert!(
             r.media_grace_due(t0 + Duration::from_secs(3)).is_empty(),
             "released peer leaves the ledger"
+        );
+    }
+
+    #[test]
+    fn media_aggregate_priority_handles_mixed_producers() {
+        let mut r = room(FloorMode::Exclusive);
+        let _ = r.apply(req("a"));
+        let due = |r: &FloorRoom| {
+            r.media_grace_due(Instant::now() + Duration::from_secs(3600)).contains(&"a".to_string())
+        };
+        // always producer + dormant on-demand: always wins -> confirm, never exempt.
+        r.media_apply_peer_aggregate("a", true, false, true);
+        assert!(!due(&r), "always + dormant must confirm, not exempt/rearm");
+        // activating on-demand only -> rearm forces a fresh media-grace window.
+        r.media_apply_peer_aggregate("a", false, false, true);
+        assert!(due(&r), "activating on-demand must re-arm the watchdog");
+        // all on-demand dormant -> exempt.
+        r.media_apply_peer_aggregate("a", false, false, false);
+        assert!(!due(&r), "all-dormant on-demand peer is exempt");
+        // streaming on-demand -> confirm.
+        r.media_apply_peer_aggregate("a", false, true, true);
+        assert!(!due(&r), "streaming on-demand must confirm media");
+    }
+
+    #[test]
+    fn repeated_media_rearm_does_not_extend_first_deadline() {
+        let mut r = room(FloorMode::Exclusive);
+        let _ = r.apply(req("a"));
+        let old = Instant::now() - Duration::from_secs(10);
+        r.media_missing.insert("a".into(), old);
+        r.media_rearm("a");
+        assert!(
+            r.media_grace_due(Instant::now()).contains(&"a".to_string()),
+            "repeated rearm must keep the first missing timestamp"
+        );
+    }
+
+    #[test]
+    fn media_exempt_is_cleared_when_peer_loses_grant() {
+        let mut r = room(FloorMode::Exclusive);
+        let _ = r.apply(req("a"));
+        let _ = r.apply(req("b")); // queued
+        r.media_exempt("a");
+        let _ = r.apply(FloorEvent::Release { peer: "a".to_string() }); // promotes b; window stays non-empty
+        let _ = r.apply(req("a")); // queued behind b
+        let _ = r.apply(FloorEvent::Release { peer: "b".to_string() }); // promotes a without emptying window
+        assert!(
+            r.media_grace_due(Instant::now() + Duration::from_secs(3600))
+                .contains(&"a".to_string()),
+            "stale exemption must not survive losing the grant"
         );
     }
 }

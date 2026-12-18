@@ -365,7 +365,8 @@ async fn e2e_sfu_consume_pipeline() {
             rtp_parameters: serde_json::json!({"mid": "0", "codecs": [{"mimeType": "video/VP8", "payloadType": 100, "clockRate": 90000}], "headerExtensions": [], "encodings": [{"ssrc": 12345}], "rtcp": {"reducedSize": true}}),
             transport_id: Some(send_tid.clone()), // C1: bind to this session's transport by name
 
-            label: None,}).unwrap();
+            label: None,
+            publish_mode: None,}).unwrap();
         ws.send(WsMsg::Text(produce)).await.unwrap();
         let prod_resp = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
             .await
@@ -605,6 +606,7 @@ async fn g3_create_recv_transport(
                 return (transport_id, dtls_parameters);
             }
             SignalingMessage::NewProducer { .. } => continue, // late-joiner replay
+            SignalingMessage::RoomPeers { .. } | SignalingMessage::PeerJoined { .. } => continue,
             other => panic!("Expected WebRtcTransportCreated, got: {other:?}"),
         }
     }
@@ -724,7 +726,8 @@ async fn e2e_sfu_role_enforcement() {
             rtp_parameters: serde_json::json!({"mid": "0", "codecs": [{"mimeType": "video/VP8", "payloadType": 100, "clockRate": 90000}], "headerExtensions": [], "encodings": [{"ssrc": 12345}], "rtcp": {"reducedSize": true}}),
             transport_id: None, // legacy path regression
 
-            label: None,})
+            label: None,
+            publish_mode: None,})
         .unwrap();
         ws.send(WsMsg::Text(produce)).await.unwrap();
         let prod = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
@@ -814,7 +817,9 @@ async fn e2e_sfu_role_enforcement() {
             let parsed: SignalingMessage = serde_json::from_str(resp.to_text().unwrap()).unwrap();
             match parsed {
                 SignalingMessage::WebRtcTransportCreated { .. } => break parsed,
-                SignalingMessage::NewProducer { .. } => continue,
+                SignalingMessage::NewProducer { .. }
+                | SignalingMessage::RoomPeers { .. }
+                | SignalingMessage::PeerJoined { .. } => continue,
                 other => panic!("Expected transport created, got: {other:?}"),
             }
         };
@@ -847,7 +852,8 @@ async fn e2e_sfu_role_enforcement() {
             rtp_parameters: serde_json::json!({"mid": "0", "codecs": [{"mimeType": "video/VP8", "payloadType": 100, "clockRate": 90000}], "headerExtensions": [], "encodings": [{"ssrc": 999}], "rtcp": {"reducedSize": true}}),
             transport_id: None, // legacy path regression
 
-            label: None,})
+            label: None,
+            publish_mode: None,})
         .unwrap();
         ws.send(WsMsg::Text(produce)).await.unwrap();
         let resp = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
@@ -1082,6 +1088,7 @@ async fn e2e_sfu_data_domain() {
                     saw_new_data_producer = true;
                 }
                 SignalingMessage::NewProducer { .. } => continue,
+                SignalingMessage::RoomPeers { .. } | SignalingMessage::PeerJoined { .. } => continue,
                 SignalingMessage::WebRtcTransportCreated {
                     transport_id, dtls_parameters, ..
                 } => {
@@ -1162,7 +1169,10 @@ async fn e2e_sfu_data_domain() {
                 SignalingMessage::WebRtcTransportCreated {
                     transport_id, dtls_parameters, ..
                 } => break (transport_id, dtls_parameters),
-                SignalingMessage::NewProducer { .. } | SignalingMessage::NewDataProducer { .. } => {
+                SignalingMessage::NewProducer { .. }
+                | SignalingMessage::NewDataProducer { .. }
+                | SignalingMessage::RoomPeers { .. }
+                | SignalingMessage::PeerJoined { .. } => {
                     continue;
                 }
                 other => panic!("Expected transport created, got: {other:?}"),
@@ -1238,7 +1248,10 @@ async fn e2e_sfu_data_domain() {
                 .unwrap()
                 .unwrap();
             match serde_json::from_str::<SignalingMessage>(r.to_text().unwrap()).unwrap() {
-                SignalingMessage::NewProducer { .. } | SignalingMessage::NewDataProducer { .. } => {
+                SignalingMessage::NewProducer { .. }
+                | SignalingMessage::NewDataProducer { .. }
+                | SignalingMessage::RoomPeers { .. }
+                | SignalingMessage::PeerJoined { .. } => {
                     continue;
                 }
                 other => break other,
@@ -1388,6 +1401,7 @@ async fn e2e_audio_room_device_identity() {
                 transport_id: None, // legacy path regression
 
                 label: None,
+                publish_mode: None,
             })
             .unwrap(),
         ))

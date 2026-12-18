@@ -381,6 +381,7 @@ mod stats_and_rtp_tests {
                 packets_lost: 2,
                 bytes_received: 50000,
                 frames_decoded: 30,
+                key_frames_decoded: 2,
                 frame_width: 1920,
                 frame_height: 1080,
                 frames_per_second: 30.0,

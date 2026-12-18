@@ -1152,6 +1152,7 @@ mod tests {
             packets_lost: bytes,
             bytes_received: bytes,
             frames_decoded: 10,
+            key_frames_decoded: 1,
             frame_width: w,
             frame_height: 720,
             frames_per_second: fps,

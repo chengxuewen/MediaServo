@@ -570,7 +570,48 @@ impl std::fmt::Debug for SignalSession {
     }
 }
 
+/// Cloneable send-only handle to an active signaling session (used by SDK gate pumps).
+#[derive(Clone)]
+pub struct SignalSender {
+    hi_tx: mpsc::Sender<SignalingMessage>,
+    lo_tx: mpsc::Sender<SignalingMessage>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+async fn send_queued(
+    hi_tx: &mpsc::Sender<SignalingMessage>,
+    lo_tx: &mpsc::Sender<SignalingMessage>,
+    dropped: &std::sync::atomic::AtomicU64,
+    msg: SignalingMessage,
+) -> Result<(), LinkError> {
+    if is_low_priority(&msg) {
+        if lo_tx.try_send(msg).is_err() {
+            let n = dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n == 1 || n.is_multiple_of(64) {
+                tracing::warn!("a3: low-priority queue full, StatusReport dropped (cumulative {n})");
+            }
+        }
+        return Ok(());
+    }
+    hi_tx.send(msg).await.map_err(|_| LinkError::Signal("session closed".into()))
+}
+
+impl SignalSender {
+    pub async fn send(&self, msg: SignalingMessage) -> Result<(), LinkError> {
+        send_queued(&self.hi_tx, &self.lo_tx, &self.dropped, msg).await
+    }
+}
+
 impl SignalSession {
+    /// Cloneable send-only handle (background tasks).
+    pub fn sender(&self) -> SignalSender {
+        SignalSender {
+            hi_tx: self.hi_tx.clone(),
+            lo_tx: self.lo_tx.clone(),
+            dropped: std::sync::Arc::clone(&self.dropped),
+        }
+    }
+
     /// Subscribe to signaling events (returns a new receiver).
     pub fn events(&self) -> broadcast::Receiver<SignalEvent> {
         self.events_tx.subscribe()
@@ -595,18 +636,7 @@ impl SignalSession {
     /// a3 routing: whitelist (StatusReport) -> lo try_send (full = drop + count, keeps freshness under congestion);
     /// everything else -> hi await backpressure (auth/control/terminal never dropped).
     pub async fn send(&self, msg: SignalingMessage) -> Result<(), LinkError> {
-        if is_low_priority(&msg) {
-            if self.lo_tx.try_send(msg).is_err() {
-                let n = self.dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                if n == 1 || n.is_multiple_of(64) {
-                    tracing::warn!(
-                        "a3: low-priority queue full, StatusReport dropped (cumulative {n})"
-                    );
-                }
-            }
-            return Ok(());
-        }
-        self.hi_tx.send(msg).await.map_err(|_| LinkError::Signal("session closed".into()))
+        send_queued(&self.hi_tx, &self.lo_tx, &self.dropped, msg).await
     }
 
     /// Current room ID.

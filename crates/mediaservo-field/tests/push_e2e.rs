@@ -172,9 +172,7 @@ async fn field_push_session_video_frames_flow() {
 }
 
 /// D5-field: PullSession consume — Push frames → Pull subscribes → decoded frames flow out.
-/// Known limitation (closed 2026-08-18): negotiation fully succeeds but libwebrtc hangs receiving frames (RTP all correct,
-/// on_frame never fires) — belongs to client-side development. Test kept as a documented limitation.
-#[ignore = "PullSession frame reception hangs (libwebrtc receive-pipeline defect, closed 2026-08-18)"]
+/// (T1 on-demand probe verified receipt; kept unignored for regression.)
 ///
 /// Same room: PushSession publish + start_video_frames → PullSession subscribe
 /// (producer_id from the NewProducer broadcast) → on_track → FrameSink → PullFrame received.

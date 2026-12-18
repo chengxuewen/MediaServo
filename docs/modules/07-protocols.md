@@ -111,3 +111,13 @@ See `crates/mediaservo-webrtc/` and `vendored`/submodule webrtc-sys sources.
 - **Floor family** (11 additive variants): `floor_request / floor_release / floor_mode_set / floor_mute_set / floor_resync` (C→S) and `floor_granted / floor_taken / floor_denied / floor_queued / floor_idle / floor_state` (S→C). Identity fields are never client-supplied (server-derived); refusal = error 4032 (see [error-model.md](27-error-model.md)). `floor_state` snapshots are role-scoped (D12/D16): dispatch scopes (admin/dispatcher) include the pending `queue`; field scopes (operator/viewer) omit the key entirely.
 - **Room kinds** ride as room metadata, not a wire enum; the floor family is delivered **per connection** (never the room broadcast) and only inside `talk` rooms. Non-`talk` rooms never carry or trigger floor state.
 
+
+## On-demand publishing (signaling dialect v5)
+
+- v5 adds `PublishDemand` (S->C), `PublishState` (C->S), `CloseConsumer` (C->S),
+  `ConsumerClosed` (S->C), and the optional `publish_mode` field on `Produce`
+  (`always` | `on_demand`, omitted = Always). Option fields use
+  `skip_serializing_if = "Option::is_none"` and accept missing/null.
+- `PublishState` carries a closed state set (`dormant`/`streaming`/`failed`) and
+  a mandatory generation. Malformed, unknown-variant and unknown-state messages
+  are dropped with audit/warn without closing the WebSocket.

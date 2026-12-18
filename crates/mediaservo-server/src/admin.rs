@@ -1828,6 +1828,29 @@ async fn sfu_stats(
         return Ok(Json(serde_json::json!({ "streams": streams })));
     };
     let (qid, mut result) = base;
+    // v5 on-demand: frozen producer observability fields (also for always producers).
+    if let Some(pid) = result.get("producer_id").and_then(|v| v.as_str()).map(str::to_string) {
+        let hub = &state.signaling.on_demand;
+        let exists = state.sfu_manager.producer_exists(&pid);
+        let transport_state = state.sfu_manager.producer_transport_state(&pid);
+        let (packets, bytes) = hub.rtp_totals(&pid);
+        let consume_recv_us = hub.consume_recv_us(&pid);
+        let observed = hub
+            .observed_state(&pid)
+            .await
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_else(|| "dormant".to_string());
+        let dormant_ack_ts_us = hub.dormant_ack_ts_us(&pid);
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("producer_exists".to_string(), serde_json::json!(exists));
+            obj.insert("transport_state".to_string(), serde_json::json!(transport_state));
+            obj.insert("rtp_packets_total".to_string(), serde_json::json!(packets));
+            obj.insert("rtp_bytes_total".to_string(), serde_json::json!(bytes));
+            obj.insert("consume_recv_us".to_string(), serde_json::json!(consume_recv_us));
+            obj.insert("demand_observed_state".to_string(), serde_json::json!(observed));
+            obj.insert("dormant_ack_ts_us".to_string(), serde_json::json!(dormant_ack_ts_us));
+        }
+    }
     // Cut B: per-ID mode goes through the list observation surface and gains the transport fields (not found -> keep the base fields, no downgrade).
     const T_FIELDS: [&str; 8] = [
         "transport_id",

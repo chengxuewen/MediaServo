@@ -34,17 +34,8 @@ fn token(role: Role, node_id: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
     (CapabilityToken::sign(&acl, 3600, &sk).unwrap(), vk)
 }
 
-/// C25: clean iceoryx2 0.9.3 runtime residue (/tmp/iceoryx2 + /dev/shm/iox2_*).
-fn cleanup_iceoryx() {
-    let _ = std::fs::remove_dir_all("/tmp/iceoryx2");
-    if let Ok(entries) = std::fs::read_dir("/dev/shm") {
-        for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with("iox2_") {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-    }
-}
+/// Isolated environment: the on-demand helper sets unique MEDIASERVO_FRAMEBUS_ROOT/PREFIX,
+/// so tests never delete global /tmp/iceoryx2 or /dev/shm/iox2_* residue.
 
 fn ws_url() -> String {
     std::env::var("SFU_E2E_WS_URL").unwrap_or_else(|_| {
@@ -81,15 +72,14 @@ fn bad_args_exit_2_with_usage() {
     }
 }
 
-/// I1 review: fps != 30 must be rejected at startup (the push encoder is built for 30fps, a PIT-64-class
-/// rate-control mismatch). Pure config-validation path - the fps check precedes token/signaling, no server needed.
+/// Invalid fps (0) must be rejected at startup by config validation before token/signaling.
 #[test]
-fn rejects_non_30_fps_with_clear_error() {
+fn rejects_zero_fps_with_clear_error() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
     std::fs::write(
         &cfg_path,
-        "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    fps: 25\nstreams:\n  - id: \"s0\"\n    source: \"cam0\"\n",
+        "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    fps: 0\nstreams:\n  - id: \"s0\"\n    source: \"cam0\"\n",
     )
     .expect("write host.yaml");
     let tok_path = dir.path().join("t.token");
@@ -105,10 +95,10 @@ fn rejects_non_30_fps_with_clear_error() {
         ])
         .output()
         .expect("spawn host-streamer");
-    assert_eq!(out.status.code(), Some(1), "fps=25 should exit 1");
+    assert_eq!(out.status.code(), Some(1), "invalid fps should exit 1");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("fps"), "should name the fps field, got: {stderr}");
-    assert!(stderr.contains("25"), "should contain the actual value 25, got: {stderr}");
+    assert!(stderr.contains('0'), "should contain the actual invalid value 0, got: {stderr}");
 }
 
 /// Read the child process log (stdout+stderr merged into one file).
@@ -209,7 +199,6 @@ fn admin_rooms() -> serde_json::Value {
 #[tokio::test]
 async fn streamer_pushes_through_gateway_to_server() {
     let _guard = ROOM_E2E_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    cleanup_iceoryx();
     let _url = ws_url();
     let dir = tempfile::tempdir().expect("tempdir");
     let pid = std::process::id();
@@ -323,7 +312,6 @@ async fn streamer_pushes_through_gateway_to_server() {
 #[tokio::test]
 async fn two_streamers_share_one_vehicle_session() {
     let _guard = ROOM_E2E_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    cleanup_iceoryx();
     let _url = ws_url();
     let dir = tempfile::tempdir().expect("tempdir");
     let pid = std::process::id();
@@ -335,10 +323,7 @@ async fn two_streamers_share_one_vehicle_session() {
     std::fs::write(
         &cfg_path,
         format!(
-            "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    fps: 30\n\
-              - id: \"cam1\"\n    mode: \"generator\"\n    fps: 30\n\
-             streams:\n  - id: \"{s0}\"\n    source: \"cam0\"\n    codec: \"vp8\"\n\
-              - id: \"{s1}\"\n    source: \"cam1\"\n    codec: \"vp8\"\n"
+            "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    fps: 30\n  - id: \"cam1\"\n    mode: \"generator\"\n    fps: 30\nstreams:\n  - id: \"{s0}\"\n    source: \"cam0\"\n    codec: \"vp8\"\n  - id: \"{s1}\"\n    source: \"cam1\"\n    codec: \"vp8\"\n"
         ),
     )
     .expect("write host.yaml");

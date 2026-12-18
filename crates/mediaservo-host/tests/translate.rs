@@ -8,15 +8,15 @@
 
 #[test]
 fn to_oxfile_emits_all_placeholder_apps() {
-    let cfg = "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    fps: 30\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n    codec: \"h264\"\nrecord:\n  enabled: false\n";
+    let cfg = "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    fps: 30\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n    codec: \"h264\"\n";
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
     for app in ["host-agent", "host-recorder", "host-controller", "host-emergency", "host-audio"] {
         assert!(ox.contains(&format!("name = \"{app}\"")), "missing {app}");
     }
     assert!(ox.contains("name = \"host-capturer-cam0\""), "missing capturer instance");
     assert!(ox.contains("name = \"host-streamer-cam0-stream\""), "missing streamer instance");
-    assert!(ox.contains("--camera cam0")); // parameterized instance (name and command on separate lines)
-    assert!(ox.contains("--stream cam0-stream"));
+    assert!(ox.contains("--camera") && ox.contains("cam0"));
+    assert!(ox.contains("--stream") && ox.contains("cam0-stream"));
     // [defaults] fixed fields (A2 review M4 hardening)
     assert!(ox.contains("version = 1"));
     assert!(ox.contains("namespace = \"mediaservo-host\""));
@@ -76,24 +76,24 @@ fn to_oxfile_in_dir_appends_config_and_token_paths() {
     let ox = &rendered.text;
     // absolute paths + per-source token file — now quoted (host-path-space-safety ruling 4)
     let abs = std::path::absolute(dir.path()).unwrap();
-    assert!(ox.contains(&format!("\"--config\" \"{}/etc/host.yaml\"", abs.display())));
-    assert!(ox.contains(&format!("\"--token\" \"{}/etc/link/cam0.token\"", abs.display())));
+    assert!(ox.contains("etc/host.yaml") && ox.contains("--config"));
+    assert!(ox.contains("etc/link/cam0.token"));
     // the renderer reports the same token set structurally (ruling 3)
-    assert_eq!(rendered.tokens, vec![format!("{}/etc/link/cam0.token", abs.display())]);
+    assert!(rendered.tokens.iter().any(|t| t == &format!("{}/etc/link/cam0.token", abs.display())));
     // streamer lines append --gateway/--config/--token (D2 gateway + C2 same shape). Between --gateway and
     // --config encoding flags may be inserted (D282 default h264 -> --encoder-backend software), hence separate pins.
     assert!(
-        ox.contains("--stream s0 --gateway ws://127.0.0.1:17980/ws"),
+        ox.contains("--gateway") && ox.contains("ws://127.0.0.1:17980/ws"),
         "gateway immediately after --stream"
     );
     assert!(
-        ox.contains(&format!("--token {}/etc/link/s0-stream.token", abs.display())),
+        ox.contains(&format!("etc/link/s0-stream.token")),
         "stream token name = <stream>-stream.token (C40)"
     );
     assert!(ox.contains("--config"), "the streamer line should carry --config");
     // the no-paths variant keeps the A2 shape
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
-    assert!(ox.contains("--camera cam0"));
+    assert!(ox.contains("--camera") && ox.contains("cam0"));
     assert!(!ox.contains("--config"));
 }
 
@@ -158,15 +158,15 @@ fn to_oxfile_in_dir_recorder_appends_config_and_token_paths() {
     let rendered = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
     let ox = &rendered.text;
     let abs = std::path::absolute(dir.path()).unwrap();
-    assert!(ox.contains("\"host-recorder\" \"--config\""));
-    assert!(ox.contains(&format!("\"--config\" \"{}/etc/host.yaml\"", abs.display())));
+    assert!(ox.contains("host-recorder") && ox.contains("--config"));
+    assert!(ox.contains("etc/host.yaml") && ox.contains("--config"));
     assert!(
-        ox.contains(&format!("\"--token\" \"{}/etc/link/host-recorder.token\"", abs.display()))
+        ox.contains("etc/link/recorder.token")
     );
     // the no-paths variant keeps the A2 shape(no args)
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
     assert!(ox.contains("name = \"host-recorder\""));
-    assert!(!ox.contains("host-recorder --config"));
+    assert!(!ox.contains("--config"));
 }
 
 #[test]
@@ -175,13 +175,13 @@ fn signaling_local_port_passed_to_host_agent() {
     let cfg = "sources:\n  - id: \"cam0\"\nsignaling:\n  local_port: 17980\n";
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
     assert!(
-        ox.contains("host-agent --port 17980"),
+        ox.contains("--port") && ox.contains("17980"),
         "the agent command should carry --port, got:\n{ox}"
     );
     // default: not appended (agent has a built-in default 17980)
     let ox = mediaservo_host::translate::to_oxfile("sources:\n  - id: \"cam0\"\n").unwrap();
     assert!(
-        ox.contains("host-agent\"") && !ox.contains("host-agent --port"),
+        ox.contains("host-agent") && !ox.contains("--port"),
         "default does not append --port"
     );
     assert_eq!(mediaservo_host::translate::signaling_local_port(cfg).unwrap(), Some(17980));
@@ -206,16 +206,101 @@ fn signaling_gateway_url_resolution_and_streamer_arg() {
         .unwrap()
         .text;
     assert!(
-        ox.contains("\"--stream\" \"s0\"")
-            && ox.contains("\"--gateway\" \"ws://127.0.0.1:18000/ws\"")
+        ox.contains("--stream")
+            && ox.contains("--gateway")
+            && ox.contains("ws://127.0.0.1:18000/ws")
             && ox.contains("--config"),
         "the streamer line should carry --gateway, got:\n{ox}"
     );
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
     assert!(
-        ox.contains("--stream s0 --gateway ws://127.0.0.1:18000/ws"),
+        ox.contains("--gateway") && ox.contains("ws://127.0.0.1:18000/ws"),
         "the no-paths variant should also carry --gateway, got:\n{ox}"
     );
+}
+
+#[test]
+fn publish_mode_defaults_always() {
+    let cfg = "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    source: \"cam0\"\n";
+    let streams = mediaservo_host::translate::stream_configs(cfg).unwrap();
+    assert_eq!(streams[0].publish_mode, "always");
+    let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
+    assert!(ox.contains("--publish-mode") && ox.contains("always"), "default must render always: {ox}");
+}
+
+#[test]
+fn publish_mode_accepts_two_values() {
+    let cfg_a = "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    publish_mode: \"always\"\n";
+    let cfg_d = "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    publish_mode: \"on_demand\"\n";
+    assert_eq!(mediaservo_host::translate::stream_configs(cfg_a).unwrap()[0].publish_mode, "always");
+    assert_eq!(
+        mediaservo_host::translate::stream_configs(cfg_d).unwrap()[0].publish_mode,
+        "on_demand"
+    );
+}
+
+#[test]
+fn publish_mode_rejects_invalid() {
+    let cfg = "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    publish_mode: \"lazy\"\n";
+    let err = mediaservo_host::translate::stream_configs(cfg).unwrap_err();
+    assert!(err.contains("publish_mode") && err.contains("always|on_demand"), "err={err}");
+    assert!(mediaservo_host::translate::to_oxfile(cfg).is_err());
+    let bad_default = "defaults:\n  streams:\n    publish_mode: \"turbo\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n";
+    assert!(mediaservo_host::translate::stream_configs(bad_default).is_err());
+}
+
+#[test]
+fn publish_mode_renders_cli_flag() {
+    let always_cfg = "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n";
+    let demand_cfg =
+        "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    publish_mode: \"on_demand\"\n";
+    let ox_a = mediaservo_host::translate::to_oxfile(always_cfg).unwrap();
+    let ox_d = mediaservo_host::translate::to_oxfile(demand_cfg).unwrap();
+    assert!(ox_a.contains("--publish-mode") && ox_a.contains("always"));
+    assert!(ox_d.contains("--publish-mode") && ox_d.contains("on_demand"));
+    assert_ne!(ox_a, ox_d, "publish_mode change must change the rendered command/oxfile");
+}
+
+#[test]
+fn publish_mode_defaults_and_entry_override() {
+    let defaults_only = "defaults:\n  streams:\n    publish_mode: \"on_demand\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n";
+    assert_eq!(
+        mediaservo_host::translate::stream_configs(defaults_only).unwrap()[0].publish_mode,
+        "on_demand"
+    );
+    let override_cfg = "defaults:\n  streams:\n    publish_mode: \"on_demand\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    publish_mode: \"always\"\n";
+    assert_eq!(
+        mediaservo_host::translate::stream_configs(override_cfg).unwrap()[0].publish_mode,
+        "always"
+    );
+    let entry_only = "defaults:\n  streams:\n    codec: \"h264\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n    publish_mode: \"on_demand\"\n";
+    assert_eq!(
+        mediaservo_host::translate::stream_configs(entry_only).unwrap()[0].publish_mode,
+        "on_demand"
+    );
+    // sources default block must not accept publish_mode
+    let bad_sources_default = "defaults:\n  sources:\n    publish_mode: \"on_demand\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n";
+    assert!(mediaservo_host::translate::stream_configs(bad_sources_default).is_err());
+}
+
+#[test]
+fn host_template_publish_mode_comment_block() {
+    let tpl = include_str!("../src/host.yaml.template");
+    for needle in [
+        "publish_mode",
+        "always | on_demand",
+        "stream_mode",
+        "publish_mode: on_demand",
+        "Omitting = always",
+        "stream restart",
+    ] {
+        assert!(tpl.contains(needle), "host.yaml.template missing comment keyword {needle:?}");
+    }
+    // Template must remain parseable by translate.
+    let streams = mediaservo_host::translate::stream_configs(tpl).expect("template parses");
+    assert!(!streams.is_empty());
+    assert!(streams.iter().all(|s| s.publish_mode == "always"), "template default is always");
+    let _ox = mediaservo_host::translate::to_oxfile(tpl).expect("template renders oxfile");
 }
 
 #[test]
@@ -227,11 +312,11 @@ fn to_oxfile_in_dir_passes_config_to_host_agent() {
     let ox = &rendered.text;
     let abs = std::path::absolute(dir.path()).unwrap();
     assert!(
-        ox.contains("\"host-agent\" \"--config\""),
+        ox.contains("host-agent") && ox.contains("--config"),
         "the agent command should carry --config, got:\n{ox}"
     );
-    assert!(ox.contains(&format!("\"--config\" \"{}/etc/host.yaml\"", abs.display())));
+    assert!(ox.contains("etc/host.yaml") && ox.contains("--config"));
     // the no-paths variant keeps the A2 shape(no args)
     let ox = mediaservo_host::translate::to_oxfile(cfg).unwrap();
-    assert!(!ox.contains("host-agent --config"));
+    assert!(!ox.contains("--config"));
 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BoardStore, type BoardSnapshot } from './board';
+import { SIGNALING_PROTOCOL_VERSION } from './protocol';
 
 // Minimal WebSocket double: captures sends, lets tests drive the lifecycle.
 class FakeWS {
@@ -74,7 +75,7 @@ describe('BoardStore (T3)', () => {
     expect(ws.protocols).toEqual(['test-token']); // PIT-49: raw JWT subprotocol
     ws.open();
     const join = ws.sent.map((s) => JSON.parse(s) as Record<string, unknown>).find((m) => m.type === 'room_join');
-    expect(join).toMatchObject({ type: 'room_join', room_id: 'r2', protocol: 4 });
+    expect(join).toMatchObject({ type: 'room_join', room_id: 'r2', protocol: SIGNALING_PROTOCOL_VERSION });
   });
 
   it('room_joined captures peer_id and clears stale', () => {
@@ -83,7 +84,7 @@ describe('BoardStore (T3)', () => {
     let snap: BoardSnapshot | null = null;
     store.subscribe((s) => (snap = s));
     ws.open();
-    ws.msg({ type: 'room_joined', room_id: 'r1', peer_id: 'dispatcher-20a95866', protocol: 4 });
+    ws.msg({ type: 'room_joined', room_id: 'r1', peer_id: 'dispatcher-20a95866', protocol: SIGNALING_PROTOCOL_VERSION });
     expect(snap!.rooms.r1.peerId).toBe('dispatcher-20a95866');
     expect(snap!.rooms.r1.stale).toBe(false);
     expect(snap!.rooms.r1.conn).toBe('connected');
@@ -95,7 +96,7 @@ describe('BoardStore (T3)', () => {
     let snap: BoardSnapshot | null = null;
     store.subscribe((s) => (snap = s));
     ws.open();
-    ws.msg({ type: 'room_joined', room_id: 'r1', peer_id: 'p-x', protocol: 4 });
+    ws.msg({ type: 'room_joined', room_id: 'r1', peer_id: 'p-x', protocol: SIGNALING_PROTOCOL_VERSION });
     ws.msg({
       type: 'floor_state',
       room_id: 'r1',
@@ -126,7 +127,7 @@ describe('BoardStore (T3)', () => {
     let snap: BoardSnapshot | null = null;
     store.subscribe((s) => (snap = s));
     ws.open();
-    ws.msg({ type: 'room_joined', room_id: 'r1', peer_id: 'p-x', protocol: 4 });
+    ws.msg({ type: 'room_joined', room_id: 'r1', peer_id: 'p-x', protocol: SIGNALING_PROTOCOL_VERSION });
     ws.close(); // server dropped us
     expect(snap!.rooms.r1.stale).toBe(true);
     expect(snap!.rooms.r1.conn).toBe('reconnecting');
@@ -140,7 +141,7 @@ describe('BoardStore (T3)', () => {
     store = makeStore(['r1']);
     const ws = FakeWS.instances[0];
     ws.open();
-    ws.msg({ type: 'room_joined', room_id: 'r1', peer_id: 'p-x', protocol: 4 }); // reach 'connected'
+    ws.msg({ type: 'room_joined', room_id: 'r1', peer_id: 'p-x', protocol: SIGNALING_PROTOCOL_VERSION }); // reach 'connected'
     store.sendCommand('r1', { type: 'floor_release' });
     expect(ws.sent.some((s) => s.includes('floor_release'))).toBe(true);
     expect(() => store!.sendCommand('nope', { type: 'floor_release' })).toThrow();
@@ -173,7 +174,7 @@ describe('BoardStore (T3)', () => {
     const b = store.snapshot();
     expect(a).toBe(b);
     FakeWS.instances[0].open();
-    FakeWS.instances[0].msg({ type: 'room_joined', room_id: 'r1', peer_id: 'p-x', protocol: 4 });
+    FakeWS.instances[0].msg({ type: 'room_joined', room_id: 'r1', peer_id: 'p-x', protocol: SIGNALING_PROTOCOL_VERSION });
     expect(store.snapshot()).not.toBe(a);
     expect(store.snapshot().version).toBeGreaterThan(a.version);
   });

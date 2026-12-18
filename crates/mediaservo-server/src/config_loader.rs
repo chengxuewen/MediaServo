@@ -13,7 +13,10 @@ pub fn load_static_server_config(raw: &str) -> Result<ServerConfig, String> {
     let doc: serde_yaml::Value =
         serde_yaml::from_str(raw).map_err(|e| format!("YAML parse error: {e}"))?;
     let static_doc = mediaservo_diag::config::strip_diag_runtime(&doc);
-    serde_yaml::from_value(static_doc).map_err(|e| format!("YAML parse error: {e}"))
+    let cfg: ServerConfig =
+        serde_yaml::from_value(static_doc).map_err(|e| format!("YAML parse error: {e}"))?;
+    cfg.demand.validate().map_err(|e| format!("Config validation error: {e}"))?;
+    Ok(cfg)
 }
 
 #[cfg(test)]
