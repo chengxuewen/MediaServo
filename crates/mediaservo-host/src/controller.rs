@@ -762,7 +762,7 @@ pub async fn control_loop(
         });
     }
 
-    println!("controller ready: room={} labels={}", signal.room_id(), cfg.labels.join(","));
+    tracing::info!("controller ready: room={} labels={}", signal.room_id(), cfg.labels.join(","));
 
     let mut exit_code: u8 = 0;
     'run: loop {

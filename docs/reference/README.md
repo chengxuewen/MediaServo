@@ -9,7 +9,8 @@
 
 | Document | Content |
 |----------|---------|
-| `diag-channels.md` | **Channel/field registry** — host + server diagnostic field schemas (`/diag/system`, `/diag/gpu`, `/diag/process`, `/diag/media`, `/diag/rtp`, `/diag/event`, `/diag/log/*`, plus server `/diag/rooms`, `/diag/sfu`, `/diag/audit`, `/diag/cred`, `/diag/room/<id>`). Single source for channel fields; plan does not duplicate |
+| `diag-channels.md` | **Channel/field registry** — host + server diagnostic field schemas (`/diag/system`, `/diag/gpu`, `/diag/process`, `/diag/media/stream`, `/diag/media/source`, `/diag/rtp`, `/diag/event`, aggregated `/diag/log`, plus server `/diag/rooms`, `/diag/sfu`, `/diag/audit`, `/diag/cred`, `/diag/room/<id>`). Single source for channel fields; plan does not duplicate |
+| `logging.md` | **Logging contract** — daemon structured logs vs CLI output boundary, initialization matrix/order, level semantics (R4), plain-text fallback, raw-print allowlist, credential rule, gate checks |
 
 ### 🌐 WebRTC module — `webrtc/`
 | Document | Content |
@@ -52,6 +53,8 @@
 | `scripts/check-bindings-fresh.selftest.sh` | Quick gate (`all-gates.sh`): self-check for `check-bindings-fresh.sh` |
 | `scripts/e2e-server-diag.sh` | Full gate (`all-gates.sh --full`): Phase S synthetic disconnect drill; needs python `mcap` (or `DIAG_PYTHON`) |
 | `scripts/e2e-deliver-diag.sh` | Full gate (`all-gates.sh --full`): diag package/upgrade/roster/uninstall delivery check |
+| `scripts/e2e-foxglove-bridge.sh` | Full gate (`all-gates.sh --full`) + CI `test-diag-e2e`: live host-diag Foxglove bridge WebSocket + Python `jsonschema` validation of all 8 `/diag/*` channels; disabled/invalid-config/slow-client legs |
+| `scripts/check-daemon-logging.selftest.sh` | Quick gate (`all-gates.sh`): red/green self-test for the daemon raw-print clippy deny (`docs/reference/logging.md`) |
 
 ### Other living references (root)
 | Document | Content |

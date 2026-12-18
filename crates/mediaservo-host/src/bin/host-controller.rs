@@ -16,6 +16,8 @@
 //! Failure semantics (C15 + PIT-87 self-heal convention): signaling disconnect / ICE Failed /
 //! setup failure → log and exit 1; deployment-side restart_policy=always relaunches.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -105,10 +107,7 @@ async fn main() -> ExitCode {
     let tee = mediaservo_host::init_logging("controller");
     let args = match parse_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => fail_exit(&e, 2),
     };
     // Blackbox log channel (2026-12-11): attach the tee so this process's logs
     // reach diag (Control carries the diag/log publish right as of the
@@ -134,7 +133,7 @@ async fn main() -> ExitCode {
     {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("controller: signaling connect failed (retries exhausted): {e}");
+            tracing::error!("controller: signaling connect failed (retries exhausted): {e}");
             return ExitCode::from(1);
         }
     };
@@ -164,6 +163,7 @@ async fn main() -> ExitCode {
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)

@@ -184,10 +184,17 @@ async fn capturer_publishes_i420_frames_to_framebus() {
     // ready line (evidence startup completed)
     let mut out = String::new();
     log.reopen().expect("reopen log").read_to_string(&mut out).expect("read log");
-    assert!(out.contains("capturer ready"), "stdout missing the ready line, got: {out:?}");
+    let ready_line = out
+        .lines()
+        .find(|line| line.contains("capturer ready"))
+        .unwrap_or_else(|| panic!("stdout missing the ready line, got: {out:?}"));
+    let ready: serde_json::Value =
+        serde_json::from_str(ready_line).expect("ready line must be structured tracing JSON");
+    let ready_msg = ready["fields"]["message"].as_str().unwrap_or_default();
+    assert_eq!(ready["level"], "INFO", "ready line must carry INFO level: {ready}");
     assert!(
-        out.contains("source=generator"),
-        "the ready line should identify the generator source, got: {out:?}"
+        ready_msg.contains("source=generator"),
+        "the ready line should identify the generator source, got: {ready}"
     );
 
     // SIGTERM -> graceful exit (exit code 0)

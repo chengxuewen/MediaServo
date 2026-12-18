@@ -3,7 +3,7 @@
 # Starts a real no-SFU server process + real server-diag, drives a synthetic
 # auth-failure/auth-success pair (login failure then success -> audit events +
 # credential telemetry), and asserts one closed mcap slice contains aligned
-# /diag/audit, /diag/sfu, /diag/log/server and /diag/system channels.
+# /diag/audit, /diag/sfu, aggregated foxglove.Log /diag/log and /diag/system channels.
 # Real field call-drop replay remains a target-machine item.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -116,32 +116,65 @@ if [ -z "$SLICE" ]; then
 fi
 
 "$PY" - "$SLICE" "$FIRST_SLICE" <<'PYEOF'
+import json
 import sys
 from mcap.reader import make_reader
 
-def read_topics(path):
+def read_info(path):
     topics = {}
+    log_schema = None
+    log_payloads = []
     with open(path, "rb") as f:
         r = make_reader(f)
         for schema, channel, msg in r.iter_messages():
             topics.setdefault(channel.topic, 0)
             topics[channel.topic] += 1
-    return topics
+            if channel.topic == "/diag/log":
+                if schema is not None:
+                    log_schema = (schema.name, schema.encoding)
+                log_payloads.append(json.loads(msg.data))
+    return topics, log_schema, log_payloads
 
 path, first_path = sys.argv[1], sys.argv[2]
-topics = read_topics(path)
-first_topics = read_topics(first_path)
+topics, log_schema, log_payloads = read_info(path)
+first_topics, first_log_schema, first_log_payloads = read_info(first_path)
 print("slice channels:", sorted(topics))
 print("barrier slice channels:", sorted(first_topics))
 # Post-request events must be on the post-request slice; /diag/sfu is 0.1 Hz
 # (initial publish only), so accept it on either the barrier or the selected slice.
-required = ["/diag/system", "/diag/audit", "/diag/log/server"]
+required = ["/diag/system", "/diag/audit", "/diag/log"]
 missing = [t for t in required if t not in topics]
 if "/diag/sfu" not in topics and "/diag/sfu" not in first_topics:
     missing.append("/diag/sfu")
 if missing:
     print("FAIL: missing channels:", missing)
     sys.exit(1)
+if "/diag/log/server" in topics or "/diag/log/server" in first_topics:
+    print("FAIL: legacy per-role log channel still present")
+    sys.exit(1)
+if log_schema is None:
+    log_schema = first_log_schema
+if log_schema != ("foxglove.Log", "jsonschema"):
+    print("FAIL: /diag/log schema:", log_schema)
+    sys.exit(1)
+log_records = log_payloads or first_log_payloads
+if not log_records:
+    print("FAIL: no /diag/log records")
+    sys.exit(1)
+for record in log_records:
+    ts = record.get("timestamp")
+    if not (
+        isinstance(ts, dict)
+        and isinstance(ts.get("sec"), int)
+        and isinstance(ts.get("nsec"), int)
+        and isinstance(record.get("level"), int)
+        and isinstance(record.get("message"), str)
+        and isinstance(record.get("name"), str)
+        and isinstance(record.get("file"), str)
+        and isinstance(record.get("line"), int)
+    ):
+        print("FAIL: /diag/log payload does not match foxglove.Log:", record)
+        sys.exit(1)
 if topics.get("/diag/cred", 0) < 1:
     print("WARN: no /diag/cred recorded")
 print("OK: synthetic drill timeline channels aligned in", path)

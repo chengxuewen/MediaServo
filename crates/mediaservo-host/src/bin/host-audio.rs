@@ -14,6 +14,8 @@
 //!    packets — bytes>0 pending fix)
 //! 6. SIGTERM / `--duration` → graceful exit 0 (C15: failures visible, deployment restart_policy relaunches)
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use mediaservo_common::path_safe;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -429,10 +431,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let tee = mediaservo_host::init_logging("audio");
     let args = match parse_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return Ok(ExitCode::from(2));
-        }
+        Err(e) => fail_exit(&e, 2),
     };
     // Blackbox log channel (2026-12-11): the tee was bound to `_tee` and never
     // attached, so this process's logs never reached diag. audio is not a bus
@@ -573,6 +572,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)

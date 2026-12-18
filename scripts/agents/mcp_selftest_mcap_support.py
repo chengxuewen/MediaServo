@@ -21,8 +21,8 @@ FIXTURES = ROOT / "scripts" / "fixtures" / "mcap"
 TMP_BASE = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None
 
 SPARSE_CHANNELS = [
-    {"id": 7, "topic": "/written/a", "message_encoding": "application/json"},
-    {"id": 9, "topic": "/written/b", "message_encoding": "application/json"},
+    {"id": 7, "topic": "/written/a", "message_encoding": "json"},
+    {"id": 9, "topic": "/written/b", "message_encoding": "json"},
 ]
 SPARSE_MESSAGES = [
     {"channel_id": 7, "log_time_ns": 1000, "sequence": 1,
@@ -71,6 +71,16 @@ def make_mcap(path, channels, messages, compression=CompressionType.LZ4, **kwarg
             ids[topic] = writer.register_channel(topic, encoding, 0)
         for topic, log_time, payload in messages:
             writer.add_message(ids[topic], log_time, payload, log_time, 0)
+        writer.finish()
+
+
+def make_schema_mcap(path, topic, schema_name, schema_encoding, payload):
+    with open(path, "wb") as handle:
+        writer = Writer(handle, compression=CompressionType.LZ4)
+        writer.start()
+        schema_id = writer.register_schema(schema_name, schema_encoding, b"{}")
+        channel_id = writer.register_channel(topic, "json", schema_id)
+        writer.add_message(channel_id, 100, payload, 100, 0)
         writer.finish()
 
 
@@ -183,11 +193,6 @@ class Context:
         self.extra_clients = []
         self.client = None
 
-    def add_client(self, env):
-        client = McpClient(env)
-        self.extra_clients.append(client)
-        return client
-
 
 def verify_fixture_hashes():
     sums_path = FIXTURES / "SHA256SUMS"
@@ -252,7 +257,7 @@ def _derive_damaged(read_root, outside, tmp, data):
 def _derive_synthetic(read_root):
     make_mcap(
         read_root / "no-summary.mcap",
-        [("/no-summary", "application/json")],
+        [("/no-summary", "json")],
         [("/no-summary", 100, b'{"no_summary":true}')],
         repeat_channels=False,
         repeat_schemas=False,
@@ -262,12 +267,12 @@ def _derive_synthetic(read_root):
     )
     make_mcap(
         read_root / "bad-json.mcap",
-        [("/bad-json", "application/json")],
+        [("/bad-json", "json")],
         [("/bad-json", 100, b"not json")],
     )
     make_mcap(
         read_root / "bad-utf8.mcap",
-        [("/bad-utf8", "application/json")],
+        [("/bad-utf8", "json")],
         [("/bad-utf8", 100, b"\xff\xfe")],
     )
     make_mcap(
@@ -275,13 +280,34 @@ def _derive_synthetic(read_root):
         [("/non-json", "application/x-custom")],
         [("/non-json", 100, b"\x00\xff")],
     )
+    make_schema_mcap(
+        read_root / "log-schema-name-bad.mcap",
+        "/diag/log",
+        "other.Log",
+        "jsonschema",
+        b'{"message":"wrong schema name"}',
+    )
+    make_schema_mcap(
+        read_root / "log-schema-encoding-bad.mcap",
+        "/diag/log",
+        "foxglove.Log",
+        "protobuf",
+        b'{"message":"wrong schema encoding"}',
+    )
+    make_schema_mcap(
+        read_root / "log-schema-ok.mcap",
+        "/diag/log",
+        "foxglove.Log",
+        "jsonschema",
+        b'{"message":"valid schema"}',
+    )
     many_messages = [
         ("/synthetic/a", 1000 + index * 10, json.dumps({"i": index}).encode())
         for index in range(250)
     ]
     make_mcap(
         read_root / "many-250.mcap",
-        [("/synthetic/a", "application/json")],
+        [("/synthetic/a", "json")],
         many_messages,
         chunk_size=4096,
     )
@@ -291,7 +317,7 @@ def _derive_synthetic(read_root):
     ]
     make_mcap(
         read_root / "medium.mcap",
-        [("/medium/a", "application/json")],
+        [("/medium/a", "json")],
         medium_messages,
         chunk_size=8192,
     )

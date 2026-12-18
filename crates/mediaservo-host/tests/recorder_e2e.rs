@@ -114,6 +114,19 @@ fn wait_for(log: &tempfile::NamedTempFile, needle: &str) {
     wait_for_secs(log, needle, 10);
 }
 
+/// Assert the tracing JSON line whose message contains `needle` carries `level`.
+fn assert_json_level(log: &tempfile::NamedTempFile, needle: &str, expected: &str) {
+    let text = read_log(log);
+    let event = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["fields"]["message"].as_str().is_some_and(|m| m.contains(needle)))
+        .unwrap_or_else(|| {
+            panic!("no tracing JSON event with message containing {needle:?}, log:\n{text}")
+        });
+    assert_eq!(event["level"], expected, "level mismatch for {needle:?}: {event}");
+}
+
 /// ffprobe single-value query (ffprobe on PATH from the pixi run environment).
 fn ffprobe(args: &[&str]) -> String {
     let out = Command::new("ffprobe")
@@ -184,6 +197,7 @@ async fn recorder_writes_mp4_from_capturer_frames() {
         .spawn()
         .expect("spawn host-recorder");
     wait_for(&rec_log, "recorder ready");
+    assert_json_level(&rec_log, "recorder ready", "INFO");
 
     // record ~2.5s -> SIGTERM -> flush + trailer finalize
     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -273,6 +287,7 @@ async fn recorder_survives_missing_capturer_and_resumes() {
         .expect("spawn host-recorder");
     let _kill_on_drop = KillOnDrop(recorder.id()); // no orphan process on panic
     wait_for(&rec_log, "recorder ready");
+    assert_json_level(&rec_log, "recorder ready", "INFO");
 
     // the no-frame stall warning must appear (10s without frames + throttling -> ~10-11s; allow a 20s window)
     wait_for_secs(&rec_log, "no frames", 20);

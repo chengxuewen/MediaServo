@@ -13,3 +13,7 @@ Small deterministic fixtures for the `local-mcap` MCP selftest. Hashes live in
 Damaged and no-summary variants used by the selftest are derived in a temporary
 directory from `data-2ch.mcap` or generated with the pinned Python `mcap` writer;
 they are never committed.
+
+Note: the committed snapshots above predate the 2026-12-17 single-slice merge
+(host-diag now writes self samples, logs, and media/rtp into one `.mcap` and no
+longer emits `-log-` siblings); they remain fixed legacy fixtures.

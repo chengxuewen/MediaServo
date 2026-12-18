@@ -20,6 +20,8 @@
 //! session error → log and exit 1; deployment-side restart_policy=always relaunches.
 //! Audit file unwritable → exit 2 at startup (cannot run without strong audit).
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -200,10 +202,7 @@ async fn main() -> ExitCode {
     let tee = mediaservo_host::init_logging("emergency");
     let (gateway, audit_path, token, config) = match parse_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => fail_exit(&e, 2),
     };
     // Blackbox log channel (2026-12-11): the tee was bound to `_tee` and never
     // attached, so this process's logs never reached diag. emergency is not a
@@ -217,7 +216,7 @@ async fn main() -> ExitCode {
     let actuator: Arc<dyn EmergencyActuator> = match StubEmergencyActuator::new(&audit_path) {
         Ok(a) => Arc::new(a),
         Err(e) => {
-            eprintln!("emergency: {e}");
+            tracing::error!("emergency: {e}");
             return ExitCode::from(2);
         }
     };
@@ -229,7 +228,7 @@ async fn main() -> ExitCode {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("emergency: SIGUSR1 registration failed: {e}");
+                tracing::error!("emergency: SIGUSR1 registration failed: {e}");
                 return ExitCode::from(1);
             }
         };
@@ -239,7 +238,7 @@ async fn main() -> ExitCode {
         match SignalClient::new_gateway(&gateway, SRC, ROOM, PeerRole::Host).connect().await {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("emergency: signaling connect failed: {e}");
+                tracing::error!("emergency: signaling connect failed: {e}");
                 return ExitCode::from(1);
             }
         };
@@ -250,7 +249,7 @@ async fn main() -> ExitCode {
     let pc = match factory.create_peer_connection(RTCConfiguration::default()).await {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("emergency: create_peer_connection failed: {e}");
+            tracing::error!("emergency: create_peer_connection failed: {e}");
             return ExitCode::from(1);
         }
     };
@@ -258,7 +257,7 @@ async fn main() -> ExitCode {
     // ICE candidate uplink channel (sync callback thread → async send in main loop)
     let (ice_tx, mut ice_rx) = mpsc::unbounded_channel::<RTCIceCandidate>();
     if let Err(e) = setup_pc(&pc, actuator.clone(), ice_tx).await {
-        eprintln!("emergency: {e}");
+        tracing::error!("emergency: {e}");
         return ExitCode::from(1);
     }
 
@@ -275,18 +274,18 @@ async fn main() -> ExitCode {
     let offer = match pc.create_offer(&Default::default()).await {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("emergency: create_offer failed: {e}");
+            tracing::error!("emergency: create_offer failed: {e}");
             return ExitCode::from(1);
         }
     };
     if let Err(e) = pc.set_local_description(&offer).await {
-        eprintln!("emergency: set_local_description failed: {e}");
+        tracing::error!("emergency: set_local_description failed: {e}");
         return ExitCode::from(1);
     }
     let offer_json = match serde_json::to_string(&offer) {
         Ok(j) => j,
         Err(e) => {
-            eprintln!("emergency: serialize offer failed: {e}");
+            tracing::error!("emergency: serialize offer failed: {e}");
             return ExitCode::from(1);
         }
     };
@@ -294,7 +293,7 @@ async fn main() -> ExitCode {
         .send(SignalingMessage::Sdp { room_id: ROOM.into(), target: None, sdp: offer_json })
         .await
     {
-        eprintln!("emergency: send offer failed: {e}");
+        tracing::error!("emergency: send offer failed: {e}");
         return ExitCode::from(1);
     }
     tracing::info!("offer sent (awaiting cockpit answer)");
@@ -305,7 +304,7 @@ async fn main() -> ExitCode {
     let mut signal_events = signal.events();
     let mut exit_code: u8 = 0;
 
-    println!(
+    tracing::info!(
         "emergency ready: gateway={gateway} room={ROOM} label=emergency audit={}",
         audit_path.display()
     );
@@ -315,7 +314,7 @@ async fn main() -> ExitCode {
             sig = shutdown_signal() => match sig {
                 Ok(()) => break 'run,
                 Err(e) => {
-                    eprintln!("emergency: signal handling failed: {e}");
+                    tracing::error!("emergency: signal handling failed: {e}");
                     exit_code = 1;
                     break 'run;
                 }
@@ -427,6 +426,7 @@ async fn main() -> ExitCode {
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)

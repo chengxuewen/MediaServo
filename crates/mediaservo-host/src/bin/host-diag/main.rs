@@ -16,30 +16,33 @@
 //! B2-4 wires the fd takeover into init_logging (ruling-8 boundary) and
 //! the oxfile/roster faces (text paths for janitor/warden).
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use mediaservo_common::path_safe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig};
+use mediaservo_diag::config::{DiagConfig, DiagRuntimeConfig, FoxgloveBridgeConfig};
 use mediaservo_diag::export::{BUNDLE_RETENTION_SECS, ExportOptions, SnapshotProfile};
 use mediaservo_diag::export_worker::{ExportEvent, ExportWorker};
 use mediaservo_diag::janitor::JanitorParams;
 use mediaservo_diag::metadata::{
     CONFIG_ATTACHMENT_MEDIA_TYPE, CONFIG_ATTACHMENT_NAME, host_metadata, redact_yaml_secrets,
 };
-use mediaservo_diag::recorder::RecordContext;
 use mediaservo_diag::sampler::{DEFAULT_EXTERNAL_TOP_N, ProcessSampleConfig};
 use mediaservo_diag::slice::SliceMeta;
 
+mod foxglove_bridge;
 mod tasks;
+use foxglove_bridge::FoxgloveBridge;
 use mediaservo_diag::trigger::{EventQueue, SliceLockOutcome, TriggerEngine};
 use mediaservo_diag::warden::WardenParams;
 use mediaservo_diag::watch::RuntimeWatch;
 use tasks::{
-    DrainCtx, JanitorCtx, PollCtx, WardenCtx, poll_slice_window, run_warden, spawn_drain_task,
-    spawn_janitor,
+    JanitorCtx, PollCtx, SliceWindowCtx, WardenCtx, poll_slice_window, run_warden, spawn_janitor,
+    spawn_slice_window_task,
 };
 
 /// Drain poll between log frames (bounded liveness, not config-tier).
@@ -54,12 +57,14 @@ const LOG_ROLES: &[&str] = &["agent", "recorder", "controller", "emergency", "au
 /// section only falls back the diag config to defaults — the raw document is
 /// always returned when the file was readable so the log-role list still
 /// comes from the same source (ruling 31=A: split raw read from diag parse).
-fn load_struct_config(path: &Path) -> (DiagConfig, String) {
+fn load_struct_config(path: &Path) -> (DiagConfig, String, Option<String>) {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(e) => {
-            eprintln!("host-diag: host.yaml: {e} (pass --config <path>) — using diag defaults");
-            return (DiagConfig::default(), String::new());
+            tracing::warn!(
+                "host-diag: host.yaml: {e} (pass --config <path>) — using diag defaults"
+            );
+            return (DiagConfig::default(), String::new(), None);
         }
     };
     let parsed = (|| {
@@ -67,14 +72,29 @@ fn load_struct_config(path: &Path) -> (DiagConfig, String) {
         mediaservo_diag::config::parse_static_diag_config(&doc)
             .map_err(|e| format!("host.yaml {e}"))
     })();
-    let cfg = match parsed {
-        Ok(cfg) => cfg,
+    let (cfg, parsed_err) = match parsed {
+        Ok(cfg) => (cfg, None),
         Err(e) => {
-            eprintln!("host-diag: {e} — using diag defaults");
-            DiagConfig::default()
+            tracing::error!("host-diag: {e} — using diag defaults");
+            (DiagConfig::default(), Some(e))
         }
     };
-    (cfg, raw)
+    (cfg, raw, parsed_err)
+}
+
+/// Inspect the raw YAML's `diag.foxglove_bridge` subtree independently of the
+/// full diag-config parse so typed errors (e.g. `bind_host: [1, 2]`) still mark
+/// the bridge as `failed: invalid config` instead of looking disabled.
+fn bridge_config_error(raw: &str) -> Option<String> {
+    let doc: serde_yaml::Value = serde_yaml::from_str(raw).ok()?;
+    let bridge = doc.get("diag")?.get("foxglove_bridge")?;
+    if bridge.is_null() {
+        return None;
+    }
+    match serde_yaml::from_value::<FoxgloveBridgeConfig>(bridge.clone()) {
+        Ok(cfg) => cfg.validate().err().map(|e| format!("host.yaml {e}")),
+        Err(e) => Some(format!("host.yaml diag.foxglove_bridge: {e}")),
+    }
 }
 
 /// Slice filename timestamp: UTC `YYYYMMDD-HHMMSS` for an epoch-second value
@@ -85,13 +105,9 @@ fn slice_timestamp(epoch_secs: i64) -> String {
         .unwrap_or_else(|| "19700101-000000".to_string())
 }
 
-/// `<YYYYMMDD>-<HHMMSS>-<seq:06>.mcap` / `...-log-<seq:06>.mcap`.
-fn slice_file_name(timestamp: &str, is_log: bool, seq: u64) -> String {
-    if is_log {
-        format!("{timestamp}-log-{seq:06}.mcap")
-    } else {
-        format!("{timestamp}-{seq:06}.mcap")
-    }
+/// `<YYYYMMDD>-<HHMMSS>-<seq:06>.mcap` (one file per slice window).
+fn slice_file_name(timestamp: &str, seq: u64) -> String {
+    format!("{timestamp}-{seq:06}.mcap")
 }
 
 fn unix_now_secs() -> i64 {
@@ -113,12 +129,11 @@ fn path_taken(path: &Path) -> bool {
 /// Pick the next free sequence for a (timestamp, day) pair: if the target
 /// `.mcap` or `.mcap.tmp` already exists, advance the sequence — never
 /// overwrite a landed slice (ruling 48=B).
-fn allocate_slice_paths(out_dir: &Path, timestamp: &str, mut seq: u64) -> (PathBuf, PathBuf, u64) {
+fn allocate_slice_path(out_dir: &Path, timestamp: &str, mut seq: u64) -> (PathBuf, u64) {
     loop {
-        let main = out_dir.join(slice_file_name(timestamp, false, seq));
-        let log = out_dir.join(slice_file_name(timestamp, true, seq));
-        if !path_taken(&main) && !path_taken(&log) {
-            return (main, log, seq);
+        let path = out_dir.join(slice_file_name(timestamp, seq));
+        if !path_taken(&path) {
+            return (path, seq);
         }
         seq += 1;
     }
@@ -203,13 +218,16 @@ fn build_slice_meta(config_raw: &str, runtime: &DiagRuntimeConfig) -> SliceMeta 
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)
 }
 
-fn main() {
-    // Args: host-diag [--config <host.yaml>] [--runtime <legacy diag.runtime.yaml>]
+/// Parse CLI args (`host-diag [--config <host.yaml>] [--runtime <legacy diag.runtime.yaml>]`).
+/// Runs before logging initialization; usage/unknown-arg output stays a CLI exception.
+#[allow(clippy::print_stderr)]
+fn parse_args() -> (Option<String>, Option<String>) {
     let mut config_arg = None;
     let mut runtime_arg = None;
     let mut args = path_safe::utf8_args_tail().unwrap_or_else(|e| fail_exit(&e, 2)).into_iter();
@@ -220,19 +238,25 @@ fn main() {
             _ => eprintln!("host-diag: unknown arg {a:?} ignored"),
         }
     }
+    (config_arg, runtime_arg)
+}
 
+fn main() {
+    let (config_arg, runtime_arg) = parse_args();
+    mediaservo_common::logging::init(mediaservo_common::logging::LoggingConfig::default());
     if let Err(e) = mediaservo_diag::shutdown::install_signal_handlers() {
-        fail_exit(&format!("host-diag: {e}"), 1);
+        tracing::error!("host-diag: {e}");
+        std::process::exit(1);
     }
     let config_path =
         config_arg.as_deref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("host.yaml"));
-    let (struct_cfg, config_raw) = load_struct_config(&config_path);
+    let (struct_cfg, config_raw, config_err) = load_struct_config(&config_path);
     // Ruling 21=B: the subscribe list comes from the same renderer the oxfile
     // uses; an unreadable config falls back to the roster-only set rather than
     // silently recording nothing.
     let log_roles: Vec<String> =
         mediaservo_host::translate::log_roles(&config_raw).unwrap_or_else(|e| {
-            eprintln!("host-diag: log roles from config failed ({e}) — roster bases only");
+            tracing::warn!("host-diag: log roles from config failed ({e}) — roster bases only");
             LOG_ROLES.iter().map(|r| (*r).to_string()).collect()
         });
     // Main config `diag.runtime` is the source of truth; `--runtime` (or the
@@ -258,11 +282,8 @@ fn main() {
         .join("logs")
         .to_string_lossy()
         .into_owned();
-    let stream_ids: Vec<String> = mediaservo_host::translate::stream_configs(&config_raw)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
+    let (source_ids, stream_ids) =
+        mediaservo_host::translate::camera_and_stream_ids(&config_raw).unwrap_or_default();
     std::fs::create_dir_all(&out_dir).expect("create diag out dir");
     let recovery = mediaservo_diag::recovery::recover_stale_slice_temps(&out_dir);
     recovery.log_startup("host-diag");
@@ -279,17 +300,50 @@ fn main() {
     let slice_duration = Duration::from_secs(struct_cfg.slice_duration_secs);
     // Ruling 22=A: the size half of "close by duration OR size, whichever first".
     let slice_max_bytes = struct_cfg.slice_size_bytes;
-    println!(
-        "host-diag: out={} slice={}s quota={}B floor={}B runtime_watch={} runtime_source={}",
+
+    // Phase 5 live Foxglove bridge (default off, Adjudication 3=B):
+    // - invalid static bridge config keeps recording but marks the bridge failed;
+    // - bind/start failure is fail-open (ERROR, recording continues);
+    // - disabled constructs no context and binds no port.
+    let mut bridge_status = String::from("disabled");
+    let mut bridge: Option<Arc<FoxgloveBridge>> = None;
+    let bridge_invalid = bridge_config_error(&config_raw).or_else(|| {
+        config_err.as_deref().filter(|e| e.contains("foxglove_bridge")).map(str::to_string)
+    });
+    if let Some(e) = &bridge_invalid {
+        tracing::error!(
+            field = "diag.foxglove_bridge",
+            "host-diag: invalid diag.foxglove_bridge config: {e} — recording continues, bridge disabled"
+        );
+        bridge_status = "failed: invalid config".to_string();
+    } else {
+        match rt.block_on(FoxgloveBridge::from_config(&struct_cfg.foxglove_bridge)) {
+            Ok(Some(b)) => {
+                bridge_status = b.url();
+                bridge = Some(Arc::new(b));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!(
+                    "host-diag: foxglove bridge start failed: {e} — recording continues"
+                );
+                bridge_status = format!("failed: {e}");
+            }
+        }
+    }
+    tracing::info!(
+        "host-diag: out={} slice={}s quota={}B floor={}B runtime_watch={} runtime_source={} foxglove_bridge={}",
         out_dir.display(),
         struct_cfg.slice_duration_secs,
         struct_cfg.quota_bytes,
         struct_cfg.floor_bytes,
         config_path.display(),
-        watch.source().as_str()
+        watch.source().as_str(),
+        bridge_status
     );
 
     let export_worker = ExportWorker::new(4);
+    let bridge_for_loop = bridge.clone();
     rt.block_on(async move {
         // Slice sequence continues from today's existing files: never
         // overwrite a landed slice (a restart after a crash must append, not
@@ -305,61 +359,38 @@ fn main() {
         );
         loop {
             if mediaservo_diag::shutdown::is_shutdown_requested() {
-                println!("host-diag: shutdown requested — exiting before next slice");
+                tracing::info!("host-diag: shutdown requested — exiting before next slice");
                 break;
             }
             let rt_cfg = watch.effective().clone();
 
             let now = Instant::now();
             if level_gate.tick(now) {
-                println!("host-diag: DEBUG log level TTL expired — filter reverted to info");
+                tracing::info!("host-diag: DEBUG log level TTL expired — filter reverted to info");
             }
             let timestamp = slice_timestamp(unix_now_secs());
-            let (slice_path, log_path, used_seq) =
-                allocate_slice_paths(&out_dir, &timestamp, slice_seq);
+            let (slice_path, used_seq) = allocate_slice_path(&out_dir, &timestamp, slice_seq);
             slice_seq = used_seq;
             let slice_meta = build_slice_meta(&config_raw, &rt_cfg);
             let early_close = Arc::new(AtomicBool::new(false));
-            let rec_path = slice_path.clone();
             let sample_interval = Duration::from_secs(rt_cfg.sample_interval_secs);
-            let event_q_clone = event_q.clone();
-            let early_rec = early_close.clone();
-            let rec_ctx = RecordContext {
-                meta: Some(slice_meta.clone()),
-                process_cfg: Some(ProcessSampleConfig {
-                    instance_dirs: instance_dirs.clone(),
-                    top_n: DEFAULT_EXTERNAL_TOP_N,
-                }),
-            };
-            let rec = std::thread::spawn(move || {
-                mediaservo_diag::recorder::record_with_events(
-                    &rec_path,
-                    sample_interval,
-                    slice_duration,
-                    DRAIN_POLL.max(Duration::from_secs(1)),
-                    rt_cfg.fsync_interval_secs,
-                    Some(event_q_clone),
-                    slice_max_bytes,
-                    Some(early_rec.as_ref()),
-                    Some(rec_ctx),
-                )
-            });
 
-            // Log + telemetry channels: attach + drain for the same slice window.
+            // One writer/task per slice: self-sampled system/gpu/process/event
+            // plus log/telemetry frames share the same MCAP file.
             let log_topics: Vec<String> =
                 log_roles.iter().map(|r| format!("diag/log/{r}")).collect();
             let mut topics = log_topics.clone();
             topics.extend(stream_ids.iter().map(|id| format!("telemetry/stream/{id}")));
+            topics.extend(source_ids.iter().map(|id| format!("telemetry/video/{id}")));
             // Ruling 20=A: the runtime `log_level` gates what enters the mcap.
             // Shared atomic so a hot reload (polled every 1s by the outer
             // loop) and TTL expiry apply without waiting for the next slice.
             let level_threshold =
                 std::sync::Arc::new(std::sync::atomic::AtomicU8::new(level_gate.threshold()));
-            let drain_task = spawn_drain_task(DrainCtx {
+            let slice_task = spawn_slice_window_task(SliceWindowCtx {
                 topics,
-                log_topics,
-                log_path: log_path.clone(),
-                meta: slice_meta.clone(),
+                slice_path: slice_path.clone(),
+                meta: slice_meta,
                 stream_ids: stream_ids.clone(),
                 level_threshold: level_threshold.clone(),
                 early_close: early_close.clone(),
@@ -367,6 +398,13 @@ fn main() {
                 slice_max_bytes,
                 used_seq,
                 fsync_interval_secs: rt_cfg.fsync_interval_secs,
+                sample_interval,
+                process_cfg: ProcessSampleConfig {
+                    instance_dirs: instance_dirs.clone(),
+                    top_n: DEFAULT_EXTERNAL_TOP_N,
+                },
+                events: event_q.clone(),
+                bridge: bridge_for_loop.clone(),
             });
 
             // Janitor: runtime-tier caps, runtime-tier period (10=B: both
@@ -401,8 +439,7 @@ fn main() {
             })
             .await;
 
-            let rec = rec.join().expect("self-sample thread");
-            let _ = drain_task.await;
+            let slice_result = slice_task.await;
             let _ = janitor.join();
             let shutdown_requested = mediaservo_diag::shutdown::is_shutdown_requested();
 
@@ -410,21 +447,20 @@ fn main() {
             // retention hook's slot — session live + in window -> lock.
             // B3-2: a finished session exports its bundle here (the
             // session's evidence is fully on disk by now).
-            let mut session_ended = false;
-            for p in [&slice_path, &log_path] {
-                if trigger.on_slice_closed(p) == SliceLockOutcome::SessionEnded {
-                    session_ended = true;
-                }
-            }
+            let session_ended =
+                trigger.on_slice_closed(&slice_path) == SliceLockOutcome::SessionEnded;
 
-            match rec {
-                Ok((written, _bytes)) => {
-                    println!("host-diag: slice {used_seq} closed, {written} self-sampled messages")
+            match slice_result {
+                Ok(Ok(written)) => {
+                    tracing::info!(
+                        "host-diag: slice {used_seq} closed, {written} self-sampled messages"
+                    )
                 }
-                Err(e) => eprintln!("host-diag: self-sample failed: {e:?}"),
+                Ok(Err(e)) => tracing::error!("host-diag: slice task failed: {e}"),
+                Err(e) => tracing::error!("host-diag: slice task join failed: {e}"),
             }
             if shutdown_requested {
-                println!("host-diag: shutdown requested — slice {used_seq} closed; exiting");
+                tracing::info!("host-diag: shutdown requested — slice {used_seq} closed; exiting");
                 break;
             }
 
@@ -451,20 +487,20 @@ fn main() {
                     ..Default::default()
                 };
                 if !export_worker.try_export(&out_dir, opts) {
-                    eprintln!("host-diag: bundle export queue full — job dropped");
+                    tracing::warn!("host-diag: bundle export queue full — job dropped");
                 }
             }
             let _ = export_worker.try_sweep(&out_dir, BUNDLE_RETENTION_SECS);
             while let Some(ev) = export_worker.try_recv_event() {
                 match ev {
                     ExportEvent::Exported { path, .. } => {
-                        println!("host-diag: bundle exported: {}", path.display())
+                        tracing::info!("host-diag: bundle exported: {}", path.display())
                     }
                     ExportEvent::Failed { error, .. } => {
-                        eprintln!("host-diag: bundle export: {error}")
+                        tracing::error!("host-diag: bundle export: {error}")
                     }
                     ExportEvent::Swept { removed, .. } if removed > 0 => {
-                        println!("host-diag: swept {removed} old bundle(s)")
+                        tracing::info!("host-diag: swept {removed} old bundle(s)")
                     }
                     ExportEvent::Swept { .. } => {}
                 }
@@ -472,6 +508,9 @@ fn main() {
             slice_seq += 1;
         }
     });
+    if let Some(b) = &bridge {
+        rt.block_on(b.stop());
+    }
 }
 
 #[cfg(test)]
@@ -504,8 +543,9 @@ mod tests {
             "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\ndiag:\n  slice_size_bytes: not-a-number\n",
         )
         .unwrap();
-        let (cfg, raw) = load_struct_config(&path);
+        let (cfg, raw, err) = load_struct_config(&path);
         assert_eq!(cfg, DiagConfig::default(), "bad diag section -> diag defaults");
+        assert!(err.is_some(), "parse error is preserved for bridge status");
         assert!(!raw.is_empty(), "raw config must survive diag-section failure");
         let roles = mediaservo_host::translate::log_roles(&raw).unwrap();
         assert!(roles.iter().any(|r| r == "capturer-cam0"), "roles: {roles:?}");
@@ -518,11 +558,11 @@ mod tests {
     fn slice_names_use_injectable_datetime_and_daily_sequence() {
         assert_eq!(slice_timestamp(1_700_000_000), "20231114-221320");
         assert_eq!(slice_timestamp(0), "19700101-000000");
-        assert_eq!(slice_file_name("20231114-221320", false, 1), "20231114-221320-000001.mcap");
-        assert_eq!(slice_file_name("20231114-221320", true, 1), "20231114-221320-log-000001.mcap");
+        assert_eq!(slice_file_name("20231114-221320", 1), "20231114-221320-000001.mcap");
 
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("20231114-221320-000001.mcap"), b"a").unwrap();
+        // Legacy `-log-` files still advance the daily sequence after the merge.
         std::fs::write(dir.path().join("20231114-221320-log-000001.mcap"), b"b").unwrap();
         std::fs::write(dir.path().join("20231114-225959-000007.mcap"), b"c").unwrap();
         std::fs::write(dir.path().join("20231115-000000-000099.mcap"), b"d").unwrap();
@@ -532,10 +572,9 @@ mod tests {
         // Same second/sequence collision advances instead of overwriting; a
         // .tmp leftover also counts as taken.
         std::fs::write(dir.path().join("20231114-221320-000009.mcap.tmp"), b"t").unwrap();
-        let (main, log, seq) = allocate_slice_paths(dir.path(), "20231114-221320", 9);
+        let (main, seq) = allocate_slice_path(dir.path(), "20231114-221320", 9);
         assert_eq!(seq, 10);
         assert!(main.ends_with("20231114-221320-000010.mcap"));
-        assert!(log.ends_with("20231114-221320-log-000010.mcap"));
     }
 
     /// Ruling 49=A: debug/trace level expires to info after the TTL; info has
@@ -585,5 +624,90 @@ mod tests {
         assert!(!sleep_interruptible(Duration::from_secs(10), Some(&stop)));
         t.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(3), "must wake promptly");
+    }
+
+    #[test]
+    fn recovery_log_startup_emits_tracing_json_levels() {
+        use mediaservo_diag::recovery::{
+            QuarantinedSlice, RecoveredSlice, RecoveryFailure, RecoveryReport,
+        };
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct Cap(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Cap {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Cap {
+            type Writer = Cap;
+            fn make_writer(&'a self) -> Cap {
+                self.clone()
+            }
+        }
+
+        let report = RecoveryReport {
+            recovered: vec![RecoveredSlice {
+                source: PathBuf::from("a.mcap.tmp"),
+                output: PathBuf::from("a.mcap"),
+                messages: 2,
+                metadata: 1,
+                attachments: 0,
+                lossy: false,
+            }],
+            quarantined: vec![QuarantinedSlice {
+                source: PathBuf::from("b.mcap.tmp"),
+                destination: PathBuf::from("quarantine/b.mcap.tmp"),
+                bytes: 5,
+            }],
+            failed: vec![RecoveryFailure {
+                source: PathBuf::from("c.mcap.tmp"),
+                error: "boom".to_string(),
+            }],
+        };
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let sub = tracing_subscriber::fmt()
+            .json()
+            .with_writer(Cap(buf.clone()))
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(sub, || report.log_startup("host-diag"));
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> =
+            out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        assert!(
+            events.iter().any(|v| v["level"] == "INFO"
+                && v["fields"]["message"].as_str().is_some_and(
+                    |m| m.contains("startup recovery recovered=1 quarantined=1 failed=1")
+                )),
+            "summary INFO event missing: {out}"
+        );
+        assert!(
+            events.iter().any(|v| v["level"] == "WARN"
+                && v["fields"]["message"].as_str().is_some_and(|m| m.contains("quarantined"))),
+            "quarantine WARN event missing: {out}"
+        );
+        assert!(
+            events.iter().any(|v| v["level"] == "ERROR"
+                && v["fields"]["message"].as_str().is_some_and(|m| m.contains("recovery failed"))),
+            "failure ERROR event missing: {out}"
+        );
+    }
+
+    #[test]
+    fn typed_bridge_config_error_is_detected() {
+        let bad_type = "diag:\n  foxglove_bridge:\n    enabled: true\n    bind_host: [1, 2]\n";
+        let err = bridge_config_error(bad_type).expect("typed bridge error must be detected");
+        assert!(err.contains("foxglove_bridge"), "{err}");
+        let bad_port = "diag:\n  foxglove_bridge:\n    enabled: true\n    port: 0\n";
+        let err = bridge_config_error(bad_port).expect("invalid bridge port must be detected");
+        assert!(err.contains("port"), "{err}");
+        let lan = "diag:\n  foxglove_bridge:\n    enabled: true\n    bind_host: 10.144.0.15\n";
+        assert!(bridge_config_error(lan).is_none(), "trusted LAN IP is accepted");
     }
 }

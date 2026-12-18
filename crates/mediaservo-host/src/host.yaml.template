@@ -122,6 +122,14 @@ control:
 #   floor_bytes: 2147483648     # disk floor: eviction ladder priority
 #   retention_secs: 604800      # 7 days
 #   lock_budget_bytes: 1073741824
+#   # Optional live Foxglove WebSocket bridge (unified-logging Phase 5).
+#   # Requires diag.enabled: true (host-diag hosts the bridge). Default off;
+#   # bind_host must be a numeric IPv4/IPv6 (127.0.0.1 default; LAN IP only
+#   # on a trusted network -- no auth/TLS).
+#   foxglove_bridge:
+#     enabled: false
+#     bind_host: 127.0.0.1
+#     port: 8765
 #   runtime:                    # hot-reloaded runtime tier (no apply needed)
 #     log_level: info
 #     log_debug_ttl: 300

@@ -124,6 +124,14 @@ gate "server stub --all-targets"  cargo test -p mediaservo-server --no-default-f
 
 # ── test surface ──
 gate "test --workspace (lib)"     cargo test --workspace --lib
+# unified-logging T4.2/T4.6: quick deterministic logging contract + raw-print gate.
+# Host integration e2e that needs FrameBus/SFU/clean bus stays in the full lane.
+gate "daemon logging selftest"    bash scripts/check-daemon-logging.selftest.sh
+gate "host logging contract"      cargo test -p mediaservo-host --test logging_contract
+gate "foxglove config"            cargo test -p mediaservo-host --test foxglove_config
+gate "host logging deterministic" cargo test -p mediaservo-host --test capturer_framebus --test capture_stats_baseline
+gate "host logging bin units"     cargo test -p mediaservo-host --bin host-capturer --bin host-streamer --bin host-diag --bin host-controller --bin host-emergency --bin host-recorder --bin host-agent --bin host-audio
+gate "server diag bin units"      cargo test -p mediaservo-server --no-default-features --bin server-diag
 gate "v1 fuzz (frame_v1)"         cargo test -p mediaservo-link --lib frame_v1
 gate "openapi validate"           target/debug/mediaservo-gates openapi
 # ffmpeg edge stays on host-recorder only (T5). The gate script skips itself
@@ -159,6 +167,10 @@ if [ "$FULL" = 1 ]; then
     # install on a CI runner; locally the script SKIPs those two legs).
     gate "diag e2e"               bash scripts/e2e-diag.sh
     gate "server diag e2e"        bash scripts/e2e-server-diag.sh
+    # unified-logging T4.6/T5.8: full host integration suite + Foxglove bridge e2e
+    gate "host e2e (full)"        cargo test -p mediaservo-host --tests
+    gate "foxglove bridge security" cargo test -p mediaservo-host --test foxglove_bridge_security
+    gate "e2e foxglove bridge"    bash scripts/e2e-foxglove-bridge.sh
     gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
     gate "diag delivery e2e"      bash scripts/e2e-deliver-diag.sh
     gate "mcp mcap perf"          "$PIXI" run -e mcap mcp-perf-mcap

@@ -16,12 +16,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use mediaservo_link::{FrameBus, FrameMeta, FrameStream, FrameTopic, OpenPreset};
 
-use crate::channels::channel;
 use crate::tee::LineSink;
 
 /// FrameBus topic for a log role — the bus namespace has no leading slash
-/// (same family as `telemetry/...`; the mcap channel name keeps §1.5's
-/// `/diag/log/<role>` form — two namespaces, mapped at the mcap side).
+/// (same family as `telemetry/...`); all roles aggregate into the MCAP
+/// `/diag/log` channel at write time.
 const BUS_LOG_PREFIX: &str = "diag/log/";
 
 /// Parameterized bus sink/drain settings (ruling 3/21): defaults keep legacy behavior.
@@ -55,8 +54,8 @@ impl SeqGapTracker {
 
 /// Map a FrameBus server topic to its mcap channel name (§1.5 server profile).
 pub fn mcap_channel_for_topic(topic: &str) -> String {
-    if let Some(role) = topic.strip_prefix(BUS_LOG_PREFIX) {
-        return mcap_log_channel(role);
+    if topic.starts_with(BUS_LOG_PREFIX) {
+        return crate::foxglove_log::FOXGLOVE_LOG_CHANNEL.to_string();
     }
     if let Some(rest) = topic.strip_prefix("telemetry/server/") {
         return format!("/diag/{rest}");
@@ -65,13 +64,6 @@ pub fn mcap_channel_for_topic(topic: &str) -> String {
         return format!("/{topic}");
     }
     format!("/{topic}")
-}
-
-/// mcap channel name for a log role (§1.5 form, leading slash).
-pub fn mcap_log_channel(role: &str) -> String {
-    // LOG_PREFIX already ends with '/': appending "/{role}" produced a
-    // double slash (`/diag/log//agent`), violating the §1.5 namespace.
-    format!("{}{role}", channel::LOG_PREFIX)
 }
 
 /// Publish diverted log lines to `diag/log/<role>` (FrameMeta::FORMAT_JSON
@@ -227,7 +219,7 @@ mod tests {
 
     #[test]
     fn server_topic_mapping_and_seq_gap_counter() {
-        assert_eq!(mcap_channel_for_topic("diag/log/agent"), "/diag/log/agent");
+        assert_eq!(mcap_channel_for_topic("diag/log/agent"), "/diag/log");
         assert_eq!(mcap_channel_for_topic("telemetry/server/sfu"), "/diag/sfu");
         assert_eq!(mcap_channel_for_topic("telemetry/server/audit"), "/diag/audit");
         let mut t = SeqGapTracker::default();
@@ -235,14 +227,5 @@ mod tests {
         t.observe("audit", 2);
         t.observe("audit", 5);
         assert_eq!(t.gaps, 2);
-    }
-
-    #[test]
-    fn log_channel_has_single_slash_per_segment() {
-        // Regression: LOG_PREFIX ends with '/', so a naive format!("{}/{role}")
-        // produced `/diag/log//agent` (double slash, §1.5 violation).
-        let ch = mcap_log_channel("agent");
-        assert_eq!(ch, "/diag/log/agent");
-        assert!(!ch.contains("//"), "no doubled separator in the log namespace");
     }
 }

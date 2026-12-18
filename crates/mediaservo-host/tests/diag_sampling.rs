@@ -2,8 +2,9 @@
 //! - metadata + attachment written into real slices (io_semantics, topology,
 //!   redacted host.yaml snapshot without the raw PSK);
 //! - `/diag/process` snapshots from the real process sampler;
-//! - `/diag/media` + `/diag/rtp` samples from a real FrameBus telemetry
-//!   `telemetry/stream/<id>` publisher.
+//! - `/diag/media/stream` + `/diag/rtp` samples from a real FrameBus telemetry
+//!   `telemetry/stream/<id>` publisher;
+//! - `/diag/media/source` samples from a real `telemetry/video/<id>` publisher.
 
 #![cfg(target_os = "linux")]
 
@@ -54,13 +55,32 @@ fn all_messages(dir: &std::path::Path) -> Vec<(String, String)> {
     out
 }
 
-fn publisher() -> FrameBus {
-    let role = format!("itest-sampling-{}", std::process::id());
+fn publisher_for(role: Role, tag: &str) -> FrameBus {
+    let node = format!("itest-sampling-{tag}-{}", std::process::id());
     let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
     let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
-    let acl = NodeAcl::for_role(NodeId::new(&role), Role::Recorder);
+    let acl = NodeAcl::for_role(NodeId::new(&node), role);
     let token = CapabilityToken::sign(&acl, 3600, &sk).unwrap();
     FrameBus::attach("", &token, &vk).expect("telemetry publisher attach")
+}
+
+fn publisher() -> FrameBus {
+    publisher_for(Role::Recorder, "stream")
+}
+
+fn publish_source_status(bus: &FrameBus) {
+    let payload = serde_json::json!({
+        "state": "running",
+        "reason": null,
+        "message": "capture frames flowing",
+    })
+    .to_string();
+    bus.publish(
+        &FrameTopic::new("telemetry/video/cam0"),
+        payload.as_bytes(),
+        &FrameMeta { format: FrameMeta::FORMAT_JSON, ts_mono_ns: 1, ..Default::default() },
+    )
+    .expect("publish source status");
 }
 
 fn publish_telemetry(bus: &FrameBus, bytes_sent: u64, frames_encoded: u32) {
@@ -118,18 +138,29 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
     assert!(wait_until(Duration::from_secs(10), || out_dir.exists()));
 
     let bus = publisher();
+    let source_bus = publisher_for(Role::Capture, "source");
     std::thread::sleep(Duration::from_millis(500));
     publish_telemetry(&bus, 500, 15);
+    publish_source_status(&source_bus);
     std::thread::sleep(Duration::from_secs(1));
     publish_telemetry(&bus, 1500, 45);
 
     assert!(
         wait_until(Duration::from_secs(12), || has_closed_slice_with(
             &out_dir,
-            "/diag/media",
+            "/diag/media/stream",
             "s0"
         )),
-        "no closed slice with /diag/media s0 sample; log: {}",
+        "no closed slice with /diag/media/stream s0 sample; log: {}",
+        std::fs::read_to_string(&log_path).unwrap_or_default()
+    );
+    assert!(
+        wait_until(Duration::from_secs(12), || has_closed_slice_with(
+            &out_dir,
+            "/diag/media/source",
+            "cam0"
+        )),
+        "no closed slice with /diag/media/source cam0 sample; log: {}",
         std::fs::read_to_string(&log_path).unwrap_or_default()
     );
     assert!(
@@ -140,11 +171,11 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
         std::fs::read_to_string(&log_path).unwrap_or_default()
     );
 
-    // ③ media + rtp content
+    // ③ media/stream + media/source + rtp content
     let msgs = all_messages(&out_dir);
     let media: Vec<serde_json::Value> = msgs
         .iter()
-        .filter(|(t, _)| t == "/diag/media")
+        .filter(|(t, _)| t == "/diag/media/stream")
         .filter_map(|(_, d)| serde_json::from_str(d).ok())
         .collect();
     assert!(media.iter().any(|m| m["stream"] == "s0"), "media sample missing stream: {media:?}");
@@ -153,6 +184,39 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
         media.iter().any(|m| m["bps"].as_f64().unwrap_or(0.0) > 0.0),
         "bitrate delta should become >0 on the second telemetry sample: {media:?}"
     );
+    assert!(
+        media.iter().all(|m| m["fps_1dp"].is_number()
+            && m["bps_mbps"].is_number()
+            && m["bytes_sent_mib"].is_number()),
+        "numeric display companions missing on /diag/media/stream: {media:?}"
+    );
+    let source: Vec<serde_json::Value> = msgs
+        .iter()
+        .filter(|(t, _)| t == "/diag/media/source")
+        .filter_map(|(_, d)| serde_json::from_str(d).ok())
+        .collect();
+    assert!(
+        source.iter().any(|m| m["source"] == "cam0" && m["state"] == "running"),
+        "media source sample missing cam0/running: {source:?}"
+    );
+    assert!(source.iter().any(|m| m["ts_wall"].is_number()));
+    assert!(
+        msgs.iter().all(|(t, _)| t != "/diag/media"),
+        "legacy /diag/media channel must not be written"
+    );
+
+    // One slice per window: self-sampled system/gpu/process and log/media
+    // telemetry must share the same MCAP file (no `-log-` sibling).
+    assert!(
+        closed_slices(&out_dir).iter().all(|p| !p.to_string_lossy().contains("-log-")),
+        "host-diag must not emit a separate -log- mcap"
+    );
+    let unified = closed_slices(&out_dir).iter().any(|p| {
+        let topics: std::collections::HashSet<String> =
+            diag_common::read_recoverable_messages(p).into_iter().map(|(t, _)| t).collect();
+        topics.contains("/diag/system") && topics.contains("/diag/media/stream")
+    });
+    assert!(unified, "system and media/stream samples must share one slice");
     let rtp: Vec<serde_json::Value> = msgs
         .iter()
         .filter(|(t, _)| t == "/diag/rtp")
@@ -171,6 +235,26 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
         .collect();
     assert!(!proc.is_empty(), "no /diag/process snapshot in closed slices");
     assert!(proc[0]["external_top"].as_array().is_some(), "external_top missing: {}", proc[0]);
+    if let Some(entry) = proc[0]["external_top"].as_array().and_then(|items| items.first()) {
+        assert!(
+            entry["rss_mib"].is_number()
+                && entry["virtual_mib"].is_number()
+                && entry["cpu_percent_1dp"].is_number(),
+            "numeric display companions missing on /diag/process item: {entry}"
+        );
+    }
+    let system: Vec<serde_json::Value> = msgs
+        .iter()
+        .filter(|(t, _)| t == "/diag/system")
+        .filter_map(|(_, d)| serde_json::from_str(d).ok())
+        .collect();
+    assert!(
+        system.iter().any(|s| s["cpu_percent_1dp"].is_number()
+            && s["mem_used_gib"].is_number()
+            && s["mem_total_gib"].is_number()
+            && s["swap_used_gib"].is_number()),
+        "numeric display companions missing on /diag/system: {system:?}"
+    );
 
     // ① metadata + redacted attachment in every closed slice
     let mut saw_metadata = false;

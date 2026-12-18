@@ -259,7 +259,7 @@ impl TriggerEngine {
             if let Some(s) = self.session.as_mut() {
                 s.refused += 1;
             }
-            eprintln!("host-diag: lock refused (budget) for {}", slice.display());
+            tracing::warn!("host-diag: lock refused (budget) for {}", slice.display());
             return SliceLockOutcome::Refused;
         }
         if create_lock(slice) {

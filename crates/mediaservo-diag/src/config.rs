@@ -55,6 +55,77 @@ pub struct DiagConfig {
     /// placeholders until B0b measures).
     #[serde(default = "default_trigger")]
     pub trigger: crate::trigger::TriggerConfig,
+    /// Optional live Foxglove WebSocket bridge (unified-logging Phase 5);
+    /// default disabled (no socket, no bridge construction).
+    #[serde(default)]
+    pub foxglove_bridge: FoxgloveBridgeConfig,
+}
+
+/// Live Foxglove bridge config (`diag.foxglove_bridge` in `host.yaml`).
+///
+/// Default disabled and loopback-bound. `bind_host` accepts a numeric IPv4/IPv6
+/// literal (loopback such as `127.0.0.1`/`::1`, or a LAN address such as
+/// `10.144.0.15` for direct access on a trusted network); hostnames are
+/// rejected. The Foxglove WebSocket protocol has no auth/TLS, so non-loopback
+/// binds are only appropriate on a trusted network or behind a firewall.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoxgloveBridgeConfig {
+    /// `false` (default) = no bridge constructed, no listener bound.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Numeric IPv4/IPv6 bind address (default `127.0.0.1`; IPv6 supported).
+    #[serde(default = "default_foxglove_bind_host")]
+    pub bind_host: String,
+    /// TCP port, 1..=65535 (default 8765).
+    #[serde(default = "default_foxglove_port")]
+    pub port: u16,
+}
+
+impl Default for FoxgloveBridgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_host: default_foxglove_bind_host(),
+            port: default_foxglove_port(),
+        }
+    }
+}
+
+fn default_foxglove_bind_host() -> String {
+    "127.0.0.1".into()
+}
+
+fn default_foxglove_port() -> u16 {
+    8765
+}
+
+impl FoxgloveBridgeConfig {
+    /// Parse `bind_host` as a numeric IPv4/IPv6 address literal (rejects
+    /// hostnames such as `localhost` and malformed values). Non-loopback
+    /// addresses are allowed for explicit trusted-network direct access.
+    pub fn parse_bind_ip(&self) -> Result<std::net::IpAddr, String> {
+        self.bind_host.parse().map_err(|_| {
+            format!(
+                "diag.foxglove_bridge.bind_host must be a numeric IPv4/IPv6 address (got {:?}; hostnames such as localhost are rejected)",
+                self.bind_host
+            )
+        })
+    }
+
+    /// Normalized bind `SocketAddr` (IPv6 displays as `[::1]:port`).
+    pub fn socket_addr(&self) -> Result<std::net::SocketAddr, String> {
+        Ok(std::net::SocketAddr::new(self.parse_bind_ip()?, self.port))
+    }
+
+    /// Validate port and numeric bind address (static config gate).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.port == 0 {
+            return Err("diag.foxglove_bridge.port must be in 1..=65535".into());
+        }
+        self.parse_bind_ip()?;
+        Ok(())
+    }
 }
 
 impl Default for DiagConfig {
@@ -69,6 +140,7 @@ impl Default for DiagConfig {
             retention_secs: default_retention_secs(),
             lock_budget_bytes: default_lock_budget_bytes(),
             trigger: default_trigger(),
+            foxglove_bridge: FoxgloveBridgeConfig::default(),
         }
     }
 }
@@ -123,6 +195,7 @@ impl DiagConfig {
             return Err("diag.lock_budget_bytes must be <= quota_bytes".into());
         }
         self.trigger.validate()?;
+        self.foxglove_bridge.validate()?;
         Ok(())
     }
 }
@@ -272,7 +345,8 @@ pub fn parse_static_diag_config(doc: &serde_yaml::Value) -> Result<DiagConfig, S
     if diag.is_null() {
         return Ok(DiagConfig::default());
     }
-    let cfg: DiagConfig = serde_yaml::from_value(diag).map_err(|e| format!("diag: section: {e}"))?;
+    let cfg: DiagConfig =
+        serde_yaml::from_value(diag).map_err(|e| format!("diag: section: {e}"))?;
     cfg.validate()?;
     Ok(cfg)
 }
@@ -321,7 +395,8 @@ mod tests {
 
     #[test]
     fn runtime_extract_absent_returns_defaults() {
-        let doc: serde_yaml::Value = serde_yaml::from_str("version: 1\ndiag:\n  enabled: false\n").unwrap();
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str("version: 1\ndiag:\n  enabled: false\n").unwrap();
         assert!(extract_diag_runtime_opt(&doc).unwrap().is_none());
         assert_eq!(extract_diag_runtime(&doc).unwrap(), DiagRuntimeConfig::default());
     }
@@ -409,10 +484,8 @@ mod tests {
     #[test]
     fn runtime_fsync_interval_defaults_zero_and_range() {
         assert_eq!(DiagRuntimeConfig::default().fsync_interval_secs, 1);
-        let doc: serde_yaml::Value = serde_yaml::from_str(
-            "diag:\n  runtime:\n    fsync_interval_secs: 2\n",
-        )
-        .unwrap();
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str("diag:\n  runtime:\n    fsync_interval_secs: 2\n").unwrap();
         assert_eq!(extract_diag_runtime(&doc).unwrap().fsync_interval_secs, 2);
         let doc: serde_yaml::Value =
             serde_yaml::from_str("diag:\n  runtime:\n    log_level: info\n").unwrap();
@@ -424,6 +497,65 @@ mod tests {
         let c = DiagRuntimeConfig { fsync_interval_secs: 3601, ..Default::default() };
         let e = c.validate().unwrap_err();
         assert!(e.contains("fsync_interval_secs"), "error names field: {e}");
+    }
+
+    #[test]
+    fn foxglove_bridge_defaults_disabled_and_validates_numeric_bind() {
+        let c = FoxgloveBridgeConfig::default();
+        assert!(!c.enabled, "bridge must default to disabled");
+        assert_eq!(c.bind_host, "127.0.0.1");
+        assert_eq!(c.port, 8765);
+        assert!(c.validate().is_ok());
+        assert_eq!(c.socket_addr().unwrap().to_string(), "127.0.0.1:8765");
+
+        let missing = DiagConfig::default();
+        assert!(!missing.foxglove_bridge.enabled, "absent field stays disabled");
+
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "diag:\n  foxglove_bridge:\n    enabled: true\n    bind_host: \"::1\"\n    port: 9000\n",
+        )
+        .unwrap();
+        let parsed = parse_static_diag_config(&doc).unwrap();
+        assert!(parsed.foxglove_bridge.enabled);
+        assert_eq!(
+            parsed.foxglove_bridge.socket_addr().unwrap().to_string(),
+            "[::1]:9000",
+            "IPv6 is normalized with brackets by SocketAddr"
+        );
+
+        let lan =
+            FoxgloveBridgeConfig { enabled: true, bind_host: "10.144.0.15".into(), port: 8765 };
+        assert!(lan.validate().is_ok(), "trusted-LAN numeric bind is accepted");
+        assert_eq!(lan.socket_addr().unwrap().to_string(), "10.144.0.15:8765");
+        for host in ["0.0.0.0", "::"] {
+            let wildcard = FoxgloveBridgeConfig {
+                enabled: true,
+                bind_host: host.into(),
+                ..Default::default()
+            };
+            assert!(wildcard.validate().is_ok(), "{host} numeric bind is accepted");
+        }
+    }
+
+    #[test]
+    fn foxglove_bridge_rejects_invalid_port_and_hostnames() {
+        let bad_port = FoxgloveBridgeConfig { port: 0, ..Default::default() };
+        let e = bad_port.validate().unwrap_err();
+        assert!(e.contains("port"), "error names port: {e}");
+
+        for host in ["localhost", "example.com", "127.0.0.1:8765", "", "not-an-ip"] {
+            let c = FoxgloveBridgeConfig {
+                enabled: true,
+                bind_host: host.into(),
+                ..Default::default()
+            };
+            let e = c.validate().expect_err(host);
+            assert!(e.contains("bind_host"), "error names bind_host for {host}: {e}");
+        }
+        let unknown: Result<FoxgloveBridgeConfig, _> =
+            serde_yaml::from_str("enabled: false\nbogus: 1\n");
+        let e = unknown.expect_err("unknown key must fail");
+        assert!(e.to_string().contains("bogus"), "error names unknown key: {e}");
     }
 }
 
@@ -441,6 +573,7 @@ impl From<&mediaservo_common::config::ServerDiagConfig> for DiagConfig {
             retention_secs: s.retention_secs,
             lock_budget_bytes: s.lock_budget_bytes,
             trigger: s.trigger.clone(),
+            foxglove_bridge: FoxgloveBridgeConfig::default(),
         }
     }
 }
@@ -462,6 +595,7 @@ mod server_conversion_tests {
         assert_eq!(d.retention_secs, 259200);
         assert_eq!(d.trigger, host.trigger);
         assert_eq!(d.out_dir, "run/diag");
+        assert!(!d.foxglove_bridge.enabled, "server side bridge stays default-off");
     }
 }
 

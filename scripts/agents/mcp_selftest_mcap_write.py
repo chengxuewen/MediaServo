@@ -21,17 +21,8 @@ from mcp_selftest_mcap_support import (
 def check_write_roundtrip(ctx):
     client = ctx.client
     write_root = ctx.write_root
-    # --- write_slice positive ---
-    sparse_channels = [
-        {"id": 7, "topic": "/written/a", "message_encoding": "application/json"},
-        {"id": 9, "topic": "/written/b", "message_encoding": "application/json"},
-    ]
-    sparse_messages = [
-        {"channel_id": 7, "log_time_ns": 1000, "sequence": 1,
-         "payload": {"value": 1, "label": "first"}},
-        {"channel_id": 9, "log_time_ns": 2500, "publish_time_ns": 2600,
-         "payload": {"value": 2}},
-    ]
+    sparse_channels = SPARSE_CHANNELS
+    sparse_messages = SPARSE_MESSAGES
     written_path = str(write_root / "written.mcap")
     write_result = client.tool_json("write_slice", {
         "path": written_path,
@@ -65,8 +56,27 @@ def check_write_roundtrip(ctx):
         "5 write_slice no schema and requested ids",
         summary is not None and len(summary.schemas) == 0
         and sorted(summary.channels) == [7, 9]
-        and all(channel.schema_id == 0 for channel in summary.channels.values()),
+        and all(channel.schema_id == 0 for channel in summary.channels.values())
+        and all(channel.message_encoding == "json" for channel in summary.channels.values()),
         "summary mismatch",
+    )
+
+
+def check_write_legacy_alias(ctx):
+    client = ctx.client
+    legacy_path = str(ctx.write_root / "legacy-alias.mcap")
+    client.tool_json("write_slice", {
+        "path": legacy_path,
+        "channels": [{"id": 1, "topic": "/legacy", "message_encoding": "application/json"}],
+        "messages": [{"channel_id": 1, "log_time_ns": 1, "payload": {"ok": True}}],
+    })
+    legacy_desc = client.tool_json("describe_slice", {"path": legacy_path})
+    check(
+        "5 write_slice legacy application/json alias normalized to json",
+        legacy_desc.get("channels") == [
+            {"id": 1, "topic": "/legacy", "message_encoding": "json"},
+        ],
+        legacy_desc,
     )
 
 
@@ -110,7 +120,8 @@ def check_write_readback(ctx):
         and written_verify.get("channel_message_counts") == {"7": 1, "9": 1}
         and written_verify.get("start_time_ns") == 1000
         and written_verify.get("end_time_ns") == 2500
-        and written_verify.get("errors") == [],
+        and written_verify.get("errors") == []
+        and written_verify.get("warnings") == [],
         written_verify,
     )
 
@@ -121,7 +132,7 @@ def check_write_zero_and_compressions(ctx):
     zero_path = str(write_root / "zero.mcap")
     zero_write = client.tool_json("write_slice", {
         "path": zero_path,
-        "channels": [{"id": 1, "topic": "/zero", "message_encoding": "application/json"}],
+        "channels": [{"id": 1, "topic": "/zero", "message_encoding": "json"}],
         "messages": [],
     })
     zero_verify = client.tool_json("verify_slice", {"path": zero_path})
@@ -144,7 +155,7 @@ def check_write_zero_and_compressions(ctx):
         comp_path = str(write_root / f"comp-{compression}.mcap")
         comp_write = client.tool_json("write_slice", {
             "path": comp_path,
-            "channels": [{"id": 1, "topic": "/comp", "message_encoding": "application/json"}],
+            "channels": [{"id": 1, "topic": "/comp", "message_encoding": "json"}],
             "messages": [{"channel_id": 1, "log_time_ns": 42, "payload": {"comp": compression}}],
             "options": {"compression": compression},
         })
@@ -162,6 +173,7 @@ def check_write_zero_and_compressions(ctx):
 
 def check_write_positive(ctx):
     check_write_roundtrip(ctx)
+    check_write_legacy_alias(ctx)
     check_write_readback(ctx)
     check_write_zero_and_compressions(ctx)
     check_write_edges(ctx)
@@ -325,16 +337,42 @@ def check_verify_valid(ctx):
         and no_summary_verify.get("message_count") == 1,
         no_summary_verify,
     )
-    non_json_verify = client.tool_json(
-        "verify_slice", {"path": str(read_root / "non-json-enc.mcap")}
+    check_verify_warnings(ctx)
+
+
+def check_verify_warnings(ctx):
+    client = ctx.client
+    read_root = ctx.read_root
+    warning_cases = [
+        ("non-json-enc.mcap", "unsupported_payload_encoding",
+         "7 verify non-json encoding warning only"),
+        ("data-2ch.mcap", "legacy_json_encoding",
+         "7 verify legacy application/json warns Foxglove incompatible"),
+        ("log-5ch-zero.mcap", "foxglove_log_schema_missing",
+         "7 verify legacy log channels warn missing foxglove.Log schema"),
+        ("log-schema-name-bad.mcap", "foxglove_log_schema_mismatch",
+         "7 verify log channel warns wrong schema name"),
+        ("log-schema-encoding-bad.mcap", "foxglove_log_schema_mismatch",
+         "7 verify log channel warns wrong schema encoding"),
+    ]
+    for name, code, label in warning_cases:
+        result = client.tool_json("verify_slice", {"path": str(read_root / name)})
+        check(
+            label,
+            result.get("ok") is True
+            and result.get("errors") == []
+            and any(w.get("code") == code for w in result.get("warnings", [])),
+            result,
+        )
+    ok_result = client.tool_json(
+        "verify_slice", {"path": str(read_root / "log-schema-ok.mcap")}
     )
     check(
-        "7 verify non-json encoding warning only",
-        non_json_verify.get("ok") is True
-        and non_json_verify.get("errors") == []
-        and any(w.get("code") == "unsupported_payload_encoding"
-                for w in non_json_verify.get("warnings", [])),
-        non_json_verify,
+        "7 verify valid foxglove.Log schema passes without warning",
+        ok_result.get("ok") is True
+        and ok_result.get("errors") == []
+        and ok_result.get("warnings") == [],
+        ok_result,
     )
 
 

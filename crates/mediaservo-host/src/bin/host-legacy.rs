@@ -11,6 +11,7 @@
 //! 8. Serve until shutdown signal
 
 #![allow(unused_assignments, unused_variables, dead_code)] // frame_generator = Drop-guard (PIT-81: being alive IS the semantics, no reader)
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 use mediaservo_common::path_safe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,11 +45,8 @@ mod webrtc_transport;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Initialize tracing
-    tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // Initialize tracing (unified entry point: JSON output + RUST_LOG override)
+    mediaservo_common::logging::init(mediaservo_common::logging::LoggingConfig::default());
 
     tracing::info!("MediaServo Host v{} starting", env!("CARGO_PKG_VERSION"));
 
@@ -875,6 +873,7 @@ psk: "mediaservo-dev"
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)

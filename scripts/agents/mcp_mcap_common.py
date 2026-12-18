@@ -20,6 +20,10 @@ WRITE_HINT = (
     "and restart the MCP server."
 )
 
+JSON_MESSAGE_ENCODINGS = ("json", "application/json")
+FOXGLOVE_LOG_SCHEMA_NAME = "foxglove.Log"
+FOXGLOVE_LOG_SCHEMA_ENCODING = "jsonschema"
+
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 5000
 VERIFY_MAX_SCAN_BYTES = 512 * 1024 * 1024

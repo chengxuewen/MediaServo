@@ -147,6 +147,15 @@ pub fn execute_with_liveness(
     if let Err(e) = translate::validate(&cfg) {
         return Ok(Outcome::Refused { reason: e });
     }
+    // Static diag config (incl. diag.foxglove_bridge) is validated at apply/start
+    // time too: invalid loopback/port config must be refused before any teardown.
+    match serde_yaml::from_str::<serde_yaml::Value>(&cfg)
+        .map_err(|e| format!("host.yaml parse failed: {e}"))
+        .and_then(|doc| mediaservo_diag::config::parse_static_diag_config(&doc))
+    {
+        Ok(_) => {}
+        Err(e) => return Ok(Outcome::Refused { reason: e }),
+    }
     if let Some(rel) = translate::control_hmac_key_file(&cfg)? {
         let p = dir.join(rel); // absolute rel passes through join directly
         if !p.exists() {
@@ -357,8 +366,8 @@ pub fn record_push(dir: &Path, actor: Option<&str>) -> Result<(), String> {
     let cfg_path = dir.join("etc").join("host.yaml");
     let bytes =
         std::fs::read(&cfg_path).map_err(|e| format!("read {} failed: {e}", cfg_path.display()))?;
-    let hash = static_config_hash_bytes(&bytes)
-        .map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    let hash =
+        static_config_hash_bytes(&bytes).map_err(|e| format!("host.yaml parse failed: {e}"))?;
     let mut led = Ledger::load(dir);
     led.last_push =
         Some(LastPush { hash: hash.clone(), actor: actor.map(str::to_string), at: now_rfc3339() });
@@ -765,12 +774,9 @@ mod tests {
         let home = "/opt/host/run/oxmgr";
         let foreign = survivor(1, "/home/shared/bin/msrtc-capturer", "/tmp/old/run/oxmgr");
         let unknown = survivor(2, "/home/shared/bin/msrtc-capturer", "owner unknown");
-        let result = wait_for_clean_with(
-            home,
-            &Topology::CliRun,
-            Duration::from_millis(0),
-            || (Ok(vec![]), vec![foreign.clone(), unknown.clone()]),
-        );
+        let result = wait_for_clean_with(home, &Topology::CliRun, Duration::from_millis(0), || {
+            (Ok(vec![]), vec![foreign.clone(), unknown.clone()])
+        });
         assert!(result.is_ok(), "foreign/unknown survivors must not block: {result:?}");
     }
 
@@ -779,12 +785,9 @@ mod tests {
         let home = "/opt/host/run/oxmgr";
         let current = survivor(3, "/home/shared/bin/msrtc-capturer", home);
         let foreign = survivor(1, "/home/shared/bin/msrtc-capturer", "/tmp/old/run/oxmgr");
-        let result = wait_for_clean_with(
-            home,
-            &Topology::CliRun,
-            Duration::from_millis(0),
-            || (Ok(vec![]), vec![foreign.clone(), current.clone()]),
-        );
+        let result = wait_for_clean_with(home, &Topology::CliRun, Duration::from_millis(0), || {
+            (Ok(vec![]), vec![foreign.clone(), current.clone()])
+        });
         let (survivors, _) = result.expect_err("current survivor must block");
         assert_eq!(survivors.len(), 1);
         assert_eq!(survivors[0].pid, 3);
@@ -1081,13 +1084,9 @@ mod tests {
         led.save(dir).unwrap();
         let ledger_before = std::fs::read(Ledger::path(dir)).unwrap();
 
-        let outcome = execute(
-            dir,
-            Topology::CliRun,
-            false,
-            &ExecuteOpts { origin: "cli", actor: None },
-        )
-        .unwrap();
+        let outcome =
+            execute(dir, Topology::CliRun, false, &ExecuteOpts { origin: "cli", actor: None })
+                .unwrap();
         assert!(
             matches!(&outcome, Outcome::Refused { reason } if reason.contains("parse failed")),
             "{outcome:?}"

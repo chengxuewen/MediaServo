@@ -26,7 +26,7 @@ fn write_crashed_tmp(path: &Path, meta: bool, messages: &[(u64, u32, u64, &[u8])
         .compression(Some(Compression::Lz4))
         .create(BufWriter::new(file))
         .unwrap();
-    let ch = w.add_channel(0, "/diag/system", "application/json", &BTreeMap::new()).unwrap();
+    let ch = w.add_channel(0, "/diag/system", "json", &BTreeMap::new()).unwrap();
     if meta {
         let mut map = BTreeMap::new();
         map.insert("version".to_string(), "test".to_string());
@@ -141,7 +141,7 @@ fn corrupt_chunk_crc_is_not_recovered_but_earlier_chunks_survive() {
         .compression(Some(Compression::Lz4))
         .create(BufWriter::new(file))
         .unwrap();
-    let ch = w.add_channel(0, "/diag/system", "application/json", &BTreeMap::new()).unwrap();
+    let ch = w.add_channel(0, "/diag/system", "json", &BTreeMap::new()).unwrap();
     w.write_to_known_channel(
         &mcap::records::MessageHeader { channel_id: ch, sequence: 1, log_time: 1, publish_time: 1 },
         b"first",
@@ -197,7 +197,7 @@ fn empty_header_only_and_malformed_length_go_to_quarantine() {
             .compression(Some(Compression::Lz4))
             .create(BufWriter::new(file))
             .unwrap();
-        w.add_channel(0, "/x", "application/json", &BTreeMap::new()).unwrap();
+        w.add_channel(0, "/x", "json", &BTreeMap::new()).unwrap();
         abandon_writer(w);
     }
     // malformed huge length

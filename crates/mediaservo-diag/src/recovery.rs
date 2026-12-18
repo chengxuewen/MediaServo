@@ -83,10 +83,10 @@ impl RecoveryReport {
         self.quarantined.iter().map(|q| q.bytes).sum()
     }
 
-    /// Print the startup recovery summary and per-file WARN/ERROR lines.
+    /// Emit the startup recovery summary and per-file INFO/WARN/ERROR events.
     pub fn log_startup(&self, component: &str) {
         for r in &self.recovered {
-            println!(
+            tracing::info!(
                 "{component}: recovered {} -> {} (messages={}, metadata={}, attachments={}, lossy={})",
                 r.source.display(),
                 r.output.display(),
@@ -97,17 +97,17 @@ impl RecoveryReport {
             );
         }
         for q in &self.quarantined {
-            eprintln!(
-                "{component}: WARN quarantined {} -> {} ({} bytes)",
+            tracing::warn!(
+                "{component}: quarantined {} -> {} ({} bytes)",
                 q.source.display(),
                 q.destination.display(),
                 q.bytes
             );
         }
         for f in &self.failed {
-            eprintln!("{component}: ERROR recovery failed {}: {}", f.source.display(), f.error);
+            tracing::error!("{component}: recovery failed {}: {}", f.source.display(), f.error);
         }
-        println!(
+        tracing::info!(
             "{component}: startup recovery recovered={} quarantined={} failed={} quarantined_bytes={}",
             self.recovered_count(),
             self.quarantined_count(),

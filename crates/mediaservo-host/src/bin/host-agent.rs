@@ -12,6 +12,8 @@
 //! T1b3 (k2/k11/EX-3): all three config bells (push-immediate, file-watch, boot) execute through
 //! [`mediaservo_host::config_core`] -- the file write is the bell, the core is the executor.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use mediaservo_common::path_safe;
 use mediaservo_common::protocol::{CameraState, CameraStatusJson};
 use mediaservo_host::config_core::{
@@ -178,10 +180,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tee = init_logging("agent");
     let (mut cfg, config_path, token_path) = match parse_args() {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(2);
-        }
+        Err(e) => fail_exit(&e, 2),
     };
     // G4: the instance directory (--config <dir>/etc/host.yaml -> <dir>; basis for oxfile/backup/identity)
     let config_dir = config_path
@@ -597,6 +596,7 @@ async fn wait_shutdown() {
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)

@@ -8,6 +8,7 @@
 //! Slice lifecycle here is intentionally minimal (slice 1b): fixed slice
 //! duration rollover, no quota/retention (that is B2-2's life model).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +24,100 @@ use crate::trigger::{EventQueue, take_pending};
 pub struct RecordContext {
     pub meta: Option<SliceMeta>,
     pub process_cfg: Option<ProcessSampleConfig>,
+}
+
+/// Optional message tap receiving every self-sampled message at the same write
+/// point as mcap (`topic`, `ts_ns`, JSON bytes). Host-diag uses it to fan out
+/// to the live Foxglove bridge without adding a foxglove dependency here.
+pub type MessageTap = Arc<dyn Fn(&str, u64, &[u8]) + Send + Sync>;
+
+/// Reusable in-process sampler for the `/diag/system`, `/diag/gpu`,
+/// `/diag/process`, and `/diag/event` channels. Host-diag shares one
+/// [`SliceWriter`] with its log/telemetry drain; standalone recording uses
+/// the same sampler through [`record_with_events`].
+pub struct SelfSampler {
+    sys: System,
+    process_sampler: Option<ProcessSampler>,
+    process_cfg: Option<ProcessSampleConfig>,
+    events: Option<EventQueue>,
+    system_ch: u16,
+    gpu_ch: u16,
+    event_ch: u16,
+    process_ch: Option<u16>,
+    tap: Option<MessageTap>,
+}
+
+impl SelfSampler {
+    pub fn new(
+        writer: &mut SliceWriter,
+        process_cfg: Option<ProcessSampleConfig>,
+        events: Option<EventQueue>,
+    ) -> Result<Self, SliceError> {
+        let mut sys = System::new();
+        sys.refresh_cpu_usage(); // prime the usage rate (needs two points)
+        let system_ch = writer.add_channel(channel::SYSTEM)?;
+        let gpu_ch = writer.add_channel(channel::GPU)?;
+        let event_ch = writer.add_channel(channel::EVENT)?;
+        let process_ch = match &process_cfg {
+            Some(_) => Some(writer.add_channel(channel::PROCESS)?),
+            None => None,
+        };
+        let process_sampler = process_cfg.as_ref().map(|_| ProcessSampler::system());
+        Ok(Self {
+            sys,
+            process_sampler,
+            process_cfg,
+            events,
+            system_ch,
+            gpu_ch,
+            event_ch,
+            process_ch,
+            tap: None,
+        })
+    }
+
+    /// Install (or clear) the optional message tap.
+    pub fn set_tap(&mut self, tap: Option<MessageTap>) {
+        self.tap = tap;
+    }
+
+    fn tap_emit(&self, topic: &str, ts: u64, bytes: &[u8]) {
+        if let Some(tap) = &self.tap {
+            tap(topic, ts, bytes);
+        }
+    }
+
+    /// Write one self-sampled tick; returns the number of messages written.
+    pub fn write_tick(&mut self, writer: &mut SliceWriter) -> Result<u64, SliceError> {
+        self.sys.refresh_cpu_usage();
+        let ts = wall_ns();
+        let system_json =
+            serde_json::to_string(&sample_system(&mut self.sys)).unwrap_or_else(|_| "{}".into());
+        writer.write_message(self.system_ch, ts, system_json.as_bytes())?;
+        self.tap_emit(channel::SYSTEM, ts, system_json.as_bytes());
+        let gpu_json = serde_json::to_string(&sample_gpu()).unwrap_or_else(|_| "{}".into());
+        writer.write_message(self.gpu_ch, ts, gpu_json.as_bytes())?;
+        self.tap_emit(channel::GPU, ts, gpu_json.as_bytes());
+        let mut written = 2;
+
+        if let (Some(ch), Some(cfg), Some(sampler)) =
+            (self.process_ch, self.process_cfg.as_ref(), self.process_sampler.as_mut())
+        {
+            let snapshot = sampler.sample(&mut self.sys, cfg);
+            let json = serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".into());
+            writer.write_message(ch, ts, json.as_bytes())?;
+            self.tap_emit(channel::PROCESS, ts, json.as_bytes());
+            written += 1;
+        }
+        if let Some(q) = &self.events {
+            for json in take_pending(q) {
+                writer.write_message(self.event_ch, ts, json.as_bytes())?;
+                self.tap_emit(channel::EVENT, ts, json.as_bytes());
+                written += 1;
+            }
+        }
+        Ok(written)
+    }
 }
 
 /// Wall-clock nanoseconds since epoch (the mcap `log_time`; the dual
@@ -53,26 +148,17 @@ pub fn record_with_events(
     early_close: Option<&AtomicBool>,
     ctx: Option<RecordContext>,
 ) -> Result<(u64, u64), SliceError> {
-    let mut sys = System::new();
-    sys.refresh_cpu_usage(); // prime the usage rate (needs two points)
     let (meta, process_cfg) = match ctx {
         Some(c) => (c.meta, c.process_cfg),
         None => (None, None),
     };
 
     let mut writer = SliceWriter::create(path)?;
-    let system_ch = writer.add_channel(channel::SYSTEM)?;
-    let gpu_ch = writer.add_channel(channel::GPU)?;
-    let event_ch = writer.add_channel(channel::EVENT)?;
-    let process_ch = match &process_cfg {
-        Some(_) => Some(writer.add_channel(channel::PROCESS)?),
-        None => None,
-    };
-    let mut process_sampler = process_cfg.as_ref().map(|_| ProcessSampler::system());
+    let mut sampler = SelfSampler::new(&mut writer, process_cfg, events)?;
     if let Some(meta) = &meta
         && let Err(e) = meta.write_into(&mut writer, wall_ns())
     {
-        eprintln!("diag recorder: slice metadata write failed: {e}");
+        tracing::warn!("diag recorder: slice metadata write failed: {e}");
     }
 
     let started = Instant::now();
@@ -90,34 +176,7 @@ pub fn record_with_events(
         if !sleep_interruptible(interval, early_close) {
             break;
         }
-        sys.refresh_cpu_usage();
-
-        let ts = wall_ns();
-        let system_json =
-            serde_json::to_string(&sample_system(&mut sys)).unwrap_or_else(|_| "{}".to_string());
-        writer.write_message(system_ch, ts, system_json.as_bytes())?;
-        let gpu_json = serde_json::to_string(&sample_gpu()).unwrap_or_else(|_| "{}".to_string());
-        writer.write_message(gpu_ch, ts, gpu_json.as_bytes())?;
-        written += 2;
-
-        // O47 step ②: process snapshot (our media processes + external top-N,
-        // O16 permission degradation) rides every self-sampled tick.
-        if let (Some(ch), Some(cfg), Some(sampler)) =
-            (process_ch, process_cfg.as_ref(), process_sampler.as_mut())
-        {
-            let snapshot = sampler.sample(&mut sys, cfg);
-            let json = serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string());
-            writer.write_message(ch, ts, json.as_bytes())?;
-            written += 1;
-        }
-
-        // B3-1: trigger records drained once per tick onto /diag/event.
-        if let Some(q) = &events {
-            for json in take_pending(q) {
-                writer.write_message(event_ch, ts, json.as_bytes())?;
-                written += 1;
-            }
-        }
+        written += sampler.write_tick(&mut writer)?;
 
         if last_seal.elapsed() >= seal_interval {
             writer.seal_chunk()?;

@@ -14,6 +14,7 @@ pub mod channels;
 pub mod config;
 pub mod export;
 pub mod export_worker;
+pub mod foxglove_log;
 pub mod fs_warden;
 pub mod gpu;
 pub mod janitor;
@@ -29,6 +30,7 @@ pub mod slice;
 pub mod tee;
 pub mod tee_install;
 pub mod trigger;
+pub mod units;
 pub mod warden;
 pub mod watch;
 

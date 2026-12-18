@@ -147,8 +147,15 @@ pub fn divert_loop_bounded(
         let _ = h.join();
     }
     if result.is_err() {
-        eprintln!("tee: divert loop panicked (L5 invariant broken — see stats)");
+        raw_divert_panic_fallback();
     }
+}
+
+/// Registered raw-stderr exception (docs/reference/logging.md §5): the panic
+/// fallback must not depend on tracing subscriber flushing.
+#[allow(clippy::print_stderr)]
+fn raw_divert_panic_fallback() {
+    eprintln!("tee: divert loop panicked (L5 invariant broken — see stats)");
 }
 
 /// Read one line without blocking indefinitely: consume one fill_buf worth.

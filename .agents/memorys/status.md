@@ -465,3 +465,36 @@
 - code-review-and-quality 评审：7 条 Optional/Nit/FYI 逐项裁决 user-adjudicated one by one = C/B/B/A/A/A/A（#1 schema 畸形请求映射 `-32602` + 原始非法 JSON 帧记为 SDK 限制；#2 只读校验过滤无效写根后再并入读根；#3 write_slice uint 上界校验归 invalid_argument；#4 删 `Context.add_client`；#5 合并 `_stream_error` 重复分支；#6 同步 README 行尾状态；#7 补齐 5 类 selftest 反例/正例）。已回写 `docs/plans/diag-mcap-mcp/PLAN.md` §8 第四轮；**7 项代码修复待实施**。
 - 记忆七笔：PIT-335（MCP SDK ToolError 前缀/未知工具 isError → CallToolResult+MCPError）、PIT-336（mcap Python Writer 稀疏 channel id 私有字段注入）、PIT-337（mcap 流式校验 CRCValidationError/breakup_chunk/级联停止）、PIT-338（MCP SDK 非法 JSON 行静默丢弃与 schema isError）、PIT-339（脚本化拆分重复调用/检查数基线）、PIT-340（无效写根扩读面，待实施 #2）、PIT-341（MCAP uint 宽度边界，待实施 #3）；C85（MCP server 独立 env/registry/probe/宿主面单源）。
 - 仍挂账：改动未提交/未推送；评审 #1–#7 修复未实施；`all-gates.sh --full` 未跑；真实宿主 MCP 客户端实连与 TOCTOU 压测未做。
+
+## 2026-12-17: Foxglove MCAP 解码修复（application/json → json）
+
+- 根因：录制通道 `message_encoding` 用 `application/json`；Foxglove 无 schema JSON 要求 `json` + `schema_id=0`。Rust `slice.rs::add_channel` 改 `"json"` 并加编码/schema 断言；recovery/server e2e 夹具同步。
+- local-mcap：读/verify 兼容 `json` 与旧 `application/json`，verify 对旧片发 `legacy_json_encoding` 警告；`write_slice` 默认输出 `json`，旧别名归一化；fixture.json/SHA256SUMS/selftest 更新（133/133）。
+- 验证：`cargo test -p mediaservo-diag --lib` 130 passed；ruff、4 unittest、`server_diag_e2e --no-run` 通过；`./msrtc.sh build host` → `deploy host --prefix out/host` → `msrtc-host restart out/host`；local-mcap MCP stdio 实测最新数据/日志切片全部通道 `json`、schema 0、verify ok 无警告（日志片恢复 11 通道：log/media/rtp）。
+- 记忆：PIT-342。旧录制切片仍为 `application/json`（verify 告警，未批量转换）；改动未提交/未推送；评审 #1–#7 修复仍未实施。
+- 2026-12-17 裁决（Foxglove Log 面板）：采纳推荐方案 A——`/diag/log/*` 升级 `foxglove.Log` 并聚合到单 MCAP channel `/diag/log`（总线仍 per-role）；新增 `foxglove_log.rs` + 官方 `assets/foxglove.Log.json`；`SliceWriter::add_log_channel` 注册 schema；host-diag/server-diag 共用 payload 转换（timestamp/level/message/name/file/line，原文 `raw_line`，纯文本 kind=text/level=0）；local-mcap verify 对旧日志通道告警 `foxglove_log_schema_missing`；新录制 `20261217-102943-log-000017.mcap` channels `[/diag/log, /diag/media, /diag/rtp]`，`/diag/log` schema_id=1、93 条日志多角色聚合，local MCP read `/diag/log` + verify ok 无警告。记忆 PIT-343/PIT-344。
+- 2026-12-17 裁决（非日志媒体 topic + deck）：`/diag/media` 拆为 `/diag/media/stream`（推流 MediaSample）与 `/diag/media/source`（出图/源 CameraStatus + source/ts_wall）；host-diag 订阅 `telemetry/video/<source>`；实体 id 留 payload；后续 deck 按同规则按域/阶段分子 topic。host 实测新日志片 channels `[/diag/log, /diag/media/stream, /diag/media/source, /diag/rtp]`，local MCP verify ok。同步更新 `docs/reference/diag-channels.md`/README、`diag_sampling` 测试、`server_diag_e2e` 测试、`e2e-server-diag.sh` 脚本（旧 `/diag/log/server` 期望改为聚合 `/diag/log` + foxglove.log payload 断言）；server e2e 在当前共享 iceoryx2 环境仍遇 SystemInFlux（既存环境问题），server 代码编译与单测通过。记忆 C86。
+- 2026-12-17 裁决（host 单 mcap）：host-diag 合并自采样 `SelfSampler` 与日志/媒体 drain 到同一个 `SliceWriter`，每个 slice window 只产出一个 `<timestamp>-<seq>.mcap`，不再产出 `-log-` 文件；`recorder::record_with_events` 复用 `SelfSampler`，旧 `-log-` 文件仅影响序列续号兼容。更新 `diag_sampling` 单文件断言、docs/plan/PROVENANCE。
+- 2026-12-17 裁决（diag 可读数值显示 A 纯数值）：新增 `mediaservo-diag::units` 数值换算/取整 helper；保留 raw base-unit 字段，新增派生**数值**字段（单位进名）：system `cpu_percent_1dp`/`mem_*_gib`/`swap_used_gib`/disks `used_gib,total_gib`/networks `rx_mib,tx_mib`；gpu `freq_mhz`；process `cpu_percent_1dp`/`rss_mib`/`virtual_mib`；media/stream `fps_1dp`/`bps_mbps`/`bytes_sent_mib`；无字符串字段。server 自采样复用 sampler 自动获得；更新 diag-channels 文档、sampler/diag_sampling 测试与记忆 C87。
+
+## 2026-12-18: unified-logging Phase 1–5 实施（工作树未提交/未推送）
+
+- Phase 1–4：新增 `docs/reference/logging.md`（边界/初始化矩阵/级别/allowlist/检查）；host-controller/emergency/recorder/diag main+tasks/legacy 与 server_diag/diag 库运行时打印转 tracing；host-diag/server_diag 入口顺序固定 parse→init→config/recovery/runtime；10 个活跃 daemon bin 加 crate 级 `#![deny(clippy::print_stdout, clippy::print_stderr)]`；新增 `logging_contract` 测试与 `scripts/check-daemon-logging.selftest.sh`；all-gates quick/full 注册显式确定性测试与 full host e2e。
+- Phase 5：T5.0 spike 通过（`foxglove = "=0.33.0"` default-features=false features=["websocket"]，MIT，MSRV 1.88，锁文件更新）；`DiagConfig.foxglove_bridge` 默认关闭 + 仅数字回环 IPv4/IPv6 校验；`host.yaml.template` 注释示例；`host validate/apply` 硬拒绝非法配置；bin-local `foxglove_bridge.rs` 同 Context 8 channel + 7 个 `mediaservo.diag.*` schema + 官方 `foxglove.Log`，host-diag slice window 同点发布 + SelfSampler MessageTap；bind 失败 fail-open，直接启动非法配置保留录制并标 `failed: invalid config`；新增 `foxglove_config`、`foxglove_bridge_security`、`scripts/e2e-foxglove-bridge.sh`（CI test-diag-e2e 增加 jsonschema + clean-bus leg）。
+- 验证：host logging_contract 3 passed；host-diag 14 passed（含 8 通道 advertise/schema/时间戳/慢客户端 backlog 单测）；foxglove_config 3 passed；foxglove_bridge_security 5 passed（slow client slice intervals ~2.13s）；diag config 17 passed / lib 139 passed；server_diag bin 3 passed；`check-daemon-logging.selftest.sh` green/red 双向通过；cli touched targets check/clippy（`mediaservo-diag`/`server-diag` clippy 绿；host workspace clippy 仍有既有 `too_many_arguments`/`type_complexity` 基线红，另记 O-5）。
+- 挂账：本地共享 iceoryx2 环境有 live host 实例，`scripts/e2e-foxglove-bridge.sh` 的 bus leg 失败为 SystemInFlux（脚本 disabled/invalid 两 leg 已通过；按计划记 blocked，需 clean-bus CI 重跑）；真实 Foxglove Studio UI 验收 O-4 未做（Phase 5 不标 delivered）；改动均未提交/未推送。记忆 C88/C89/PIT-345。
+
+## 2026-12-18 续做：隔离总线 e2e 全绿 + 真实 Foxglove UI 登录墙阻塞（O-4）
+
+- e2e：`scripts/e2e-foxglove-bridge.sh` 增加临时工作目录 `config/iceoryx2.toml`（独立 `root-path`+`prefix`），在存在 live host 实例的机器上实现隔离 clean-bus；完整运行通过：8 通道 advertise/jsonschema 全过、slice 边界续收、慢客户端 slices 1→3、disabled 无监听、invalid 配置保留录制并标 `failed: invalid config`。
+- 真实日志 live bridge：隔离总线启动 host-diag bridge + host-capturer（generator/warn），Python WS 客户端收到真实 `/diag/log` level 2 INFO（capturer-generator capture stats）、3 WARN（device lock/stat failed）、4 ERROR（open/negotiation timeout FATAL）；mcap 同 payload 同级别。
+- O-4：下载官方 `Foxglove Studio 2.9.0` linux-arm64 桌面版于 `/tmp/opencode/foxglove-desktop`（X11 `:0` + CDP port 9223）与访问 `https://app.foxglove.dev/`，两者均停在账号登录页（Create a free account / Sign in；无离线/跳过入口），本会话无凭据 → O-4 保持 blocked，Phase 5 不标 delivered；Foxglove 进程与测试 host-diag 已清理。
+- 仍挂账：真实 Foxglove Studio UI 验收需用户登录后执行；`all-gates.sh` quick 480s 未跑完且前置红门为既有基线（english only/clippy/ffmpeg-sys）；改动未提交/未推送。记忆 PIT-346。
+
+
+## 2026-12-18 续做：Foxglove 受信网络直连允许 + 类型错误 status 修复
+
+- 用户裁决：`foxglove_bridge` 默认关闭/默认 `127.0.0.1` 不变，但允许显式数字 IPv4/IPv6（LAN IP 如 `10.144.0.15`、`0.0.0.0`）用于受信网络直连，无 token/鉴权；仍拒绝 hostname/非法 port，文档/模板注明仅受信网络/防火墙内开启。
+- 代码：`FoxgloveBridgeConfig::parse_bind_ip` 改为数字 IPv4/IPv6 校验（不限制 loopback）；`host-diag` 独立解析原始 YAML `diag.foxglove_bridge` 子树，修复 `bind_host: [1,2]`/`port: "8765"` 类型错误被误报 `disabled` 的问题；`foxglove_config` 覆盖 `10.144.0.15` 接受与 hostname/port0 拒绝。
+- 验证：`cargo test -p mediaservo-diag --lib config` 17 passed；`cargo test -p mediaservo-host --bin host-diag` 15 passed；`foxglove_config` 3 passed；`foxglove_bridge_security` 5 passed；`e2e-foxglove-bridge.sh` 隔离总线通过；文档/记忆门通过；§2.5/C90 已落档。
+- 挂账：需重新 build/deploy out/host 二进制后 `./msrtc-host start` 才会接受 `bind_host: 10.144.0.15`；真实 Foxglove Studio UI 验收 O-4 仍 blocked（登录墙）；改动未提交/未推送。

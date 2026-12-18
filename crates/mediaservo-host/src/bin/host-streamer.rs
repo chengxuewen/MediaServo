@@ -15,6 +15,8 @@
 //! 127.0.0.1); the whole-vehicle PSK lives on host-agent's remote connection. Room = `stream-<id>`
 //! (the gateway intercepts RoomJoin and rewrites it to the vehicle room, folding multiple streams into one vehicle session).
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -533,10 +535,7 @@ async fn log_stats(
 async fn main() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(e) => fail_exit(&format!("{e}\n{USAGE}"), 2),
     };
     // Ruling 21=B: role carries the instance id (matches `translate::log_roles`
     // and §1.9.2 `diag/log/streamer-<id>`).
@@ -550,32 +549,33 @@ async fn main() -> ExitCode {
     let cfg_text = match std::fs::read_to_string(&args.config) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("streamer: failed to read config {}: {e}", args.config.display());
+            tracing::error!("streamer: failed to read config {}: {e}", args.config.display());
             return ExitCode::from(1);
         }
     };
     let stream = match mediaservo_host::translate::stream_config(&cfg_text, &args.stream) {
         Ok(Some(s)) => s,
         Ok(None) => {
-            eprintln!("streamer: no stream {} in config", args.stream);
+            tracing::error!("streamer: no stream {} in config", args.stream);
             return ExitCode::from(1);
         }
         Err(e) => {
-            eprintln!("streamer: {e}");
+            tracing::error!("streamer: {e}");
             return ExitCode::from(1);
         }
     };
     let cam = match mediaservo_host::translate::camera_config(&cfg_text, &stream.source) {
         Ok(Some(c)) => c,
         Ok(None) => {
-            eprintln!(
+            tracing::error!(
                 "streamer: source {} referenced by stream {} does not exist",
-                stream.source, stream.id
+                stream.source,
+                stream.id
             );
             return ExitCode::from(1);
         }
         Err(e) => {
-            eprintln!("streamer: {e}");
+            tracing::error!("streamer: {e}");
             return ExitCode::from(1);
         }
     };
@@ -592,21 +592,21 @@ async fn main() -> ExitCode {
     let token_bytes = match std::fs::read(&args.token) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("streamer: failed to read token {}: {e}", args.token.display());
+            tracing::error!("streamer: failed to read token {}: {e}", args.token.display());
             return ExitCode::from(1);
         }
     };
     let (verifying_key, token) = match TokenFile::decode(&token_bytes) {
         Ok(kv) => kv,
         Err(e) => {
-            eprintln!("streamer: token {} invalid: {e}", args.token.display());
+            tracing::error!("streamer: token {} invalid: {e}", args.token.display());
             return ExitCode::from(1);
         }
     };
     let bus = match FrameBus::attach("", &token, &verifying_key) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("streamer: FrameBus attach failed: {e}");
+            tracing::error!("streamer: FrameBus attach failed: {e}");
             return ExitCode::from(1);
         }
     };
@@ -617,7 +617,7 @@ async fn main() -> ExitCode {
         match bus.subscribe(&topic) {
             Ok(f) => break f,
             Err(e) => {
-                eprintln!(
+                tracing::warn!(
                     "streamer: subscribe {} failed (retry in 3s — capturer-late/SHM-residue tolerance): {e}",
                     topic.as_str()
                 );
@@ -734,12 +734,12 @@ async fn main() -> ExitCode {
                     tokio::time::sleep(Duration::from_secs(10)).await;
                 }
                 Err(e) => {
-                    eprintln!("streamer: PushSession connect failed: {e}");
+                    tracing::error!("streamer: PushSession connect failed: {e}");
                     return ExitCode::from(1);
                 }
             }
         }
-        eprintln!(
+        tracing::error!(
             "streamer: upstream not ready for ~6min, exiting for oxmgr to re-lift: {last_err}"
         );
         return ExitCode::from(1);
@@ -763,7 +763,7 @@ async fn main() -> ExitCode {
         match tokio::time::timeout(NO_FRAME_TIMEOUT, frames.recv()).await {
             Ok(Some(f)) => break f,
             Ok(None) => {
-                eprintln!("streamer: frame stream closed (capturer not running?)");
+                tracing::error!("streamer: frame stream closed (capturer not running?)");
                 return ExitCode::from(1);
             }
             Err(_) => {
@@ -774,7 +774,7 @@ async fn main() -> ExitCode {
                     );
                     continue;
                 }
-                eprintln!(
+                tracing::error!(
                     "streamer: no frames for {NO_FRAME_TIMEOUT:?} — capturer not started or exited"
                 );
                 return ExitCode::from(1);
@@ -782,7 +782,7 @@ async fn main() -> ExitCode {
         }
     };
     if !valid_i420(first.meta(), first.payload().len()) {
-        eprintln!(
+        tracing::error!(
             "streamer: first frame invalid (format={} {}x{} payload={})",
             first.meta().format,
             first.meta().width,
@@ -803,17 +803,17 @@ async fn main() -> ExitCode {
         label: Some(stream.id.clone()), // producer-label T3: the stream id is the label
     };
     if let Err(e) = session.publish_video(&cfg, &opts).await {
-        eprintln!("streamer: publish_video failed: {e}");
+        tracing::error!("streamer: publish_video failed: {e}");
         return ExitCode::from(1);
     }
     let sender = match session.video_sender() {
         Some(s) => s,
         None => {
-            eprintln!("streamer: no video sender after publish");
+            tracing::error!("streamer: no video sender after publish");
             return ExitCode::from(1);
         }
     };
-    println!(
+    tracing::info!(
         "streamer ready: stream={} topic={} {}x{}@{} codec={} room={} vision={}",
         stream.id,
         topic.as_str(),
@@ -840,7 +840,7 @@ async fn main() -> ExitCode {
             sig = shutdown_signal() => match sig {
                 Ok(()) => break 'run,
                 Err(e) => {
-                    eprintln!("streamer: signal handling failed: {e}");
+                    tracing::error!("streamer: signal handling failed: {e}");
                     exit_code = 1;
                     break 'run;
                 }
@@ -899,7 +899,7 @@ async fn main() -> ExitCode {
                         tracing::warn!(seq = meta.seq, "write frame: {e}");
                     }
                     if last_capture_stats.elapsed() >= Duration::from_secs(5) {
-                        println!(
+                        tracing::info!(
                             "{}",
                             streamer_stats.format_capture_stats(
                                 Duration::from_secs(5),
@@ -1028,6 +1028,7 @@ async fn main() -> ExitCode {
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)

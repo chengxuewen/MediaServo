@@ -1,6 +1,6 @@
 //! Server-diag I-layer integration: real server-diag process + real FrameBus
-//! publisher -> closed mcap with /diag/system, /diag/sfu, /diag/audit and
-//! /diag/log/server channels.
+//! publisher -> closed mcap with /diag/system, /diag/sfu, /diag/audit and the
+//! aggregated foxglove.Log /diag/log channel.
 
 use std::time::{Duration, Instant};
 
@@ -49,7 +49,8 @@ fn server_diag_records_bus_topics_into_readable_slice() {
         .spawn()
         .expect("spawn server-diag");
 
-    // publish a few frames after the subscriber has attached
+    // publish a few frames after the subscriber has attached; repeat once so
+    // a slow subscriber attach cannot race the first frame.
     std::thread::sleep(Duration::from_millis(400));
     let pubs: [(&str, &str); 4] = [
         ("telemetry/server/rooms", r#"{"ts_ms":1,"rooms":[{"id":"r1","peers":1}]}"#),
@@ -57,11 +58,16 @@ fn server_diag_records_bus_topics_into_readable_slice() {
         ("telemetry/server/audit", r#"{"kind":"auth_failure","peer_id":"p1","reason":"test"}"#),
         ("diag/log/server", r#"{"role":"server","stream":"out","line":"hello"}"#),
     ];
-    for (i, (topic, payload)) in pubs.iter().enumerate() {
-        let meta =
-            FrameMeta { seq: i as u64, format: FrameMeta::FORMAT_JSON, ..Default::default() };
-        let _ = bus.publish(&FrameTopic::new(topic.to_string()), payload.as_bytes(), &meta);
-        std::thread::sleep(Duration::from_millis(80));
+    for round in 0..2usize {
+        for (i, (topic, payload)) in pubs.iter().enumerate() {
+            let meta = FrameMeta {
+                seq: (round * pubs.len() + i) as u64,
+                format: FrameMeta::FORMAT_JSON,
+                ..Default::default()
+            };
+            let _ = bus.publish(&FrameTopic::new(topic.to_string()), payload.as_bytes(), &meta);
+            std::thread::sleep(Duration::from_millis(80));
+        }
     }
 
     let out_dir = root.join("run/diag");
@@ -86,15 +92,39 @@ fn server_diag_records_bus_topics_into_readable_slice() {
     let slice = slice.expect("server-diag must close a slice");
     let file = std::fs::File::open(&slice).unwrap();
     let mut topics = std::collections::HashSet::new();
+    let mut log_schema = None;
+    let mut log_payloads = Vec::new();
     for msg in mcap::io::MessageReader::new(std::io::BufReader::new(file)) {
         let msg = msg.expect("mcap message readable");
         topics.insert(msg.channel.topic.clone());
+        if msg.channel.topic == "/diag/log" {
+            if let Some(schema) = &msg.channel.schema {
+                log_schema = Some((schema.name.clone(), schema.encoding.clone()));
+            }
+            let value: serde_json::Value = serde_json::from_slice(&msg.data).unwrap();
+            log_payloads.push(value);
+        }
     }
     assert!(topics.contains("/diag/system"), "topics: {topics:?}");
     assert!(topics.contains("/diag/sfu"), "topics: {topics:?}");
     assert!(topics.contains("/diag/audit"), "topics: {topics:?}");
-    assert!(topics.contains("/diag/log/server"), "topics: {topics:?}");
+    assert!(topics.contains("/diag/log"), "topics: {topics:?}");
+    assert!(!topics.contains("/diag/log/server"), "topics: {topics:?}");
     assert!(topics.contains("/diag/rooms"), "topics: {topics:?}");
+    assert_eq!(
+        log_schema,
+        Some(("foxglove.Log".to_string(), "jsonschema".to_string()))
+    );
+    let hello = log_payloads
+        .iter()
+        .find(|value| value["message"] == "hello")
+        .expect("server log line recorded");
+    assert_eq!(hello["name"], "server");
+    assert_eq!(hello["kind"], "text");
+    assert_eq!(hello["level"], 0);
+    assert_eq!(hello["file"], "");
+    assert_eq!(hello["line"], 0);
+    assert!(hello["timestamp"]["sec"].is_u64() && hello["timestamp"]["nsec"].is_u64());
 }
 
 fn write_server_config(root: &std::path::Path, slice_secs: u64) {
@@ -146,7 +176,7 @@ fn write_crashed_tmp(path: &std::path::Path) {
         .compression(Some(mcap::Compression::Lz4))
         .create(std::io::BufWriter::new(file))
         .unwrap();
-    let ch = w.add_channel(0, "/diag/system", "application/json", &Default::default()).unwrap();
+    let ch = w.add_channel(0, "/diag/system", "json", &Default::default()).unwrap();
     for i in 0..2u64 {
         w.write_to_known_channel(
             &mcap::records::MessageHeader {

@@ -5,6 +5,8 @@
 //! (`telemetry/server/*` + `diag/log/*`, no `video/*`), per-room memory ring,
 //! trigger engine, runtime hot-reload, bounded export worker, TTL sweeps.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -47,8 +49,16 @@ const SERVER_TELEMETRY: &[&str] = &[
     "telemetry/server/cred",
 ];
 
-fn fail(msg: &str, code: i32) -> ! {
+/// Pre-init CLI failure surface (argument/usage errors only).
+#[allow(clippy::print_stderr)]
+fn fail_cli(msg: &str, code: i32) -> ! {
     eprintln!("server-diag: {msg}");
+    std::process::exit(code)
+}
+
+/// Post-init startup/runtime failure: emit a structured ERROR then exit.
+fn fail_runtime(msg: &str, code: i32) -> ! {
+    tracing::error!("server-diag: {msg}");
     std::process::exit(code)
 }
 
@@ -122,12 +132,17 @@ struct DiagLoop<'a> {
 
 impl DiagLoop<'_> {
     fn chan(&mut self, topic: &str) -> Result<u16, String> {
-        if let Some(id) = self.chans.get(topic) {
+        let name = mcap_channel_for_topic(topic);
+        if let Some(id) = self.chans.get(&name) {
             return Ok(*id);
         }
-        let name = mcap_channel_for_topic(topic);
-        let id = self.writer.add_channel(&name).map_err(|e| e.to_string())?;
-        self.chans.insert(topic.to_string(), id);
+        let id = if name == mediaservo_diag::foxglove_log::FOXGLOVE_LOG_CHANNEL {
+            self.writer.add_log_channel(&name)
+        } else {
+            self.writer.add_channel(&name)
+        }
+        .map_err(|e| e.to_string())?;
+        self.chans.insert(name, id);
         Ok(id)
     }
 
@@ -144,7 +159,7 @@ impl DiagLoop<'_> {
                 && m.len() > *size_at_rotation
             {
                 self.janitor_degraded = true;
-                eprintln!(
+                tracing::warn!(
                     "server-diag: janitor degraded — {} did not reopen after rotation (.1 grew {} -> {})",
                     p.display(),
                     size_at_rotation,
@@ -162,7 +177,7 @@ impl DiagLoop<'_> {
             self.janitor_failures += rep.rename_failures as u64;
             self.janitor_rotations += rep.rotations as u64;
             if rep.rename_failures > 0 {
-                eprintln!(
+                tracing::warn!(
                     "server-diag: janitor rename failures on {}: failures={}",
                     p.display(),
                     rep.rename_failures
@@ -274,7 +289,17 @@ impl DiagLoop<'_> {
             }
         }
         if let Ok(ch) = self.chan(&frame.topic) {
-            let _ = self.writer.write_message(ch, ts, &frame.payload);
+            if frame.topic.starts_with("diag/log/") {
+                let payload = mediaservo_diag::foxglove_log::foxglove_log_payload(
+                    &frame.payload,
+                    &frame.topic,
+                    ts,
+                )
+                .to_string();
+                let _ = self.writer.write_message(ch, ts, payload.as_bytes());
+            } else {
+                let _ = self.writer.write_message(ch, ts, &frame.payload);
+            }
         }
     }
 
@@ -338,7 +363,7 @@ impl DiagLoop<'_> {
             let interval = periodic_sync_interval(self.runtime.fsync_interval_secs);
             if periodic_sync_due(interval, self.last_fsync, now) {
                 if let Err(e) = self.writer.sync_data() {
-                    eprintln!("server-diag: slice fsync failed: {e}");
+                    tracing::error!("server-diag: slice fsync failed: {e}");
                 }
                 self.last_fsync = now;
             }
@@ -346,7 +371,15 @@ impl DiagLoop<'_> {
     }
 }
 
-fn run() -> Result<(), String> {
+struct Args {
+    config_path: PathBuf,
+    runtime_path: PathBuf,
+}
+
+/// Parse CLI args before logging initialization (usage/unknown-arg output is a
+/// CLI exception; see docs/reference/logging.md §5).
+#[allow(clippy::print_stderr)]
+fn parse_args() -> Result<Args, String> {
     let mut config_arg: Option<PathBuf> = None;
     let mut runtime_arg: Option<PathBuf> = None;
     let mut args = path_safe::utf8_args_tail()?.into_iter();
@@ -362,12 +395,17 @@ fn run() -> Result<(), String> {
     let runtime_path = runtime_arg.unwrap_or_else(|| {
         config_path.parent().unwrap_or_else(|| Path::new(".")).join("diag.runtime.yaml")
     });
+    Ok(Args { config_path, runtime_path })
+}
+
+fn run(args: Args) -> Result<(), String> {
+    let Args { config_path, runtime_path } = args;
     let config_raw = std::fs::read_to_string(&config_path)
         .map_err(|e| format!("config {}: {e} — refusing to start", config_path.display()))?;
-    let server_cfg: ServerConfig = mediaservo_server::config_loader::load_static_server_config(
-        &config_raw,
-    )
-    .map_err(|e| format!("config {} parse: {e} — refusing to start", config_path.display()))?;
+    let server_cfg: ServerConfig =
+        mediaservo_server::config_loader::load_static_server_config(&config_raw).map_err(|e| {
+            format!("config {} parse: {e} — refusing to start", config_path.display())
+        })?;
     let diag_cfg = server_cfg
         .diag
         .clone()
@@ -407,7 +445,7 @@ fn run() -> Result<(), String> {
     ) {
         Ok(()) => diag_cfg.floor_bytes,
         Err(e) => {
-            eprintln!("server-diag: floor degraded to 0 — {e}");
+            tracing::warn!("server-diag: floor degraded to 0 — {e}");
             0
         }
     };
@@ -415,7 +453,7 @@ fn run() -> Result<(), String> {
     let recovery = mediaservo_diag::recovery::recover_stale_slice_temps(&out_dir);
     recovery.log_startup("server-diag");
     let safe_snapshot = safe_config_snapshot(&config_raw, SnapshotProfile::Server)?;
-    println!(
+    tracing::info!(
         "server-diag: out={} slice={}s quota={}B floor={}B budget={}B({}) ring_est={}B runtime_source={}",
         out_dir.display(),
         diag_cfg.slice_duration_secs,
@@ -454,12 +492,12 @@ fn run() -> Result<(), String> {
     let attached = attach_log_subscriber_scoped(OpenPreset::ServerDiag, &topics)
         .map_err(|e| format!("bus attach: {e}"))?;
     let (_bus, streams) = attached;
-    println!("server-diag: subscribed {} restricted topics", topics.len());
+    tracing::info!("server-diag: subscribed {} restricted topics", topics.len());
 
     let mut seq = 1u64;
     loop {
         if is_shutdown_requested() {
-            println!("server-diag: shutdown requested — exiting before next slice");
+            tracing::info!("server-diag: shutdown requested — exiting before next slice");
             return Ok(());
         }
         let slice_start = Instant::now();
@@ -518,7 +556,7 @@ fn run() -> Result<(), String> {
         drop(loop_ctx);
         writer.close().map_err(|e| e.to_string())?;
         if shutdown_requested {
-            println!("server-diag: shutdown requested — slice closed; exiting");
+            tracing::info!("server-diag: shutdown requested — slice closed; exiting");
             return Ok(());
         }
         // Warden retention/floor pass over all diag artifacts + text logs.
@@ -531,29 +569,36 @@ fn run() -> Result<(), String> {
         };
         let ladder = run_floor_ladder(&fs_warden, &wparams);
         if ladder.text_old_deleted + ladder.text_current_cleared + ladder.mcap_deleted > 0 {
-            println!(
+            tracing::info!(
                 "server-diag: floor ladder text-old={} text-current={} mcap={}",
-                ladder.text_old_deleted, ladder.text_current_cleared, ladder.mcap_deleted
+                ladder.text_old_deleted,
+                ladder.text_current_cleared,
+                ladder.mcap_deleted
             );
         }
         if ladder.floor_exhausted {
-            eprintln!(
+            tracing::warn!(
                 "server-diag: free space still below floor {}B — degraded",
                 wparams.floor_bytes
             );
         }
         let wrep = run_retention_pass(&fs_warden, &wparams);
         if wrep.mcap_deleted + wrep.bundles_deleted > 0 {
-            println!(
+            tracing::info!(
                 "server-diag: warden deleted {} slice(s) {} bundle(s)",
-                wrep.mcap_deleted, wrep.bundles_deleted
+                wrep.mcap_deleted,
+                wrep.bundles_deleted
             );
         }
         if jan_stats.2 {
-            eprintln!("server-diag: janitor degraded (text capping bypassed)");
+            tracing::warn!("server-diag: janitor degraded (text capping bypassed)");
         }
         if jan_stats.0 > 0 || jan_stats.1 > 0 {
-            println!("server-diag: janitor rotations={} failures={}", jan_stats.0, jan_stats.1);
+            tracing::info!(
+                "server-diag: janitor rotations={} failures={}",
+                jan_stats.0,
+                jan_stats.1
+            );
         }
         let ended = matches!(trigger.on_slice_closed(&slice_path), SliceLockOutcome::SessionEnded);
         if ended {
@@ -563,7 +608,7 @@ fn run() -> Result<(), String> {
                 ..Default::default()
             };
             if !export_worker.try_export(&out_dir, opts) {
-                eprintln!("server-diag: export queue full — job dropped");
+                tracing::warn!("server-diag: export queue full — job dropped");
             }
         }
         let _ = export_worker.try_sweep(&out_dir, BUNDLE_RETENTION_SECS);
@@ -577,18 +622,18 @@ fn run() -> Result<(), String> {
         while let Some(ev) = export_worker.try_recv_event() {
             match ev {
                 ExportEvent::Exported { path, .. } => {
-                    println!("server-diag: bundle {}", path.display())
+                    tracing::info!("server-diag: bundle {}", path.display())
                 }
                 ExportEvent::Failed { error, .. } => {
-                    eprintln!("server-diag: bundle failed: {error}")
+                    tracing::error!("server-diag: bundle failed: {error}")
                 }
                 ExportEvent::Swept { removed, .. } if removed > 0 => {
-                    println!("server-diag: swept {removed} bundle(s)")
+                    tracing::info!("server-diag: swept {removed} bundle(s)")
                 }
                 _ => {}
             }
         }
-        println!("server-diag: slice closed {} (gap={})", slice_path.display(), gap.gaps);
+        tracing::info!("server-diag: slice closed {} (gap={})", slice_path.display(), gap.gaps);
         if slice_start.elapsed() < Duration::from_millis(50) {
             rt.block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
         }
@@ -596,8 +641,13 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
-    if let Err(e) = run() {
-        fail(&e, 1);
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => fail_cli(&e, 1),
+    };
+    mediaservo_common::logging::init(mediaservo_common::logging::LoggingConfig::default());
+    if let Err(e) = run(args) {
+        fail_runtime(&e, 1);
     }
 }
 
@@ -613,16 +663,66 @@ mod tests {
     }
 
     #[test]
+    fn recovery_log_startup_emits_tracing_json_levels() {
+        use mediaservo_diag::recovery::{RecoveredSlice, RecoveryReport};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct Cap(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Cap {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Cap {
+            type Writer = Cap;
+            fn make_writer(&'a self) -> Cap {
+                self.clone()
+            }
+        }
+
+        let report = RecoveryReport {
+            recovered: vec![RecoveredSlice {
+                source: PathBuf::from("a.mcap.tmp"),
+                output: PathBuf::from("a.mcap"),
+                messages: 1,
+                metadata: 0,
+                attachments: 0,
+                lossy: false,
+            }],
+            ..Default::default()
+        };
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let sub = tracing_subscriber::fmt()
+            .json()
+            .with_writer(Cap(buf.clone()))
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(sub, || report.log_startup("server-diag"));
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> =
+            out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        assert!(
+            events.iter().any(|v| v["level"] == "INFO"
+                && v["fields"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("server-diag: startup recovery recovered=1"))),
+            "server-diag recovery INFO event missing: {out}"
+        );
+    }
+
+    #[test]
     fn startup_invalid_runtime_defaults_and_warns() {
         let dir = tempfile::tempdir().unwrap();
         let main = dir.path().join("server.yaml");
         std::fs::write(&main, "diag:\n  enabled: true\n  runtime:\n    sample_interval_secs: 0\n")
             .unwrap();
         let w = RuntimeWatch::load_main(&main, None);
-        assert_eq!(
-            w.effective(),
-            &mediaservo_diag::config::DiagRuntimeConfig::default()
-        );
+        assert_eq!(w.effective(), &mediaservo_diag::config::DiagRuntimeConfig::default());
         let warning = w.last_warning().unwrap_or_default();
         assert!(warning.contains("invalid at startup"), "{warning}");
         assert!(warning.contains("sample_interval_secs"), "{warning}");

@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 use mcap::{Compression, WriteOptions};
 
+use crate::foxglove_log::{
+    FOXGLOVE_LOG_SCHEMA, FOXGLOVE_LOG_SCHEMA_ENCODING, FOXGLOVE_LOG_SCHEMA_NAME,
+};
+
 /// Target uncompressed chunk size (Z3 ruling: 256 KiB).
 const CHUNK_TARGET_BYTES: u64 = 256 * 1024;
 
@@ -152,10 +156,23 @@ impl SliceWriter {
         })
     }
 
-    /// Register a channel (JSON payloads, no schema — ruling 5=A + §1.5).
+    /// Register a channel (schemaless JSON payloads, no schema — ruling 5=A + §1.5).
+    /// Foxglove expects message_encoding `json` with schema_id 0.
     pub fn add_channel(&mut self, topic: &str) -> Result<u16, SliceError> {
         let w = self.writer.as_mut().expect("slice closed twice");
-        let id = w.add_channel(0, topic, "application/json", &Default::default())?;
+        let id = w.add_channel(0, topic, "json", &Default::default())?;
+        Ok(id)
+    }
+
+    /// Register a log channel (normally `/diag/log`) carrying `foxglove.Log` JSON.
+    pub fn add_log_channel(&mut self, topic: &str) -> Result<u16, SliceError> {
+        let w = self.writer.as_mut().expect("slice closed twice");
+        let schema_id = w.add_schema(
+            FOXGLOVE_LOG_SCHEMA_NAME,
+            FOXGLOVE_LOG_SCHEMA_ENCODING,
+            FOXGLOVE_LOG_SCHEMA.as_bytes(),
+        )?;
+        let id = w.add_channel(schema_id, topic, "json", &Default::default())?;
         Ok(id)
     }
 
@@ -308,6 +325,45 @@ mod tests {
         let reader = mcap::io::MessageReader::new(std::io::BufReader::new(file));
         let count = reader.into_iter().filter(Result::is_ok).count();
         assert_eq!(count, 100);
+
+        // Foxglove schemaless JSON contract: message_encoding `json`, schema_id 0.
+        let bytes = std::fs::read(&path).unwrap();
+        let summary = mcap::read::Summary::read(&bytes).unwrap().unwrap();
+        let channel = summary.channels.values().next().unwrap();
+        assert_eq!(channel.message_encoding, "json");
+        assert!(channel.schema.is_none());
+        assert!(summary.schemas.is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn log_channel_carries_foxglove_log_schema() {
+        let dir = temp_dir();
+        let path = dir.join("log.mcap");
+        let mut sw = SliceWriter::create(&path).unwrap();
+        let ch = sw.add_log_channel(crate::foxglove_log::FOXGLOVE_LOG_CHANNEL).unwrap();
+        sw.write_message(
+            ch,
+            1_000,
+            br#"{"timestamp":{"sec":1,"nsec":0},"level":2,"message":"hi","name":"agent","file":"","line":0}"#,
+        )
+        .unwrap();
+        sw.close().unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let summary = mcap::read::Summary::read(&bytes).unwrap().unwrap();
+        assert_eq!(summary.schemas.len(), 1);
+        let schema = summary.schemas.values().next().unwrap();
+        assert_eq!(schema.name, "foxglove.Log");
+        assert_eq!(schema.encoding, "jsonschema");
+        let parsed: serde_json::Value = serde_json::from_slice(schema.data.as_ref()).unwrap();
+        assert_eq!(parsed["title"], "foxglove.Log");
+        let channel = summary.channels.values().next().unwrap();
+        assert_eq!(channel.message_encoding, "json");
+        let channel_schema = channel.schema.as_ref().expect("schema must be linked");
+        assert_eq!(channel_schema.name, "foxglove.Log");
+        assert_eq!(channel_schema.encoding, "jsonschema");
 
         std::fs::remove_dir_all(&dir).ok();
     }

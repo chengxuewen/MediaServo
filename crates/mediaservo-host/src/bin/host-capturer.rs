@@ -9,6 +9,8 @@
 //! (payload = FrameMeta 36B + packed I420, matching the deck closed_loop wire format). desktop / subscriber
 //! unimplemented — explicit error exit (no silent downgrade, C36).
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -452,14 +454,14 @@ async fn await_config_fix_or_shutdown(config: &PathBuf, token: &PathBuf) -> Exit
                         let exe = match std::env::current_exe() {
                             Ok(e) => e,
                             Err(e) => {
-                                eprintln!("capturer: current_exe failed on config retry: {e}");
+                                tracing::error!("capturer: current_exe failed on config retry: {e}");
                                 return ExitCode::from(1);
                             }
                         };
                         let err = std::process::Command::new(exe)
                             .args(std::env::args_os().skip(1))
                             .exec();
-                        eprintln!("capturer: re-exec after config fix failed: {err}");
+                        tracing::error!("capturer: re-exec after config fix failed: {err}");
                         return ExitCode::from(1);
                     }
                     #[cfg(not(unix))]
@@ -480,7 +482,7 @@ async fn wait_for_shutdown() -> ExitCode {
         let mut sigterm = match signal(SignalKind::terminate()) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("capturer: register SIGTERM handler failed: {e}");
+                tracing::error!("capturer: register SIGTERM handler failed: {e}");
                 return ExitCode::from(1);
             }
         };
@@ -500,10 +502,7 @@ async fn wait_for_shutdown() -> ExitCode {
 async fn main() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(e) => fail_exit(&format!("{e}\n{USAGE}"), 2),
     };
     // Ruling 21=B: the publish role carries the instance id so it matches
     // `translate::log_roles` / §1.9.2 (`diag/log/capturer-<id>`). Args are
@@ -519,18 +518,18 @@ async fn main() -> ExitCode {
     let cfg_text = match std::fs::read_to_string(&args.config) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("capturer: read config {} failed: {e}", args.config.display());
+            tracing::error!("capturer: read config {} failed: {e}", args.config.display());
             return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
     let cam = match mediaservo_host::translate::camera_config(&cfg_text, &args.camera) {
         Ok(Some(c)) => c,
         Ok(None) => {
-            eprintln!("capturer: no video source {} in config", args.camera);
+            tracing::error!("capturer: no video source {} in config", args.camera);
             return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
         Err(e) => {
-            eprintln!("capturer: {e}");
+            tracing::error!("capturer: {e}");
             return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
@@ -538,7 +537,7 @@ async fn main() -> ExitCode {
     let backend_kind =
         select_backend(cam.mode, cam.input.as_deref(), cam.width, cam.height, cam.fps);
     if let BackendKind::Unsupported(reason) = &backend_kind {
-        eprintln!(
+        tracing::error!(
             "capturer: video source {} mode={} unsupported: {reason}",
             cam.id,
             cam.mode.as_str()
@@ -550,21 +549,21 @@ async fn main() -> ExitCode {
     let token_bytes = match std::fs::read(&args.token) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("capturer: read token {} failed: {e}", args.token.display());
+            tracing::error!("capturer: read token {} failed: {e}", args.token.display());
             return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
     let (verifying_key, token) = match TokenFile::decode(&token_bytes) {
         Ok(kv) => kv,
         Err(e) => {
-            eprintln!("capturer: token {} invalid: {e}", args.token.display());
+            tracing::error!("capturer: token {} invalid: {e}", args.token.display());
             return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
     let bus = Arc::new(match FrameBus::attach("", &token, &verifying_key) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("capturer: FrameBus attach failed: {e}");
+            tracing::error!("capturer: FrameBus attach failed: {e}");
             return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     });
@@ -575,7 +574,7 @@ async fn main() -> ExitCode {
     let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
         Ok(w) => w.legacy_v0,
         Err(e) => {
-            eprintln!("capturer: {e}");
+            tracing::error!("capturer: {e}");
             return await_config_fix_or_shutdown(&args.config, &args.token).await;
         }
     };
@@ -620,7 +619,7 @@ async fn main() -> ExitCode {
             ticker.tick().await; // consume immediate first tick
             loop {
                 ticker.tick().await;
-                println!(
+                tracing::info!(
                     "{}",
                     stats.format_capture_stats(Duration::from_secs(5), &mut sampler, &extra)
                 );
@@ -667,7 +666,7 @@ async fn main() -> ExitCode {
                 &status_pub,
                 CameraStatus::new(CameraState::Running, None, "generator frames flowing"),
             );
-            println!(
+            tracing::info!(
                 "capturer ready: topic={} {}x{}@{} source=generator {backend_ctx}",
                 topic.as_str(),
                 cam.width,
@@ -681,7 +680,7 @@ async fn main() -> ExitCode {
             exit
         }
         BackendKind::V4l2 { path, width, height, fps } => {
-            println!(
+            tracing::info!(
                 "capturer ready: topic={} {}x{}@{} source=camera path={} {backend_ctx}",
                 topic.as_str(),
                 width,
@@ -693,7 +692,7 @@ async fn main() -> ExitCode {
             {
                 let reconnect_ms = args.reconnect_ms;
                 let Some(format) = CaptureFormat::parse(&args.format) else {
-                    eprintln!(
+                    tracing::error!(
                         "capturer: invalid --format={} (legal: auto|yuyv|nv12|mjpg)",
                         args.format
                     );
@@ -730,12 +729,12 @@ async fn main() -> ExitCode {
                         if opened.is_ok() {
                             wait_for_shutdown().await
                         } else {
-                            eprintln!("capturer: open worker exited before negotiating (FATAL)");
+                            tracing::error!("capturer: open worker exited before negotiating (FATAL)");
                             ExitCode::from(1)
                         }
                     }
                     _ = tokio::time::sleep(open_timeout) => {
-                        eprintln!(
+                        tracing::error!(
                             "capturer: open/negotiation timeout after {}ms (FATAL) — threshold is configurable via open_timeout_ms / --open-timeout-ms",
                             args.open_timeout_ms
                         );
@@ -749,7 +748,7 @@ async fn main() -> ExitCode {
             {
                 // Non-Linux / feature off: camera mode unavailable (avoids unused-variable warnings).
                 let _ = (path.as_str(), width, height, fps);
-                eprintln!(
+                tracing::error!(
                     "capturer: video source {} mode=camera requires Linux + capture-v4l2 feature (current platform unsupported)",
                     cam.id
                 );
@@ -767,6 +766,7 @@ fn backend_context(raw: &str) -> String {
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)

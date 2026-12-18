@@ -1,7 +1,7 @@
 {
   "channels": [
-    {"id": 1, "topic": "/fixture/a", "message_encoding": "application/json"},
-    {"id": 2, "topic": "/fixture/b", "message_encoding": "application/json"}
+    {"id": 1, "topic": "/fixture/a", "message_encoding": "json"},
+    {"id": 2, "topic": "/fixture/b", "message_encoding": "json"}
   ],
   "messages": [
     {

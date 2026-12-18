@@ -12,6 +12,7 @@ use mediaservo_link::{
 };
 
 use mediaservo_diag::bus_sink::{FrameBusSink, attach_log_subscriber, drain_logs};
+use mediaservo_diag::foxglove_log::{FOXGLOVE_LOG_CHANNEL, foxglove_log_payload};
 use mediaservo_diag::slice::SliceWriter;
 use mediaservo_diag::tee::LineSink;
 
@@ -36,10 +37,9 @@ async fn log_lines_flow_bus_to_mcap_closed_loop() {
     let mut sink = FrameBusSink::new(std::sync::Arc::new(bus_pub), &role);
 
     // 2) Subscriber side: attach_open (Monitor) on the diag/log namespace.
-    //    Bus topics carry no leading slash (telemetry/* family form); the
-    //    mcap channel keeps §1.5's /diag/log/<role> name (mapped at write).
+    //    Bus topics keep per-role isolation; MCAP aggregates all roles into
+    //    the single `/diag/log` foxglove.Log channel.
     let bus_topic = format!("diag/log/{role}");
-    let mcap_channel = mediaservo_diag::bus_sink::mcap_log_channel(&role);
     let (bus_sub, streams) = attach_log_subscriber(std::slice::from_ref(&bus_topic)).unwrap();
     let streams_v = streams.clone();
 
@@ -67,37 +67,46 @@ async fn log_lines_flow_bus_to_mcap_closed_loop() {
         .await;
     }
 
-    // 4) Write the drained lines into an mcap slice (one message per line,
-    //    channel = the §1.5 mcap name; bus topic recorded inside the payload).
+    // 4) Write the drained lines into an mcap slice as foxglove.Log records
+    //    on the single aggregated `/diag/log` channel.
     let dir = std::env::temp_dir().join(format!("diag-bus-{role}"));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("log-slice.mcap");
     let mut writer = SliceWriter::create(&path).unwrap();
-    let ch = writer.add_channel(&mcap_channel).unwrap();
+    let ch = writer.add_log_channel(FOXGLOVE_LOG_CHANNEL).unwrap();
     for line in &received {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or_default();
-        let payload = serde_json::json!({ "topic": bus_topic, "line": line }).to_string();
-        writer.write_message(ch, ts, payload.as_bytes()).unwrap();
+        let payload = foxglove_log_payload(line.as_bytes(), &bus_topic, ts);
+        writer.write_message(ch, ts, payload.to_string().as_bytes()).unwrap();
     }
     writer.close().unwrap();
     drop(bus_sub);
 
-    // 5) Closed slice reads back with the three lines in order.
+    // 5) Closed slice reads back with foxglove.Log records in order.
     let file = std::fs::File::open(&path).unwrap();
     let reader = mcap::io::MessageReader::new(std::io::BufReader::new(file));
-    let mut lines = Vec::new();
+    let mut payloads = Vec::new();
     for msg in reader {
         let msg = msg.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&msg.data).unwrap();
-        lines.push(v["line"].as_str().unwrap().to_string());
+        assert_eq!(msg.channel.topic, FOXGLOVE_LOG_CHANNEL);
+        let schema = msg.channel.schema.as_ref().expect("foxglove.Log schema");
+        assert_eq!(schema.name, "foxglove.Log");
+        assert_eq!(schema.encoding, "jsonschema");
+        let value: serde_json::Value = serde_json::from_slice(&msg.data).unwrap();
+        payloads.push(value);
     }
-    assert_eq!(lines.len(), 3, "expected 3 log lines, got {lines:?}");
-    assert!(lines[0].contains("INFO"));
-    assert_eq!(lines[1], "plain text line");
-    assert!(lines[2].contains("WARN"));
+    assert_eq!(payloads.len(), 3, "expected 3 log records, got {payloads:?}");
+    let messages: Vec<&str> =
+        payloads.iter().map(|value| value["message"].as_str().unwrap()).collect();
+    assert_eq!(messages, vec!["a", "plain text line", "b"]);
+    assert_eq!(payloads[0]["level"], 2);
+    assert_eq!(payloads[1]["level"], 0);
+    assert_eq!(payloads[1]["kind"], "text");
+    assert_eq!(payloads[2]["level"], 3);
+    assert_eq!(payloads[0]["name"], role);
 
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -350,6 +350,11 @@
 | PIT-339 | 脚本化函数拆分把尾部调用同时留在两段——selftest 检查数 131 变 137；拆分后必须对照基线检查数 (2026-12-17) |
 | PIT-340 | 读允许根并集若盲目包含写根 env，无效写根（如 /etc）会静默扩大读面 (2026-12-17) |
 | PIT-341 | MCAP 消息字段有 uint 宽度上限；边界不校验会让越界值在 writer 打包时才报 struct.error 并误归 write_failed (2026-12-17) |
+| PIT-342 | MCAP 无 schema JSON 通道 message_encoding 必须是 `json`；`application/json` 本地可读但 Foxglove 报错 (2026-12-17) |
+| PIT-343 | Foxglove Log 面板只识别 `foxglove.Log`/ROS Log schema，不看 topic 名；无 schema 的 `/diag/log/*` 不显示 (2026-12-17) |
+| PIT-344 | Foxglove Log 面板单 topic 无通配——per-role `/diag/log/<role>` 需 N 个面板；MCAP 应聚合到单 `/diag/log` 用 `name` 分 Namespace (2026-12-17) |
+| PIT-345 | CC25 限制 telemetry/video/* 仅 Capture 角色可发布；共享 iceoryx2 环境会令 host-diag 订阅 attach 报 SystemInFlux (2026-12-18) |
+| PIT-346 | 共享 iceoryx2 总线可用项目本地 config/iceoryx2.toml 隔离；官方 Foxglove Studio 2.9.0/网页版有账号登录墙 (2026-12-18) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -3122,3 +3127,38 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: review #3 裁决 B（待实施）：在 `_validate_messages` 显式校验 `sequence <= 2**32-1`、`log_time_ns/publish_time_ns <= 2**64-1`，越界在打开临时文件前返回 `invalid_argument`；补边界夹具。
 - **验证**: 修复后 `write_slice_data(..., sequence=2**32)` 返回 `invalid_argument` 且无 tmp/final 残留；selftest 新增边界用例；`pixi run -e mcap mcp-selftest-mcap` 全绿。
 - **禁止**: 把字段越界留给 writer 打包异常兜底成 `write_failed`；只校验下界不校验格式宽度上界。
+
+## PIT-342: MCAP 无 schema JSON 通道 message_encoding 必须是 `json`；`application/json` 本地可读但 Foxglove 报错 (2026-12-17)
+- **症状**: 宿主录制切片 `describe_slice` 显示 `message_encoding=application/json`、schema 0；Rust/Python reader 与 `verify_slice` 全通过且无警告，但 Foxglove 读取报错（官方文档：无 schema JSON 通道要求 message encoding `json` 且 schema ID 0）。
+- **根因**: `SliceWriter::add_channel` 与 local-mcap 校验使用 HTTP media type `application/json`；verify 只认 `application/json`，漏报不兼容录制。
+- **解法**: Rust `add_channel` 改 `"json"`；local-mcap 读/verify 兼容 `"json"` 与旧 `"application/json"`，verify 对旧编码告警 `legacy_json_encoding`；`write_slice` 默认输出 `"json"`，旧别名归一化为 `"json"`；Rust/selftest 增加编码与 schema 断言。
+- **验证**: `cargo test -p mediaservo-diag --lib` 130 passed；`pixi run -e mcap mcp-selftest-mcap` 133/133；重新 build/deploy/restart host 后新切片全部通道 `message_encoding=json`、schema 0、local MCP verify ok 无警告。
+- **禁止**: 用 `application/json` 作 MCAP channel message_encoding；只靠本地 reader 可读就认为 Foxglove 兼容。
+
+## PIT-343: Foxglove Log 面板只识别 `foxglove.Log`/ROS Log schema，不看 topic 名；无 schema 的 `/diag/log/*` 不显示 (2026-12-17)
+- **症状**: `/diag/log/*` 通道 `message_encoding=json`、`schema_id=0`，Foxglove Data 面板可见，但 Log 面板不列出；旧 payload 把原始日志字符串放在顶层 `line`，缺 `timestamp/level/message/name/file/line` 中的多数 required 字段，且 tee envelope 未解包（与 §1.9.3 L3 结构化字段偏差）。
+- **根因**: Foxglove Log 面板按 schema 名识别 `foxglove.Log`（JSON `jsonschema`）/`rosgraph_msgs/Log`/`rcl_interfaces/msg/Log`，topic 名无特殊含义；current host-diag 直接写 envelope，`line` 与 `foxglove.Log.line`（uint 源码行号）冲突。
+- **解法**: 裁决采纳方案 A：`foxglove_log::foxglove_log_payload` 解包 tee envelope 映射 `timestamp{sec,nsec}`、数值 `level`、`message`、`name=role`、`file`、`line`（原文改 `raw_line`），纯文本 `kind=text`/`level=0`；`SliceWriter::add_log_channel` 注册官方 `foxglove.Log`（`jsonschema`）；host-diag 与 server-diag 共用；local-mcap verify 对旧日志通道告警 `foxglove_log_schema_missing`。
+- **验证**: `cargo test -p mediaservo-diag --lib` 135 passed；`pixi run -e mcap mcp-selftest-mcap` 134/134；build/deploy/restart host 后 `20261217-101058-log-000008.mcap` summary 含 `foxglove.Log/jsonschema`（1790 B），`/diag/log/*` channel schema_id=1，payload 顶层 required 字段合规，local MCP verify ok warnings=[]。
+- **禁止**: 认为 topic 名或 JSON 出现 log 字样就能进 Log 面板；把原始日志字符串 `line` 与 `foxglove.Log.line` 混用。
+
+## PIT-344: Foxglove Log 面板单 topic 无通配——per-role `/diag/log/<role>` 需 N 个面板；MCAP 应聚合到单 `/diag/log` 用 `name` 分 Namespace (2026-12-17)
+- **症状**: Foxglove Log 面板的 Topic 选择框只能选一个精确 topic；输入 `/diag/log/` 只是搜索过滤（非前缀通配），下拉列出每个 role 的 topic，一个 Log 面板无法同时显示所有角色日志。
+- **根因**: Foxglove Log 面板按单 topic 订阅，`Namespaces` 过滤所选 topic 消息中的 `name` 字段，不是跨 topic 聚合；ROS 2 `/rosout` 也是单 topic + logger name 模型。
+- **解法**: 用户裁决方案 A：总线层保持 per-role `diag/log/<role>` 隔离，MCAP 写入层聚合到单通道 `/diag/log`（schema `foxglove.Log`，payload 顶层保留原 `topic`/`role`、`name=role`）；host-diag 与 server-diag 共用 `FOXGLOVE_LOG_CHANNEL`；旧 per-role 切片保留为历史格式。
+- **验证**: build/deploy/restart host 后 `20261217-102943-log-000017.mcap` channels=`[/diag/log(json,schema_id=1), /diag/media, /diag/rtp]`，93 条日志聚合；local MCP `read_messages(topics=['/diag/log'])` 返回 `name` 含 streamer-cam0/streamer-generator 等多角色，verify ok warnings=[]。
+- **禁止**: 把 topic 选择框 `/diag/log/` 当通配前缀；在 MCAP 按 role 拆日志 channel 却期望 Foxglove 单 Log 面板汇总。
+
+## PIT-345: CC25 限制 telemetry/video/* 仅 Capture 角色可发布；共享 iceoryx2 环境会令 host-diag 订阅 attach 报 SystemInFlux (2026-12-18)
+- **症状**: 用 `framebus_pub_loop ... json`（Role::Recorder）发布 `telemetry/video/cam0` 时 panic `AclDenied`；同一机器上已有 live host/capturer 实例时，host-diag 的 `attach_log_subscriber` 可能在 1s 重试后失败 `SystemInFlux`，导致 e2e 只能收到自采样通道。
+- **根因**: `NodeAcl::can_publish` 的 CC25 规则禁止非 Capture 角色发布相机状态命名空间；iceoryx2 0.9.3 固定共享运行时根（/tmp/iceoryx2 + /dev/shm/iox2_*），共享环境有活动服务时新订阅创建会 SystemInFlux。
+- **解法**: e2e 的 `telemetry/video/*` 使用 Capture 角色/非-json 路径（或真实 capturer）；需要 bus 的 e2e/测试在 clean-bus CI 运行，脚本在本地共享环境失败时按 blocked 记录，不用自采样模块测试冒充通过；验证前检查 live 实例，勿随意清共享 SHM（PIT/C25 约束）。
+- **验证**: `bash scripts/e2e-foxglove-bridge.sh`（clean bus 环境通过；共享环境记录 blocked）；`cargo test -p mediaservo-host --test foxglove_bridge_security -- --nocapture`（不依赖 bus，5 passed）。
+- **禁止**: 用 Recorder 角色发布 `telemetry/video/*`；在共享活动实例环境清空 `/tmp/iceoryx2` 或把 `SystemInFlux` 当作测试通过。
+
+## PIT-346: 共享 iceoryx2 总线可用项目本地 config/iceoryx2.toml 隔离；官方 Foxglove Studio 2.9.0/网页版有账号登录墙 (2026-12-18)
+- **症状**: 本机存在 live host/capturer 实例时，`scripts/e2e-foxglove-bridge.sh` 的 host-diag 订阅 attach 报 `SystemInFlux`；下载官方 Foxglove Studio 2.9.0 linux-arm64 桌面版（X11 `:0` + CDP）及访问 `https://app.foxglove.dev/` 均停在账号登录页（“Create a free account / Sign in”），无法完成 O-4 UI 验收。
+- **根因**: iceoryx2 0.9.3 支持项目本地 `config/iceoryx2.toml`（cwd 相对路径）覆盖 `[global] root-path`/`prefix`；共享根有活动服务时新订阅创建冲突。Foxglove Studio 2.9.0 与网页版账号墙为上游产品行为，无离线/跳过入口，不得用自定义网页或模块测试冒充真实 UI。
+- **解法**: e2e 在临时工作目录写 `config/iceoryx2.toml`（独立 `root-path` 与 `prefix`）并让 host-diag/发布者以该 cwd 运行，实现 clean-bus 隔离且不触碰 live host SHM；O-4 保持 blocked，需用户登录 Foxglove Studio 后连接 `ws://127.0.0.1:8765` 核验 Log/Plot/Raw Messages/Namespaces 并记录证据。
+- **验证**: `bash scripts/e2e-foxglove-bridge.sh` → `e2e-foxglove-bridge: OK`（8 通道 jsonschema 全过）；live bridge Python WS 实测真实 `/diag/log` level 2/3/4（capturer-generator/capturer-warn）。
+- **禁止**: 在共享活动实例环境清空 `/tmp/iceoryx2`；把签名/网页自造客户端或仅 mcap/schema 校验当作真实 Foxglove Studio UI 验收。

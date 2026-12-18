@@ -16,6 +16,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_mcap_common import (
     DEFAULT_LIMIT,
+    JSON_MESSAGE_ENCODINGS,
     MAX_LIMIT,
     VERIFY_MAX_RECORD_BYTES,
     _is_within,
@@ -157,7 +158,7 @@ def _topic_list(topics) -> list[str] | None:
 
 
 def _message_line(channel, message, path_arg: str) -> str:
-    if channel.message_encoding != "application/json":
+    if channel.message_encoding not in JSON_MESSAGE_ENCODINGS:
         fail(
             "payload_decode_error",
             f"Unsupported message_encoding {channel.message_encoding!r} "
@@ -249,9 +250,11 @@ def _validate_channels(channels) -> list[dict]:
         topic = item.get("topic")
         if not isinstance(topic, str) or not topic:
             invalid(f"channels[{index}].topic must be a non-empty string")
-        encoding = item.get("message_encoding", "application/json")
-        if encoding != "application/json":
-            invalid(f"channels[{index}].message_encoding must be 'application/json'")
+        encoding = item.get("message_encoding", "json")
+        if encoding == "application/json":
+            encoding = "json"  # legacy alias; Foxglove needs json for schemaless JSON
+        if encoding != "json":
+            invalid(f"channels[{index}].message_encoding must be 'json'")
         normalized.append({
             "id": channel_id,
             "topic": topic,

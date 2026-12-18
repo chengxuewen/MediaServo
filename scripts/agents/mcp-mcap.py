@@ -96,7 +96,7 @@ def build_server() -> MCPServer:
         end_time_ns: int | None = None,
         limit: int = DEFAULT_LIMIT,
     ) -> str:
-        """Read application/json messages as ndjson within [start_time_ns, end_time_ns)."""
+        """Read schemaless JSON messages as ndjson within [start_time_ns, end_time_ns)."""
         return read_messages_data(path, topics, start_time_ns, end_time_ns, limit)
 
     @server.tool()

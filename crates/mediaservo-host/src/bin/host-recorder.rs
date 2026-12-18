@@ -13,6 +13,8 @@
 //! gaps are preserved by MP4 timestamps). Beyond 10s without frames only a stall warning is
 //! logged (inside the `LinkFrames` adapter); at SIGTERM, even 0 frames finalizes cleanly.
 
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -172,10 +174,7 @@ async fn main() -> ExitCode {
     let tee = mediaservo_host::init_logging("recorder");
     let args = match parse_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(e) => fail_exit(&format!("{e}\n{USAGE}"), 2),
     };
     mediaservo_host::attach_log_bus(tee.as_ref(), Some(args.token.as_path()), "recorder");
     // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-recorder.stats.
@@ -185,30 +184,32 @@ async fn main() -> ExitCode {
     let cfg_text = match std::fs::read_to_string(&args.config) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("recorder: read config {} failed: {e}", args.config.display());
+            tracing::error!("recorder: read config {} failed: {e}", args.config.display());
             return ExitCode::from(1);
         }
     };
     let rec = match mediaservo_host::translate::record_config(&cfg_text) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("recorder: {e}");
+            tracing::error!("recorder: {e}");
             return ExitCode::from(1);
         }
     };
     if !rec.enabled {
-        println!("recorder: [record] enabled=false — recording not enabled, exiting");
+        tracing::info!("recorder: [record] enabled=false — recording not enabled, exiting");
         return ExitCode::from(0);
     }
     let cams = match mediaservo_host::translate::camera_configs(&cfg_text) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("recorder: {e}");
+            tracing::error!("recorder: {e}");
             return ExitCode::from(1);
         }
     };
     if cams.is_empty() {
-        eprintln!("recorder: [record] enabled but host.yaml has no sources — nothing to subscribe");
+        tracing::error!(
+            "recorder: [record] enabled but host.yaml has no sources — nothing to subscribe"
+        );
         return ExitCode::from(1);
     }
 
@@ -227,14 +228,11 @@ async fn main() -> ExitCode {
     // putting the forward back in Cargo.toml AND re-adding --features backend-ffmpeg
     // to the recorder face — flipping only the deck-c side would leave this stuck.
     if !cfg!(feature = "backend-ffmpeg") {
-        eprintln!(
+        tracing::error!(
             "recorder: [record] is enabled but this build carries no FFmpeg backend \
              (deck's backend-ffmpeg is off) — recording is unavailable. Rebuild the host \
              with --features backend-ffmpeg once the deck ffmpeg work lands, or set \
-             [record] enabled=false."
-        );
-        tracing::error!(
-            "recorder: refusing to start — no FFmpeg backend (silent-failure guard, deck-disable round D8)"
+             [record] enabled=false (refusing to start — silent-failure guard, deck-disable round D8)."
         );
         return ExitCode::from(0);
     }
@@ -243,28 +241,28 @@ async fn main() -> ExitCode {
     let token_bytes = match std::fs::read(&args.token) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("recorder: read token {} failed: {e}", args.token.display());
+            tracing::error!("recorder: read token {} failed: {e}", args.token.display());
             return ExitCode::from(1);
         }
     };
     let (verifying_key, token) = match TokenFile::decode(&token_bytes) {
         Ok(kv) => kv,
         Err(e) => {
-            eprintln!("recorder: token {} invalid: {e}", args.token.display());
+            tracing::error!("recorder: token {} invalid: {e}", args.token.display());
             return ExitCode::from(1);
         }
     };
     let bus = match FrameBus::attach("", &token, &verifying_key) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("recorder: FrameBus attach failed: {e}");
+            tracing::error!("recorder: FrameBus attach failed: {e}");
             return ExitCode::from(1);
         }
     };
 
     // output dir (deck Recorder::new requires the parent dir — create explicitly, failures visible)
     if let Err(e) = std::fs::create_dir_all(&rec.out_dir) {
-        eprintln!("recorder: create output dir {} failed: {e}", rec.out_dir.display());
+        tracing::error!("recorder: create output dir {} failed: {e}", rec.out_dir.display());
         return ExitCode::from(1);
     }
 
@@ -280,7 +278,7 @@ async fn main() -> ExitCode {
             Err(e) => {
                 // Review #2: already-created recording tasks must finish (flush + trailer), else truncated mp4s without trailer remain
                 stop_and_finish(&stops, tasks).await;
-                eprintln!("recorder: subscribe {} failed: {e}", topic.as_str());
+                tracing::error!("recorder: subscribe {} failed: {e}", topic.as_str());
                 return ExitCode::from(1);
             }
         };
@@ -298,7 +296,7 @@ async fn main() -> ExitCode {
             Err(e) => {
                 // Review #2: same — stop previously created camera recorders before exiting
                 stop_and_finish(&stops, tasks).await;
-                eprintln!("recorder: create recorder {} failed: {e}", path.display());
+                tracing::error!("recorder: create recorder {} failed: {e}", path.display());
                 return ExitCode::from(1);
             }
         };
@@ -315,13 +313,13 @@ async fn main() -> ExitCode {
         tracing::info!(topic = %topic.as_str(), out = %path.display(), "recording source");
     }
 
-    println!("recorder ready: sources={ids:?} out={}", rec.out_dir.display());
+    tracing::info!("recorder ready: sources={ids:?} out={}", rec.out_dir.display());
 
     // wait for SIGINT/SIGTERM → stop all (flush + trailer) → graceful exit 0
     match shutdown_signal().await {
         Ok(()) => {}
         Err(e) => {
-            eprintln!("recorder: signal handling failed: {e}");
+            tracing::error!("recorder: signal handling failed: {e}");
             return ExitCode::from(1);
         }
     }
@@ -339,6 +337,7 @@ async fn main() -> ExitCode {
 }
 
 /// Report a bad-argument condition on stderr and exit with the conventional CLI code.
+#[allow(clippy::print_stderr)]
 fn fail_exit(msg: &str, code: i32) -> ! {
     eprintln!("{msg}");
     std::process::exit(code)

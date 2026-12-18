@@ -69,9 +69,9 @@ fn canonical_value(v: &serde_yaml::Value, out: &mut String) {
 /// to an absent `diag:` section and is normalized away.
 pub fn canonical_static_form(doc: &serde_yaml::Value) -> String {
     let mut stripped = mediaservo_diag::config::strip_diag_runtime(doc);
-    let empty_diag = stripped.get("diag").is_some_and(|diag| {
-        diag.is_null() || diag.as_mapping().is_some_and(|map| map.is_empty())
-    });
+    let empty_diag = stripped
+        .get("diag")
+        .is_some_and(|diag| diag.is_null() || diag.as_mapping().is_some_and(|map| map.is_empty()));
     if empty_diag && let Some(root) = stripped.as_mapping_mut() {
         root.remove(serde_yaml::Value::String("diag".to_string()));
     }
@@ -89,7 +89,8 @@ pub fn static_config_hash_bytes(bytes: &[u8]) -> Result<String, String> {
 
 /// Static config fingerprint from host.yaml text.
 pub fn static_config_hash(raw: &str) -> Result<String, String> {
-    let doc: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|e| format!("YAML parse error: {e}"))?;
+    let doc: serde_yaml::Value =
+        serde_yaml::from_str(raw).map_err(|e| format!("YAML parse error: {e}"))?;
     let canonical = canonical_static_form(&doc);
     let digest = Sha256::digest(canonical.as_bytes());
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
@@ -135,8 +136,7 @@ mod tests {
     #[test]
     fn runtime_only_addition_to_config_without_diag_section_keeps_hash() {
         let without_diag = "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\n";
-        let with_runtime =
-            format!("{without_diag}diag:\n  runtime:\n    log_level: debug\n");
+        let with_runtime = format!("{without_diag}diag:\n  runtime:\n    log_level: debug\n");
         assert_eq!(
             static_config_hash(without_diag).unwrap(),
             static_config_hash(&with_runtime).unwrap(),

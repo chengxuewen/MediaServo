@@ -32,9 +32,15 @@ fn bench_secs() -> u64 {
     std::env::var("S0_BENCH_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60)
 }
 
+fn log_message(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    value.get("fields")?.get("message")?.as_str().map(str::to_string)
+}
+
 fn assert_stats_line(out: &str) {
     let line = out
         .lines()
+        .filter_map(log_message)
         .find(|l| l.starts_with("capture stats: "))
         .unwrap_or_else(|| panic!("no capture stats line emitted; output:\n{out}"));
     for field in [
@@ -113,8 +119,10 @@ async fn s0_generator_baseline() {
     let mut out = String::new();
     log.reopen().expect("reopen log").read_to_string(&mut out).expect("read log");
     assert_stats_line(&out);
-    for line in
-        out.lines().filter(|l| l.starts_with("capture stats:") || l.starts_with("capturer ready"))
+    for line in out
+        .lines()
+        .filter_map(log_message)
+        .filter(|l| l.starts_with("capture stats:") || l.starts_with("capturer ready"))
     {
         println!("{line}");
     }

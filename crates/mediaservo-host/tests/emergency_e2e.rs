@@ -86,6 +86,19 @@ fn wait_for(log: &tempfile::NamedTempFile, needle: &str) {
     panic!("needle {needle:?} not seen, log:\n{}", read_log(log));
 }
 
+/// Assert the tracing JSON line whose message contains `needle` carries `level`.
+fn assert_json_level(log: &tempfile::NamedTempFile, needle: &str, expected: &str) {
+    let text = read_log(log);
+    let event = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["fields"]["message"].as_str().is_some_and(|m| m.contains(needle)))
+        .unwrap_or_else(|| {
+            panic!("no tracing JSON event with message containing {needle:?}, log:\n{text}")
+        });
+    assert_eq!(event["level"], expected, "level mismatch for {needle:?}: {event}");
+}
+
 // -- mock cockpit: direct server connect (PSK), one independent answerer PC per offer --
 // F2's two sequential negotiations need two peer PCs (one PC cannot set_remote_description two offers):
 // offer#1 (controller, 3 DC) -> answerer 0; offer#2 (emergency, 1 DC) -> answerer 1.
@@ -382,6 +395,7 @@ async fn emergency_p2p_dc_with_local_fallback() {
         .spawn()
         .expect("spawn host-controller");
     wait_for(&ctrl_log, "controller ready");
+    assert_json_level(&ctrl_log, "controller ready", "INFO");
     for label in ["chassis", "gimbal", "light"] {
         let dc = wait_channel_open(&cockpit, 0, label).await;
         assert_eq!(dc.label(), label);
@@ -403,6 +417,7 @@ async fn emergency_p2p_dc_with_local_fallback() {
         .spawn()
         .expect("spawn host-emergency");
     wait_for(&em_log, "emergency ready");
+    assert_json_level(&em_log, "emergency ready", "INFO");
     let em_dc = wait_channel_open(&cockpit, 1, "emergency").await;
     assert_eq!(em_dc.label(), "emergency");
     assert_eq!(cockpit.answerer_channel_count(1), 1, "negotiation #2 = emergency's 1 channel");

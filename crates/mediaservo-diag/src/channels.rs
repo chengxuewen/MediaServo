@@ -13,13 +13,16 @@ pub mod channel {
     pub const PROCESS: &str = "/diag/process";
     /// GPU metrics or `unsupported` (capability-probed, never panics).
     pub const GPU: &str = "/diag/gpu";
-    /// Media pipeline: fps/bps/stalled/dropped frames/encoder impl.
-    pub const MEDIA: &str = "/diag/media";
+    /// Media stream (push) stage: fps/bps/stalled/dropped frames/encoder impl.
+    pub const MEDIA_STREAM: &str = "/diag/media/stream";
+    /// Media source (capture/image output) stage: source id + camera status.
+    pub const MEDIA_SOURCE: &str = "/diag/media/source";
     /// RTP/ICE quality: jitter/RTT/loss/NACK/resolution.
     pub const RTP: &str = "/diag/rtp";
     /// Triggered events (type/severity/evidence fields).
     pub const EVENT: &str = "/diag/event";
-    /// Tiered logs, per-process/instance topics (`/diag/log/<role>`).
+    /// Tiered logs bus namespace, per-process/instance (`diag/log/<role>`);
+    /// MCAP aggregates all roles into `/diag/log`.
     pub const LOG_PREFIX: &str = "/diag/log/";
 }
 

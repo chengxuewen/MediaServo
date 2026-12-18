@@ -23,14 +23,22 @@ pub struct SystemSample {
     pub ts_wall: f64,
     /// Aggregate CPU utilization percent across cores.
     pub cpu_percent: f32,
+    /// CPU percent rounded to one decimal (numeric display companion).
+    pub cpu_percent_1dp: f32,
     /// Load average (1 min) where available.
     pub load1: Option<f64>,
     /// Used memory bytes.
     pub mem_used_bytes: u64,
+    /// Used memory GiB (IEC, numeric display companion).
+    pub mem_used_gib: f64,
     /// Total memory bytes.
     pub mem_total_bytes: u64,
+    /// Total memory GiB (IEC, numeric display companion).
+    pub mem_total_gib: f64,
     /// Swap used bytes (0 when swap absent).
     pub swap_used_bytes: u64,
+    /// Swap used GiB (IEC, numeric display companion).
+    pub swap_used_gib: f64,
     /// Per-disk (mount point, used, total) — capacity view only.
     pub disks: Vec<DiskCap>,
     /// Per-interface (name, rx bytes, tx bytes) counters.
@@ -45,7 +53,9 @@ pub struct SystemSample {
 pub struct DiskCap {
     pub mount: String,
     pub used_bytes: u64,
+    pub used_gib: f64,
     pub total_bytes: u64,
+    pub total_gib: f64,
 }
 
 /// Network interface counters.
@@ -53,7 +63,9 @@ pub struct DiskCap {
 pub struct NetIf {
     pub name: String,
     pub rx_bytes: u64,
+    pub rx_mib: f64,
     pub tx_bytes: u64,
+    pub tx_mib: f64,
 }
 
 /// GPU sample or the `unsupported` marker (channel `/diag/gpu`).
@@ -65,6 +77,7 @@ pub struct GpuSampleOut {
     /// Present when the source was readable.
     pub load_percent: Option<u32>,
     pub freq_hz: Option<u64>,
+    pub freq_mhz: Option<f64>,
 }
 
 fn now_wall() -> f64 {
@@ -82,28 +95,48 @@ pub fn sample_system(sys: &mut System) -> SystemSample {
     let disks: Vec<DiskCap> = disks
         .list()
         .iter()
-        .map(|d| DiskCap {
-            mount: d.mount_point().to_string_lossy().into_owned(),
-            used_bytes: d.total_space().saturating_sub(d.available_space()),
-            total_bytes: d.total_space(),
+        .map(|d| {
+            let used_bytes = d.total_space().saturating_sub(d.available_space());
+            let total_bytes = d.total_space();
+            DiskCap {
+                mount: d.mount_point().to_string_lossy().into_owned(),
+                used_bytes,
+                used_gib: crate::units::bytes_to_gib(used_bytes),
+                total_bytes,
+                total_gib: crate::units::bytes_to_gib(total_bytes),
+            }
         })
         .collect();
     let nets: Vec<NetIf> = networks
         .iter()
-        .map(|(name, n)| NetIf {
-            name: name.to_string(),
-            rx_bytes: n.total_received(),
-            tx_bytes: n.total_transmitted(),
+        .map(|(name, n)| {
+            let rx_bytes = n.total_received();
+            let tx_bytes = n.total_transmitted();
+            NetIf {
+                name: name.to_string(),
+                rx_bytes,
+                rx_mib: crate::units::bytes_to_mib(rx_bytes),
+                tx_bytes,
+                tx_mib: crate::units::bytes_to_mib(tx_bytes),
+            }
         })
         .collect();
+    let cpu_percent = sys.global_cpu_usage();
+    let mem_used_bytes = sys.used_memory();
+    let mem_total_bytes = sys.total_memory();
+    let swap_used_bytes = sys.used_swap();
 
     SystemSample {
         ts_wall: now_wall(),
-        cpu_percent: sys.global_cpu_usage(),
+        cpu_percent,
+        cpu_percent_1dp: crate::units::round1(f64::from(cpu_percent)) as f32,
         load1: Some(load1).filter(|l| l.is_finite()),
-        mem_used_bytes: sys.used_memory(),
-        mem_total_bytes: sys.total_memory(),
-        swap_used_bytes: sys.used_swap(),
+        mem_used_bytes,
+        mem_used_gib: crate::units::bytes_to_gib(mem_used_bytes),
+        mem_total_bytes,
+        mem_total_gib: crate::units::bytes_to_gib(mem_total_bytes),
+        swap_used_bytes,
+        swap_used_gib: crate::units::bytes_to_gib(swap_used_bytes),
         disks,
         networks: nets,
         temp_c: Components::new_with_refreshed_list()
@@ -117,12 +150,20 @@ pub fn sample_system(sys: &mut System) -> SystemSample {
 
 /// Sample GPU via the probe chain. Never panics.
 pub fn sample_gpu() -> GpuSampleOut {
-    let out =
-        GpuSampleOut { ts_wall: now_wall(), source: "sysfs", load_percent: None, freq_hz: None };
+    let out = GpuSampleOut {
+        ts_wall: now_wall(),
+        source: "sysfs",
+        load_percent: None,
+        freq_hz: None,
+        freq_mhz: None,
+    };
     match probe_gpu() {
-        GpuProbe::Available(s) => {
-            GpuSampleOut { load_percent: s.load_percent, freq_hz: s.freq_hz, ..out }
-        }
+        GpuProbe::Available(s) => GpuSampleOut {
+            load_percent: s.load_percent,
+            freq_hz: s.freq_hz,
+            freq_mhz: s.freq_hz.map(crate::units::hz_to_mhz),
+            ..out
+        },
         GpuProbe::PermissionDenied => GpuSampleOut { source: "unsupported(root-gated)", ..out },
         GpuProbe::Unavailable => GpuSampleOut { source: "unsupported", ..out },
     }
@@ -231,8 +272,11 @@ pub struct ProcessSample {
     pub name: String,
     pub exe: Option<String>,
     pub cpu_percent: f32,
+    pub cpu_percent_1dp: f32,
     pub rss_bytes: u64,
+    pub rss_mib: f64,
     pub virtual_bytes: u64,
+    pub virtual_mib: f64,
     pub threads: Option<u32>,
     pub fd_count: Option<u32>,
     /// Cumulative storage-layer read/write bytes (Linux block-layer, excludes
@@ -379,8 +423,11 @@ impl ProcessSampler {
             name: rp.name,
             exe: rp.exe.map(|e| e.to_string_lossy().into_owned()),
             cpu_percent: rp.cpu_percent,
+            cpu_percent_1dp: crate::units::round1(f64::from(rp.cpu_percent)) as f32,
             rss_bytes: rp.rss_bytes,
+            rss_mib: crate::units::bytes_to_mib(rp.rss_bytes),
             virtual_bytes: rp.virtual_bytes,
+            virtual_mib: crate::units::bytes_to_mib(rp.virtual_bytes),
             threads: rp.threads,
             fd_count: rp.probe.fd_count,
             io_read_bytes_total: total_r,
@@ -410,17 +457,19 @@ struct RawProcess {
     probe: ProcessProbeData,
 }
 
-// ── /diag/media and /diag/rtp samples (O47 step ③) ──────────────────────
+// ── /diag/media/stream and /diag/rtp samples (O47 step ③) ───────────────
 
-/// `/diag/media` sample derived from streamer `telemetry/stream/<id>`.
+/// `/diag/media/stream` sample derived from streamer `telemetry/stream/<id>`.
 #[derive(Debug, Clone, Serialize)]
 pub struct MediaSample {
     pub ts_wall: f64,
     pub stream: String,
     pub fps: f64,
+    pub fps_1dp: f64,
     /// Video bitrate in bits/s derived from the delta of `bytes_sent`; 0 on
     /// the first observation (no baseline yet).
     pub bps: f64,
+    pub bps_mbps: f64,
     pub stalled: bool,
     pub frames_dropped: Option<u64>,
     pub encoder_implementation: Option<String>,
@@ -429,6 +478,7 @@ pub struct MediaSample {
     pub frame_height: u32,
     /// Cumulative counters remain alongside the derived rates.
     pub bytes_sent: u64,
+    pub bytes_sent_mib: f64,
     pub frames_encoded: u32,
 }
 
@@ -460,6 +510,28 @@ fn json_f64(v: &serde_json::Value, k: &str) -> Option<f64> {
     v.get(k).and_then(|x| x.as_f64()).filter(|x| x.is_finite())
 }
 
+/// Build one `/diag/media/source` payload from `telemetry/video/<source>` JSON:
+/// preserve CameraStatus fields and carry the source id + wall timestamp.
+pub fn source_sample_payload(source: &str, raw_payload: &[u8], ts_wall: f64) -> serde_json::Value {
+    let mut map = match serde_json::from_slice::<serde_json::Value>(raw_payload)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+    {
+        Some(map) => map,
+        None => {
+            let mut map = serde_json::Map::new();
+            map.insert(
+                "raw".to_string(),
+                serde_json::json!(String::from_utf8_lossy(raw_payload).trim_end()),
+            );
+            map
+        }
+    };
+    map.insert("source".to_string(), serde_json::json!(source));
+    map.entry("ts_wall".to_string()).or_insert_with(|| serde_json::json!(ts_wall));
+    serde_json::Value::Object(map)
+}
+
 /// Parse one `telemetry/stream/<id>` payload into both samples.
 /// `prev_bytes` = previous `(bytes_sent, ts_wall)` for the bitrate delta;
 /// returns the updated baseline to store for the next message.
@@ -488,7 +560,9 @@ pub fn samples_from_streamer_json(
         ts_wall,
         stream: stream.to_string(),
         fps,
+        fps_1dp: crate::units::round1(fps),
         bps,
+        bps_mbps: crate::units::bps_to_mbps(bps),
         stalled: false,
         frames_dropped: None,
         encoder_implementation: encoder_implementation.clone(),
@@ -496,6 +570,7 @@ pub fn samples_from_streamer_json(
         frame_width,
         frame_height,
         bytes_sent,
+        bytes_sent_mib: crate::units::bytes_to_mib(bytes_sent),
         frames_encoded,
     };
     let ssrc = json_u32(&v, "ssrc");
@@ -527,6 +602,18 @@ mod tests {
         assert!(json.contains("cpu_percent"));
         assert!(s.ts_wall > 1_700_000_000.0);
         assert!(s.mem_total_bytes > 0);
+        assert_eq!(s.cpu_percent_1dp, crate::units::round1(f64::from(s.cpu_percent)) as f32);
+        assert_eq!(s.mem_used_gib, crate::units::bytes_to_gib(s.mem_used_bytes));
+        assert_eq!(s.mem_total_gib, crate::units::bytes_to_gib(s.mem_total_bytes));
+        assert_eq!(s.swap_used_gib, crate::units::bytes_to_gib(s.swap_used_bytes));
+        for disk in &s.disks {
+            assert_eq!(disk.used_gib, crate::units::bytes_to_gib(disk.used_bytes));
+            assert_eq!(disk.total_gib, crate::units::bytes_to_gib(disk.total_bytes));
+        }
+        for net in &s.networks {
+            assert_eq!(net.rx_mib, crate::units::bytes_to_mib(net.rx_bytes));
+            assert_eq!(net.tx_mib, crate::units::bytes_to_mib(net.tx_bytes));
+        }
     }
 
     #[test]
@@ -534,6 +621,7 @@ mod tests {
         let g = sample_gpu();
         let json = serde_json::to_string(&g).expect("gpu sample serializes");
         assert!(json.contains("source"));
+        assert_eq!(g.freq_mhz, g.freq_hz.map(crate::units::hz_to_mhz));
         // On the Jetson dev box: source is "sysfs". On other machines it may
         // legitimately be "unsupported" — assert only the contract.
         assert!(!json.contains("panic"));
@@ -688,6 +776,27 @@ mod tests {
         let (m1, _) = samples_from_streamer_json("s0", payload2, 12.0, Some((1000, 10.0)))
             .expect("parse telemetry");
         assert!((m1.bps - 4000.0).abs() < 1e-6, "1000 bytes in 2s = 4000 bits/s: {}", m1.bps);
+
+        let payload3 = br#"{"bytes_sent":2001000,"frames_encoded":90,"frame_width":1280,"frame_height":720,"codec":"h264","fps":29.96}"#;
+        let (m2, _) = samples_from_streamer_json("s0", payload3, 14.0, Some((1000, 12.0)))
+            .expect("parse telemetry");
+        assert_eq!(m2.bps_mbps, 8.0, "2 MB over 2s = 8 Mbps");
+        assert_eq!(m2.bytes_sent_mib, crate::units::bytes_to_mib(2_001_000));
+        assert_eq!(m2.fps_1dp, 30.0);
+    }
+
+    #[test]
+    fn source_video_status_maps_to_media_source_payload() {
+        let payload = br#"{"state":"running","reason":null,"message":"capture frames flowing"}"#;
+        let out = source_sample_payload("cam0", payload, 12.5);
+        assert_eq!(out["source"], "cam0");
+        assert_eq!(out["ts_wall"], 12.5);
+        assert_eq!(out["state"], "running");
+        assert_eq!(out["reason"], serde_json::Value::Null);
+        assert_eq!(out["message"], "capture frames flowing");
+        let raw = source_sample_payload("cam1", b"not-json\n", 3.0);
+        assert_eq!(raw["source"], "cam1");
+        assert_eq!(raw["raw"], "not-json");
     }
 
     #[test]
@@ -697,6 +806,11 @@ mod tests {
         let cfg = ProcessSampleConfig { instance_dirs: Vec::new(), top_n: 3 };
         let snap = sampler.sample(&mut sys, &cfg);
         assert!(snap.total_processes > 0);
+        for p in snap.our.iter().chain(snap.external_top.iter()) {
+            assert_eq!(p.rss_mib, crate::units::bytes_to_mib(p.rss_bytes));
+            assert_eq!(p.virtual_mib, crate::units::bytes_to_mib(p.virtual_bytes));
+            assert_eq!(p.cpu_percent_1dp, crate::units::round1(f64::from(p.cpu_percent)) as f32);
+        }
         assert!(snap.external_top.iter().all(|p| p.io_status == "unsupported(permission)"));
         assert!(snap.external_top.iter().all(|p| p.io_read_bytes_total.is_none()));
     }

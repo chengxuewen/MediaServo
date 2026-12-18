@@ -7,14 +7,16 @@ from mcap.exceptions import (
     DecoderNotFoundError,
     EndOfFile,
     InvalidMagic,
-    McapError,
     RecordLengthLimitExceeded,
     UnsupportedCompressionError,
 )
-from mcap.records import Channel, Chunk, DataEnd, Footer, Header, Message
+from mcap.records import Channel, Chunk, DataEnd, Footer, Header, Message, Schema
 from mcap.stream_reader import CRCValidationError, StreamReader, breakup_chunk
 
 from mcp_mcap_common import (
+    FOXGLOVE_LOG_SCHEMA_ENCODING,
+    FOXGLOVE_LOG_SCHEMA_NAME,
+    JSON_MESSAGE_ENCODINGS,
     VERIFY_MAX_RECORD_BYTES,
     VERIFY_MAX_SCAN_BYTES,
     fail,
@@ -25,6 +27,9 @@ from mcp_mcap_common import (
 class _VerifyState:
     def __init__(self):
         self.channels: dict[int, dict] = {}
+        self.channel_schema_ids: dict[int, int] = {}
+        self.schemas: dict[int, dict] = {}
+        self.log_channels: list[int] = []
         self.counts: dict[int, int] = {}
         self.message_count = 0
         self.min_time = None
@@ -56,8 +61,47 @@ class _VerifyState:
                 "topic": record.topic,
                 "message_encoding": record.message_encoding,
             }
+            self.channel_schema_ids[channel_id] = int(record.schema_id)
             self.counts.setdefault(channel_id, 0)
+            if record.topic == "/diag/log" or record.topic.startswith("/diag/log/"):
+                self.log_channels.append(channel_id)
         return self.channels[channel_id]
+
+    def schema(self, record) -> None:
+        self.schemas[int(record.id)] = {
+            "name": record.name,
+            "encoding": record.encoding,
+        }
+
+    def validate_log_schemas(self) -> None:
+        for channel_id in self.log_channels:
+            topic = self.channels[channel_id]["topic"]
+            schema_id = self.channel_schema_ids.get(channel_id, 0)
+            if schema_id == 0:
+                self.warning(
+                    "foxglove_log_schema_missing",
+                    f"log channel {channel_id} ({topic}) has no foxglove.Log schema; "
+                    "Foxglove Log panel requires schema 'foxglove.Log'",
+                )
+                continue
+            schema = self.schemas.get(schema_id)
+            if schema is None:
+                self.warning(
+                    "foxglove_log_schema_mismatch",
+                    f"log channel {channel_id} ({topic}) references schema {schema_id} "
+                    "that is missing from the slice; Foxglove Log panel requires schema "
+                    "'foxglove.Log' (jsonschema)",
+                )
+            elif (
+                schema["name"] != FOXGLOVE_LOG_SCHEMA_NAME
+                or schema["encoding"] != FOXGLOVE_LOG_SCHEMA_ENCODING
+            ):
+                self.warning(
+                    "foxglove_log_schema_mismatch",
+                    f"log channel {channel_id} ({topic}) references schema "
+                    f"{schema['name']!r} ({schema['encoding']!r}); Foxglove Log panel "
+                    "requires schema 'foxglove.Log' (jsonschema)",
+                )
 
     def message(self, record, offset) -> None:
         channel_id = int(record.channel_id)
@@ -79,7 +123,7 @@ class _VerifyState:
                 )
             return
         encoding = channel["message_encoding"]
-        if encoding != "application/json":
+        if encoding not in JSON_MESSAGE_ENCODINGS:
             key = (channel_id, encoding)
             if key not in self.warned_encodings:
                 self.warned_encodings.add(key)
@@ -88,6 +132,15 @@ class _VerifyState:
                     f"channel {channel_id} uses non-JSON encoding {encoding!r}",
                 )
             return
+        if encoding == "application/json":
+            key = (channel_id, encoding)
+            if key not in self.warned_encodings:
+                self.warned_encodings.add(key)
+                self.warning(
+                    "legacy_json_encoding",
+                    f"channel {channel_id} uses legacy message_encoding 'application/json'; "
+                    "Foxglove expects 'json' for schemaless JSON",
+                )
         try:
             json.loads(record.data.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -98,7 +151,9 @@ class _VerifyState:
             )
 
     def record(self, record, offset) -> None:
-        if isinstance(record, Channel):
+        if isinstance(record, Schema):
+            self.schema(record)
+        elif isinstance(record, Channel):
             self.channel(record)
         elif isinstance(record, Message):
             self.message(record, offset)
@@ -196,9 +251,8 @@ def _stream_error(state: _VerifyState, exc: Exception, stream: _CountingReader,
         state.error("crc_mismatch", str(exc), stream.count)
     elif isinstance(exc, (UnsupportedCompressionError, DecoderNotFoundError)):
         state.error("unsupported_compression", str(exc), stream.count)
-    elif isinstance(exc, (McapError, struct.error)):
-        state.error("container_malformed", str(exc), stream.count)
     else:
+        # McapError, struct.error, and any unexpected parser error.
         state.error("container_malformed", str(exc), stream.count)
 
 
@@ -240,6 +294,7 @@ def _verify_stream(handle, max_scan_bytes: int) -> _VerifyState:
     if not state.has_footer and not stopped and not state.errors:
         state.error("missing_footer", "file ended before Footer record", stream.count)
         state.lossy = True
+    state.validate_log_schemas()
     return state
 
 

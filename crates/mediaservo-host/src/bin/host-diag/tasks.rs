@@ -7,31 +7,30 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs, mcap_log_channel};
+use mediaservo_diag::bus_sink::{attach_log_subscriber, drain_logs};
 use mediaservo_diag::channels::channel;
+use mediaservo_diag::foxglove_log::FOXGLOVE_LOG_CHANNEL;
 use mediaservo_diag::fs_warden::{FsWarden, rotated_path};
 use mediaservo_diag::janitor::{FsLogStat, JanitorParams, janitor_cycle};
-use mediaservo_diag::recorder::sleep_interruptible;
-use mediaservo_diag::sampler::{MediaSample, samples_from_streamer_json};
+use mediaservo_diag::recorder::{SelfSampler, sleep_interruptible};
+use mediaservo_diag::sampler::{MediaSample, ProcessSampleConfig, samples_from_streamer_json};
 use mediaservo_diag::shutdown::{SHUTDOWN_DRAIN_GRACE, is_shutdown_requested};
-use mediaservo_diag::slice::{
-    SliceMeta, SliceWriter, periodic_sync_due, periodic_sync_interval,
-};
+use mediaservo_diag::slice::{SliceMeta, SliceWriter, periodic_sync_due, periodic_sync_interval};
 use mediaservo_diag::total_bytes_of;
-use mediaservo_diag::trigger::TriggerEngine;
+use mediaservo_diag::trigger::{EventQueue, TriggerEngine};
 use mediaservo_diag::warden::{
     WardenParams, check_floor_reachable, run_floor_ladder, run_retention_pass,
 };
 use mediaservo_diag::watch::RuntimeWatch;
 
+use super::foxglove_bridge::FoxgloveBridge;
 use super::{DRAIN_POLL, LevelGate};
 
-/// Everything the log/telemetry drain needs for one slice window (R4-5: a
-/// context struct instead of a ten-argument function).
-pub(super) struct DrainCtx {
+/// Everything one host slice-window task needs: one MCAP writer carrying
+/// self-sampled system/gpu/process/event plus log/telemetry frames.
+pub(super) struct SliceWindowCtx {
     pub(super) topics: Vec<String>,
-    pub(super) log_topics: Vec<String>,
-    pub(super) log_path: PathBuf,
+    pub(super) slice_path: PathBuf,
     pub(super) meta: SliceMeta,
     pub(super) stream_ids: Vec<String>,
     pub(super) level_threshold: Arc<std::sync::atomic::AtomicU8>,
@@ -40,14 +39,44 @@ pub(super) struct DrainCtx {
     pub(super) slice_max_bytes: u64,
     pub(super) used_seq: u64,
     pub(super) fsync_interval_secs: u64,
+    pub(super) sample_interval: Duration,
+    pub(super) process_cfg: ProcessSampleConfig,
+    pub(super) events: EventQueue,
+    pub(super) bridge: Option<Arc<FoxgloveBridge>>,
 }
 
-/// Attach the log/telemetry subscriber and drain it into the log slice.
-pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
-    let DrainCtx {
+fn create_slice_with<T>(
+    slice_path: &std::path::Path,
+    init: impl FnOnce(&mut SliceWriter) -> Result<T, String>,
+) -> Result<(SliceWriter, T), String> {
+    let mut writer = SliceWriter::create(slice_path)
+        .map_err(|e| format!("slice create {}: {e}", slice_path.display()))?;
+    match init(&mut writer) {
+        Ok(value) => Ok((writer, value)),
+        Err(err) => {
+            let tmp_path = writer.tmp_path().to_path_buf();
+            drop(writer);
+            if let Err(remove_err) = std::fs::remove_file(&tmp_path)
+                && remove_err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(
+                    "host-diag: failed to remove slice tmp {}: {remove_err}",
+                    tmp_path.display()
+                );
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Write one unified slice (self samples + logs/telemetry) and return the
+/// number of self-sampled messages written.
+pub(super) fn spawn_slice_window_task(
+    ctx: SliceWindowCtx,
+) -> tokio::task::JoinHandle<Result<u64, String>> {
+    let SliceWindowCtx {
         topics,
-        log_topics,
-        log_path,
+        slice_path,
         meta,
         stream_ids,
         level_threshold,
@@ -56,57 +85,109 @@ pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
         slice_max_bytes,
         used_seq,
         fsync_interval_secs,
+        sample_interval,
+        process_cfg,
+        events,
+        bridge,
     } = ctx;
     tokio::task::spawn(async move {
-        let attached = attach_log_subscriber(&topics);
-        if let Err(e) = &attached {
-            eprintln!("host-diag: log/telemetry subscriber attach failed: {e}");
-        }
-        if let Ok((bus, streams)) = attached {
-            let mut writer = SliceWriter::create(&log_path).expect("slice create");
-            let chs: Vec<(String, u16)> = log_topics
-                .iter()
-                .map(|t| {
-                    let role = t.trim_start_matches("diag/log/");
-                    (t.clone(), writer.add_channel(&mcap_log_channel(role)).unwrap())
-                })
-                .collect();
-            let media_ch = writer.add_channel(channel::MEDIA).unwrap();
-            let rtp_ch = writer.add_channel(channel::RTP).unwrap();
-            let meta_ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or_default();
-            if let Err(e) = meta.write_into(&mut writer, meta_ts) {
-                eprintln!("host-diag: log slice metadata write failed: {e}");
-            }
-            let mut prev_bytes: std::collections::HashMap<String, (u64, f64)> =
-                std::collections::HashMap::new();
-            let mut last_media: std::collections::HashMap<String, (MediaSample, Instant)> =
-                std::collections::HashMap::new();
-            let mut last_stall_emit: std::collections::HashMap<String, Instant> =
-                std::collections::HashMap::new();
-            let slice_start = std::time::Instant::now();
-            let mut last_size_check = std::time::Instant::now();
-            let fsync_interval = periodic_sync_interval(fsync_interval_secs);
-            let mut last_fsync = std::time::Instant::now();
-            // Ruling 22=A: the log slice closes on size too — a log
-            // storm would otherwise grow one slice to the quota.
-            let mut close_by_size = false;
-            let mut drain_deadline: Option<Instant> = None;
-            while slice_start.elapsed() < slice_duration {
-                if is_shutdown_requested() {
-                    let deadline =
-                        *drain_deadline.get_or_insert_with(|| Instant::now() + SHUTDOWN_DRAIN_GRACE);
-                    if Instant::now() >= deadline {
-                        break;
+        let tap_bridge = bridge.clone();
+        let (mut writer, (mut self_sampler, _bus, streams, channels)) =
+            create_slice_with(&slice_path, move |writer| {
+                let mut self_sampler = SelfSampler::new(writer, Some(process_cfg), Some(events))
+                    .map_err(|e| format!("self sampler init: {e}"))?;
+                if let Some(b) = tap_bridge {
+                    self_sampler.set_tap(Some(Arc::new(move |topic, ts, bytes| {
+                        b.publish(topic, ts, bytes);
+                    })));
+                }
+                let meta_ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or_default();
+                if let Err(e) = meta.write_into(writer, meta_ts) {
+                    tracing::error!("host-diag: slice metadata write failed: {e}");
+                }
+                let attached = attach_log_subscriber(&topics);
+                if let Err(e) = &attached {
+                    tracing::error!("host-diag: log/telemetry subscriber attach failed: {e}");
+                }
+                let mut streams = None;
+                let mut channels = None;
+                let bus = match attached {
+                    Ok((bus, attached_streams)) => {
+                        let log_ch = writer
+                            .add_log_channel(FOXGLOVE_LOG_CHANNEL)
+                            .map_err(|e| format!("log channel init: {e}"))?;
+                        let media_ch = writer
+                            .add_channel(channel::MEDIA_STREAM)
+                            .map_err(|e| format!("media channel init: {e}"))?;
+                        let source_ch = writer
+                            .add_channel(channel::MEDIA_SOURCE)
+                            .map_err(|e| format!("source channel init: {e}"))?;
+                        let rtp_ch = writer
+                            .add_channel(channel::RTP)
+                            .map_err(|e| format!("rtp channel init: {e}"))?;
+                        streams = Some(attached_streams);
+                        channels = Some((log_ch, media_ch, source_ch, rtp_ch));
+                        Some(bus)
                     }
-                } else if early_close.load(Ordering::Relaxed) {
+                    Err(_) => None,
+                };
+                Ok((self_sampler, bus, streams, channels))
+            })?;
+        let mut prev_bytes: std::collections::HashMap<String, (u64, f64)> =
+            std::collections::HashMap::new();
+        let mut last_media: std::collections::HashMap<String, (MediaSample, Instant)> =
+            std::collections::HashMap::new();
+        let mut last_stall_emit: std::collections::HashMap<String, Instant> =
+            std::collections::HashMap::new();
+        let slice_start = std::time::Instant::now();
+        let mut last_size_check = std::time::Instant::now();
+        let fsync_interval = periodic_sync_interval(fsync_interval_secs);
+        let mut last_fsync = std::time::Instant::now();
+        let mut next_sample = slice_start + sample_interval;
+        let mut self_written = 0u64;
+        let mut task_err: Option<String> = None;
+        // Ruling 22=A: the slice closes on size too — a burst would
+        // otherwise grow one slice to the quota.
+        let mut close_by_size = false;
+        let mut drain_deadline: Option<Instant> = None;
+        while slice_start.elapsed() < slice_duration {
+            if is_shutdown_requested() {
+                let deadline =
+                    *drain_deadline.get_or_insert_with(|| Instant::now() + SHUTDOWN_DRAIN_GRACE);
+                if Instant::now() >= deadline {
                     break;
                 }
-                let streams_v = streams.clone();
+            } else if early_close.load(Ordering::Relaxed) {
+                break;
+            }
+            if let (Some(streams_v), Some((log_ch, media_ch, source_ch, rtp_ch))) =
+                (streams.clone(), channels)
+            {
                 let threshold = level_threshold.load(Ordering::Relaxed);
                 drain_logs(streams_v, |frame| {
+                    if let Some(source) = frame.topic.strip_prefix("telemetry/video/") {
+                        let ts_wall = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs_f64())
+                            .unwrap_or_default();
+                        let ts_ns = (ts_wall * 1e9) as u64;
+                        let payload = mediaservo_diag::sampler::source_sample_payload(
+                            source,
+                            &frame.payload,
+                            ts_wall,
+                        )
+                        .to_string();
+                        if let Err(e) = writer.write_message(source_ch, ts_ns, payload.as_bytes()) {
+                            tracing::error!("host-diag: source sample write failed: {e}");
+                        }
+                        if let Some(b) = &bridge {
+                            b.publish(channel::MEDIA_SOURCE, ts_ns, payload.as_bytes());
+                        }
+                        return;
+                    }
                     if let Some(stream) = frame.topic.strip_prefix("telemetry/stream/") {
                         let ts_wall = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -118,16 +199,24 @@ pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
                         {
                             prev_bytes.insert(stream.to_string(), (media.bytes_sent, ts_wall));
                             let ts_ns = (ts_wall * 1e9) as u64;
-                            if let Ok(json) = serde_json::to_string(&media)
-                                && let Err(e) =
+                            if let Ok(json) = serde_json::to_string(&media) {
+                                if let Err(e) =
                                     writer.write_message(media_ch, ts_ns, json.as_bytes())
-                            {
-                                eprintln!("host-diag: media sample write failed: {e}");
+                                {
+                                    tracing::error!("host-diag: media sample write failed: {e}");
+                                }
+                                if let Some(b) = &bridge {
+                                    b.publish(channel::MEDIA_STREAM, ts_ns, json.as_bytes());
+                                }
                             }
-                            if let Ok(json) = serde_json::to_string(&rtp)
-                                && let Err(e) = writer.write_message(rtp_ch, ts_ns, json.as_bytes())
-                            {
-                                eprintln!("host-diag: rtp sample write failed: {e}");
+                            if let Ok(json) = serde_json::to_string(&rtp) {
+                                if let Err(e) = writer.write_message(rtp_ch, ts_ns, json.as_bytes())
+                                {
+                                    tracing::error!("host-diag: rtp sample write failed: {e}");
+                                }
+                                if let Some(b) = &bridge {
+                                    b.publish(channel::RTP, ts_ns, json.as_bytes());
+                                }
                             }
                             last_media.insert(stream.to_string(), (media, Instant::now()));
                         }
@@ -143,114 +232,132 @@ pub(super) fn spawn_drain_task(ctx: DrainCtx) -> tokio::task::JoinHandle<()> {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_nanos() as u64)
                         .unwrap_or_default();
-                    // CC26 / §1.9.3: keep the tee-injected required fields
-                    // (pid/instance_dir/ts_mono_ns) visible at mcap top level;
-                    // legal JSON lines are stored as kind=json, plain text as kind=text.
-                    let line = String::from_utf8_lossy(&frame.payload).trim_end().to_string();
-                    let mut obj = match serde_json::from_str::<serde_json::Value>(&line) {
-                        Ok(serde_json::Value::Object(map)) => map,
-                        _ => {
-                            let mut m = serde_json::Map::new();
-                            m.insert("kind".to_string(), serde_json::json!("text"));
-                            m.insert("line".to_string(), serde_json::json!(line));
-                            m
-                        }
-                    };
-                    obj.entry("topic".to_string())
-                        .or_insert_with(|| serde_json::json!(frame.topic));
-                    obj.entry("kind".to_string()).or_insert_with(|| serde_json::json!("json"));
-                    let payload = serde_json::Value::Object(obj).to_string();
-                    let ch = chs
-                        .iter()
-                        .find(|(t, _)| *t == frame.topic)
-                        .map(|(_, id)| *id)
-                        .expect("channel exists for drained topic");
-                    writer.write_message(ch, ts, payload.as_bytes()).ok();
+                    // CC26 / §1.9.3 + Foxglove Log panel: structure tracing
+                    // JSON / plain text into foxglove.Log while keeping the
+                    // tee-injected diagnostic fields at mcap top level.
+                    let payload = mediaservo_diag::foxglove_log::foxglove_log_payload(
+                        &frame.payload,
+                        &frame.topic,
+                        ts,
+                    )
+                    .to_string();
+                    if let Err(e) = writer.write_message(log_ch, ts, payload.as_bytes()) {
+                        tracing::error!("host-diag: log message write failed: {e}");
+                    }
+                    if let Some(b) = &bridge {
+                        b.publish(FOXGLOVE_LOG_CHANNEL, ts, payload.as_bytes());
+                    }
                 })
                 .await;
-                tokio::time::sleep(DRAIN_POLL).await;
-                if last_size_check.elapsed() >= Duration::from_secs(1) {
-                    last_size_check = std::time::Instant::now();
-                    // O47 step ③: stalled media samples when a stream's
-                    // telemetry has been silent > 6s (3x the 2s period).
-                    let wall_now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs_f64())
-                        .unwrap_or_default();
-                    let loop_now = Instant::now();
-                    for id in &stream_ids {
-                        let stale = match last_media.get(id) {
-                            Some((_, t)) => t.elapsed() > Duration::from_secs(6),
-                            None => slice_start.elapsed() > Duration::from_secs(6),
-                        };
-                        let should_emit = stale
-                            && last_stall_emit
-                                .get(id)
-                                .map(|t| t.elapsed() >= Duration::from_secs(2))
-                                .unwrap_or(true);
-                        if should_emit {
-                            let mut media = match last_media.get(id) {
-                                Some((m, _)) => m.clone(),
-                                None => MediaSample {
-                                    ts_wall: wall_now,
-                                    stream: id.clone(),
-                                    fps: 0.0,
-                                    bps: 0.0,
-                                    stalled: true,
-                                    frames_dropped: None,
-                                    encoder_implementation: None,
-                                    codec: String::new(),
-                                    frame_width: 0,
-                                    frame_height: 0,
-                                    bytes_sent: 0,
-                                    frames_encoded: 0,
-                                },
-                            };
-                            media.ts_wall = wall_now;
-                            media.stalled = true;
-                            media.fps = 0.0;
-                            media.bps = 0.0;
-                            if let Ok(json) = serde_json::to_string(&media) {
-                                let _ = writer.write_message(
-                                    media_ch,
-                                    (wall_now * 1e9) as u64,
-                                    json.as_bytes(),
-                                );
-                            }
-                            last_stall_emit.insert(id.clone(), loop_now);
-                        }
-                    }
-                    // Ruling 28=A: seal the open chunk before stat so
-                    // the size check sees flushed bytes and maintains
-                    // the 1s flush contract; seal failures stay visible.
-                    if let Err(e) = writer.seal_chunk() {
-                        eprintln!("host-diag: log slice seal failed: {e}");
-                    }
-                    let now = Instant::now();
-                    if periodic_sync_due(fsync_interval, last_fsync, now) {
-                        if let Err(e) = writer.sync_data() {
-                            eprintln!("host-diag: log slice fsync failed: {e}");
-                        }
-                        last_fsync = now;
-                    }
-                    if writer.current_size_bytes() >= slice_max_bytes {
-                        early_close.store(true, Ordering::Relaxed);
-                        close_by_size = true;
+            }
+            tokio::time::sleep(DRAIN_POLL).await;
+            let now = Instant::now();
+            if now >= next_sample {
+                match self_sampler.write_tick(&mut writer) {
+                    Ok(n) => self_written += n,
+                    Err(e) => {
+                        task_err = Some(format!("self-sample write failed: {e}"));
                         break;
                     }
                 }
+                next_sample = now + sample_interval;
             }
-            if close_by_size {
-                println!(
-                    "host-diag: log slice {used_seq:04} closed by size ({}B >= {slice_max_bytes}B)",
-                    writer.current_size_bytes()
-                );
+            if last_size_check.elapsed() >= Duration::from_secs(1) {
+                last_size_check = std::time::Instant::now();
+                // O47 step ③: stalled media samples when a stream's
+                // telemetry has been silent > 6s (3x the 2s period).
+                let wall_now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or_default();
+                let loop_now = Instant::now();
+                for id in &stream_ids {
+                    let stale = match last_media.get(id) {
+                        Some((_, t)) => t.elapsed() > Duration::from_secs(6),
+                        None => slice_start.elapsed() > Duration::from_secs(6),
+                    };
+                    let should_emit = stale
+                        && last_stall_emit
+                            .get(id)
+                            .map(|t| t.elapsed() >= Duration::from_secs(2))
+                            .unwrap_or(true);
+                    if should_emit {
+                        let mut media = match last_media.get(id) {
+                            Some((m, _)) => m.clone(),
+                            None => MediaSample {
+                                ts_wall: wall_now,
+                                stream: id.clone(),
+                                fps: 0.0,
+                                fps_1dp: 0.0,
+                                bps: 0.0,
+                                bps_mbps: 0.0,
+                                stalled: true,
+                                frames_dropped: None,
+                                encoder_implementation: None,
+                                codec: String::new(),
+                                frame_width: 0,
+                                frame_height: 0,
+                                bytes_sent: 0,
+                                bytes_sent_mib: 0.0,
+                                frames_encoded: 0,
+                            },
+                        };
+                        media.ts_wall = wall_now;
+                        media.stalled = true;
+                        media.fps = 0.0;
+                        media.fps_1dp = 0.0;
+                        media.bps = 0.0;
+                        media.bps_mbps = 0.0;
+                        let ts_ns = (wall_now * 1e9) as u64;
+                        if let (Some((_, media_ch, _, _)), Ok(json)) =
+                            (channels, serde_json::to_string(&media))
+                        {
+                            if let Err(e) = writer.write_message(media_ch, ts_ns, json.as_bytes()) {
+                                tracing::error!(
+                                    "host-diag: stalled media sample write failed: {e}"
+                                );
+                            }
+                            if let Some(b) = &bridge {
+                                b.publish(channel::MEDIA_STREAM, ts_ns, json.as_bytes());
+                            }
+                        }
+                        last_stall_emit.insert(id.clone(), loop_now);
+                    }
+                }
+                // Ruling 28=A: seal the open chunk before stat so
+                // the size check sees flushed bytes and maintains
+                // the 1s flush contract; seal failures stay visible.
+                if let Err(e) = writer.seal_chunk() {
+                    tracing::error!("host-diag: slice seal failed: {e}");
+                }
+                let now = Instant::now();
+                if periodic_sync_due(fsync_interval, last_fsync, now) {
+                    if let Err(e) = writer.sync_data() {
+                        tracing::error!("host-diag: slice fsync failed: {e}");
+                    }
+                    last_fsync = now;
+                }
+                if writer.current_size_bytes() >= slice_max_bytes {
+                    early_close.store(true, Ordering::Relaxed);
+                    close_by_size = true;
+                    break;
+                }
             }
-            if let Err(e) = writer.close() {
-                eprintln!("host-diag: log slice close failed: {e}");
-            }
-            drop(bus);
         }
+        if close_by_size {
+            tracing::info!(
+                "host-diag: slice {used_seq:04} closed by size ({}B >= {slice_max_bytes}B)",
+                writer.current_size_bytes()
+            );
+        }
+        if let Err(e) = writer.close() {
+            task_err.get_or_insert_with(|| format!("slice close failed: {e}"));
+        }
+        drop(_bus);
+        if let Some(err) = task_err {
+            return Err(err);
+        }
+        Ok(self_written)
     })
 }
 
@@ -288,7 +395,7 @@ pub(super) fn spawn_janitor(ctx: JanitorCtx) -> std::thread::JoinHandle<()> {
                 if let Ok(m) = std::fs::metadata(&gen1)
                     && m.len() > *size_at_rotation
                 {
-                    eprintln!(
+                    tracing::warn!(
                         "host-diag: janitor degraded — {} did not reopen after rotation (.1 grew {} -> {}); text capping bypassed",
                         p.display(),
                         size_at_rotation,
@@ -302,7 +409,7 @@ pub(super) fn spawn_janitor(ctx: JanitorCtx) -> std::thread::JoinHandle<()> {
                 // rename failures are visible rather than silent.
                 let rep = janitor_cycle(p, &params, &FsLogStat);
                 if rep.rename_failures > 0 {
-                    eprintln!(
+                    tracing::warn!(
                         "host-diag: janitor rename failures on {}: rotations={} trimmed={} failures={}",
                         p.display(),
                         rep.rotations,
@@ -336,7 +443,7 @@ pub(super) fn run_warden(ctx: &WardenCtx) {
     // W2: an unreachable floor would make every run delete all text and
     // all unlocked mcap. Refuse (skip the pass) instead of wiping evidence.
     if let Err(e) = check_floor_reachable(params.floor_bytes, total_bytes_of(&ctx.out_dir)) {
-        eprintln!("host-diag: warden retention pass skipped — {e}");
+        tracing::warn!("host-diag: warden retention pass skipped — {e}");
         return;
     }
     // S-1 (2026-12-11 ruling): the floor ladder is the ONLY floor
@@ -344,7 +451,7 @@ pub(super) fn run_warden(ctx: &WardenCtx) {
     // run it before the quota/retention pass.
     let ladder = run_floor_ladder(&fs, params);
     if ladder.text_old_deleted + ladder.text_current_cleared + ladder.mcap_deleted > 0 {
-        println!(
+        tracing::info!(
             "host-diag: floor ladder evicted {} text-old, cleared {} text-current, deleted {} slice(s) ({} bytes)",
             ladder.text_old_deleted,
             ladder.text_current_cleared,
@@ -353,16 +460,17 @@ pub(super) fn run_warden(ctx: &WardenCtx) {
         );
     }
     if ladder.floor_exhausted {
-        eprintln!(
+        tracing::warn!(
             "host-diag: free space still below floor {}B after the ladder — degraded",
             params.floor_bytes
         );
     }
     let report = run_retention_pass(&fs, params);
     if report.mcap_deleted > 0 {
-        println!(
+        tracing::info!(
             "host-diag: warden deleted {} slice(s) ({} bytes)",
-            report.mcap_deleted, report.mcap_deleted_bytes
+            report.mcap_deleted,
+            report.mcap_deleted_bytes
         );
     }
 }
@@ -396,7 +504,7 @@ pub(super) async fn poll_slice_window(ctx: PollCtx<'_>) {
         }
         next_poll = Instant::now() + Duration::from_secs(1);
         if ctx.watch.poll_once() {
-            println!(
+            tracing::info!(
                 "host-diag: runtime config reloaded (hash={:#x}, rejected={})",
                 ctx.watch.effective_hash(),
                 ctx.watch.rejected_reloads
@@ -411,19 +519,51 @@ pub(super) async fn poll_slice_window(ctx: PollCtx<'_>) {
         }
         if ctx.level_gate.tick(Instant::now()) {
             ctx.level_threshold.store(ctx.level_gate.threshold(), Ordering::Relaxed);
-            println!("host-diag: DEBUG log level TTL expired — filter reverted to info");
+            tracing::info!("host-diag: DEBUG log level TTL expired — filter reverted to info");
         }
         if let Some(rec) = ctx.trigger.feed_cpu(mediaservo_diag::cpu_percent_now()) {
-            println!(
+            tracing::info!(
                 "host-diag: trigger fired ({}), locked={} refused={}",
-                rec.result, rec.locked_now, rec.locked_refused
+                rec.result,
+                rec.locked_now,
+                rec.locked_refused
             );
         }
         if let Some(rec) = ctx.trigger.poll_manual() {
-            println!(
+            tracing::info!(
                 "host-diag: trigger fired ({}), locked={} refused={}",
-                rec.result, rec.locked_now, rec.locked_refused
+                rec.result,
+                rec.locked_now,
+                rec.locked_refused
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_slice_init_removes_tmp_and_leaves_no_final_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "host-diag-init-fail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slice_path = dir.join("slice.mcap");
+        let err = create_slice_with(&slice_path, |_| {
+            Err::<(), String>("injected init failure".to_string())
+        })
+        .err()
+        .expect("injected init failure must propagate");
+        assert_eq!(err, "injected init failure");
+        assert!(!slice_path.exists(), "failed init must not publish a final slice");
+        assert!(
+            !PathBuf::from(format!("{}.tmp", slice_path.display())).exists(),
+            "failed init must remove the tmp slice"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

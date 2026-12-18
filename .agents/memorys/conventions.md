@@ -81,6 +81,11 @@
 | C83 | 恢复/解析器资源上限必须单条、条数、聚合字节三层同时有界 (2026-12-17) |
 | C84 | 诊断临时文件生命周期统一 owned 普通文件范围：恢复/隔离/残留检查/派生临时清理共用 is_owned_regular_file (2026-12-17) |
 | C85 | MCP server 依赖/钉版/登记/probe/宿主面单源：独立 pixi env + registry 完整条目 + mcp_cli 在 env 内跑 probe + 同步两仓 + selftest 按 targets.json 断言 (2026-12-17) |
+| C86 | 诊断指标 topic 按域/阶段稳定分层（/diag/media/stream 推流、/diag/media/source 出图/源），实体 id 留 payload；deck 后续沿用 (2026-12-17) |
+| C87 | diag 可读数值用纯数值派生字段（单位进字段名：_gib/_mib/bps_mbps/freq_mhz/_1dp），raw 基础单位不变，禁止字符串 (2026-12-17) |
+| C88 | 守护进程运行时日志统一走 tracing/common init；parse→init→config 顺序；裸打印仅 CLI/usage/panic/FFI 例外并用 crate 级 clippy deny (2026-12-18) |
+| C89 | Foxglove live bridge 默认关闭、仅数字回环 IPv4/IPv6、同 Context 8 通道、跟随 mcap slice window、bind 失败 fail-open (2026-12-18) |
+| C90 | Foxglove 受信网络直连：默认关闭/默认 loopback，允许显式数字 IPv4/IPv6（含 LAN IP）；无 token/TLS 仅受信网络/防火墙内开启 (2026-12-18) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -1011,3 +1016,29 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: 新增 MCP server 必须走独立 `[feature.<name>]` env（`[feature.<name>.pypi-dependencies]` 钉死版本、`[environments]` 显式列出、`[feature.<name>.tasks]` 声明 task；不得依赖宿主系统 python）；`scripts/agents/mcp-servers.json` 条目必须含 `kind`/`pixi_env`/`task`/钉版 `version`/`probe`；`mcp_cli.py` 只按 `probe` 在声明 pixi_env 的 PATH 内执行版本探测，不再写死 `serena`；`index/sync` 只对显式 `serena_index: true` 的条目跑 LSP 索引；`.agents/mcp.json` 为源，同步必须覆盖两仓所有 targets.json 声明的 `mcp` surface；`mcp_selftest_mcap` 必须按 `.agents/targets.json` 枚举全部 `mcp` surface 自动断言。
 - **检查**: `grep -n 'feature.mcap.pypi-dependencies\|mcp == 2.3.0\|mcap == 1.7.0\|lz4 == 4.4.5\|zstandard == 0.26.0' pixi.toml`；`python3 scripts/agents/gate_mcp.py`；`python3 scripts/agents/mcp_cli.py status` 显示 `local-mcap` 版本而非 `missing`；`python3 scripts/agents/cli.py sync` + `./msrtc.sh agents sync` 后 `pixi run -e mcap mcp-selftest-mcap` 含宿主面断言通过。
 - **来源**: 2026-12-17 diag-mcap-mcp M3/R1/O-10；mcp_cli 曾写死 `serena_bin`，新 pixi server 登记后 `status/index/sync` 全部误报或失败。
+
+## C86: 诊断指标 topic 按域/阶段稳定分层：/diag/media/stream 推流、/diag/media/source 出图/源；实体 id 留 payload；deck 后续沿用 (2026-12-17)
+- **约束**: 非日志指标不按进程/stream/source id/pid 拆 topic；`/diag/media/stream` 写 streamer `MediaSample`（`telemetry/stream/<id>`），`/diag/media/source` 写 source 状态（`telemetry/video/<source>` CameraStatus + `source`/`ts_wall`）；Foxglove 出图用 Plot FoxQL filter（如 `/diag/media/stream{stream=="cam0"}.fps`）或同 topic 内 label/value 动态序列；后续 deck 指标 topic 同样按域/阶段拆分子 topic（不按源/实体 id 拆）。
+- **检查**: `grep -n 'MEDIA_STREAM\|MEDIA_SOURCE\|source_sample_payload' crates/mediaservo-diag/src/channels.rs crates/mediaservo-diag/src/sampler.rs`；`cargo test -p mediaservo-diag --lib source_video_status_maps_to_media_source_payload`；重启 host 后新日志片 channels 含 `/diag/media/stream`、`/diag/media/source` 且无旧 `/diag/media`。
+- **来源**: 2026-12-17 用户裁决（media 专项 + deck 后续同规则）；Foxglove Plot docs + Prometheus/OTel 主流 label 模型。
+
+## C87: diag 可读数值用纯数值派生字段（单位进字段名），raw 基础单位不变，禁止字符串 (2026-12-17)
+- **约束**: raw 字段（`*_bytes`/`bps`/`freq_hz`/percent）保持基础单位与数值语义不变；可读数值只允许新增**数值**派生字段，单位写进字段名：IEC 1024 `_gib`/`_mib`、SI 1000 `bps_mbps`/`freq_mhz`、一位小数 `cpu_percent_1dp`/`fps_1dp`；禁止 `*_human`/字符串字段（会破坏 Foxglove Plot/FoxQL/本地分析）；换算/取整统一走 `mediaservo-diag::units`，后续 deck 同规则。
+- **检查**: `grep -n 'bytes_to_gib\|bytes_to_mib\|bps_to_mbps\|hz_to_mhz' crates/mediaservo-diag/src/units.rs`；`cargo test -p mediaservo-diag --lib units::tests sampler::tests`；实测 `/diag/system` 含 `mem_used_gib`/`cpu_percent_1dp`（number），`/diag/media/stream` 含 `bps_mbps`/`bytes_sent_mib`/`fps_1dp`（number）。
+- **来源**: 2026-12-17 用户裁决 A（纯数值版）+ Foxglove Raw Messages/Plot、Grafana Unit、Prometheus base-unit 对照。
+
+## C88: 守护进程运行时日志统一走 tracing/common init；parse→init→config 顺序；裸打印仅 CLI/usage/panic/FFI 例外并用 crate 级 clippy deny (2026-12-18)
+- **约束**: 活跃 daemon bin 的运行时日志一律 `tracing::info!/warn!/error!`（R4 级别语义），由 `mediaservo_common::logging::init` 初始化（host 角色经 `mediaservo_host::init_logging(role)`）；`host-diag`/`server_diag` 固定入口顺序 `parse_args → logging::init → load_struct_config/recovery/runtime`；`println!/eprintln!` 只允许在 CLI parse/usage/help/fail_exit、panic hook、FFI/第三方原始输出和明确登记的 CLI/weaknet 面（`docs/reference/logging.md`）。活跃 daemon bin crate 根加 `#![deny(clippy::print_stdout, clippy::print_stderr)]`，例外函数用窄 `#[allow]`；纯文本 `kind=text, level=0` 仅作兜底。
+- **检查**: `bash scripts/check-daemon-logging.selftest.sh`（红绿双向）；`cargo test -p mediaservo-host --test logging_contract`；`grep -rn 'println!\|eprintln!'` 审计 touched bins（只应命中 allow 函数）；`python3 scripts/agents/check_docs_links.py` 确认 `docs/reference/logging.md` 已登记。
+- **来源**: 2026-12-18 unified-logging 实施（Phase 1–4）；用户采纳 R1–R8 方向裁决 + 2026-12-18 专家团/复审裁决。
+
+## C89: Foxglove live bridge 默认关闭、仅数字回环 IPv4/IPv6、同 Context 8 通道、跟随 mcap slice window、bind 失败 fail-open (2026-12-18)
+- **约束**: `diag.foxglove_bridge` 静态配置默认 `enabled: false`；`bind_host` 只接受数字 IPv4/IPv6 回环地址（`127.0.0.1`/`::1`），拒绝 `localhost`/hostname/非回环；`host validate/apply` 硬拒绝非法配置，直接启动 `host-diag` 保留录制并标 `foxglove_bridge=failed: invalid config`，bind/start 失败 fail-open 且 ERROR 可见。bridge 持一个 `Arc<Context>` 供 `ctx.websocket_server()` 与 8 个 `RawChannel` 共用；`/diag/log` 用官方 `foxglove.Log`，其余 7 个 topic 用显式 `mediaservo.diag.*` JSON Schema（`additionalProperties:true`）；v1 发布节奏跟随 mcap slice window，窗口间隙不保证发布（O-9 另议）。
+- **检查**: `cargo test -p mediaservo-host --bin host-diag`（含 8 通道 advertise/schema/时间戳/慢客户端 backlog 单测）；`cargo test -p mediaservo-host --test foxglove_config --test foxglove_bridge_security`；`bash scripts/e2e-foxglove-bridge.sh`（clean-bus）；`grep -n 'foxglove_bridge=' host-diag 启动日志确认 disabled/ws:// 状态。
+- **来源**: 2026-12-18 unified-logging Phase 5 + 2026-12-18 评审裁决（Context A、回环 B、失败双路径 B、slice window A、T5.0 spike A）。
+
+
+## C90: Foxglove 受信网络直连：默认关闭/默认 loopback，允许显式数字 IPv4/IPv6（含 LAN IP）；无 token/TLS 仅受信网络/防火墙内开启 (2026-12-18)
+- **约束**: `diag.foxglove_bridge` 仍默认 `enabled=false` 且默认 `bind_host=127.0.0.1`；为支持其他主机 Foxglove Studio 直连，允许显式配置任意数字 IPv4/IPv6（如 `10.144.0.15`、`0.0.0.0`、`::`），仍拒绝 hostname（`localhost`/域名）和非法 port；v1 无 token/鉴权/TLS，文档与模板必须注明只在受信网络/防火墙内开启（不受信网络走 SSH 隧道）；`host validate/apply` 与直接 `host-diag` 对非法配置保持硬拒绝/保留录制并标 `failed: invalid config`，类型错误也需标 failed 而非 disabled。
+- **检查**: `cargo test -p mediaservo-diag --lib config`（含 `foxglove_bridge_defaults_disabled_and_validates_numeric_bind`）；`cargo test -p mediaservo-host --bin host-diag --test foxglove_config`（`10.144.0.15` 接受、hostname/port0 拒绝、类型错误检测）；`bash scripts/e2e-foxglove-bridge.sh`；`grep -n 'foxglove_bridge=' host-diag 日志确认 `ws://10.144.0.15:8765` 或 `disabled/failed`。
+- **来源**: 2026-12-18 用户更新裁决 §2.5 U1（受信网络直连，无 token/鉴权；覆盖旧 loopback-only 限制）。
