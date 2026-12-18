@@ -37,7 +37,8 @@ defaults:
     codec: h264            # h264 | vp8 | vp9 | av1 - detail at streams below
     stream_mode: smooth    # smooth | balanced | quality - see streams below
     keyframe_interval: 2   # GOP seconds
-    publish_mode: always   # always | on_demand - always: continuous push; on_demand: push only while someone watches (warm PeerConnection stays up). Different from stream_mode (picture-quality preset smooth|balanced|quality). Omitting = always (legacy configs equivalent to always). Changing publish_mode requires a stream restart/re-Produce (not an online hot switch). Illegal values are rejected by translate.
+    # always | on_demand (default always; see publish_mode notes below)
+    publish_mode: always
   sources:
     # Platform/tuning keys only (backend/width/height/fps/reconnect_ms);
     # mode/input are per-source identity - sharing them here is rejected.
@@ -84,18 +85,22 @@ sources:
 #   (keep min_bitrate_kbps <= bitrate_kbps/4).
 # keyframe_interval  default 2s; smaller = faster loss recovery
 # publish_mode (default always):
-#   always     keep encoding/sending continuously (legacy default; omitting the key = always)
-#   on_demand  idle without watchers: do not encode/send media; the PeerConnection/Producer stay warm;
-#              media resumes on the first consumer demand. Distinct from stream_mode (picture-quality
-#              preset smooth|balanced|quality). Changing publish_mode requires a stream restart and a
-#              fresh Produce (not an online hot switch). Illegal values are rejected by translate.
+#   always     keep encoding/sending continuously (legacy default;
+#              omitting the key = always)
+#   on_demand  idle without watchers: do not encode/send media; the
+#              PeerConnection/Producer stay warm; media resumes on the first
+#              consumer demand. Distinct from stream_mode (picture-quality
+#              preset smooth|balanced|quality). Changing publish_mode
+#              requires a stream restart and a fresh Produce (not an online
+#              hot switch). Illegal values are rejected by translate.
+#   Omitting = always (legacy configs equivalent to always).
 #   Example: publish_mode: on_demand
 streams:
   - id: "cam0"
     source: "cam0"         # encode/policy keys inherit defaults.streams
   - id: "generator"
     source: "generator"
-    # publish_mode: on_demand   # example: only publish this stream when a consumer is watching
+    # publish_mode: on_demand   # publish only while a consumer watches
 
 # -- record: optional recorder process -----------------------------------------
 # enabled=false: no recorder process; omitting the key = legacy park mode.
