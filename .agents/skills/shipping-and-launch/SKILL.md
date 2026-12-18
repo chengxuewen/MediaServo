@@ -10,9 +10,12 @@ description: "MediaServo release checklist: full gates, version/tag policy, chan
 ## Trigger Conditions
 
 - Preparing a version, tag, or production handoff.
+- Preparing a local pre-release: version bump, docs, build/deploy/package and
+  local acceptance across SDK/server/host/docker (before any tag or push).
 - A release candidate needs a final gate and a rollback plan.
 - The changelog/version/artifact set must be frozen.
 - 用户说“发布 / 上线 / 发版 / 打 tag / 回滚” <!-- c49:trigger -->
+- 用户说“升级版本号 / 本地发布验收 / 构建部署打包验收” <!-- c49:trigger -->
 
 ## Do Not Use
 
@@ -102,6 +105,23 @@ Hard rules:
 - Config compatibility: old keys still accepted?
 - Owner and decision threshold (who calls the rollback, at what signal).
 - Post-rollback verification and communication.
+
+## Local Pre-Release Bump and Acceptance
+
+When the task is a local version bump + docs + build/deploy/package + acceptance
+run (before any tag, push, or production handoff):
+
+1. Read `references/release-prep-acceptance.md` for the phase matrix, required
+   lanes, artifacts, and failure triage.
+2. Update version pins and the changelog in the true source, commit the bump,
+   and bump the parent submodule pointer when colocated.
+3. Run `pixi run release-accept-local` (default `all`; pass a single phase such
+   as `bump`, `build`, `package`, or `accept` for iteration). In the parent
+   workspace use `./msrtc.sh pixi release-accept-local` with the same argument.
+4. Any FAIL, missing required marker, or environment error is blocking. Fix the
+   root cause in code/tests/gates; never weaken or skip a gate to go green.
+5. The script never edits versions/changelogs, creates tags, or pushes. Ask the
+   user explicitly before tag/push/publish after local acceptance passes.
 
 ## Changelog Rules
 
