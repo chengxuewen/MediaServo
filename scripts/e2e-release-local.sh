@@ -220,6 +220,14 @@ verify_packaged_artifacts() {
     [ -d "$set" ] || { echo "missing image set: $set"; return 1; }
     grep -qx "tag=$VER" "$set/MANIFEST" || { echo "MANIFEST tag != $VER"; return 1; }
     grep -qx 'dirty=false' "$set/MANIFEST" || { echo "MANIFEST dirty != false"; return 1; }
+    grep -qx "git_sha=$(git -C "$ROOT" rev-parse HEAD)" "$set/MANIFEST" \
+        || { echo "MANIFEST git_sha != submodule HEAD"; return 1; }
+    if [ "$HAS_PARENT" = 1 ]; then
+        grep -qx "parent_sha=$(git -C "$WS_ROOT" rev-parse HEAD)" "$set/MANIFEST" \
+            || { echo "MANIFEST parent_sha != parent HEAD"; return 1; }
+        grep -qx 'parent_dirty=false' "$set/MANIFEST" \
+            || { echo "MANIFEST parent_dirty != false"; return 1; }
+    fi
     grep -qx "TAG=$VER" "$set/.env.example" || { echo ".env.example TAG != $VER"; return 1; }
     (cd "$set" && sha256sum -c SHA256SUMS) || return 1
     docker image inspect "${BRAND}-server:${VER}" >/dev/null 2>&1 \
