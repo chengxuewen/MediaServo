@@ -3,7 +3,7 @@
 This file records behavior changes aimed at consumers (deployment, ops, cockpit/vehicle-side
 teams); for development process details, consult git log directly. Newest version first.
 
-## Unreleased — Phase C/H delivered + Phase S server diagnostics + unified logging
+## v0.1.7 (2026-12-18) — On-demand publishing v5 + Foxglove bridges + unified logging + Phase S diagnostics
 
 ### Added
 - **Unified daemon logging**: long-lived host/server/diag processes emit

@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "examples"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "eframe",
  "egui",
@@ -4622,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-client"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -4640,7 +4640,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-client-c"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "mediaservo-client",
  "mediaservo-common",
@@ -4653,11 +4653,11 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-client-cxx"
-version = "0.1.6"
+version = "0.1.7"
 
 [[package]]
 name = "mediaservo-codec"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ffmpeg-the-third",
  "gstreamer",
@@ -4670,7 +4670,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-common"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "async-trait",
  "hmac",
@@ -4692,7 +4692,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-deck"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ffmpeg-the-third",
  "mediaservo-codec",
@@ -4705,7 +4705,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-deck-c"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "mediaservo-codec",
  "mediaservo-deck",
@@ -4715,11 +4715,11 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-deck-cxx"
-version = "0.1.6"
+version = "0.1.7"
 
 [[package]]
 name = "mediaservo-diag"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "foxglove",
  "futures-util",
@@ -4745,7 +4745,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-field"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "mediaservo-codec",
  "mediaservo-common",
@@ -4761,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-field-c"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "mediaservo-field",
  "tokio",
@@ -4769,11 +4769,11 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-field-cxx"
-version = "0.1.6"
+version = "0.1.7"
 
 [[package]]
 name = "mediaservo-gates"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "serde_json",
  "serde_yaml",
@@ -4782,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-host"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4825,7 +4825,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-link"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4845,7 +4845,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-link-c"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "mediaservo-common",
  "mediaservo-link",
@@ -4855,11 +4855,11 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-link-cxx"
-version = "0.1.6"
+version = "0.1.7"
 
 [[package]]
 name = "mediaservo-media"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "chrono",
  "image",
@@ -4874,7 +4874,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-node"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "mediaservo-common",
  "mediaservo-deck",
@@ -4890,7 +4890,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-server"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "axum",
  "axum-server",
@@ -4937,7 +4937,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-weaknet"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "axum",
  "chrono",
@@ -4953,7 +4953,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-webrtc"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "bytes",
  "cxx",
