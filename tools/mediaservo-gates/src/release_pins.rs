@@ -10,7 +10,8 @@
 //! 2. `.env.example` has exactly one `TAG=` line, equal to the truth;
 //! 3. `docker/server/Dockerfile`'s `ARG MEDIASERVO_VERSION=` default == truth;
 //! 4. `scripts/e2e-prod-smoke.sh` derives its default TAG (no literal);
-//! 5. the three bindings copies == truth (shared with `parity`, not re-implemented).
+//! 5. the three bindings copies == truth (shared with `parity`, not re-implemented);
+//! 6. `docs/reference/openapi.yaml` `info.version` == truth.
 //!
 //! Pass face: stdout `release pins ok ({v})` rc 0. Fail face: one line per
 //! violation on stderr, rc 1.
@@ -79,6 +80,32 @@ fn e2e_literal_line(text: &str) -> Option<&str> {
     })
 }
 
+/// Assertion 6: the first `version:` line inside the top-level `info:` block
+/// must equal the workspace version (OpenAPI document metadata is a hand pin).
+fn openapi_version_verdict(text: &str, tag: &str) -> Result<(), String> {
+    let mut in_info = false;
+    for line in text.lines() {
+        if line == "info:" {
+            in_info = true;
+            continue;
+        }
+        if !in_info {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.trim().is_empty() {
+            break;
+        }
+        if let Some(value) = line.trim().strip_prefix("version:") {
+            let value = value.trim();
+            if value == tag {
+                return Ok(());
+            }
+            return Err(format!("info.version {value} (expected {tag})"));
+        }
+    }
+    Err("info.version missing".to_string())
+}
+
 pub fn check(root: &Path) -> i32 {
     let v = match parity::workspace_version(root) {
         Ok(v) => v,
@@ -128,6 +155,9 @@ fn audit(root: &Path, v: &str) -> Vec<String> {
             .into_iter()
             .collect()
     });
+    file("docs/reference/openapi.yaml", &|t| {
+        openapi_version_verdict(t, v).err().into_iter().collect()
+    });
 
     bad.extend(parity::check_copies(root, v));
     bad
@@ -176,8 +206,14 @@ mod tests {
         }
         std::fs::create_dir_all(d.path().join("docker/server")).unwrap();
         std::fs::create_dir_all(d.path().join("scripts")).unwrap();
+        std::fs::create_dir_all(d.path().join("docs/reference")).unwrap();
         std::fs::create_dir_all(d.path().join("bindings/python/mediaservo/mediaservo")).unwrap();
         std::fs::create_dir_all(d.path().join("bindings/node")).unwrap();
+        std::fs::write(
+            d.path().join("docs/reference/openapi.yaml"),
+            format!("openapi: 3.0.3\ninfo:\n  title: Map\n  version: {tag}\nservers: []\n"),
+        )
+        .unwrap();
         std::fs::write(d.path().join(".env.example"), format!("TAG={tag}\n")).unwrap();
         std::fs::write(
             d.path().join("docker/server/Dockerfile"),
@@ -234,6 +270,34 @@ mod tests {
         ] {
             assert!(bad.iter().any(|m| m.starts_with(path)), "missing {path} in {bad:?}");
         }
+    }
+
+    #[test]
+    fn openapi_info_version_must_match_workspace() {
+        let ok = "openapi: 3.0.3\ninfo:\n  title: Map\n  version: 0.1.7\nservers:\n  version: 9\n";
+        assert_eq!(openapi_version_verdict(ok, "0.1.7"), Ok(()));
+        assert!(openapi_version_verdict(ok, "0.1.6").is_err());
+        assert!(openapi_version_verdict("openapi: 3.0.3\ninfo:\n  title: Map\n", "0.1.7").is_err());
+        // version outside info must not satisfy the assertion
+        assert!(
+            openapi_version_verdict("info:\n  title: Map\nservers:\n  version: 0.1.7\n", "0.1.7")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn audit_names_openapi_drift() {
+        let d = tree("0.1.7");
+        std::fs::write(
+            d.path().join("docs/reference/openapi.yaml"),
+            "openapi: 3.0.3\ninfo:\n  title: Map\n  version: 0.1.6\n",
+        )
+        .unwrap();
+        let bad = audit(d.path(), "0.1.7");
+        assert!(
+            bad.iter().any(|m| m.starts_with("docs/reference/openapi.yaml:")),
+            "missing openapi drift in {bad:?}"
+        );
     }
 
     #[test]
