@@ -177,33 +177,42 @@ Log payloads: normal daemon runtime logs are tracing JSON events with real level
 
 Server mcap Metadata: `diag.host` map (`io_semantics`, `version`, `topology={"profile":"server"}`, `runtime`, `config_sha256`); Attachment `server.yaml.snapshot` is an explicit allowlist projection (listen/limits/sfu/web/turn non-secret/diag; no psk/jwt/admin_jwt/turn.secret/registry file paths/keys). Bundle contents: locked slices (hardlinked, copy fallback), `config.snapshot.yaml`, `manifest.json`, `system.txt`, `checksums.sha256` (all members), `.complete` marker, atomic rename seal.
 
-## §8 `.tmp` 生命周期、崩溃恢复与周期 fsync（diag-slice-crash-resilience）
+## §8 `.tmp` lifecycle, crash recovery and periodic fsync (diag-slice-crash-resilience)
 
-- **打开态**：当前切片写成 `<final>.mcap.tmp`；`SliceWriter::create` 创建 `.tmp` 后对父目录
-  `fsync(dir)`（失败即返回 `SliceError`，不留半打开 writer）。正常 `close()` 仍为
-  `finish → fsync(file) → rename(.mcap) → fsync(dir)`。
-- **周期 fsync**：`diag.runtime.fsync_interval_secs` 默认 **1 秒**，`0` 关闭，合法范围
-  `0..=3600`；热加载在下一个 slice 窗口生效。host 自采样、host log drain、server 组装循环
-  在周期到期后调用 `SliceWriter::sync_data()`（`fdatasync`）。运行中的进程崩溃可从已 flush
-  的 chunk 恢复（用户态缓冲最多丢约 1s）；系统死机/断电在 `fsync_interval_secs > 0` 时损失
-  窗口 ≈ 最后 fsync 周期 + 未落盘页；设为 `0` 时不保证落盘。
-- **启动恢复**：`host-diag` / `server-diag` 启动时在写新切片前自动调用共享恢复入口，仅处理
-  `out_dir` 顶层当前用户拥有、非 symlink 的 `*.mcap.tmp`：
-  - 用官方 Rust `mcap` streaming reader（`prevalidate_chunk_crcs` + record 长度上限）读取
-    messages，校验 chunk CRC；
-  - 以有界扫描补收完整 Metadata/Attachment；文件 ≤64 MiB 走内存 reader 路径，超过上限走
-    有界流式 reader 路径；
-  - 成功则重建为 `<stem>.mcap`（目标已存在时用 `<stem>.recovered.<n>.mcap`，不覆盖历史），
-    再删除原 `.tmp`；缺失 DataEnd/尾部截断的恢复报告 `lossy=true`；
-  - 空文件、仅 header、无任何可恢复内容或解析失败的 `.tmp` 不删除，移入
-    `<out_dir>/quarantine/`（目录 0700，保留原始字节与文件名）；启动日志输出
-    `recovered / quarantined / failed / quarantined_bytes`；初版不自动清理 quarantine。
-  - **单实例前提**：恢复只在启动窗口执行；不支持两个 diag 进程共享同一 `out_dir`。
-- **有序停机**：`host stop` / `server stop` 按非 diag → diag 绝对最后停止；`host-diag` /
-  `server-diag` 收到 SIGTERM/SIGINT 后停止开启新切片，对已到达帧做有界 drain（250ms），
-  正常 `close()` 当前切片后退出。oxfile 为 diag 渲染 `stop_timeout_secs = 5`；优雅停止后
-  `out_dir` 仍残留 `*.mcap.tmp` 时 stop 报 ERROR 并非零退出（强制杀/崩溃残留由下次启动恢复
-  接住）。
+- **Open state**: the current slice is written as `<final>.mcap.tmp`; `SliceWriter::create`
+  creates `.tmp` and then fsyncs the parent directory `fsync(dir)` (failure returns
+  `SliceError` and leaves no half-open writer). Normal `close()` remains
+  `finish -> fsync(file) -> rename(.mcap) -> fsync(dir)`.
+- **Periodic fsync**: `diag.runtime.fsync_interval_secs` defaults to **1 second**, `0`
+  disables it, legal range `0..=3600`; hot reload takes effect on the next slice window.
+  Host self-sampling, host log drain and the server assembly loop call
+  `SliceWriter::sync_data()` (`fdatasync`) when the period expires. A running-process crash
+  can recover from flushed chunks (at most ~1s of user-space buffering is lost); a system
+  crash/power loss with `fsync_interval_secs > 0` loses roughly the last fsync period plus
+  dirty pages; `0` makes no durability guarantee.
+- **Startup recovery**: `host-diag` / `server-diag` automatically invoke the shared recovery
+  entry before writing a new slice, handling only `*.mcap.tmp` files at the top level of
+  `out_dir` that are owned by the current user and are not symlinks:
+  - read messages with the official Rust `mcap` streaming reader (`prevalidate_chunk_crcs` +
+    record length limit) and verify chunk CRCs;
+  - collect complete Metadata/Attachment via bounded scanning; files <=64 MiB use the
+    in-memory reader path, larger files use the bounded streaming reader path;
+  - on success rebuild as `<stem>.mcap` (if the target exists use
+    `<stem>.recovered.<n>.mcap`, never overwrite history) and delete the original `.tmp`;
+    truncated/missing-DataEnd recovery reports `lossy=true`;
+  - empty files, header-only files, files with no recoverable content or parse failures are
+    not deleted; they move to `<out_dir>/quarantine/` (directory 0700, original bytes and
+    filename preserved); the startup log prints
+    `recovered / quarantined / failed / quarantined_bytes`; the first version does not
+    auto-clean quarantine.
+  - **Single-instance prerequisite**: recovery runs only in the startup window; two diag
+    processes sharing one `out_dir` are unsupported.
+- **Ordered shutdown**: `host stop` / `server stop` stop non-diag processes first and diag
+  absolutely last; `host-diag` / `server-diag` stop opening new slices on SIGTERM/SIGINT,
+  drain arrived frames for a bounded 250ms, then close the current slice and exit. oxfile
+  renders `stop_timeout_secs = 5` for diag; if `*.mcap.tmp` remains in `out_dir` after a
+  graceful stop, stop reports ERROR and exits non-zero (forced-kill/crash residue is caught
+  by the next startup recovery).
 
 ## §9 Foxglove live WebSocket bridge (Phase 5, default off)
 

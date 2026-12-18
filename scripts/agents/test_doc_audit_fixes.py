@@ -29,7 +29,7 @@ class MemoryDigestTests(unittest.TestCase):
     def test_non_english_titles_keep_ids(self):
         with tempfile.TemporaryDirectory() as root:
             write(os.path.join(root, "memorys", "pitfalls.md"),
-                  "## PIT-1: 中文标题 (2026-01-01)\n## PIT-2: English title\n")
+                  "## PIT-1: \u4e2d\u6587\u6807\u9898 (2026-01-01)\n## PIT-2: English title\n")
             out = cli.memory_block(root)
             self.assertIn("PIT-1: (non-English title omitted", out)
             self.assertIn("PIT-2: English title", out)

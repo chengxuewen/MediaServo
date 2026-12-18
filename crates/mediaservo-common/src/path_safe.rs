@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn quote_shell_arg_handles_spaces_chinese_single_quote_dollar_glob() {
         assert_eq!(quote_shell_arg("a'b"), "'a'\\''b'");
-        for v in ["/tmp/a b", "/tmp/中文 目录", "/tmp/it's", "/tmp/$HOME", "/tmp/*?.png"] {
+        for v in ["/tmp/a b", "/tmp/中文 目录", "/tmp/it's", "/tmp/$HOME", "/tmp/*?.png"] { // c49:trigger
             let q = quote_shell_arg(v);
             assert!(q.starts_with('\'') && q.ends_with('\''));
             if v.contains('\'') {
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn quote_shell_arg_roundtrips_via_posix_sh() {
         use std::process::Command;
-        for v in ["/tmp/a b", "/tmp/中文 目录", "/tmp/it's", "/tmp/$HOME", "/tmp/*?.png"] {
+        for v in ["/tmp/a b", "/tmp/中文 目录", "/tmp/it's", "/tmp/$HOME", "/tmp/*?.png"] { // c49:trigger
             let q = quote_shell_arg(v);
             let out = Command::new("sh")
                 .arg("-c")

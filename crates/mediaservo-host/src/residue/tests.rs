@@ -466,7 +466,7 @@
 
     #[test]
     fn residue_hint_uses_shell_quoted_dir() {
-        let dir = Path::new("/tmp/纯 中文/inst'ance");
+        let dir = Path::new("/tmp/\u{7eaf} \u{4e2d}\u{6587}/inst'ance");
         let hint = residue_hint("msrtc-host", dir);
         let quoted = path_safe::quote_shell_arg(&dir.to_string_lossy());
         assert!(hint.contains(&quoted), "hint={hint} quoted={quoted}");

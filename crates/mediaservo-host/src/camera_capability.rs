@@ -1,6 +1,6 @@
 //! S5 frame-capacity predicate (camera-chain §2.8).
 //!
-//! 够格 = memory ≥ 8 GiB && hardware encoder available && zero-copy bypass ready.
+//! Eligible = memory >= 8 GiB && hardware encoder available && zero-copy bypass ready.
 //! The third prerequisite is false for this plan's lifetime (zero-copy bypass is S7 design
 //! only), so 1440p/4K are rejected with a readable reason at translate::validate/apply time.
 
