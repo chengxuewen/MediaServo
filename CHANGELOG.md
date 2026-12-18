@@ -3,9 +3,21 @@
 This file records behavior changes aimed at consumers (deployment, ops, cockpit/vehicle-side
 teams); for development process details, consult git log directly. Newest version first.
 
-## Unreleased — Phase C/H delivered + Phase S server diagnostics
+## Unreleased — Phase C/H delivered + Phase S server diagnostics + unified logging
 
 ### Added
+- **Unified daemon logging**: long-lived host/server/diag processes emit
+  structured `tracing` JSON via `mediaservo_common::logging::init` (host roles
+  via `mediaservo_host::init_logging(role)`), keeping the `/diag/log` tee;
+  plain prints are restricted to CLI/usage, panic and FFI exceptions
+  (`docs/reference/logging.md`).
+- **Live Foxglove bridge (opt-in)**: `host.yaml` `diag.foxglove_bridge`
+  (default disabled, default `127.0.0.1:8765`; trusted networks may set an
+  explicit numeric IPv4/IPv6 bind address) embeds the official Foxglove
+  WebSocket bridge in `host-diag`, advertising the 8 `/diag/*` channels from
+  the same slice context and publishing on each mcap slice window. Bind
+  failure is fail-open and visible in startup status. There is no
+  token/TLS/Origin authentication: enable only on trusted networks/firewalls.
 - **Phase C/H (host diag) delivered**: host black-box slices, FrameBus log tee,
   janitor/warden, trigger/export bundles, sampling and M-verification gates
   (existing v0.1.6 tree; see plan §4 history).
@@ -32,6 +44,15 @@ teams); for development process details, consult git log directly. Newest versio
   registry server section; `.env.example` pointer comments.
 
 ### Changed
+- **`/diag/log` payloads normalized to the official `foxglove.Log` schema**
+  (`level` INFO=2/WARN=3/ERROR=4, `name=role`, timestamp sec/nsec); plain-text
+  `kind="text", level=0` is now only a fallback for CLI/usage output, panic
+  hooks and FFI/C++ raw writes. Consumers parsing the previous ad-hoc log
+  payload shape must update; the logging contract and raw-print allowlist are
+  in `docs/reference/logging.md`.
+- Daemon startup order is fixed to argument parsing, then logging
+  initialization, then config/recovery/runtime; active daemon binaries deny
+  raw `print_stdout`/`print_stderr` through clippy.
 - Missing/unreadable/invalid server config is fatal (no compiled dev PSK
   fallback); server startup refuses missing config.
 - `TriggerConfig` moved to `mediaservo-common` (re-exported by diag) with
