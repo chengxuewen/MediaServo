@@ -121,6 +121,12 @@ teams); for development process details, consult git log directly. Newest versio
 - Server Docker image: oxmgr 0.7.0, `diag` volume at `/opt/<brand>/var`,
   `MEM_LIMIT` passthrough, json-file log limits, `shm_size` 256m.
 
+### Fixed
+- **Server container restart reuses the persisted diag capture key**: root
+  first-boot init on `etc/diag-capture.key` now accepts the existing
+  service-user-owned key (mode 0600 still enforced), so `docker compose
+  down -> up` and restarts keep starting instead of failing on owner mismatch.
+
 ## v0.1.6 (2026-12-14) — FrameBus topic namespace
 ### Fixed
 - **Host artifacts no longer demand a libstdc++ newer than Ubuntu 20.04 ships.** The 0.1.5 host

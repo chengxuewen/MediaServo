@@ -84,7 +84,17 @@ impl CaptureKey {
     /// 0600). Returns true when created, false when an existing file was kept.
     pub fn create_if_missing(path: &Path) -> Result<bool, String> {
         if path.exists() {
-            Self::load(path)?;
+            // Container first-boot init runs as root while the persisted key is
+            // owned by the service user; load() keeps the runtime same-uid rule.
+            #[cfg(unix)]
+            let allow_foreign_owner = {
+                // SAFETY: geteuid has no preconditions.
+                let euid = unsafe { libc::geteuid() };
+                euid == 0
+            };
+            #[cfg(not(unix))]
+            let allow_foreign_owner = false;
+            Self::load_inner(path, !allow_foreign_owner)?;
             return Ok(false);
         }
         let key = Self::generate()?;
@@ -122,6 +132,10 @@ impl CaptureKey {
     /// Load + validate: regular non-symlink file, owner == current euid, 0600
     /// (no group/other bits), valid header/key_id.
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_inner(path, true)
+    }
+
+    fn load_inner(path: &Path, enforce_owner: bool) -> Result<Self, String> {
         let meta = std::fs::symlink_metadata(path).map_err(|e| format!("stat: {e}"))?;
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return Err("capture key is not a regular file".into());
@@ -131,7 +145,7 @@ impl CaptureKey {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
             // SAFETY: geteuid has no preconditions.
             let euid = unsafe { libc::geteuid() };
-            if meta.uid() != euid {
+            if enforce_owner && meta.uid() != euid {
                 return Err("capture key owner mismatch".into());
             }
             if meta.permissions().mode() & 0o777 != 0o600 {
@@ -195,5 +209,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), first);
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(CaptureKey::load(&p).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_init_reload_still_rejects_bad_mode_and_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("diag-capture.key");
+        assert!(CaptureKey::create_if_missing(&p).unwrap());
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(CaptureKey::load_inner(&p, false).is_err());
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = d.path().join("link.key");
+        symlink(&p, &link).unwrap();
+        assert!(CaptureKey::load_inner(&link, false).is_err());
     }
 }
