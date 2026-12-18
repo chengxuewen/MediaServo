@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# scripts/e2e-sdk-tree.sh — S1a: native SDK tree + out/bindings window contract.
+# scripts/e2e-sdk-tree.sh — S1a: native SDK tree contract (D310: the old
+# out/bindings symlink window is retired; deploy sdk no longer creates it).
 # English-only (submodule gate). Exit 0 = pass. Builds into an isolated out root.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -34,20 +35,18 @@ for d in include lib bin examples docs licenses; do ck "tree/$d present" "[ -e '
 ck "native headers present" "ls '$tree'/include/mediaservo/*.h"
 ck "native cdylib present" "[ -e '$tree/lib/libmediaservo_field.so' ]"
 
-# window contract (R22)
-for e in include bin docs examples licenses; do ck "window/$e -> tree (symlink)" "[ -L '$win/$e' ] && [ -e '$win/$e' ]"; done
-ck "window/lib is dir with per-file .so link" "[ -d '$win/lib' ] && [ -L '$win/lib/libmediaservo_field.so' ]"
-ck "window include resolves" "ls '$win'/include/mediaservo/*.h"
-ck "no dangling window links" "[ -z \"\$(find '$win' -xtype l 2>/dev/null)\" ]"
+# D310 §3.1: out/bindings is an independent real tree built by `build
+# bindings`; deploy sdk must not recreate or link the retired window.
+ck "no retired out/bindings window created" "[ ! -e '$win' ]"
 
 # R12 negative: a --only (partial) build must NOT finalize
 ck "no MANIFEST.json after --only build" "[ ! -e '$tree/MANIFEST.json' ]"
 ck "no SHA256SUMS after --only build" "[ ! -e '$tree/SHA256SUMS' ]"
 
-# C compile through the window
+# C compile against the native SDK tree itself
 if command -v cc >/dev/null 2>&1; then
     printf '#include <mediaservo/common.h>\nint main(void){return 0;}\n' >"$OUT/t.c"
-    if cc -I "$win/include" -c "$OUT/t.c" -o "$OUT/t.o" >/dev/null 2>&1; then ok "C compile via window -I"; else no "C compile via window -I"; fi
+    if cc -I "$tree/include" -c "$OUT/t.c" -o "$OUT/t.o" >/dev/null 2>&1; then ok "C compile via tree include"; else no "C compile via tree include"; fi
 fi
 
 echo "e2e-sdk-tree: $pass pass / $fail fail"
