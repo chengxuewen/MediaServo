@@ -159,14 +159,27 @@ type Client =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect(addr: SocketAddr) -> Client {
-    let mut req = format!("ws://{addr}/").into_client_request().expect("request");
-    req.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_static("foxglove.sdk.v1"));
-    let (ws, _resp) =
-        tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(req))
-            .await
-            .expect("connect timeout")
-            .expect("ws connect");
-    ws
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut req = format!("ws://{addr}/").into_client_request().expect("request");
+        req.headers_mut()
+            .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("foxglove.sdk.v1"));
+        match tokio::time::timeout(
+            Duration::from_millis(1500),
+            tokio_tungstenite::connect_async(req),
+        )
+        .await
+        {
+            Ok(Ok((ws, _resp))) => return ws,
+            Ok(Err(e)) if Instant::now() < deadline => {
+                let _ = e;
+            }
+            Ok(Err(e)) => panic!("ws connect: {e:?}"),
+            Err(_) if Instant::now() < deadline => {}
+            Err(_) => panic!("connect timeout"),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn read_advertise(ws: &mut Client) -> Vec<Value> {
