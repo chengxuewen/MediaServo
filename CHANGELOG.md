@@ -18,7 +18,47 @@ teams); for development process details, consult git log directly. Newest versio
   the same slice context and publishing on each mcap slice window. Bind
   failure is fail-open and visible in startup status. There is no
   token/TLS/Origin authentication: enable only on trusted networks/firewalls.
-- **On-demand publishing (v5)**: `host.yaml publish_mode: always|on_demand` (default always; `--publish-mode` rendered into host-streamer), server `demand.*` config (`demand.grace_ms`, `demand.retry_initial_ms`, `demand.retry_max_ms`, strict unknown keys), signaling dialect v5 PublishDemand/PublishState/CloseConsumer/ConsumerClosed/Produce.publish_mode, PublishGate SDK, admin stats demand fields and ON_DEMAND_STATE host stderr observability.
+- **On-demand publishing (signaling dialect v5)**: signaling adds
+  `PublishDemand` (S->C), `PublishState` (C->S), `CloseConsumer` (C->S),
+  `ConsumerClosed` (S->C), and optional `Produce.publish_mode`
+  (`always` | `on_demand`, omitted/null = always). Malformed/unknown variants
+  are dropped with audit/warn without closing the WebSocket. Mixed-version
+  endpoints negotiate <= v4 and fall back to always (no timeout probe).
+- **SDK (Rust `mediaservo-field`)**: additive `PublishMode`,
+  `PublishingState`, `FrameSubmit`, `PushSession::set_publish_mode`,
+  `publishing_state`, `publish_gate`, and `PublishGate` (`state`, `is_active`,
+  `wait_state_change`, `submit_video_i420`). `SessionEvent` adds
+  `PublishingStateChanged` and boundary-only `FrameMetadata` (`keyframe=true`
+  only when proven by the decode backend; webrtc-sys reports honest false,
+  webrtc-rs/ffmpeg propagate decoded state). `PullSession` gains
+  `receiver_stats()` for W3C stats and an internal unique peer suffix;
+  `start_video_frames` returns `InvalidState` in `on_demand` mode. On-demand
+  activation waits for a real outbound-rtp stats baseline then confirms the
+  first encoded keyframe, failing after 3000 ms with same-generation server
+  retry. Other language bindings stay always on the additive contract.
+- **Host**: `host.yaml` `publish_mode: always|on_demand` under defaults/streams
+  (default always; `--publish-mode` rendered into host-streamer) keeps the
+  PeerConnection/Producer warm while idle without encoding or sending RTP and
+  resumes with the first IDR; `translate` rejects illegal values.
+  host-streamer emits `ON_DEMAND_STATE` stderr JSON records on every state
+  change and 1 Hz heartbeat. Gateway routes negotiation by explicit tag,
+  gates upstream v5 by the child's effective protocol, and strips stale
+  `publish_mode` on child replacement. FrameBus namespace gains a unique
+  iceoryx2 root/prefix for isolated instances.
+- **Server**: `server.yaml` `demand:` config (`demand.grace_ms` default 3000
+  range 0..=60000, `demand.retry_initial_ms` default 250, `demand.retry_max_ms`
+  default 2000, cross-field and strict unknown-key validation). DemandController reconciles
+  desired vs observed state with a monotonic per-producer generation, retried
+  `PublishDemand` with capped backoff while a sink exists, fresh-producer
+  inactive snapshot (`generation=0`), and keyframe-pending fan-out via
+  `requestKeyFrame` after the matching `streaming` ack. Consumer cleanup uses
+  one unified path keyed by `consumer_id` (CloseConsumer/ConsumerClosed,
+  disconnect, DownstreamGone, producer close); floor owns mediasoup
+  pause/resume exclusively, exempts dormant on-demand peers from the watchdog,
+  and preserves the first media-grace deadline across repeated Failed acks.
+  `/api/admin/sfu/stats` adds frozen fields `producer_exists`,
+  `transport_state`, `rtp_packets_total`, `rtp_bytes_total`,
+  `consume_recv_us`, `demand_observed_state`, `dormant_ack_ts_us`.
 - **Phase C/H (host diag) delivered**: host black-box slices, FrameBus log tee,
   janitor/warden, trigger/export bundles, sampling and M-verification gates
   (existing v0.1.6 tree; see plan §4 history).
@@ -45,6 +85,10 @@ teams); for development process details, consult git log directly. Newest versio
   registry server section; `.env.example` pointer comments.
 
 ### Changed
+- **On-demand mode is configured at stream start**: `publish_mode` is
+  immutable per producer; changing it requires a stream restart / fresh
+  `Produce` (no online hot switch). Legacy configs and negotiated protocol < v5
+  keep `always`. Rollback: set `publish_mode: always` and restart the stream.
 - **`/diag/log` payloads normalized to the official `foxglove.Log` schema**
   (`level` INFO=2/WARN=3/ERROR=4, `name=role`, timestamp sec/nsec); plain-text
   `kind="text", level=0` is now only a fallback for CLI/usage output, panic
