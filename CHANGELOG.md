@@ -29,7 +29,11 @@ teams); for development process details, consult git log directly. Newest versio
   with `foxglove_bridge=failed: invalid config` (other static errors strict).
   Server-diag and `server_diag_e2e` use isolated temporary iceoryx2 buses; new
   `scripts/e2e-foxglove-bridge-server.sh` covers clean-bus WebSocket/schema/
-  opt-in/disabled/slow-client checks.
+  opt-in/disabled/slow-client checks. `FoxgloveBridgeConfig` now lives in
+  `mediaservo-common` (re-exported by `mediaservo-diag` for compatibility);
+  host-diag consumes the shared bridge profile with unchanged 8-channel
+  behavior, and the direct server-diag tolerant parser accepts only malformed
+  optional bridge subtrees (other static errors still refuse startup).
 - **On-demand publishing (signaling dialect v5)**: signaling adds
   `PublishDemand` (S->C), `PublishState` (C->S), `CloseConsumer` (C->S),
   `ConsumerClosed` (S->C), and optional `Produce.publish_mode`
