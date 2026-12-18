@@ -39,7 +39,10 @@ TMP=$(mktemp -d)
 if [ "$SDK_ONLY" = 1 ]; then
     trap 'rm -rf "$TMP"' EXIT   # no SHM wipes: sdk legs must not touch shared runtime (PIT-192)
 else
-    trap 'rm -rf "$TMP"; rm -rf /tmp/iceoryx2 /dev/shm/iox2_*' EXIT
+    # Ownership-scoped cleanup: only reap daemons/SHM owned by this TMP (PIT-192).
+    # shellcheck source=scripts/e2e-trap-lib.sh
+    source "$SCRIPT_DIR/e2e-trap-lib.sh"
+    trap msrtc_e2e_cleanup EXIT
 fi
 PROC_BASE=$(ps -eo comm 2>/dev/null | grep -cE '^(mediaservo-|msrtc-|oxmgr)' || true)
 
@@ -120,7 +123,11 @@ fi
 if command -v oxmgr >/dev/null 2>&1 && [ -x "$BIN/mediaservo-host" ]; then
     out=$(env MEDIASERVO_BRAND=mediaservo PATH="$BIN:$PATH" "$BIN/mediaservo-host" doctor "$PKG_DIR" 2>&1 || true)
     echo "$out" | grep -q "all checks passed" || { echo "FAIL: doctor not all-passed after extraction"; echo "$out" | tail -8; FAIL=1; }
-    rm -rf /tmp/iceoryx2 /dev/shm/iox2_*   # C25: clear iceoryx2 residue
+    if msrtc_e2e_foreign_paths >/dev/null 2>&1 || msrtc_e2e_family_alive; then
+        echo "WARN: e2e-package skipped iceoryx2 residue wipe (foreign live nodes/processes detected)" >&2
+    else
+        rm -rf /tmp/iceoryx2 /dev/shm/iox2_*   # C25: clear iceoryx2 residue
+    fi
     out=$(env MEDIASERVO_BRAND=mediaservo PATH="$BIN:$PATH" "$BIN/mediaservo-host" start "$PKG_DIR" 2>&1 || true)
     if ! echo "$out" | grep -q "start"; then
         echo "FAIL: host start after extraction"; echo "$out" | tail -8; FAIL=1
