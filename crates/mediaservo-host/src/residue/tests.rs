@@ -461,6 +461,7 @@
         assert!(hint.contains("msrtc-host residue list"), "{hint}");
         assert!(hint.contains("msrtc-host residue clean"), "{hint}");
         assert!(hint.contains("--yes"), "{hint}");
+        assert!(hint.contains("--all-owners"), "{hint}");
         assert!(hint.contains("--owner <OXMGR_HOME>"), "{hint}");
     }
 
@@ -471,4 +472,245 @@
         let quoted = path_safe::quote_shell_arg(&dir.to_string_lossy());
         assert!(hint.contains(&quoted), "hint={hint} quoted={quoted}");
         assert!(hint.contains("residue list"), "{hint}");
+    }
+    #[test]
+    fn group_survivors_by_owner_normalizes_and_splits_buckets() {
+        let home = "/opt/host/run/oxmgr";
+        let rows = vec![
+            sv(1, home),
+            sv(2, "/tmp/old/run/oxmgr/"),
+            sv(3, OWNER_UNKNOWN),
+            sv(4, "relative/owner"),
+            sv(5, "/tmp/new/run/oxmgr"),
+        ];
+        let grouped = group_survivors_by_owner(&rows, home);
+        assert_eq!(grouped.current.len(), 1);
+        assert_eq!(grouped.unknown.len(), 1);
+        assert_eq!(grouped.malformed.len(), 1);
+        assert_eq!(grouped.malformed[0].pid, 4);
+        assert_eq!(grouped.foreign.len(), 2);
+        assert_eq!(grouped.foreign[0].0, "/tmp/new/run/oxmgr");
+        assert_eq!(grouped.foreign[1].0, "/tmp/old/run/oxmgr");
+        assert_eq!(grouped.foreign[1].1[0].pid, 2);
+    }
+    #[test]
+    fn format_all_owners_list_shows_every_owner_and_warnings() {
+        let home = "/opt/host/run/oxmgr";
+        let foreign = "/tmp/old/run/oxmgr";
+        let rows = vec![sv(1, home), sv(2, foreign), sv(3, OWNER_UNKNOWN), sv(4, "relative/x")];
+        let lines = format_all_owners_list(&rows, home, &|_| OwnerState::Active);
+        let joined = lines.join("\n");
+        assert!(joined.contains("CURRENT (owner=/opt/host/run/oxmgr owner_state=Active)"), "{joined}");
+        assert!(
+            joined.contains("OWNER /tmp/old/run/oxmgr (owner_state=Active, processes=1)"),
+            "{joined}"
+        );
+        assert!(joined.contains("pid=2") && joined.contains("scope=ForeignOwner"), "{joined}");
+        assert!(joined.contains("INVALID OWNER WARNING"), "{joined}");
+        assert!(joined.contains("UNKNOWN OWNER WARNING"), "{joined}");
+    }
+    #[test]
+    fn all_owners_clean_dry_run_lists_owners_without_signaling() {
+        let home = "/opt/host/run/oxmgr";
+        let foreign = "/tmp/old/run/oxmgr";
+        let mut stop_called = false;
+        let mut term_called = false;
+        let input = AllOwnersCleanInput {
+            home,
+            yes: false,
+            force: false,
+            allow_live_owner: false,
+            survivors: vec![sv(1, home), sv(2, foreign), sv(3, OWNER_UNKNOWN)],
+        };
+        let probe = |owner: &str| {
+            if owner == foreign { OwnerState::Missing } else { OwnerState::Active }
+        };
+        let mut stop = |_: &str| {
+            stop_called = true;
+            Ok(vec![])
+        };
+        let mut terminate = |s: &SurvivorInfo| {
+            term_called = true;
+            ok_term(s)
+        };
+        let result = run_all_owners_clean_flow(
+            input,
+            &probe,
+            &|_| None,
+            &mut stop,
+            &mut terminate,
+            &|| vec![],
+        );
+        assert_ne!(result.exit_code, 0);
+        assert!(!stop_called && !term_called, "dry-run must not signal or stop");
+        let joined = result.messages.join("\n");
+        assert!(joined.contains("skipped current owner"), "{joined}");
+        assert!(
+            joined.contains("owner=/tmp/old/run/oxmgr owner_state=Missing processes=1"),
+            "{joined}"
+        );
+        assert!(joined.contains("pid=2"), "{joined}");
+        assert!(joined.contains("no signal sent"), "{joined}");
+    }
+    #[test]
+    fn all_owners_clean_stops_owner_before_terminating_survivors() {
+        let home = "/opt/host/run/oxmgr";
+        let foreign = "/tmp/old/run/oxmgr";
+        let rows = vec![sv(2, foreign)];
+        let events = RefCell::new(Vec::<String>::new());
+        let scans = RefCell::new(0u32);
+        let input = AllOwnersCleanInput {
+            home,
+            yes: true,
+            force: false,
+            allow_live_owner: false,
+            survivors: rows.clone(),
+        };
+        let mut stop = |owner: &str| {
+            events.borrow_mut().push(format!("stop:{owner}"));
+            Ok(vec!["clean: stopped app msrtc-capturer".to_string()])
+        };
+        let mut terminate = |s: &SurvivorInfo| {
+            events.borrow_mut().push(format!("term:{}", s.pid));
+            ok_term(s)
+        };
+        let rescan = || {
+            let mut n = scans.borrow_mut();
+            let out = if *n == 0 { rows.clone() } else { vec![] };
+            *n += 1;
+            out
+        };
+        let result = run_all_owners_clean_flow(
+            input,
+            &|_| OwnerState::Active,
+            &|_| None,
+            &mut stop,
+            &mut terminate,
+            &rescan,
+        );
+        assert_eq!(result.exit_code, 0, "{:?}", result.messages);
+        assert_eq!(result.terminated, vec![2]);
+        assert!(result.messages.join("\n").contains("stopped app msrtc-capturer"));
+        assert_eq!(
+            *events.borrow(),
+            vec!["stop:/tmp/old/run/oxmgr".to_string(), "term:2".to_string()]
+        );
+    }
+    #[test]
+    fn all_owners_clean_stop_failure_refuses_unless_allow_live_owner() {
+        let home = "/opt/host/run/oxmgr";
+        let foreign = "/tmp/old/run/oxmgr";
+        let rows = vec![sv(2, foreign)];
+        let refused_input = AllOwnersCleanInput {
+            home,
+            yes: true,
+            force: false,
+            allow_live_owner: false,
+            survivors: rows.clone(),
+        };
+        let mut stop = |_: &str| Err("daemon unreachable".to_string());
+        let mut terminate = |_: &SurvivorInfo| panic!("must refuse before terminating");
+        let refused = run_all_owners_clean_flow(
+            refused_input,
+            &|_| OwnerState::Active,
+            &|_| None,
+            &mut stop,
+            &mut terminate,
+            &|| vec![],
+        );
+        assert_ne!(refused.exit_code, 0);
+        let refused_msg = refused.messages.join("\n");
+        assert!(refused_msg.contains("stop failed") && refused_msg.contains("refused"));
+        let allowed_input = AllOwnersCleanInput {
+            home,
+            yes: true,
+            force: false,
+            allow_live_owner: true,
+            survivors: rows,
+        };
+        let mut stop = |_: &str| Err("daemon unreachable".to_string());
+        let mut terminate = ok_term;
+        let allowed = run_all_owners_clean_flow(
+            allowed_input,
+            &|_| OwnerState::Active,
+            &|_| None,
+            &mut stop,
+            &mut terminate,
+            &|| vec![],
+        );
+        assert_eq!(allowed.exit_code, 0, "{:?}", allowed.messages);
+        assert_eq!(allowed.terminated, vec![2]);
+        assert!(allowed.messages.join("\n").contains("--allow-live-owner set"));
+    }
+    #[test]
+    fn all_owners_clean_missing_owner_skips_oxmgr_stop() {
+        let home = "/opt/host/run/oxmgr";
+        let foreign = "/tmp/cleanhost/run/oxmgr";
+        let input = AllOwnersCleanInput {
+            home,
+            yes: true,
+            force: false,
+            allow_live_owner: false,
+            survivors: vec![sv(7, foreign)],
+        };
+        let mut stop = |_: &str| panic!("missing owner must not invoke oxmgr");
+        let mut terminate = ok_term;
+        let result = run_all_owners_clean_flow(
+            input,
+            &|_| OwnerState::Missing,
+            &|_| None,
+            &mut stop,
+            &mut terminate,
+            &|| vec![],
+        );
+        assert_eq!(result.exit_code, 0, "{:?}", result.messages);
+        assert_eq!(result.terminated, vec![7]);
+    }
+    #[test]
+    fn all_owners_clean_dry_run_shows_autostart_unit() {
+        let home = "/opt/host/run/oxmgr";
+        let foreign = "/tmp/old/run/oxmgr";
+        let input = AllOwnersCleanInput {
+            home,
+            yes: false,
+            force: false,
+            allow_live_owner: false,
+            survivors: vec![sv(2, foreign)],
+        };
+        let result = run_all_owners_clean_flow(
+            input,
+            &|_| OwnerState::Active,
+            &|owner| (owner == foreign).then(|| "oxmgr-msrtc-old.service".to_string()),
+            &mut |_| panic!("dry-run must not stop"),
+            &mut |_| panic!("dry-run must not terminate"),
+            &|| vec![],
+        );
+        assert_ne!(result.exit_code, 0);
+        let joined = result.messages.join("\n");
+        assert!(joined.contains("action=stop-systemd+stop-oxmgr+clean-residue"), "{joined}");
+        assert!(joined.contains("autostart=oxmgr-msrtc-old.service"), "{joined}");
+    }
+    #[test]
+    fn all_owners_clean_stopped_owner_with_no_survivors_reports_cleaned() {
+        let home = "/opt/host/run/oxmgr";
+        let foreign = "/tmp/old/run/oxmgr";
+        let input = AllOwnersCleanInput {
+            home,
+            yes: true,
+            force: false,
+            allow_live_owner: false,
+            survivors: vec![sv(2, foreign)],
+        };
+        let result = run_all_owners_clean_flow(
+            input,
+            &|_| OwnerState::Active,
+            &|_| Some("oxmgr-test.service".to_string()),
+            &mut |_| Ok(vec!["clean: stopped and unregistered systemd autostart".to_string()]),
+            &mut |_| panic!("stop already killed everything; no terminate expected"),
+            &|| vec![],
+        );
+        assert_eq!(result.exit_code, 0, "{:?}", result.messages);
+        let joined = result.messages.join("\n");
+        assert!(joined.contains("cleaned (0 survivor processes remain)"), "{joined}");
+        assert!(!joined.contains("no residue targets"), "{joined}");
     }

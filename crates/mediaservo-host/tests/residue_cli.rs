@@ -28,6 +28,12 @@ fn instance(root: &Path) -> PathBuf {
     std::fs::write(inst.join("etc").join("host.yaml"), "sources: []\nstreams: []\n").unwrap();
     inst
 }
+/// `--all-owners` scans the real process table, so tests that spawn foreign-owner
+/// fixtures or run global cleanup must not overlap each other.
+fn all_owners_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn current_home(inst: &Path) -> String {
     let canonical = inst.canonicalize().unwrap_or_else(|_| inst.to_path_buf());
@@ -116,6 +122,7 @@ impl Fixture {
 
 #[test]
 fn residue_list_is_read_only() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -141,6 +148,7 @@ fn residue_list_is_read_only() {
 
 #[test]
 fn residue_list_splits_current_and_unknown_warning_sections() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -162,6 +170,7 @@ fn residue_list_splits_current_and_unknown_warning_sections() {
 
 #[test]
 fn residue_list_owner_with_live_process_is_active() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -176,6 +185,7 @@ fn residue_list_owner_with_live_process_is_active() {
 
 #[test]
 fn residue_list_shows_owner_state_fields() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -188,6 +198,7 @@ fn residue_list_shows_owner_state_fields() {
 
 #[test]
 fn residue_list_unknown_owner_warns_and_excluded_from_clean() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let mut fx = Fixture::spawn(None, "unkonly");
@@ -201,6 +212,7 @@ fn residue_list_unknown_owner_warns_and_excluded_from_clean() {
 
 #[test]
 fn residue_clean_unknown_owner_not_default_cleaned() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let mut fx = Fixture::spawn(None, "unkclean");
@@ -215,6 +227,7 @@ fn residue_clean_unknown_owner_not_default_cleaned() {
 
 #[test]
 fn residue_clean_without_yes_is_dry_run() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -230,6 +243,7 @@ fn residue_clean_without_yes_is_dry_run() {
 
 #[test]
 fn residue_clean_current_scope_terminates_fixture() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -247,6 +261,7 @@ fn residue_clean_current_scope_terminates_fixture() {
 
 #[test]
 fn residue_clean_owner_filter_only_targets_owner() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let other = tempfile::tempdir().unwrap();
@@ -272,9 +287,107 @@ fn residue_clean_owner_filter_only_targets_owner() {
     assert!(dead_a, "owner A fixture must be terminated");
     assert!(alive_b, "owner B fixture must be untouched");
 }
+#[test]
+fn residue_all_owners_list_is_read_only_and_groups_every_owner() {
+    let _guard = all_owners_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let inst = instance(tmp.path());
+    let home = current_home(&inst);
+    let other = tempfile::tempdir().unwrap();
+    let foreign = other.path().join("owner-a/run/oxmgr").to_string_lossy().into_owned();
+    let mut cur = Fixture::spawn(Some(&home), "aocur");
+    let mut fx = Fixture::spawn(Some(&foreign), "aofor");
+    let mut unk = Fixture::spawn(None, "aounk");
+    let (code, stdout, stderr) =
+        run(&["residue", "list", inst.to_str().unwrap(), "--all-owners"]);
+    let all_alive = cur.is_alive() && fx.is_alive() && unk.is_alive();
+    cur.kill();
+    fx.kill();
+    unk.kill();
+    assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
+    assert!(all_alive, "all-owners list must be read-only");
+    assert!(stdout.contains("CURRENT"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("OWNER {foreign} (owner_state=Missing, processes=1)")),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&format!("pid={}", fx.pid)), "{stdout}");
+    assert!(stdout.contains("scope=ForeignOwner"), "{stdout}");
+    assert!(stdout.contains("UNKNOWN OWNER WARNING"), "{stdout}");
+}
+#[test]
+fn residue_all_owners_clean_dry_run_does_not_signal() {
+    let _guard = all_owners_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let inst = instance(tmp.path());
+    let other = tempfile::tempdir().unwrap();
+    let foreign = other.path().join("owner-a/run/oxmgr").to_string_lossy().into_owned();
+    let mut fx = Fixture::spawn(Some(&foreign), "aodry");
+    let (code, stdout, stderr) =
+        run(&["residue", "clean", inst.to_str().unwrap(), "--all-owners"]);
+    let alive = fx.is_alive();
+    fx.kill();
+    assert_ne!(code, 0, "dry-run with targets nonzero: {stdout}\n{stderr}");
+    assert!(alive, "dry-run must not signal");
+    assert!(stdout.contains("dry-run"), "{stdout}");
+    assert!(stdout.contains(&foreign), "{stdout}");
+    assert!(stdout.contains(&format!("pid={}", fx.pid)), "{stdout}");
+    assert!(stdout.contains("no signal sent"), "{stdout}");
+}
+#[test]
+fn residue_all_owners_clean_foreign_only_leaves_current_and_unknown_alive() {
+    let _guard = all_owners_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let inst = instance(tmp.path());
+    let home = current_home(&inst);
+    let other = tempfile::tempdir().unwrap();
+    let foreign_a = other.path().join("owner-a/run/oxmgr").to_string_lossy().into_owned();
+    let foreign_b = other.path().join("owner-b/run/oxmgr").to_string_lossy().into_owned();
+    let mut cur = Fixture::spawn(Some(&home), "aoycur");
+    let mut a = Fixture::spawn(Some(&foreign_a), "aoya");
+    let mut b = Fixture::spawn(Some(&foreign_b), "aoyb");
+    let mut unk = Fixture::spawn(None, "aoyunk");
+    let (code, stdout, stderr) =
+        run(&["residue", "clean", inst.to_str().unwrap(), "--all-owners", "--yes"]);
+    let dead_a = a.wait_dead(Duration::from_secs(5));
+    let dead_b = b.wait_dead(Duration::from_secs(5));
+    let cur_alive = cur.is_alive();
+    let unk_alive = unk.is_alive();
+    if !dead_a {
+        a.kill();
+    }
+    if !dead_b {
+        b.kill();
+    }
+    cur.kill();
+    unk.kill();
+    assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
+    assert!(dead_a && dead_b, "foreign owners must be cleaned: {stdout}\n{stderr}");
+    assert!(cur_alive, "current owner must be skipped: {stdout}");
+    assert!(unk_alive, "unknown owner must never be auto-cleaned: {stdout}");
+    assert!(stdout.contains("skipped current owner"), "{stdout}");
+    assert!(stdout.contains(&format!("terminated pid {}", a.pid)), "{stdout}");
+}
+#[test]
+fn residue_all_owners_rejects_owner_flag_conflict() {
+    let _guard = all_owners_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let inst = instance(tmp.path());
+    let (code, _, stderr) = run(&[
+        "residue",
+        "list",
+        inst.to_str().unwrap(),
+        "--all-owners",
+        "--owner",
+        "/tmp/owner/run/oxmgr",
+    ]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("mutually exclusive"), "stderr={stderr}");
+}
 
 #[test]
 fn residue_owner_match_normalizes_trailing_slash_and_dot_segments() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let other = tempfile::tempdir().unwrap();
@@ -315,6 +428,7 @@ fn residue_owner_match_normalizes_trailing_slash_and_dot_segments() {
 
 #[test]
 fn residue_owner_rejects_relative_or_root() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let dir_s = inst.to_str().unwrap();
@@ -328,6 +442,7 @@ fn residue_owner_rejects_relative_or_root() {
 
 #[test]
 fn residue_clean_no_targets_exits_zero() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let (code, stdout, stderr) =
@@ -338,6 +453,7 @@ fn residue_clean_no_targets_exits_zero() {
 
 #[test]
 fn residue_clean_no_targets_unknown_owner_warns_and_exits_zero() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -353,6 +469,7 @@ fn residue_clean_no_targets_unknown_owner_warns_and_exits_zero() {
 
 #[test]
 fn residue_cli_current_unknown_state_refuses_and_allow_live_owner_overrides() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -386,6 +503,7 @@ fn residue_cli_current_unknown_state_refuses_and_allow_live_owner_overrides() {
 
 #[test]
 fn residue_clean_owner_missing_or_idle_allowed_cli() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -402,6 +520,7 @@ fn residue_clean_owner_missing_or_idle_allowed_cli() {
 
 #[test]
 fn foreign_owner_with_shared_bin_path_is_not_current_residue() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);
@@ -455,6 +574,7 @@ fn foreign_owner_with_shared_bin_path_is_not_current_residue() {
 
 #[test]
 fn residue_clean_allow_live_owner_dry_run_warns_and_does_not_signal() {
+    let _guard = all_owners_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let inst = instance(tmp.path());
     let home = current_home(&inst);

@@ -9,6 +9,7 @@
 //! Family-name/path-prefix fallbacks are deliberately gone: a foreign instance
 //! sharing this instance's `bin/` path is NOT current-instance residue.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::conflict::{self, SurvivorInfo};
@@ -91,6 +92,37 @@ impl OwnerState {
     }
 }
 
+/// Survivors grouped by normalized owner for `--all-owners` flows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupedOwners {
+    pub current: Vec<SurvivorInfo>,
+    /// (normalized owner path, processes), sorted by owner path.
+    pub foreign: Vec<(String, Vec<SurvivorInfo>)>,
+    pub unknown: Vec<SurvivorInfo>,
+    /// Foreign-owner paths that fail normalization (cannot be addressed via oxmgr env).
+    pub malformed: Vec<SurvivorInfo>,
+}
+
+pub fn group_survivors_by_owner(survivors: &[SurvivorInfo], home: &str) -> GroupedOwners {
+    let mut grouped = GroupedOwners::default();
+    let mut foreign: BTreeMap<String, Vec<SurvivorInfo>> = BTreeMap::new();
+    for sv in survivors {
+        if sv.pid == std::process::id() {
+            continue;
+        }
+        match classify_survivor(sv, home) {
+            SurvivorScope::Current => grouped.current.push(sv.clone()),
+            SurvivorScope::UnknownOwner => grouped.unknown.push(sv.clone()),
+            SurvivorScope::ForeignOwner(raw) => match normalize_owner_path(&raw) {
+                Ok(owner) => foreign.entry(owner).or_default().push(sv.clone()),
+                Err(_) => grouped.malformed.push(sv.clone()),
+            },
+        }
+    }
+    grouped.foreign = foreign.into_iter().collect();
+    grouped
+}
+
 /// OXMGR_* env derived from a normalized owner home path (shared derivation
 /// with translate::oxmgr_env_for_home).
 fn owner_oxmgr_env(normalized_owner_home: &str) -> Vec<(String, String)> {
@@ -134,9 +166,9 @@ pub fn probe_owner_state(normalized_owner_home: &str) -> OwnerState {
     };
     let Some(rows) = v.as_array() else { return OwnerState::Unknown };
     let active = rows.iter().any(|row| {
-        row.get("status").and_then(|s| s.as_str()).is_some_and(|s| {
-            matches!(s, "running" | "starting" | "restarting")
-        })
+        row.get("status")
+            .and_then(|s| s.as_str())
+            .is_some_and(|s| matches!(s, "running" | "starting" | "restarting"))
     });
     if active { OwnerState::Active } else { OwnerState::Idle }
 }
@@ -291,10 +323,9 @@ fn terminate_targets(
             failed = true;
         }
         if report.skipped_identity_changed {
-            result.messages.push(format!(
-                "clean: skipped pid {} — identity changed since scan",
-                sv.pid
-            ));
+            result
+                .messages
+                .push(format!("clean: skipped pid {} — identity changed since scan", sv.pid));
             continue;
         }
         if report.exited {
@@ -323,6 +354,170 @@ fn terminate_targets(
     result
 }
 
+#[derive(Debug, Clone)]
+pub struct AllOwnersCleanInput<'a> {
+    pub home: &'a str,
+    pub yes: bool,
+    pub force: bool,
+    pub allow_live_owner: bool,
+    pub survivors: Vec<SurvivorInfo>,
+}
+
+fn push_skipped_owner_warnings(grouped: &GroupedOwners, messages: &mut Vec<String>) {
+    if !grouped.unknown.is_empty() {
+        messages.push(format!(
+            "WARN: skipped {} owner-unknown process(es) (not eligible for automatic clean)",
+            grouped.unknown.len()
+        ));
+    }
+    for sv in &grouped.malformed {
+        messages
+            .push(format!("WARN: skipped invalid-owner process pid={} owner={}", sv.pid, sv.owner));
+    }
+}
+
+fn all_owners_dry_run(
+    input: &AllOwnersCleanInput<'_>,
+    grouped: &GroupedOwners,
+    probe: &dyn Fn(&str) -> OwnerState,
+    autostart_unit: &dyn Fn(&str) -> Option<String>,
+) -> CleanFlowResult {
+    let mut result = CleanFlowResult { exit_code: 1, ..Default::default() };
+    for (owner, rows) in &grouped.foreign {
+        let state = probe(owner);
+        let autostart = autostart_unit(owner);
+        let action = match (state, autostart.is_some()) {
+            (OwnerState::Missing, false) => "clean-residue",
+            (OwnerState::Missing, true) => "remove-systemd+clean-residue",
+            (OwnerState::Unknown, _) => "stop-oxmgr-or-allow-live-owner",
+            (OwnerState::Active | OwnerState::Idle, true) => {
+                "stop-systemd+stop-oxmgr+clean-residue"
+            }
+            (OwnerState::Active | OwnerState::Idle, false) => "stop-oxmgr+clean-residue",
+        };
+        let autostart_suffix =
+            autostart.as_ref().map(|u| format!(" autostart={u}")).unwrap_or_default();
+        result.messages.push(format!(
+            "clean: dry-run — owner={owner} owner_state={} processes={} action={action}{autostart_suffix}",
+            state.as_str(),
+            rows.len()
+        ));
+        for sv in rows {
+            result.messages.push(format!(
+                "  pid={} exe={} owner={} owner_state={}",
+                sv.pid,
+                sv.first_arg,
+                sv.owner,
+                state.as_str()
+            ));
+        }
+    }
+    if input.allow_live_owner {
+        result.messages.push(
+            "WARN: --allow-live-owner has no effect without --yes (dry-run only)".to_string(),
+        );
+    }
+    result.messages.push("clean: no signal sent (pass --yes to apply)".to_string());
+    result
+}
+
+/// Owner-level lifecycle cleanup: foreign owners are stopped through their
+/// oxmgr env (missing owners just get residue cleanup), then survivors are
+/// terminated with the existing pidfd/identity checks. The current owner is
+/// always skipped here; use plain `residue clean` for current-instance residue.
+pub fn run_all_owners_clean_flow(
+    input: AllOwnersCleanInput<'_>,
+    probe: &dyn Fn(&str) -> OwnerState,
+    autostart_unit: &dyn Fn(&str) -> Option<String>,
+    stop_owner: &mut dyn FnMut(&str) -> Result<Vec<String>, String>,
+    terminate: &mut dyn FnMut(&SurvivorInfo) -> TerminateReport,
+    rescan: &dyn Fn() -> Vec<SurvivorInfo>,
+) -> CleanFlowResult {
+    let grouped = group_survivors_by_owner(&input.survivors, input.home);
+    let mut result = CleanFlowResult::default();
+    if !grouped.current.is_empty() {
+        result.messages.push(format!(
+            "clean: skipped current owner {} ({} process(es)) — use plain `residue clean` for current-instance residue",
+            input.home,
+            grouped.current.len()
+        ));
+    }
+    push_skipped_owner_warnings(&grouped, &mut result.messages);
+    if grouped.foreign.is_empty() {
+        result.messages.push("clean: no residue targets".to_string());
+        return result;
+    }
+    if !input.yes {
+        let mut dry = all_owners_dry_run(&input, &grouped, probe, autostart_unit);
+        result.messages.append(&mut dry.messages);
+        dry.messages = result.messages;
+        return dry;
+    }
+    let mut failed = false;
+    for (owner, rows) in &grouped.foreign {
+        let state = probe(owner);
+        let autostart = autostart_unit(owner);
+        result.messages.push(format!(
+            "clean: owner {owner} (owner_state={}, processes={}{})",
+            state.as_str(),
+            rows.len(),
+            autostart.as_ref().map(|u| format!(", autostart={u}")).unwrap_or_default()
+        ));
+        let mut flow_state = state;
+        let mut flow_allow = false;
+        let mut flow_survivors = input.survivors.clone();
+        if state != OwnerState::Missing || autostart.is_some() {
+            match stop_owner(owner) {
+                Ok(lines) => {
+                    result.messages.extend(lines);
+                    flow_state = OwnerState::Idle;
+                    flow_survivors = rescan();
+                }
+                Err(e) => {
+                    result.messages.push(format!("WARN: owner {owner} stop failed: {e}"));
+                    if input.allow_live_owner {
+                        result.messages.push(format!(
+                            "WARN: --allow-live-owner set: proceeding to terminate survivor processes of owner {owner} after stop failure"
+                        ));
+                        flow_allow = true;
+                    } else {
+                        result.messages.push(format!(
+                            "clean: refused — owner {owner} could not be stopped by oxmgr; stop it manually or re-run with --allow-live-owner --yes"
+                        ));
+                        failed = true;
+                        continue;
+                    }
+                }
+            }
+        }
+        let owner_targets =
+            select_targets(&flow_survivors, input.home, Some(owner.as_str()));
+        if owner_targets.is_empty() {
+            result.messages.push(format!(
+                "clean: owner {owner} cleaned (0 survivor processes remain)"
+            ));
+            continue;
+        }
+        let flow_input = CleanFlowInput {
+            home: input.home,
+            scope_owner: Some(owner.as_str()),
+            yes: true,
+            force: input.force,
+            allow_live_owner: flow_allow,
+            owner_state: flow_state,
+            survivors: flow_survivors,
+        };
+        let sub = run_clean_flow(flow_input, terminate, rescan);
+        result.messages.extend(sub.messages);
+        result.terminated.extend(sub.terminated);
+        if sub.exit_code != 0 {
+            failed = true;
+        }
+    }
+    result.exit_code = i32::from(failed);
+    result
+}
+
 /// Format `residue list` output. Default (no `--owner`) prints the CURRENT
 /// block plus a separate read-only UNKNOWN OWNER WARNING block; `--owner`
 /// prints that owner's matching survivors and owner state.
@@ -333,11 +528,7 @@ fn survivor_row(sv: &SurvivorInfo, state: &str, scope: &str) -> String {
     )
 }
 
-fn push_section(
-    lines: &mut Vec<String>,
-    header: String,
-    rows: impl IntoIterator<Item = String>,
-) {
+fn push_section(lines: &mut Vec<String>, header: String, rows: impl IntoIterator<Item = String>) {
     lines.push(header);
     let mut any = false;
     for row in rows {
@@ -387,15 +578,51 @@ pub fn format_residue_list(
     lines
 }
 
+/// Read-only `residue list --all-owners`: current + every known foreign owner + warnings.
+pub fn format_all_owners_list(
+    survivors: &[SurvivorInfo],
+    home: &str,
+    probe: &dyn Fn(&str) -> OwnerState,
+) -> Vec<String> {
+    let grouped = group_survivors_by_owner(survivors, home);
+    let mut lines = Vec::new();
+    let current_state = probe(home);
+    push_section(
+        &mut lines,
+        format!("CURRENT (owner={home} owner_state={})", current_state.as_str()),
+        grouped.current.iter().map(|sv| survivor_row(sv, current_state.as_str(), "Current")),
+    );
+    for (owner, rows) in &grouped.foreign {
+        let state = probe(owner);
+        push_section(
+            &mut lines,
+            format!("OWNER {owner} (owner_state={}, processes={})", state.as_str(), rows.len()),
+            rows.iter().map(|sv| survivor_row(sv, state.as_str(), "ForeignOwner")),
+        );
+    }
+    if !grouped.malformed.is_empty() {
+        push_section(
+            &mut lines,
+            "INVALID OWNER WARNING (not eligible for automatic clean)".to_string(),
+            grouped.malformed.iter().map(|sv| survivor_row(sv, "invalid", "InvalidOwner")),
+        );
+    }
+    push_section(
+        &mut lines,
+        "UNKNOWN OWNER WARNING (not eligible for default clean)".to_string(),
+        grouped.unknown.iter().map(|sv| survivor_row(sv, "unknown", "UnknownOwner")),
+    );
+    lines
+}
 /// Unified failure hint (P5=A): shell-quoted directory, copy-pasteable.
 pub fn residue_hint(prog: &str, dir: &Path) -> String {
     let quoted = path_safe::quote_shell_arg(&dir.to_string_lossy());
     format!(
-        "hint: inspect with `{prog} residue list {quoted}`; clean current-instance residue with `{prog} residue clean {quoted} --yes`; for another stale instance use `--owner <OXMGR_HOME>`"
+        "hint: inspect with `{prog} residue list {quoted} [--all-owners]`; clean current-instance residue with `{prog} residue clean {quoted} --yes`; for all foreign owners use `--all-owners --yes`; for one stale instance use `--owner <OXMGR_HOME>`"
     )
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod signal_tests;
+#[cfg(test)]
+mod tests;
