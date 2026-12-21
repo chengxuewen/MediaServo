@@ -569,9 +569,12 @@ _ms_check() {
 # _run/_run_or_exit echo convention `$ cmd  (cwd: X)` is reproduced per leg).
 # =============================================================================
 _ms_build_host() {
+    local rel="${1:-0}" cmd=(cargo build)
+    [ "$rel" = 1 ] && cmd+=(--release)
     _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
-    echo "\$ cargo build -p mediaservo-host -p mediaservo-client"
-    cargo build -p mediaservo-host -p mediaservo-client || exit $?
+    cmd+=(-p mediaservo-host -p mediaservo-client)
+    echo "\$ ${cmd[*]}"
+    "${cmd[@]}" || exit $?
     echo "✓ host build complete (pure compile to target/ — assembly and branding happen at deploy: mediaservo deploy host --prefix <X>)"
 }
 _ms_ensure_admin_dist() {
@@ -1311,6 +1314,7 @@ _ms_cpack_stage_app() {  # $1=staging $2=target $3=brand-arg $4=release(0/1) —
     _msvc_oxmgr_resolve "$target"   # hard gate, same fail-loud message as deploy legs
     oxmgr=$MS_OXMGR_SRC
     cfg=(cmake --preset default -B "$bdir" "-DMEDIASERVO_PKG=$target" "-DMEDIASERVO_APP_TREE=$target" "-DMEDIASERVO_OXMGR_BIN=$oxmgr" "-DMEDIASERVO_PKG_BRAND=$3")
+    local sbt=Debug; [ "$4" = 1 ] && sbt=Release
     if [ "$target" = server ]; then
         if [ ! -f "$src_root/web/index.html" ]; then
             echo "Error: no frontend artifacts in $src_root/web — run build web first (deploy does not trigger builds — D266)" >&2
@@ -1320,12 +1324,11 @@ _ms_cpack_stage_app() {  # $1=staging $2=target $3=brand-arg $4=release(0/1) —
         # staging dir derives nothing): env -> source-tree hunt
         brand="${MEDIASERVO_BRAND:-}"
         [ -n "$brand" ] || brand=$(_ms_derive_brand_server "$src_root/bin")
-        cfg+=("-DMEDIASERVO_BRAND=$brand" "-DMEDIASERVO_SERVER_OUT_DIR=$src_root" "-DCMAKE_BUILD_TYPE=Debug")
+        cfg+=("-DMEDIASERVO_BRAND=$brand" "-DMEDIASERVO_SERVER_OUT_DIR=$src_root" "-DCMAKE_BUILD_TYPE=$sbt")
     else
         bi="${MEDIASERVO_BRAND:-}"; bi="${bi// /}"  # python .strip() parity (spaces only — single-source env value)
         brand=""
         [ "$bi" = mediaservo ] || brand=$bi
-        local sbt=Debug; [ "$4" = 1 ] && sbt=Release
         cfg+=("-DMEDIASERVO_BRAND=$brand" "-DCMAKE_BUILD_TYPE=$sbt")
     fi
     echo "\$ ${cfg[*]}  (cwd: $ROOT)"
@@ -2184,6 +2187,7 @@ targets:
 
 flags (general):
   --release              Release configuration (default Debug)
+  --debug                explicit Debug (default for build/test; accepted for symmetry)
 
 flags (server only):
   --native               bare-metal build (the default path; explicit form)
@@ -2222,6 +2226,7 @@ BHEOF
         while [ $# -gt 0 ]; do
             case "$1" in
                 --release) release=1; shift ;;
+                --debug) release=0; shift ;;
                 --native) native=1; shift ;;
                 --only) [ -n "$sdk_only" ] && { echo "build sdk: --only given more than once (rejected)" >&2; exit 2; }; sdk_only="${2:?build --only needs a value}"; shift 2 ;;
                 --clean) sdk_clean=1; shift ;;
@@ -2308,7 +2313,7 @@ BHEOF
                       fi
                       _ms_build_gui_deps "$release" "${gd_provider:-none}" "${gd_pixi_env:-gui-deps}"; exit $? ;;
             all)    _ms_build_host; _ms_build_server "" 0 0; _ms_build_client ;;
-            host)   _ms_build_host ;;
+            host)   _ms_build_host "$release" ;;
             server) _ms_build_server "$image" "$native" "$release" ;;
             image)  _bimg_args=("${names[@]}")
                     [ -n "$bimg_tag" ] && _bimg_args+=(--tag "$bimg_tag")
@@ -2718,7 +2723,7 @@ LIEOF
         case "${2:-}" in
             -h|--help)
                 cat <<'PKEOF'
-usage: mediaservo package <host|server|sdk-field|sdk-client|sdk|image> [--dist DIR] [--brand NAME] [--release]
+usage: mediaservo package <host|server|sdk-field|sdk-client|sdk|image> [--dist DIR] [--brand NAME] [--release|--debug]
 
 Builds a release tarball: <dist>/<brand>-<target>-<ver>-<platform>-<arch>.tar.gz
 with a versioned top-level directory (bindings = one-cycle alias of sdk-field).
@@ -2730,7 +2735,8 @@ folder to <out-root>/images/ and the arch-named archive to <out-root>/packages/.
                  the workspace out/, a standalone run defaults to this repo's out/;
                  the legacy dist/ retired)
   --brand NAME   package brand (default MEDIASERVO_BRAND, else mediaservo)
-  --release      Release configuration
+  --release      Release configuration (default)
+  --debug        Debug configuration
 Unpack: tar xzf pkg.tar.gz -C <prefix> --strip-components=1
 PKEOF
                 exit 0
@@ -2740,16 +2746,17 @@ PKEOF
         # B3.6: `package image` = offline site artifact set (save/load + manifest
         # + compose + .env + runbook), distinct from the release-tarball targets.
         if [ "$tgt" = image ]; then _ms_package_image "$@"; exit $?; fi
-        dist=""; brand=""; release=0; pkg_only=""; pkg_dirty=0
+        dist=""; brand=""; release=1; pkg_only=""; pkg_dirty=0
         while [ $# -gt 0 ]; do
             case "$1" in
                 --dist) dist="${2:?package --dist needs a value}"; shift 2 ;;
                 --brand) brand="${2:?package --brand needs a value}"; shift 2 ;;
                 --release) release=1; shift ;;
+                --debug) release=0; shift ;;
                 --only) pkg_only="${2:?package sdk --only needs a value}"; shift 2 ;;
                 --allow-dirty) pkg_dirty=1; shift ;;
                 -h|--help) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null
-                           if [ "$tgt" = sdk ]; then echo "usage: mediaservo package sdk [--only LEG] [--dist DIR] [--allow-dirty] [--release]"; echo "  LEG: $SDK_PACKAGE_LEGS (--only c|cxx: deprecated aliases of native)"; else echo "usage: mediaservo package <target> ... (see 'mediaservo package -h')"; fi; exit 0 ;;
+                           if [ "$tgt" = sdk ]; then echo "usage: mediaservo package sdk [--only LEG] [--dist DIR] [--allow-dirty] [--release|--debug]"; echo "  LEG: $SDK_PACKAGE_LEGS (--only c|cxx: deprecated aliases of native)"; else echo "usage: mediaservo package <target> ... (see 'mediaservo package -h')"; fi; exit 0 ;;
                 *) if [ "$tgt" = sdk ] && [ "${1#-}" = "$1" ]; then echo "package: unexpected argument $1 (did you mean --only $1? see 'package sdk -h')" >&2; else echo "package: unexpected argument $1" >&2; fi; exit 2 ;;
             esac
         done
@@ -2765,7 +2772,7 @@ PKEOF
         case "${2:-}" in
             -h|--help)
                 cat <<'DHEOF'
-usage: mediaservo deploy <bindings|host|server|sdk> [--prefix DIR | --only LEG] [--release]
+usage: mediaservo deploy <bindings|host|server|sdk> [--prefix DIR | --only LEG] [--release|--debug]
 
 Installs a built tree with the cmake install rows; the managed binaries
 render state -- this driver only orchestrates.
@@ -2777,7 +2784,8 @@ render state -- this driver only orchestrates.
 
 flags:
   --prefix DIR   installation prefix
-  --release      Release configuration
+  --release      Release configuration (default)
+  --debug        Debug configuration
 Brand: env MEDIASERVO_BRAND (the parent release shell injects it).
 DHEOF
                 exit 0
@@ -2785,11 +2793,12 @@ DHEOF
         esac
         case "${2:-}" in
         host)
-            shift 2; prefix=""; build_type=Debug
+            shift 2; prefix=""; build_type=Release
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --prefix) prefix="${2:?--prefix needs a value}"; shift 2 ;;
                     --release) build_type=Release; shift ;;
+                    --debug) build_type=Debug; shift ;;
                     *) echo "deploy host: unexpected argument $1" >&2; exit 2 ;;
                 esac
             done
@@ -2836,11 +2845,12 @@ DHEOF
             exit 0
             ;;
         bindings)
-            shift 2; prefix=""; release=Debug
+            shift 2; prefix=""; release=Release
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --prefix) prefix="${2:?--prefix needs a value}"; shift 2 ;;
                     --release) release=Release; shift ;;
+                    --debug) release=Debug; shift ;;
                     *) echo "deploy bindings: unexpected argument $1" >&2; exit 2 ;;
                 esac
             done
@@ -2867,11 +2877,12 @@ DHEOF
             exit 0
             ;;
         server)
-            shift 2; prefix=""; build_type=Debug
+            shift 2; prefix=""; build_type=Release
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --prefix) prefix="${2:?--prefix needs a value}"; shift 2 ;;
                     --release) build_type=Release; shift ;;  # B5: server joined the DEPLOY_PROFILE channel (U6) — host/bindings twin
+                    --debug) build_type=Debug; shift ;;
                     *) echo "deploy server: unexpected argument $1" >&2; exit 2 ;;
                 esac
             done
@@ -2886,13 +2897,14 @@ DHEOF
             exit 0
             ;;
         sdk)
-            shift 2; sdk_only=""; release=Debug
+            shift 2; sdk_only=""; release=Release
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --only) [ -n "$sdk_only" ] && { echo "deploy sdk: --only given more than once (rejected)" >&2; exit 2; }; sdk_only="${2:?deploy sdk --only needs a value}"; shift 2 ;;
                     --release) release=Release; shift ;;
+                    --debug) release=Debug; shift ;;
                     --prefix) echo "deploy sdk: --prefix is not supported (tree location is fixed; use MSRTC_OUT_ROOT / MEDIASERVO_SDK_ROOT)" >&2; exit 2 ;;
-                    -h|--help) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null; echo "usage: mediaservo deploy sdk [--only LEG] [--release]"; echo "  LEG: $SDK_BUILD_LEGS (web pending S2)"; exit 0 ;;
+                    -h|--help) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null; echo "usage: mediaservo deploy sdk [--only LEG] [--release|--debug]"; echo "  LEG: $SDK_BUILD_LEGS (web pending S2)"; exit 0 ;;
                     *) echo "deploy sdk: unexpected argument $1" >&2; exit 2 ;;
                 esac
             done
@@ -2920,17 +2932,18 @@ if [ "${1:-}" = "build:deploy" ]; then
     case "${2:-}" in
         -h|--help)
             cat <<'BDEOF'
-usage: mediaservo build:deploy <target> [--prefix DIR] [--brand NAME] [--release] [build-args...]
+usage: mediaservo build:deploy <target> [--prefix DIR] [--brand NAME] [--release|--debug] [build-args...]
 
-Builds then deploys in one step. Default prefix = <out>/<target> (the parent
-shell MSRTC_OUT_ROOT wins when injected). --brand rides the deploy leg only;
+Builds then deploys in one step. Default profile = Release (--debug for Debug,
+--release kept compatible). Default prefix = <out>/<target> (the parent shell
+MSRTC_OUT_ROOT wins when injected). --brand rides the deploy leg only;
 every other argument passes through to build/deploy.
 BDEOF
             exit 0
             ;;
     esac
     if [ $# -lt 2 ]; then
-        echo "usage: mediaservo build:deploy <target> [--prefix DIR] [--brand NAME] [--release] [build-args...]" >&2
+        echo "usage: mediaservo build:deploy <target> [--prefix DIR] [--brand NAME] [--release|--debug] [build-args...]" >&2
         exit 2
     fi
     # build-env-hygiene L2 (D2=A, 2026-11-23): preflight the cmake build tree
@@ -2946,6 +2959,7 @@ BDEOF
     OUT_ROOT="${MSRTC_OUT_ROOT:-${OUT_ROOT:-$ROOT/out}}"   # parent-shell injection first, caller env next, repo out/ last
     BUILD_FLAGS=(build "$TARGET")
     if [ "$TARGET" = sdk ]; then DEPLOY_FLAGS=(deploy sdk); else DEPLOY_FLAGS=(deploy "$TARGET" --prefix "$OUT_ROOT/$TARGET"); fi   # R25: sdk tree location is fixed, never inject --prefix
+    BD_PROFILE=release
     while [ $# -gt 0 ]; do
         case "$1" in
             --prefix)
@@ -2955,11 +2969,17 @@ BDEOF
                 esac
                 shift 2 ;;   # explicit override of the default
             --brand) DEPLOY_FLAGS+=(--brand "$2"); shift 2 ;;   # deploy leg only
-            --release) BUILD_FLAGS+=(--release); DEPLOY_FLAGS+=(--release); shift;;
+            --release) BD_PROFILE=release; shift ;;
+            --debug) BD_PROFILE=debug; shift ;;
             --clean|--clean-all) BUILD_FLAGS+=("$1"); shift;;   # R29: orchestration pre-step, build side only
             *) BUILD_FLAGS+=("$1"); DEPLOY_FLAGS+=("$1"); shift;;
         esac
     done
+    if [ "$BD_PROFILE" = release ]; then
+        BUILD_FLAGS+=(--release); DEPLOY_FLAGS+=(--release)
+    else
+        BUILD_FLAGS+=(--debug); DEPLOY_FLAGS+=(--debug)
+    fi
     # build legs are shell-owned too now (SR6 batch-beta-2) — build re-enters
     # this shell, deploy rides the same arms.
     "$ROOT/mediaservo.sh" "${BUILD_FLAGS[@]}" && "$ROOT/mediaservo.sh" "${DEPLOY_FLAGS[@]}"

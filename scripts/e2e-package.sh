@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # package e2e — dist/ dual-package release regression (D-H13): host package versioned top-level dir asserts -> unpack
 # doctor/start/status/stop smoke -> SDK package versioned top-level dir key-file asserts -> version contract files -> dist/ gitignore. C22: runs natively on the host.
-# Prereq: the 8 host binaries in target/debug + 3 SDK .so + node binding (built automatically if missing).
+# Prereq: the host binaries in target/release (package default profile) + 3 SDK .so + node binding (built automatically if missing).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,9 +25,9 @@ VER=$(sed -n '/\[workspace.package\]/,/^\[/p' Cargo.toml | sed -n 's/^version *=
 MAJOR=${VER%%.*}
 
 # ── 0. Prereq build (build whatever is missing, same pattern as e2e-deploy-host.sh) ──
-if [ ! -x target/debug/mediaservo-host ]; then
-    note "building mediaservo-host (debug)"
-    pixi run cargo build -p mediaservo-host
+if [ ! -x target/release/mediaservo-host ]; then
+    note "building mediaservo-host (release — package default profile)"
+    pixi run cargo build --release -p mediaservo-host
 fi
 if [ ! -f target/debug/libmediaservo_field.so ] || [ ! -f target/debug/libmediaservo_link.so ] \
    || [ ! -f target/debug/libmediaservo_deck.so ] || [ ! -f bindings/node/mediaservo.node ]; then

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # deploy host e2e smoke — install into a clean dir -> D-H13 layout asserts -> doctor -> idempotent re-deploy
 # (identity/signing preserved) -> start/status/stop smoke. C22: runs natively on the host.
-# Prereq: the 8 host binaries in target/debug (built automatically if missing).
+# Prereq: the host binaries in target/release (deploy default profile, F6=B; built automatically if missing).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,9 +10,9 @@ export PATH="$HOME/.pixi/bin:$PATH"
 FAIL=0
 note() { echo "== $1"; }
 
-if [ ! -x target/debug/mediaservo-host ]; then
-    note "building mediaservo-host (debug)"
-    pixi run cargo build -p mediaservo-host
+if [ ! -x target/release/mediaservo-host ]; then
+    note "building mediaservo-host (release — deploy default profile)"
+    pixi run cargo build --release -p mediaservo-host
 fi
 
 TMP=$(mktemp -d)

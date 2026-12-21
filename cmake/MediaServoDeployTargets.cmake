@@ -72,8 +72,8 @@ if(NOT MEDIASERVO_DEPLOY_PREFIX_SERVER)
         "deploy target prefix" FORCE)
 endif()
 
-set(MEDIASERVO_DEPLOY_PROFILE "Debug" CACHE STRING
-    "deploy build profile: Debug | Release (U6)")
+set(MEDIASERVO_DEPLOY_PROFILE "Release" CACHE STRING
+    "deploy build profile: Debug | Release (U6; F6=B default Release)")
 set_property(CACHE MEDIASERVO_DEPLOY_PROFILE PROPERTY
     STRINGS Debug Release)
 

@@ -87,6 +87,9 @@ jobs:
           cargo test -p mediaservo-link --lib frame_v1
           cargo test -p mediaservo-media --lib
           cargo test -p mediaservo-host --test capturer_framebus
+      - name: deploy profile contract (T7 F6=B)
+        if: matrix.os == 'ubuntu-latest'
+        run: bash scripts/e2e-deploy-profile.sh
 
   video-copy-bench:
     # Isolated synthetic 1080p30 Debug bench (no live /tmp/iceoryx2 touch); records TSV.

@@ -182,6 +182,7 @@ if [ "$FULL" = 1 ]; then
     gate "e2e foxglove bridge"    bash scripts/e2e-foxglove-bridge.sh
     gate "e2e foxglove bridge server" bash scripts/e2e-foxglove-bridge-server.sh
     gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
+    gate "deploy profile e2e"     bash scripts/e2e-deploy-profile.sh
     gate "diag delivery e2e"      bash scripts/e2e-deliver-diag.sh
     gate "mcp mcap perf"          "$PIXI" run -e mcap mcp-perf-mcap
     # Packaging lane (host + sdk-field tars, extraction, doctor + start/stop
