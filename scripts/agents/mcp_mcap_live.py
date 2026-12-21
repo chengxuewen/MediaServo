@@ -175,6 +175,131 @@ def _message_json_size(message):
     return len(json.dumps(message, ensure_ascii=False).encode("utf-8"))
 
 
+def _advertise_and_subscribe(client, url, clock, timeout, topics):
+    try:
+        channels = client.read_advertise(clock() + timeout)
+    except FoxgloveTimeoutError as exc:
+        fail("read_failed", f"live bridge advertise timeout: {url}: {exc}")
+    except FoxgloveError as exc:
+        fail("read_failed", f"live bridge advertise failed: {url}: {exc}")
+    by_topic = {channel["topic"]: channel for channel in channels}
+    missing = [topic for topic in topics if topic not in by_topic]
+    if missing:
+        available = ", ".join(sorted(by_topic)) or "<none>"
+        invalid(f"topics not advertised by bridge: {missing}; available: {available}")
+    selected = [by_topic[topic] for topic in topics]
+    sub_map = {}
+    subscriptions = []
+    for sub_id, channel in enumerate(selected, start=1):
+        sub_map[sub_id] = channel
+        subscriptions.append({"id": sub_id, "channelId": channel["id"]})
+    try:
+        client.subscribe(subscriptions)
+    except FoxgloveError as exc:
+        fail("read_failed", f"live bridge subscribe failed: {url}: {exc}")
+    return selected, sub_map
+
+
+def _decode_payload(channel, data):
+    try:
+        decoded = json.loads(data.decode("utf-8"))
+        json.dumps(decoded, ensure_ascii=False).encode("utf-8")
+    except (UnicodeDecodeError, UnicodeEncodeError, json.JSONDecodeError) as exc:
+        fail(
+            "payload_decode_error",
+            f"invalid JSON/UTF-8 payload for {channel['topic']}: {exc}",
+        )
+    return decoded
+
+
+def _passes_min_level(topic, decoded, min_level_num):
+    if min_level_num is None or topic != LOG_TOPIC or not isinstance(decoded, dict):
+        return True
+    level = decoded.get("level")
+    if isinstance(level, int) and not isinstance(level, bool) and 0 < level < min_level_num:
+        return False
+    return True
+
+
+def _recv_binary_data(client, url, deadline):
+    try:
+        opcode, payload = client.recv_message(deadline)
+    except FoxgloveTimeoutError:
+        raise
+    except FoxgloveClosedError as exc:
+        fail("read_failed", f"live bridge closed: {url}: {exc}")
+    except FoxgloveProtocolError as exc:
+        fail("read_failed", f"invalid live frame: {url}: {exc}")
+    except FoxgloveError as exc:
+        fail("read_failed", f"live bridge read failed: {url}: {exc}")
+    if opcode != OP_BINARY:
+        return None
+    try:
+        return decode_message_data(payload)
+    except FoxgloveProtocolError as exc:
+        fail("read_failed", f"invalid live messageData: {url}: {exc}")
+
+
+def _make_message(channel, log_time, decoded):
+    return {
+        "channel_id": channel["id"],
+        "topic": channel["topic"],
+        "log_time_ns": log_time,
+        "payload": decoded,
+    }
+
+
+def _read_bounded(client, url, clock, deadline, sub_map, limit, min_level_num):
+    messages = []
+    total_bytes = 0
+    skipped_oversize = 0
+    truncated = False
+    truncated_by = None
+    timed_out = False
+    while True:
+        if clock() >= deadline:
+            truncated, truncated_by, timed_out = True, "duration", True
+            break
+        try:
+            decoded_frame = _recv_binary_data(client, url, deadline)
+        except FoxgloveTimeoutError:
+            truncated, truncated_by, timed_out = True, "duration", True
+            break
+        if decoded_frame is None:
+            continue
+        sub_id, log_time, data = decoded_frame
+        channel = sub_map.get(sub_id)
+        if channel is None:
+            continue
+        if len(data) > MAX_LIVE_MESSAGE_BYTES:
+            skipped_oversize += 1
+            continue
+        decoded = _decode_payload(channel, data)
+        if not _passes_min_level(channel["topic"], decoded, min_level_num):
+            continue
+        message = _make_message(channel, log_time, decoded)
+        message_bytes = _message_json_size(message)
+        if message_bytes > MAX_LIVE_MESSAGE_BYTES:
+            skipped_oversize += 1
+            continue
+        if total_bytes + message_bytes > MAX_LIVE_TOTAL_BYTES:
+            truncated, truncated_by = True, "bytes"
+            break
+        messages.append(message)
+        total_bytes += message_bytes
+        if len(messages) >= limit:
+            truncated, truncated_by = True, "limit"
+            break
+        if total_bytes >= MAX_LIVE_TOTAL_BYTES:
+            truncated, truncated_by = True, "bytes"
+            break
+    return {
+        "messages": messages, "truncated": truncated,
+        "truncated_by": truncated_by, "timed_out": timed_out,
+        "skipped_oversize": skipped_oversize,
+    }
+
+
 def read_live_data(
     topics,
     endpoint=None,
@@ -187,118 +312,12 @@ def read_live_data(
         topics, duration_ms, limit, min_level
     )
     url, client, clock = _connect_and_channels(endpoint, _timeout)
-    try:
-        with client:
-            try:
-                channels = client.read_advertise(clock() + _timeout)
-            except FoxgloveTimeoutError as exc:
-                fail("read_failed", f"live bridge advertise timeout: {url}: {exc}")
-            except FoxgloveError as exc:
-                fail("read_failed", f"live bridge advertise failed: {url}: {exc}")
-            by_topic = {channel["topic"]: channel for channel in channels}
-            missing = [topic for topic in topics if topic not in by_topic]
-            if missing:
-                available = ", ".join(sorted(by_topic)) or "<none>"
-                invalid(
-                    f"topics not advertised by bridge: {missing}; available: {available}"
-                )
-            selected = [by_topic[topic] for topic in topics]
-            sub_map = {}
-            subscriptions = []
-            for sub_id, channel in enumerate(selected, start=1):
-                sub_map[sub_id] = channel
-                subscriptions.append({"id": sub_id, "channelId": channel["id"]})
-            try:
-                client.subscribe(subscriptions)
-            except FoxgloveError as exc:
-                fail("read_failed", f"live bridge subscribe failed: {url}: {exc}")
-            deadline = clock() + duration_ms / 1000.0
-            messages = []
-            total_bytes = 0
-            skipped_oversize = 0
-            truncated = False
-            truncated_by = None
-            timed_out = False
-            while True:
-                if clock() >= deadline:
-                    truncated = True
-                    truncated_by = "duration"
-                    timed_out = True
-                    break
-                try:
-                    opcode, payload = client.recv_message(deadline)
-                except FoxgloveTimeoutError:
-                    truncated = True
-                    truncated_by = "duration"
-                    timed_out = True
-                    break
-                except FoxgloveClosedError as exc:
-                    fail("read_failed", f"live bridge closed: {url}: {exc}")
-                except FoxgloveProtocolError as exc:
-                    fail("read_failed", f"invalid live frame: {url}: {exc}")
-                except FoxgloveError as exc:
-                    fail("read_failed", f"live bridge read failed: {url}: {exc}")
-                if opcode != OP_BINARY:
-                    continue
-                try:
-                    sub_id, log_time, data = decode_message_data(payload)
-                except FoxgloveProtocolError as exc:
-                    fail("read_failed", f"invalid live messageData: {url}: {exc}")
-                channel = sub_map.get(sub_id)
-                if channel is None:
-                    continue
-                if len(data) > MAX_LIVE_MESSAGE_BYTES:
-                    skipped_oversize += 1
-                    continue
-                try:
-                    decoded = json.loads(data.decode("utf-8"))
-                    json.dumps(decoded, ensure_ascii=False).encode("utf-8")
-                except (UnicodeDecodeError, UnicodeEncodeError, json.JSONDecodeError) as exc:
-                    fail(
-                        "payload_decode_error",
-                        f"invalid JSON/UTF-8 payload for {channel['topic']}: {exc}",
-                    )
-                if min_level_num is not None and channel["topic"] == LOG_TOPIC:
-                    if isinstance(decoded, dict):
-                        level = decoded.get("level")
-                        if (
-                            isinstance(level, int)
-                            and not isinstance(level, bool)
-                            and 0 < level < min_level_num
-                        ):
-                            continue
-                message = {
-                    "channel_id": channel["id"],
-                    "topic": channel["topic"],
-                    "log_time_ns": log_time,
-                    "payload": decoded,
-                }
-                message_bytes = _message_json_size(message)
-                if message_bytes > MAX_LIVE_MESSAGE_BYTES:
-                    skipped_oversize += 1
-                    continue
-                if total_bytes + message_bytes > MAX_LIVE_TOTAL_BYTES:
-                    truncated = True
-                    truncated_by = "bytes"
-                    break
-                messages.append(message)
-                total_bytes += message_bytes
-                if len(messages) >= limit:
-                    truncated = True
-                    truncated_by = "limit"
-                    break
-                if total_bytes >= MAX_LIVE_TOTAL_BYTES:
-                    truncated = True
-                    truncated_by = "bytes"
-                    break
-            return {
-                "endpoint": url,
-                "channels": selected,
-                "messages": messages,
-                "truncated": truncated,
-                "truncated_by": truncated_by,
-                "timed_out": timed_out,
-                "skipped_oversize": skipped_oversize,
-            }
-    except FoxgloveTimeoutError as exc:
-        fail("read_failed", f"live bridge timeout: {url}: {exc}")
+    with client:
+        selected, sub_map = _advertise_and_subscribe(
+            client, url, clock, _timeout, topics
+        )
+        deadline = clock() + duration_ms / 1000.0
+        result = _read_bounded(
+            client, url, clock, deadline, sub_map, limit, min_level_num
+        )
+        return {"endpoint": url, "channels": selected, **result}

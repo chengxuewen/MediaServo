@@ -84,6 +84,63 @@ def encode_frame(opcode, payload, mask=True):
     return header + key + masked
 
 
+def _handshake_request(host, port):
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    host_header = f"[{host}]" if ":" in host else host
+    return (
+        f"GET / HTTP/1.1\r\nHost: {host_header}:{port}\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+        f"Sec-WebSocket-Protocol: {SUBPROTOCOL}\r\n\r\n"
+    ).encode("ascii")
+
+
+def _read_handshake(sock, deadline, clock):
+    raw = bytearray()
+    while b"\r\n\r\n" not in raw:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise FoxgloveTimeoutError("handshake timeout")
+        sock.settimeout(remaining)
+        try:
+            chunk = sock.recv(4096)
+        except (TimeoutError, socket.timeout) as exc:
+            raise FoxgloveTimeoutError("handshake timeout") from exc
+        except OSError as exc:
+            raise FoxgloveConnectError(f"handshake recv failed: {exc}") from exc
+        if not chunk:
+            raise FoxgloveConnectError("connection closed during handshake")
+        raw.extend(chunk)
+        if len(raw) > HANDSHAKE_MAX_BYTES:
+            raise FoxgloveProtocolError("handshake header too large")
+    head, rest = bytes(raw).split(b"\r\n\r\n", 1)
+    return head, rest
+
+
+def _validate_handshake(head):
+    lines = head.split(b"\r\n")
+    status = lines[0].split(b" ") if lines else []
+    if len(status) < 2 or status[1] != b"101":
+        raise FoxgloveConnectError(
+            f"websocket handshake rejected: {(lines[0] if lines else b'')[:120]!r}"
+        )
+    headers = {}
+    for line in lines[1:]:
+        if b":" in line:
+            name, value = line.split(b":", 1)
+            headers[name.strip().lower()] = value.strip()
+    protocols = [
+        item.strip()
+        for item in headers.get(b"sec-websocket-protocol", b"").split(b",")
+    ]
+    if SUBPROTOCOL.encode("ascii") not in protocols:
+        raise FoxgloveConnectError(
+            f"websocket subprotocol {SUBPROTOCOL} not negotiated"
+        )
+    if headers.get(b"upgrade", b"").lower() != b"websocket":
+        raise FoxgloveConnectError("websocket upgrade header missing")
+
+
 class FoxgloveClient:
     """One read-only WebSocket connection speaking foxglove.sdk.v1."""
 
@@ -106,60 +163,16 @@ class FoxgloveClient:
             raise FoxgloveConnectError(f"connect {endpoint}: {exc}") from exc
         try:
             deadline = clock() + timeout
-            key = base64.b64encode(os.urandom(16)).decode("ascii")
-            host_header = f"[{host}]" if ":" in host else host
-            request = (
-                f"GET / HTTP/1.1\r\nHost: {host_header}:{port}\r\n"
-                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
-                f"Sec-WebSocket-Protocol: {SUBPROTOCOL}\r\n\r\n"
-            )
             remaining = deadline - clock()
             if remaining <= 0:
                 raise FoxgloveTimeoutError("handshake timeout")
             sock.settimeout(remaining)
             try:
-                sock.sendall(request.encode("ascii"))
+                sock.sendall(_handshake_request(host, port))
             except OSError as exc:
                 raise FoxgloveConnectError(f"handshake send failed: {exc}") from exc
-            raw = bytearray()
-            while b"\r\n\r\n" not in raw:
-                remaining = deadline - clock()
-                if remaining <= 0:
-                    raise FoxgloveTimeoutError("handshake timeout")
-                sock.settimeout(remaining)
-                try:
-                    chunk = sock.recv(4096)
-                except (TimeoutError, socket.timeout) as exc:
-                    raise FoxgloveTimeoutError("handshake timeout") from exc
-                except OSError as exc:
-                    raise FoxgloveConnectError(f"handshake recv failed: {exc}") from exc
-                if not chunk:
-                    raise FoxgloveConnectError("connection closed during handshake")
-                raw.extend(chunk)
-                if len(raw) > HANDSHAKE_MAX_BYTES:
-                    raise FoxgloveProtocolError("handshake header too large")
-            head, rest = bytes(raw).split(b"\r\n\r\n", 1)
-            lines = head.split(b"\r\n")
-            if not lines or len(lines[0].split(b" ")) < 2 or lines[0].split(b" ")[1] != b"101":
-                raise FoxgloveConnectError(
-                    f"websocket handshake rejected: {lines[0][:120]!r}"
-                )
-            headers = {}
-            for line in lines[1:]:
-                if b":" in line:
-                    name, value = line.split(b":", 1)
-                    headers[name.strip().lower()] = value.strip()
-            protocols = [
-                item.strip()
-                for item in headers.get(b"sec-websocket-protocol", b"").split(b",")
-            ]
-            if SUBPROTOCOL.encode("ascii") not in protocols:
-                raise FoxgloveConnectError(
-                    f"websocket subprotocol {SUBPROTOCOL} not negotiated"
-                )
-            if headers.get(b"upgrade", b"").lower() != b"websocket":
-                raise FoxgloveConnectError("websocket upgrade header missing")
+            head, rest = _read_handshake(sock, deadline, clock)
+            _validate_handshake(head)
             client = cls(sock, host, port, clock=clock)
             client._buf.extend(rest)
             return client
@@ -311,6 +324,56 @@ class FoxgloveClient:
         self.send_json({"op": "subscribe", "subscriptions": subscriptions})
 
 
+def _utf8_text(value, field):
+    if not isinstance(value, str):
+        raise FoxgloveProtocolError(f"advertise {field} must be a string")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise FoxgloveProtocolError(
+            f"advertise {field} is not valid UTF-8"
+        ) from exc
+    return encoded
+
+
+def _parse_channel(item, seen_topics, seen_ids):
+    if not isinstance(item, dict):
+        raise FoxgloveProtocolError("advertise channel must be an object")
+    channel_id = item.get("id")
+    topic = item.get("topic")
+    if isinstance(channel_id, bool) or not isinstance(channel_id, int):
+        raise FoxgloveProtocolError("advertise channel id must be an integer")
+    if not isinstance(topic, str) or not topic:
+        raise FoxgloveProtocolError("advertise channel topic must be a string")
+    if topic in seen_topics or channel_id in seen_ids:
+        raise FoxgloveProtocolError("duplicate advertised channel/topic")
+    schema = item.get("schema")
+    if schema is None:
+        schema = ""
+    if len(_utf8_text(schema, "schema")) > MAX_SCHEMA_BYTES:
+        raise FoxgloveProtocolError("advertise schema too large")
+    schema_name = item.get("schemaName", "")
+    schema_encoding = item.get("schemaEncoding", "")
+    encoding = item.get("encoding", "")
+    for field, value in (
+        ("topic", topic),
+        ("schemaName", schema_name),
+        ("schemaEncoding", schema_encoding),
+        ("encoding", encoding),
+    ):
+        _utf8_text(value, field)
+    seen_topics.add(topic)
+    seen_ids.add(channel_id)
+    return {
+        "id": channel_id,
+        "topic": topic,
+        "schema_name": schema_name,
+        "schema_encoding": schema_encoding,
+        "message_encoding": encoding,
+        "schema": schema,
+    }
+
+
 def parse_advertise(message):
     raw_channels = message.get("channels")
     if not isinstance(raw_channels, list):
@@ -319,62 +382,9 @@ def parse_advertise(message):
         raise FoxgloveProtocolError("too many advertised channels")
     seen_topics = set()
     seen_ids = set()
-    channels = []
-    for item in raw_channels:
-        if not isinstance(item, dict):
-            raise FoxgloveProtocolError("advertise channel must be an object")
-        channel_id = item.get("id")
-        topic = item.get("topic")
-        if isinstance(channel_id, bool) or not isinstance(channel_id, int):
-            raise FoxgloveProtocolError("advertise channel id must be an integer")
-        if not isinstance(topic, str) or not topic:
-            raise FoxgloveProtocolError("advertise channel topic must be a string")
-        if topic in seen_topics or channel_id in seen_ids:
-            raise FoxgloveProtocolError("duplicate advertised channel/topic")
-        schema = item.get("schema")
-        if schema is None:
-            schema = ""
-        if not isinstance(schema, str):
-            raise FoxgloveProtocolError("advertise schema must be a string")
-        try:
-            schema_bytes = len(schema.encode("utf-8"))
-        except UnicodeEncodeError as exc:
-            raise FoxgloveProtocolError("advertise schema is not valid UTF-8") from exc
-        if schema_bytes > MAX_SCHEMA_BYTES:
-            raise FoxgloveProtocolError("advertise schema too large")
-        schema_name = item.get("schemaName", "")
-        schema_encoding = item.get("schemaEncoding", "")
-        encoding = item.get("encoding", "")
-        for field, value in (
-            ("schemaName", schema_name),
-            ("schemaEncoding", schema_encoding),
-            ("encoding", encoding),
-        ):
-            if not isinstance(value, str):
-                raise FoxgloveProtocolError(f"advertise {field} must be a string")
-        for field, value in (
-            ("topic", topic),
-            ("schemaName", schema_name),
-            ("schemaEncoding", schema_encoding),
-            ("encoding", encoding),
-        ):
-            try:
-                value.encode("utf-8")
-            except UnicodeEncodeError as exc:
-                raise FoxgloveProtocolError(
-                    f"advertise {field} is not valid UTF-8"
-                ) from exc
-        seen_topics.add(topic)
-        seen_ids.add(channel_id)
-        channels.append({
-            "id": channel_id,
-            "topic": topic,
-            "schema_name": schema_name,
-            "schema_encoding": schema_encoding,
-            "message_encoding": encoding,
-            "schema": schema,
-        })
-    return channels
+    return [
+        _parse_channel(item, seen_topics, seen_ids) for item in raw_channels
+    ]
 
 
 def decode_message_data(payload):
