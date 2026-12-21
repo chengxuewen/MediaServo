@@ -17,12 +17,16 @@ where
 }
 
 fn default_probe(dir: &Path) -> Result<bool, String> {
-    match crate::translate::running_host_apps(&crate::translate::oxmgr_env(dir)) {
-        Ok(apps) => Ok(!apps.is_empty()),
-        Err(oxmgr_err) => match scan_proc_for_config(dir) {
-            Ok(Some(_)) => Ok(true),
-            Ok(None) => Ok(false),
-            Err(proc_err) => Err(format!(
+    let oxmgr = crate::translate::running_host_apps(&crate::translate::oxmgr_env(dir));
+    match scan_proc_for_config(dir) {
+        Ok(Some(_)) => Ok(true),
+        Ok(None) => match oxmgr {
+            Ok(apps) => Ok(!apps.is_empty()),
+            Err(_) => Ok(false),
+        },
+        Err(proc_err) => match oxmgr {
+            Ok(apps) => Ok(!apps.is_empty()),
+            Err(oxmgr_err) => Err(format!(
                 "cannot determine running state: oxmgr: {oxmgr_err}; process scan: {proc_err}"
             )),
         },
