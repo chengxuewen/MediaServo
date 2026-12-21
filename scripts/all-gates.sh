@@ -137,6 +137,7 @@ gate "host logging contract"      cargo test -p mediaservo-host --test logging_c
 gate "foxglove config"            cargo test -p mediaservo-host --test foxglove_config
 gate "host logging deterministic" cargo test -p mediaservo-host --test capturer_framebus --test capture_stats_baseline
 gate "host logging bin units"     cargo test -p mediaservo-host --bin host-capturer --bin host-streamer --bin host-diag --bin host-controller --bin host-emergency --bin host-recorder --bin host-agent --bin host-audio
+gate "host token acl preflight"   cargo test -p mediaservo-host --test token_cli --test doctor --test config_cli --test token_runtime_acl
 gate "server diag bin units"      cargo test -p mediaservo-server --no-default-features --bin server-diag
 gate "v1 fuzz (frame_v1)"         cargo test -p mediaservo-link --lib frame_v1
 gate "openapi validate"           target/debug/mediaservo-gates openapi

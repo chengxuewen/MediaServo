@@ -6,8 +6,9 @@
 //!
 //! Negatives: unknown role exit 2, missing signing.pem exit 1, missing required args exit 2.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use pkcs8::{DecodePrivateKey, EncodePublicKey};
 
@@ -41,6 +42,51 @@ fn decode_claims(path: &Path) -> Claims {
     let (_vk, token) =
         TokenFile::decode(&bytes).expect("token file decode should pass verification");
     token.verify(&_vk).expect("verify claims")
+}
+
+fn write_crafted_token(root: &Path, rel: &str, acl: NodeAcl, ttl: u64) -> PathBuf {
+    let pem = std::fs::read(root.join("etc/link/signing.pem")).expect("signing.pem");
+    let sk = Ed25519SigningKey::from_pem(&pem);
+    let dalek = ed25519_dalek::SigningKey::from_pkcs8_pem(&String::from_utf8_lossy(&pem))
+        .expect("pkcs8 key");
+    let token =
+        CapabilityToken::sign_with_wire_versions(&acl, ttl, &sk, vec![0, 1]).expect("sign token");
+    let vk_pem = dalek.verifying_key().to_public_key_pem(pkcs8::LineEnding::LF).expect("vk pem");
+    let vk = Ed25519VerifyingKey::from_pem(vk_pem.as_bytes());
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&path, TokenFile::encode(&token, &vk)).expect("write token");
+    path
+}
+
+fn legacy_pusher_acl(node: &str) -> NodeAcl {
+    let mut acl = NodeAcl::for_role(NodeId::new(node), Role::Pusher);
+    acl.publish_allow = vec!["camera/cam0".into()];
+    acl.subscribe_allow = vec!["camera/cam0".into(), "vision/cam0".into()];
+    acl
+}
+
+fn snapshot_link_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let link = root.join("etc/link");
+    let mut map = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(&link).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".token") || name == "signing.pem" {
+            map.insert(name, std::fs::read(e.path()).unwrap());
+        }
+    }
+    map
+}
+
+fn backup_dirs(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root.join("etc"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().unwrap_or_default().to_string_lossy().starts_with("link.bak-"))
+        .collect()
 }
 
 #[test]
@@ -529,4 +575,233 @@ fn renew_merges_current_role_defaults_and_preserves_custom_topics() {
     assert!(claims.acl.publish_allow.contains(&"custom/keep".to_string()));
     assert!(!claims.acl.publish_allow.iter().any(|p| p == "telemetry/camera/*"));
     assert!(claims.acl.can_publish(&FrameTopic::new("telemetry/video/cam0")));
+}
+
+#[test]
+fn legacy_camera_token_rewrites_to_video_raw() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+    let path = write_crafted_token(
+        root,
+        "etc/link/legacy-stream.token",
+        legacy_pusher_acl("host-streamer-legacy"),
+        3600,
+    );
+    let claims = decode_claims(&path);
+    let (plan, ttl) = mediaservo_host::link_tokens::plan_token_renewal(&claims);
+    assert!(plan.publish_changed && plan.subscribe_changed, "{plan:?}");
+    assert!(plan.publish_after.contains(&"video/raw/cam0".to_string()));
+    assert!(plan.subscribe_after.contains(&"video/raw/cam0".to_string()));
+    assert!(plan.subscribe_after.contains(&"vision/cam0".to_string()));
+    assert!(ttl > 0);
+    let out = host().arg("token").arg("renew").arg(root).output().expect("spawn renew");
+    assert!(out.status.success(), "renew failed: {}", String::from_utf8_lossy(&out.stderr));
+    let claims = decode_claims(&path);
+    assert!(claims.acl.publish_allow.contains(&"video/raw/cam0".to_string()));
+    assert!(claims.acl.subscribe_allow.contains(&"video/raw/cam0".to_string()));
+}
+
+#[test]
+fn fresh_token_renew_is_unchanged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+    let scan = mediaservo_host::link_tokens::scan_link_tokens(root, Some(&[])).unwrap();
+    assert!(scan.stale_unreferenced.is_empty(), "{scan:?}");
+    assert!(scan.invalid_unreferenced.is_empty(), "{scan:?}");
+    assert!(scan.fresh > 0, "{scan:?}");
+    let out = host().arg("token").arg("renew").arg(root).output().expect("spawn renew");
+    assert!(out.status.success(), "renew failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("0 renamed"), "renew should be idempotent: {stdout}");
+}
+
+#[test]
+fn renew_preserves_remaining_ttl() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+    let mut acl = NodeAcl::for_role(NodeId::new("host-capturer-cam0"), Role::Capture);
+    acl.publish_allow = vec!["camera/cam0".into()];
+    let path = write_crafted_token(root, "etc/link/cam0.token", acl, 3600);
+    let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let out = host().arg("token").arg("renew").arg(root).output().expect("spawn renew");
+    assert!(out.status.success(), "renew failed: {}", String::from_utf8_lossy(&out.stderr));
+    let claims = decode_claims(&path);
+    let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    assert!(
+        claims.exp <= before + 3600 + 60,
+        "renew must not extend short token to default 10y: exp={} now={}",
+        claims.exp,
+        after
+    );
+    assert!(
+        claims.exp > after + 3000,
+        "remaining TTL should be preserved: exp={} now={}",
+        claims.exp,
+        after
+    );
+}
+
+#[test]
+fn renew_backup_is_private_and_content_matches() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+    let _ = write_crafted_token(
+        root,
+        "etc/link/legacy-stream.token",
+        legacy_pusher_acl("host-streamer-legacy"),
+        3600,
+    );
+    let before = snapshot_link_files(root);
+    let out = host().arg("token").arg("renew").arg(root).output().expect("spawn renew");
+    assert!(out.status.success(), "renew failed: {}", String::from_utf8_lossy(&out.stderr));
+    let backups = backup_dirs(root);
+    assert_eq!(backups.len(), 1, "one backup dir expected: {backups:?}");
+    let backup = &backups[0];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(backup).unwrap().permissions().mode() & 0o777, 0o700);
+        for e in std::fs::read_dir(backup).unwrap().flatten() {
+            let mode = e.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "backup file must be private: {:?} mode={mode:o}",
+                e.path()
+            );
+        }
+    }
+    for (name, bytes) in &before {
+        let got = std::fs::read(backup.join(name)).expect("backup file present");
+        assert_eq!(&got, bytes, "backup content mismatch for {name}");
+    }
+}
+
+#[test]
+fn renew_failure_rolls_back_all_tokens() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+    let _ = write_crafted_token(
+        root,
+        "etc/link/legacy-stream.token",
+        legacy_pusher_acl("host-streamer-legacy"),
+        3600,
+    );
+    let before = snapshot_link_files(root);
+    let mut attempts = 0usize;
+    let result =
+        mediaservo_host::link_tokens::renew_link_tokens_with_writer(root, None, |path, data| {
+            attempts += 1;
+            if attempts == 2 {
+                Err(format!("injected write failure at {}", path.display()))
+            } else {
+                mediaservo_host::link_tokens::write_private_pem(path, data)
+                    .map_err(|e| format!("{}: {e}", path.display()))
+            }
+        });
+    assert!(result.is_err(), "injected failure must fail the renew");
+    let after = snapshot_link_files(root);
+    for (name, bytes) in &before {
+        assert_eq!(after.get(name), Some(bytes), "token {name} must be restored after rollback");
+    }
+    assert_eq!(backup_dirs(root).len(), 1, "backup retained for manual recovery");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let etc = root.join("etc");
+        if std::fs::metadata(&etc).unwrap().uid() != 0 {
+            let perms = std::fs::metadata(&etc).unwrap().permissions();
+            let orig = perms.mode() & 0o777;
+            std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let res = mediaservo_host::link_tokens::renew_link_tokens(root, None);
+            std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(orig)).unwrap();
+            assert!(res.is_err(), "backup creation failure must fail renew");
+            let after = snapshot_link_files(root);
+            for (name, bytes) in &before {
+                assert_eq!(
+                    after.get(name),
+                    Some(bytes),
+                    "token {name} unchanged on backup failure"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scan_classifies_referenced_vs_unreferenced_stale() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+    let referenced = write_crafted_token(
+        root,
+        "etc/link/ref-old-stream.token",
+        legacy_pusher_acl("host-streamer-ref"),
+        3600,
+    );
+    let _unreferenced = write_crafted_token(
+        root,
+        "etc/link/unref-old-stream.token",
+        legacy_pusher_acl("host-streamer-unref"),
+        3600,
+    );
+    let roster = vec![referenced.to_string_lossy().to_string()];
+    let scan = mediaservo_host::link_tokens::scan_link_tokens(root, Some(&roster)).unwrap();
+    assert_eq!(scan.stale_referenced.len(), 1, "{scan:?}");
+    assert!(scan.stale_referenced[0].file.ends_with("ref-old-stream.token"));
+    assert_eq!(scan.stale_unreferenced.len(), 1, "{scan:?}");
+    assert!(scan.stale_unreferenced[0].file.ends_with("unref-old-stream.token"));
+}
+
+#[test]
+fn link_check_flags_referenced_stale_and_passes_after_renew() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    init(root);
+    let _ = write_crafted_token(
+        root,
+        "etc/link/cam0-stream.token",
+        legacy_pusher_acl("host-streamer-cam0"),
+        3600,
+    );
+    let stale = host().arg("link").arg("check").arg(root).output().expect("spawn link check");
+    assert!(!stale.status.success(), "stale referenced token must fail link check");
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&stale.stdout),
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    assert!(out.contains("token renew"), "missing repair hint: {out}");
+    let renew = host().arg("token").arg("renew").arg(root).output().expect("spawn renew");
+    assert!(renew.status.success(), "renew failed: {}", String::from_utf8_lossy(&renew.stderr));
+    let ok = host().arg("link").arg("check").arg(root).output().expect("spawn link check");
+    assert!(
+        ok.status.success(),
+        "fresh tokens should pass link check: {}{}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("OK: link tokens fresh"));
+
+    // Unreferenced stale token is only WARN, not a failure.
+    let _ = write_crafted_token(
+        root,
+        "etc/link/unref-old-stream.token",
+        legacy_pusher_acl("host-streamer-unref"),
+        3600,
+    );
+    let warn = host().arg("link").arg("check").arg(root).output().expect("spawn link check");
+    assert!(
+        warn.status.success(),
+        "unreferenced stale token must not fail link check: {}{}",
+        String::from_utf8_lossy(&warn.stdout),
+        String::from_utf8_lossy(&warn.stderr)
+    );
+    assert!(String::from_utf8_lossy(&warn.stdout).contains("WARN: unreferenced stale token"));
 }

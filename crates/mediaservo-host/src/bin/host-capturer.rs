@@ -15,7 +15,7 @@ use mediaservo_common::path_safe;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use mediaservo_common::protocol::{CameraReason, CameraState, CameraStatus};
@@ -43,6 +43,18 @@ use mediaservo_media::pipeline::capture::{CaptureBackend, CaptureError};
 
 /// FrameMeta pixel format: 1 = I420 (D243 enum).
 const FORMAT_I420: u8 = 1;
+
+/// Permanent publish failure (e.g. token ACL denial): log once and let main exit non-zero.
+static FATAL_PUBLISH: AtomicBool = AtomicBool::new(false);
+
+async fn wait_fatal_publish() {
+    loop {
+        if FATAL_PUBLISH.load(Ordering::Acquire) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
 
 /// Default reconnect interval after capture failure (ms; applies when host.yaml `reconnect_ms` is unset).
 const DEFAULT_RECONNECT_MS: u64 = 5000;
@@ -198,6 +210,17 @@ fn publish_i420(
             ts_epoch_ns: 0,
         };
         if let Err(e) = bus.publish(base_topic, data, &meta) {
+            if mediaservo_host::link_tokens::is_fatal_link_open_error(&e) {
+                if !FATAL_PUBLISH.swap(true, Ordering::AcqRel) {
+                    tracing::error!(
+                        topic = %base_topic.as_str(),
+                        seq,
+                        error = %e,
+                        "publish v0 failed permanently — fix token ACL with `msrtc-host token renew <dir>`"
+                    );
+                }
+                return;
+            }
             tracing::error!(topic = %base_topic.as_str(), seq, "publish v0 failed: {e}");
         }
     }
@@ -231,12 +254,26 @@ fn publish_i420(
     let v1_topic = FrameTopic::new(v1_topic_name);
     // S3 v1 three-segment write: meta + MSF1 extension + payload, no join allocation.
     if let Err(e) = bus.publish_segments(&v1_topic, &[&ext, data], &meta) {
+        if mediaservo_host::link_tokens::is_fatal_link_open_error(&e) {
+            if !FATAL_PUBLISH.swap(true, Ordering::AcqRel) {
+                tracing::error!(
+                    topic = %v1_topic.as_str(),
+                    seq,
+                    error = %e,
+                    "publish v1 failed permanently — fix token ACL with `msrtc-host token renew <dir>`"
+                );
+            }
+            return;
+        }
         tracing::error!(topic = %v1_topic.as_str(), seq, "publish v1 failed: {e}");
     }
 }
 
 impl VideoSink<BoxVideoFrame> for FrameBusSink {
     fn on_frame(&self, frame: &BoxVideoFrame) -> Result<VideoSinkWants, MediaError> {
+        if FATAL_PUBLISH.load(Ordering::Acquire) {
+            return Ok(VideoSinkWants::default());
+        }
         let now = Instant::now();
         let capture_wait_ns = {
             let mut last = self.last_frame_at.lock().unwrap_or_else(|e| e.into_inner());
@@ -283,7 +320,19 @@ impl VideoSink<BoxVideoFrame> for FrameBusSink {
 /// others (Stream/Open/Format/Unsupported) → reconnect backoff (open() is idempotent, timestamp anchoring is
 /// not re-sampled — ts stays continuous across reconnects, Momus H1).
 fn publish_camera_status(status_pub: &StatusPublisher, status: CameraStatus) {
+    if FATAL_PUBLISH.load(Ordering::Acquire) {
+        return;
+    }
     if let Err(e) = status_pub.publish_if_changed(&status) {
+        if e.contains("acl denied") || e.contains("topic already has a publisher") {
+            if !FATAL_PUBLISH.swap(true, Ordering::AcqRel) {
+                tracing::error!(
+                    error = %e,
+                    "camera status publish failed permanently — fix token ACL with `msrtc-host token renew <dir>`"
+                );
+            }
+            return;
+        }
         tracing::warn!("camera status publish failed: {e}");
     }
 }
@@ -370,6 +419,9 @@ fn run_v4l2_capture(
     let mut healthy_since = Instant::now();
     let mut first_after_reconnect = true;
     loop {
+        if FATAL_PUBLISH.load(Ordering::Acquire) {
+            return;
+        }
         match backend.read_frame() {
             Ok(frame) => {
                 if healthy_since.elapsed() >= Duration::from_secs(10) {
@@ -389,6 +441,9 @@ fn run_v4l2_capture(
                     frame.ts_mono_ns,
                     &frame.data(),
                 );
+                if FATAL_PUBLISH.load(Ordering::Acquire) {
+                    return;
+                }
                 let publish_ns = publish_start.elapsed().as_nanos() as u64;
                 stats.record_frame(frame.capture_wait_ns, frame.convert_ns, publish_ns);
                 publish_camera_status(
@@ -673,7 +728,13 @@ async fn main() -> ExitCode {
                 cam.height,
                 cam.fps
             );
-            let exit = wait_for_shutdown().await;
+            let exit = tokio::select! {
+                exit = wait_for_shutdown() => exit,
+                _ = wait_fatal_publish() => {
+                    tracing::error!(topic = %topic.as_str(), "capturer: stopping after fatal publish error");
+                    ExitCode::from(1)
+                }
+            };
             reporter.abort();
             generator.stop();
             tracing::info!(topic = %topic.as_str(), "capturer stopped");
@@ -708,12 +769,13 @@ async fn main() -> ExitCode {
                 let capture_bus = bus.clone();
                 let capture_status = status_pub.clone();
                 let capture_keyframe = keyframe_signal.clone();
+                let capture_topic = topic.clone();
                 let (open_tx, open_rx) = tokio::sync::oneshot::channel();
                 std::thread::spawn(move || {
                     run_v4l2_capture(
                         backend,
                         capture_bus,
-                        topic.clone(),
+                        capture_topic,
                         legacy_v0,
                         reconnect_ms,
                         capture_stats,
@@ -725,9 +787,19 @@ async fn main() -> ExitCode {
                 let open_timeout = Duration::from_millis(args.open_timeout_ms);
                 let exit = tokio::select! {
                     _ = wait_for_shutdown() => ExitCode::from(0),
+                    _ = wait_fatal_publish() => {
+                        tracing::error!(topic = %topic.as_str(), "capturer: stopping after fatal publish error");
+                        ExitCode::from(1)
+                    }
                     opened = open_rx => {
                         if opened.is_ok() {
-                            wait_for_shutdown().await
+                            tokio::select! {
+                                exit = wait_for_shutdown() => exit,
+                                _ = wait_fatal_publish() => {
+                                    tracing::error!(topic = %topic.as_str(), "capturer: stopping after fatal publish error");
+                                    ExitCode::from(1)
+                                }
+                            }
                         } else {
                             tracing::error!("capturer: open worker exited before negotiating (FATAL)");
                             ExitCode::from(1)

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePublicKey};
+use mediaservo_host::link_tokens::write_private_pem;
 use mediaservo_link::{
     CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, FrameTopic, NodeAcl, NodeId, Role,
     TokenFile,
@@ -42,13 +43,13 @@ Subcommands:
   restart [<dir>]    full restart (re-apply after oxmgr stop)
   stop [<dir>]       stop all (oxmgr stop + delete)
   status [<dir>]     show process status table (oxmgr list filtered to the host namespace)
-  doctor [<dir>]     environment diagnostics (oxmgr/config/translate checks; exit code = failure count)
+  doctor [--fix] [<dir>]  environment diagnostics (oxmgr/config/translate/token ACL; exit code = failure count); --fix renews stale roster tokens only when stopped
   token issue --role R --node N [--topic T] --out O [<dir>]   issue a link capability token
   token --all [<dir>]  issue the standard token set (camera/stream/recorder/agent)
   link consumer add --name N --user U [--role R] [--wire 0,1] [--token P] [<dir>]  add a local-auth consumer drop-in
   link consumer list [<dir>]   list host.yaml + consumers.d consumers
   link consumer remove --name N [<dir>]   remove a drop-in consumer (and its token file)
-  link check [<dir>]           validate signing key / consumer users / token readability / socket dir
+  link check [<dir>]           validate signing key / consumer users / token readability + ACL freshness / socket dir
   startup on/off/status [<dir>]             boot autostart REGISTRATION only -- on/off never touch running processes (runtime: start/stop; Linux = systemd user unit)
   monit               open the oxmgr TUI (process monitoring/logs/restart — requires oxmgr on PATH)
   ps                  process list (oxmgr list — includes CPU/RAM/uptime columns)
@@ -380,6 +381,15 @@ fn cmd_init(args: &mut impl Iterator<Item = String>) -> i32 {
     // G1: issue the standard vehicle token set (idempotent — D-H10 fixed tokens, skip existing)
     if issue_all(&dir, DEFAULT_TOKEN_TTL_SECS) != 0 {
         return 1;
+    }
+    if let Ok(scan) = mediaservo_host::link_tokens::scan_link_tokens(&dir, Some(&[])) {
+        let n = scan.stale_unreferenced.len() + scan.invalid_unreferenced.len();
+        if n > 0 {
+            eprintln!(
+                "init: WARN: {n} stale link token(s) — run `msrtc-host token renew {}`",
+                dir.display()
+            );
+        }
     }
     0
 }
@@ -741,18 +751,6 @@ fn write_public_pem(path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
     }
     Ok(())
-}
-
-/// Write a credential file (private key / capability token) and set 0600 permissions.
-fn write_private_pem(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::File::create(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    f.write_all(data)
 }
 
 /// `host start [<dir>]` / `host apply [<dir>]` (shared implementation): route through the
@@ -1816,51 +1814,6 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
     }
 }
 
-/// `host token renew [<dir>]` — re-sign every existing `etc/link/*.token` against the
-/// CURRENT ACL matrix, keeping node id, role, custom topics and wire versions; the only
-/// directed rewrite is the telemetry rename (`stats/*` -> `telemetry/*`, ruling 33/35).
-/// Same signing key, fresh default TTL, per-token diff line, no dry-run (the operation is
-/// idempotent and the matrix is code — see PLAN §1.13).
-/// Directed topic rewrite used by `token renew` (PLAN framebus-topic-namespace §1.5).
-/// Side-aware and longest-prefix-first; anything not named here passes through untouched.
-fn rewrite_topic_pattern(pattern: &str, publish: bool) -> Option<String> {
-    let p = pattern;
-    // Exact dialect forms first (both the wildcard and the per-id shape).
-    if p == "camera/v1/*" {
-        return Some("video/raw/v1/*".into());
-    }
-    if let Some(rest) = p.strip_prefix("camera/v1/") {
-        return Some(format!("video/raw/v1/{rest}"));
-    }
-    // Old `video/*` split by side: publishers produce processed frames; subscribers
-    // want the whole pixel tree.
-    if p == "video/*" {
-        return Some(if publish { "video/proc/*".into() } else { "video/*".into() });
-    }
-    if let Some(rest) = p.strip_prefix("video/") {
-        // Already-migrated patterns must not be rewritten twice.
-        if p.starts_with("video/raw/") || p.starts_with("video/proc/") {
-            return None;
-        }
-        return Some(if publish { format!("video/proc/{rest}") } else { format!("video/{rest}") });
-    }
-    // Raw frames: `camera/<id>` and the `camera/*` wildcard.
-    if p == "camera/*" {
-        return Some("video/raw/*".into());
-    }
-    if let Some(rest) = p.strip_prefix("camera/") {
-        return Some(format!("video/raw/{rest}"));
-    }
-    // CC27: camera state topic rename (`telemetry/camera/<id>` -> `telemetry/video/<id>`).
-    if p == "telemetry/camera/*" {
-        return Some("telemetry/video/*".into());
-    }
-    if let Some(rest) = p.strip_prefix("telemetry/camera/") {
-        return Some(format!("telemetry/video/{rest}"));
-    }
-    None
-}
-
 fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
     let mut dir: Option<PathBuf> = None;
     for arg in args {
@@ -1877,173 +1830,26 @@ fn cmd_token_renew(args: &mut impl Iterator<Item = String>) -> i32 {
         dir = Some(PathBuf::from(arg));
     }
     let dir = dir.unwrap_or_else(|| PathBuf::from(".host"));
-    let link = dir.join("etc").join("link");
-    let pem_path = link.join("signing.pem");
-    let pem = match std::fs::read(&pem_path) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!(
-                "token: failed to read {}: {e} — run host init <dir> first",
-                pem_path.display()
-            );
-            return 1;
-        }
-    };
-    let dalek = match ed25519_dalek::SigningKey::from_pkcs8_pem(&String::from_utf8_lossy(&pem)) {
-        Ok(k) => k,
-        Err(e) => {
-            eprintln!("token: {} is not a valid Ed25519 private key: {e}", pem_path.display());
-            return 1;
-        }
-    };
-    let signing = Ed25519SigningKey::from_pem(&pem);
-    let vk_pem = match dalek.verifying_key().to_public_key_pem(LineEnding::LF) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("token: failed to export the verifying key: {e}");
-            return 1;
-        }
-    };
-    let vk = Ed25519VerifyingKey::from_pem(vk_pem.as_bytes());
-
-    let mut files: Vec<PathBuf> = match std::fs::read_dir(&link) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().map(|x| x == "token").unwrap_or(false))
-            .collect(),
-        Err(e) => {
-            eprintln!("token: cannot read {}: {e}", link.display());
-            return 1;
-        }
-    };
-    files.sort();
-    if files.is_empty() {
-        eprintln!("token: no *.token under {} — run host token issue --all first", link.display());
-        return 1;
-    }
-
-    let mut renamed = 0usize;
-    let mut unchanged = 0usize;
-    let mut failed = 0usize;
-    for path in files {
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("token: {}: {e}", path.display());
-                failed += 1;
-                continue;
-            }
-        };
-        let claims = match TokenFile::decode(&bytes).and_then(|(vk_in, token)| token.verify(&vk_in))
-        {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("token: {}: {e} (left untouched)", path.display());
-                failed += 1;
-                continue;
-            }
-        };
-        let mut acl = claims.acl.clone();
-        // Directed rewrites (PLAN framebus-topic-namespace §1.5). Two rules by design:
-        //  * side-aware — the same old pattern means different things on the two sides
-        //    (`video/*` published by a Processor is a *processed* stream, but subscribed by a
-        //    Recorder it must keep covering both stages);
-        //  * longest-prefix-first — `camera/v1/<id>` must be matched before `camera/*`, or the
-        //    generic rule would swallow it.
-        // Everything else (`diag/log/*`, `telemetry/*`, `control/*`, `status/*`, `perception/*`,
-        // `vision/*`) passes through untouched: `Logger` tokens must re-sign byte-identically.
-        let map = |patterns: &mut Vec<String>, publish: bool| -> bool {
-            let mut changed = false;
-            for p in patterns.iter_mut() {
-                if let Some(next) = rewrite_topic_pattern(p, publish)
-                    && next != *p
-                {
-                    *p = next;
-                    changed = true;
-                }
-            }
-            changed
-        };
-        // Legacy telemetry rename (ruling 33/35) still applies on both sides, and counts as a
-        // change like any other rewrite (otherwise `renew` reports "unchanged" for a token it did alter).
-        let mut legacy_changed = false;
-        for patterns in [&mut acl.publish_allow, &mut acl.subscribe_allow] {
-            for p in patterns.iter_mut() {
-                if p == "stats/*" {
-                    *p = "telemetry/*".to_string();
-                    legacy_changed = true;
-                }
-            }
-        }
-        let pub_rewritten = map(&mut acl.publish_allow, true) || legacy_changed;
-        let sub_rewritten = map(&mut acl.subscribe_allow, false);
-        // CC25: old tokens embedded their ACL at issue time; merge the current role
-        // default permissions while keeping custom topics (dedup, existing order first).
-        let base = NodeAcl::for_role(acl.node_id.clone(), acl.role);
-        let merge_into = |dst: &mut Vec<String>, src: &[String]| -> bool {
-            let mut changed = false;
-            for pat in src {
-                if !dst.iter().any(|p| p == pat) {
-                    dst.push(pat.clone());
-                    changed = true;
-                }
-            }
-            changed
-        };
-        let pub_merged = merge_into(&mut acl.publish_allow, &base.publish_allow);
-        let sub_merged = merge_into(&mut acl.subscribe_allow, &base.subscribe_allow);
-        let pub_changed = pub_rewritten || pub_merged;
-        let sub_changed = sub_rewritten || sub_merged;
-        let wire =
-            if claims.wire_versions.is_empty() { vec![0u8] } else { claims.wire_versions.clone() };
-        let token = match CapabilityToken::sign_with_wire_versions(
-            &acl,
-            DEFAULT_TOKEN_TTL_SECS,
-            &signing,
-            wire,
-        ) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("token: {}: signing failed: {e}", path.display());
-                failed += 1;
-                continue;
-            }
-        };
-        if let Err(e) = write_private_pem(&path, &TokenFile::encode(&token, &vk)) {
-            eprintln!("token: {}: {e}", path.display());
-            failed += 1;
-            continue;
-        }
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if pub_changed || sub_changed {
-            renamed += 1;
-            let mut what: Vec<&str> = Vec::new();
-            if pub_changed {
-                what.push("publish");
-            }
-            if sub_changed {
-                what.push("subscribe");
+    match mediaservo_host::link_tokens::renew_link_tokens(&dir, None) {
+        Ok(summary) => {
+            for line in &summary.lines {
+                println!("{line}");
             }
             println!(
-                "renewed {name}: {}/{} — patterns rewritten to the current tree ({})",
-                role_name(&acl.role),
-                acl.node_id.as_str(),
-                what.join("+")
+                "token renew: {} renamed, {} unchanged, {} failed (ttl=preserved)",
+                summary.renamed, summary.unchanged, summary.failed
             );
-        } else {
-            unchanged += 1;
+            println!("backup: {}", summary.backup_dir.display());
             println!(
-                "renewed {name}: {}/{} — unchanged",
-                role_name(&acl.role),
-                acl.node_id.as_str()
+                "restart required if host is running — run `msrtc-host stop <dir>` then `start`"
             );
+            0
+        }
+        Err(e) => {
+            eprintln!("token: {e}");
+            1
         }
     }
-    println!(
-        "token renew: {renamed} renamed, {unchanged} unchanged, {failed} failed (ttl={DEFAULT_TOKEN_TTL_SECS}s)"
-    );
-    if failed > 0 { 1 } else { 0 }
 }
 
 fn parse_role(s: &str) -> Result<Role, String> {
@@ -2423,6 +2229,47 @@ fn cmd_link_check(args: &mut impl Iterator<Item = String>) -> i32 {
             }
         }
     }
+    match mediaservo_host::link_tokens::roster_token_paths(&dir) {
+        Ok(roster) => match mediaservo_host::link_tokens::scan_link_tokens(&dir, Some(&roster)) {
+            Ok(scan) => {
+                if scan.has_referenced_issues() {
+                    for s in &scan.stale_referenced {
+                        eprintln!(
+                            "FAIL: {} token ACL stale (role/node; publish/subscribe/legacy rewrite needed) — run: msrtc-host token renew {}",
+                            s.file,
+                            dir.display()
+                        );
+                        fails += 1;
+                    }
+                    for inv in &scan.invalid_referenced {
+                        eprintln!(
+                            "FAIL: {} token invalid: {} — run: msrtc-host token renew {}",
+                            inv.file,
+                            inv.error,
+                            dir.display()
+                        );
+                        fails += 1;
+                    }
+                } else {
+                    println!("OK: link tokens fresh ({} checked)", scan.total);
+                }
+                for s in &scan.stale_unreferenced {
+                    println!(
+                        "WARN: unreferenced stale token {} — token renew will rewrite it",
+                        s.file
+                    );
+                }
+                for inv in &scan.invalid_unreferenced {
+                    println!("WARN: unreferenced invalid token {}: {}", inv.file, inv.error);
+                }
+            }
+            Err(e) => {
+                eprintln!("FAIL: link token scan failed: {e}");
+                fails += 1;
+            }
+        },
+        Err(e) => println!("NOTE: token ACL check skipped (config/roster unavailable: {e})"),
+    }
     let run = dir.join("run");
     if run.is_dir() {
         println!("OK: run dir {}", run.display());
@@ -2455,8 +2302,111 @@ fn check_user(_user: &str) -> i32 {
     0
 }
 
+fn doctor_token_check(dir: &Path, fix: bool) -> i32 {
+    let roster = match mediaservo_host::link_tokens::roster_token_paths(dir) {
+        Ok(roster) => roster,
+        Err(e) => {
+            println!("[info] token ACL check skipped (config/roster unavailable: {e})");
+            return 0;
+        }
+    };
+    let mut scan = match mediaservo_host::link_tokens::scan_link_tokens(dir, Some(&roster)) {
+        Ok(scan) => scan,
+        Err(e) => {
+            println!("[fail] link token scan failed: {e}");
+            return 1;
+        }
+    };
+    let mut failed = 0;
+    if fix {
+        match mediaservo_host::host_state::host_instance_running(dir) {
+            Ok(false) => {
+                if scan.has_referenced_issues() {
+                    match mediaservo_host::link_tokens::renew_link_tokens(dir, Some(&roster)) {
+                        Ok(summary) => {
+                            for line in &summary.lines {
+                                println!("{line}");
+                            }
+                            println!(
+                                "token renew: {} renamed, {} unchanged, {} failed (ttl=preserved)",
+                                summary.renamed, summary.unchanged, summary.failed
+                            );
+                            println!("backup: {}", summary.backup_dir.display());
+                            scan = match mediaservo_host::link_tokens::scan_link_tokens(
+                                dir,
+                                Some(&roster),
+                            ) {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    println!("[fail] link token re-scan failed: {e}");
+                                    return failed + 1;
+                                }
+                            };
+                        }
+                        Err(e) => {
+                            println!("[fail] token fix failed: {e}");
+                            failed += 1;
+                        }
+                    }
+                }
+            }
+            Ok(true) => {
+                println!(
+                    "[fail] host is running — run msrtc-host stop {}, then doctor --fix, then start",
+                    dir.display()
+                );
+                failed += 1;
+            }
+            Err(e) => {
+                println!(
+                    "[fail] host is running (or cannot confirm stopped): {e} — run msrtc-host stop {}, then doctor --fix, then start",
+                    dir.display()
+                );
+                failed += 1;
+            }
+        }
+    }
+    if scan.has_referenced_issues() {
+        println!("[fail] link token ACL stale:");
+        for s in &scan.invalid_referenced {
+            println!("  {}: invalid: {}", s.file, s.error);
+        }
+        for s in &scan.stale_referenced {
+            let mut what: Vec<&str> = Vec::new();
+            if s.plan.publish_changed {
+                what.push("publish");
+            }
+            if s.plan.subscribe_changed {
+                what.push("subscribe");
+            }
+            println!("  {}: {}/{} — {} rewrite needed", s.file, s.role, s.node_id, what.join("+"));
+        }
+        println!("  fix: `msrtc-host token renew {}`", dir.display());
+        failed += 1;
+    } else {
+        println!("[ok] link token ACL fresh ({} checked)", scan.total);
+    }
+    for s in &scan.stale_unreferenced {
+        println!("[warn] unreferenced stale token {} — token renew will rewrite it", s.file);
+    }
+    for inv in &scan.invalid_unreferenced {
+        println!("[warn] unreferenced invalid token {}: {}", inv.file, inv.error);
+    }
+    failed
+}
+
 fn cmd_doctor(args: &mut impl Iterator<Item = String>) -> i32 {
-    let dir = match parse_dir(args) {
+    let mut fix = false;
+    let mut rest = Vec::new();
+    for arg in args {
+        if arg == "--fix" {
+            fix = true;
+        } else {
+            rest.push(arg);
+        }
+    }
+    let mut rest = rest.into_iter();
+    let dir = match parse_dir(&mut rest) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
@@ -2522,6 +2472,7 @@ fn cmd_doctor(args: &mut impl Iterator<Item = String>) -> i32 {
             failed += 1;
         }
     }
+    failed += doctor_token_check(&dir, fix);
     // (4) T1-c SHM drift sentinel — [warn] line only, never enters the failed count
     // (residue is a hygiene signal, not a config/executability failure).
     let live =
@@ -4755,55 +4706,6 @@ mod s1_startup_gate_tests {
             assert_eq!(argv[0], "--user");
             assert_eq!(argv[1], verb);
         }
-    }
-}
-
-#[cfg(test)]
-mod topic_rewrite {
-    //! Pins the `token renew` directed rewrite (PLAN framebus-topic-namespace §1.5).
-    //! Calls the production function directly — a copy would let the two drift apart.
-    use super::rewrite_topic_pattern as rewrite;
-
-    #[test]
-    fn raw_frames_move_to_the_raw_stage() {
-        assert_eq!(rewrite("camera/*", true).unwrap(), "video/raw/*");
-        assert_eq!(rewrite("camera/cam0", true).unwrap(), "video/raw/cam0");
-        assert_eq!(rewrite("camera/cam0", false).unwrap(), "video/raw/cam0");
-    }
-
-    #[test]
-    fn dialect_is_matched_before_the_generic_rule() {
-        // Longest prefix first: if `camera/*` won, this would become `video/raw/v1/*` incorrectly
-        // shaped (v1 in the middle of the source id).
-        assert_eq!(rewrite("camera/v1/cam0", true).unwrap(), "video/raw/v1/cam0");
-        assert_eq!(rewrite("camera/v1/*", true).unwrap(), "video/raw/v1/*");
-    }
-
-    #[test]
-    fn publisher_and_subscriber_disagree_on_video() {
-        // A processor publishing `video/*` produced processed frames...
-        assert_eq!(rewrite("video/*", true).unwrap(), "video/proc/*");
-        // ...but a recorder subscribing it must still cover both stages.
-        assert_eq!(rewrite("video/*", false).unwrap(), "video/*");
-        assert_eq!(rewrite("video/stitched", true).unwrap(), "video/proc/stitched");
-        assert_eq!(rewrite("video/stitched", false).unwrap(), "video/stitched");
-    }
-
-    #[test]
-    fn non_pixel_patterns_pass_through_untouched() {
-        for p in
-            ["diag/log/*", "telemetry/*", "control/cmd", "status/*", "perception/*", "vision/*"]
-        {
-            assert_eq!(rewrite(p, true), None, "{p} must not be rewritten (publish)");
-            assert_eq!(rewrite(p, false), None, "{p} must not be rewritten (subscribe)");
-        }
-    }
-
-    #[test]
-    fn already_migrated_patterns_are_idempotent() {
-        assert_eq!(rewrite("video/raw/*", true), None);
-        assert_eq!(rewrite("video/proc/*", true), None);
-        assert_eq!(rewrite("video/raw/cam0", false), None);
     }
 }
 

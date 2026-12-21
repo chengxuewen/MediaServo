@@ -81,16 +81,11 @@ fn parse_publish_mode(v: &str) -> Result<mediaservo_field::PublishMode, String> 
     match v {
         "always" => Ok(mediaservo_field::PublishMode::Always),
         "on_demand" => Ok(mediaservo_field::PublishMode::OnDemand),
-        other => Err(format!(
-            "--publish-mode={other} illegal (legal: always|on_demand)"
-        )),
+        other => Err(format!("--publish-mode={other} illegal (legal: always|on_demand)")),
     }
 }
 
-fn outbound_counters(
-    session: &mediaservo_field::PushSession,
-    track_id: &str,
-) -> (u32, u32) {
+fn outbound_counters(session: &mediaservo_field::PushSession, track_id: &str) -> (u32, u32) {
     use mediaservo_webrtc::traits::PeerConnectionApi;
     let Some(pc) = session.peer_connection() else {
         return (0, 0);
@@ -685,15 +680,37 @@ async fn main() -> ExitCode {
         }
     };
     let topic = FrameTopic::new(format!("video/raw/{}", cam.id));
-    // D-H14 order-agnostic + SystemInFlux residue tolerance: subscription failure (capturer started
-    // later / SHM-residue transient) retries every 3s up to 10 times (30s) — a single failure exiting would get oxmgr restarts driven to errored (PIT)
+    // D-H14 order-agnostic + SystemInFlux residue tolerance: only transient failures retry
+    // (capturer-late / SHM residue), bounded to 10 attempts (30s). Permanent ACL/config errors
+    // exit immediately with one actionable diagnostic instead of spinning and flooding logs.
+    let mut attempts = 0u32;
     let frames = loop {
         match bus.subscribe(&topic) {
             Ok(f) => break f,
+            Err(e) if mediaservo_host::link_tokens::is_fatal_link_open_error(&e) => {
+                tracing::error!(
+                    topic = %topic.as_str(),
+                    error = %e,
+                    "streamer: FrameBus subscribe failed permanently — fix token ACL with `msrtc-host token renew <dir>`"
+                );
+                return ExitCode::from(1);
+            }
             Err(e) => {
+                attempts += 1;
+                if attempts >= 10 {
+                    tracing::error!(
+                        topic = %topic.as_str(),
+                        error = %e,
+                        attempts,
+                        "streamer: FrameBus subscribe failed after bounded retries — exiting"
+                    );
+                    return ExitCode::from(1);
+                }
                 tracing::warn!(
-                    "streamer: subscribe {} failed (retry in 3s — capturer-late/SHM-residue tolerance): {e}",
-                    topic.as_str()
+                    topic = %topic.as_str(),
+                    attempts,
+                    error = %e,
+                    "streamer: subscribe failed transiently (retry in 3s — capturer-late/SHM-residue tolerance)"
                 );
                 std::thread::sleep(std::time::Duration::from_secs(3));
             }

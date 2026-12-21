@@ -10,7 +10,8 @@
 #   local_port: 17980                    # local gateway port
 
 # -- wire: window multi-publish (PLAN §1.9.5) ---------------------------------
-# v1 era default: publishers emit camera/<id> (v0) and camera/v1/<id> (v1).
+# v1 era default: publishers emit video/raw/<id> (v0) and
+# video/raw/v1/<id> (v1).
 # Set legacy_v0: false to publish v1 only (early v0 retirement / rollback).
 # wire:
 #   legacy_v0: true

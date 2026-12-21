@@ -126,6 +126,25 @@ teams); for development process details, consult git log directly. Newest versio
   first-boot init on `etc/diag-capture.key` now accepts the existing
   service-user-owned key (mode 0600 still enforced), so `docker compose
   down -> up` and restarts keep starting instead of failing on owner mismatch.
+- **Host stale FrameBus token ACL detection and repair**: `msrtc-host link
+  check` / `doctor` now report stale or invalid tokens referenced by the current
+  host roster (old `camera/*` topics / legacy grants) with the `token renew`
+  repair command; unreferenced tokens are WARN-only and never block startup.
+  `msrtc-host start/apply/restart` refuses stale roster tokens before any
+  teardown/NoOp short-circuit, including when config is unchanged and old
+  processes are alive.
+- **Host `token renew` and `doctor --fix` safety**: renew backs up
+  `etc/link/*.token` + `signing.pem` to a 0700 directory with 0600 files before
+  writing, preserves remaining TTL for still-valid tokens, and rolls back all
+  originals on a mid-write failure. `doctor --fix` refuses while the host is
+  running or its state cannot be confirmed, and only repairs roster-referenced
+  tokens when stopped (stop -> doctor --fix -> start).
+- **Host streamer/capturer ACL-denied fast-fail**: permanent link errors
+  (`AclDenied`, `Token`, `TopicConflict`, `IncompatibleTypes`) now log one
+  actionable error naming `token renew` and exit non-zero instead of retrying
+  forever or flooding `ACL deny publish` logs; transient SystemInFlux retries
+  are bounded. Also corrected the `host.yaml.template` `wire:` comment to the
+  `video/raw/<id>` topic namespace.
 
 ## v0.1.6 (2026-12-14) — FrameBus topic namespace
 ### Fixed

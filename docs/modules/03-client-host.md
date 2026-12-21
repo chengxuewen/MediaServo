@@ -136,3 +136,25 @@ decoded-frame callback). There is **no in-band clock-offset correction**.
   encoding/sending media, keeping the PeerConnection/Producer warm; media resumes
   on consumer demand with an IDR keyframe. host-streamer exposes state via
   `ON_DEMAND_STATE` stderr lines.
+
+## Host link token ACL lifecycle (upgrade / troubleshooting)
+
+- Capability tokens in `etc/link/*.token` embed the FrameBus topic ACL. After a
+  topic-namespace or ACL matrix change, old tokens must be re-signed:
+  `mediaservo-host token renew <dir>` (backs up `*.token` + `signing.pem` to
+  `etc/link.bak-<UTC>` with directory 0700 / files 0600, preserves remaining
+  TTL for still-valid tokens, and rolls back all originals on a mid-write
+  failure).
+- Self-checks: `mediaservo-host link check <dir>` and `mediaservo-host doctor <dir>` fail
+  when a token referenced by the current host roster (`etc/host.yaml` rendered
+  oxfile) is stale or invalid; unreferenced tokens only print WARN. `doctor
+  --fix <dir>` repairs roster tokens only when the host is stopped (stop ->
+  doctor --fix -> start); it refuses while the instance is running or the
+  running state cannot be confirmed. `token renew` prints a restart reminder
+  because running processes read tokens at startup.
+- Symptom of stale tokens: `host-streamer` logs `subscribe video/raw/<id> failed
+  ... allowed: camera/...`, server `/api/admin/sfu/stats` shows 0 video
+  producers, Monitor “Select streams” is empty and Web UI cannot play;
+  capturers may show `publish v0/v1 failed: acl denied` log floods and high CPU.
+  Modern streamer/capturer processes now exit non-zero with a single
+  `token renew` hint instead of retrying endlessly.

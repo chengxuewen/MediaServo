@@ -13,6 +13,10 @@ pub mod control;
 pub mod controller;
 /// Emergency-stop plane (Task F2): e-stop actuator latch + strong audit.
 pub mod emergency;
+/// Host instance running-state probe (single authoritative entry).
+pub mod host_state;
+/// Link capability token ACL planning, scanning, renewal and error classification.
+pub mod link_tokens;
 /// host.yaml -> oxfile.toml translator (Task A2).
 pub mod translate;
 
@@ -43,13 +47,13 @@ pub fn init_logging(role: &str) -> Option<crate::tee_install::TeeHandle> {
 }
 /// Device identity identity.json generation/loading (Task G4, D-H13).
 pub mod conflict;
-/// Shared residue classification, owner-state probe and safe termination.
-pub mod residue;
 /// host-agent signaling gateway (Task D1).
 pub mod gateway;
+pub mod identity;
 /// Frozen ON_DEMAND_STATE stderr line schema.
 pub mod on_demand_state;
-pub mod identity;
+/// Shared residue classification, owner-state probe and safe termination.
+pub mod residue;
 
 /// Topology monitoring (Task E1: declarative expectation vs discovered reality).
 pub mod monitor;

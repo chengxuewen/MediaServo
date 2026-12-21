@@ -55,6 +55,28 @@ systemd service control (host binary name follows the configured brand):
 
 The Host reads `host.conf` as YAML with serde defaults; there is no automatic schema migration chain today. Remotes receive update packages through the deployment/packaging flow.
 
+### Host link token ACL migration (topic namespace upgrades)
+
+```
+1. systemctl stop <host-unit>   # or: mediaservo-host stop <dir>
+2. mediaservo-host link check <dir>  # or mediaservo-host doctor <dir>; stale roster tokens are FAIL with the repair command
+3. mediaservo-host doctor --fix <dir>  # stopped-only: backs up etc/link (0700/0600), renews roster tokens, preserves TTL, rolls back on failure
+   # equivalently for a full-directory migration: mediaservo-host token renew <dir>
+4. systemctl start <host-unit>  # or: mediaservo-host start <dir>; restart is required because processes read tokens at startup
+5. mediaservo-host link check <dir>  # expect OK: link tokens fresh
+```
+
+- `start` / `apply` / `restart` refuse stale roster tokens even when `host.yaml`
+  is unchanged and old processes are still alive; running processes keep their
+  old token until restarted. `token renew` prints `restart required` for that
+  reason. Unreferenced tokens in `etc/link` (old streams/external nodes) are
+  reported WARN only and never block host startup; `doctor --fix` does not touch
+  them.
+- Symptom if skipped: streamer `subscribe video/raw/<id> failed ... allowed:
+  camera/...`, capturer `publish ... acl denied` log flood/high CPU, server
+  `/api/admin/sfu/stats` 0 video producers, Monitor stream picker empty / Web UI
+  cannot play.
+
 ## Container Image Upgrade (Server, Docker)
 
 > Related: C13 (Server container), D208 (build optimization), PIT-39 (smoke gate) | Created per doc-audit M6

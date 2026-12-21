@@ -324,6 +324,32 @@ inspect` output + `docker compose config` result → hand to the delivering
 engineering team. Do **not** edit files inside the container on site (change
 configuration via the admin UI, or edit inside the volume and recreate).
 
+## Host FrameBus token ACL operations (troubleshoot and repair)
+
+- Checks: `msrtc-host link check <dir>` and `msrtc-host doctor <dir>` validate
+  signing-key permissions, consumer tokens, and roster-referenced token ACL
+  freshness. Stale/invalid roster tokens are FAIL and print `msrtc-host token
+  renew <dir>`; unreferenced `etc/link/*.token` files are WARN only and do not
+  block startup.
+- Repair: stop the host, then `msrtc-host doctor --fix <dir>` (repairs only
+  roster-referenced tokens; backs up `etc/link` to `etc/link.bak-<UTC>` with
+  directory 0700 and files 0600; preserves remaining TTL for valid tokens;
+  restores all originals if a write fails), then start the host. `doctor --fix`
+  refuses while the instance is running or its running state cannot be
+  confirmed; use `msrtc-host stop <dir>` first. Restart is required because
+  running processes load tokens once at startup; `token renew` prints this
+  reminder.
+- Troubleshooting symptoms: Monitor “Select streams” empty / Web UI cannot play
+  and server `/api/admin/sfu/stats` shows zero video producers with streamer
+  logs `subscribe video/raw/<id> failed ... allowed: camera/...`; capturer logs
+  repeating `publish v0/v1 failed: acl denied` and high CPU (`ACL deny publish`
+  log flood). Modern streamer/capturer exit non-zero with a single `token renew`
+  hint instead of retrying without bound. After repair verify `link check`
+  passes and server `list_producers` shows the stream producer.
+- Backup hygiene: `etc/link.bak-*` and `signing.pem` contain credentials/private
+  keys; keep them owner-only (0700/0600), do not commit them, and delete old
+  backups after verification.
+
 ## On-demand publishing operations (troubleshoot and rollback)
 
 - Day-2 state observation: `/api/admin/sfu/stats` fields `producer_exists`,

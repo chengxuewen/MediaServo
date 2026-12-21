@@ -132,6 +132,42 @@ pub fn execute_with_liveness(
             return Ok(Outcome::Refused { reason: format!("host.yaml parse failed: {e}") });
         }
     };
+    // Token ACL pre-check runs BEFORE the NoOp short-circuit: stale roster tokens must be
+    // refused even when the config fingerprint matches and the old processes are alive.
+    let cfg_str = match std::str::from_utf8(&bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            return Ok(Outcome::Refused { reason: format!("host.yaml is not valid utf-8: {e}") });
+        }
+    };
+    let roster = match crate::translate::to_oxfile_in_dir(cfg_str, dir) {
+        Ok(r) => r.tokens,
+        Err(e) => return Ok(Outcome::Refused { reason: e }),
+    };
+    match crate::link_tokens::scan_link_tokens(dir, Some(&roster)) {
+        Ok(scan) if scan.has_referenced_issues() => {
+            let mut details: Vec<String> = Vec::new();
+            for s in &scan.stale_referenced {
+                details.push(format!("{} ({}/{} stale ACL)", s.file, s.role, s.node_id));
+            }
+            for inv in &scan.invalid_referenced {
+                details.push(format!("{} (invalid: {})", inv.file, inv.error));
+            }
+            return Ok(Outcome::Refused {
+                reason: format!(
+                    "token pre-check (ACL): stale link token(s): {} — run `msrtc-host token renew {}`",
+                    details.join(", "),
+                    dir.display()
+                ),
+            });
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return Ok(Outcome::Refused {
+                reason: format!("token pre-check (ACL): scan failed: {e}"),
+            });
+        }
+    }
     let mut led = Ledger::load(dir);
     let pending_mismatch = led.pending_apply.as_ref().is_some_and(|p| p.hash != hash);
     let running_match = led.running.as_ref().is_some_and(|r| r.hash == hash);
@@ -1164,5 +1200,60 @@ mod tests {
         assert!(!gate_needs_reconcile(&led, &hash)); // matching pending = fast path's business
         led.pending_apply = Some(PendingApply { hash: "stale".to_string(), at: now_rfc3339() });
         assert!(gate_needs_reconcile(&led, &hash)); // mismatch => execute's in-lock check fires
+    }
+
+    #[test]
+    fn token_stale_refused_before_noop() {
+        use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
+        use mediaservo_link::{
+            CapabilityToken, Ed25519SigningKey, Ed25519VerifyingKey, NodeAcl, NodeId, Role,
+            TokenFile,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("etc/link")).unwrap();
+        let cfg = "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\nstreams:\n  - id: \"cam0\"\n    source: \"cam0\"\n";
+        std::fs::write(dir.join("etc/host.yaml"), cfg).unwrap();
+        let signing = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+        let pem = signing.to_pkcs8_pem(pkcs8::LineEnding::LF).unwrap();
+        std::fs::write(dir.join("etc/link/signing.pem"), pem.as_bytes()).unwrap();
+        let token_sk = Ed25519SigningKey::from_pem(pem.as_bytes());
+        let vk_pem = signing.verifying_key().to_public_key_pem(pkcs8::LineEnding::LF).unwrap();
+        let vk = Ed25519VerifyingKey::from_pem(vk_pem.as_bytes());
+        let roster = crate::link_tokens::roster_token_paths(dir).unwrap();
+        assert!(!roster.is_empty(), "roster must contain tokens");
+        let token_path = std::path::PathBuf::from(
+            roster
+                .iter()
+                .find(|p| p.ends_with("cam0-stream.token"))
+                .cloned()
+                .unwrap_or_else(|| roster[0].clone()),
+        );
+        let mut acl = NodeAcl::for_role(NodeId::new("host-streamer-cam0"), Role::Pusher);
+        acl.publish_allow = vec!["camera/cam0".into()];
+        acl.subscribe_allow = vec!["camera/cam0".into()];
+        let tok =
+            CapabilityToken::sign_with_wire_versions(&acl, 3600, &token_sk, vec![0, 1]).unwrap();
+        std::fs::write(&token_path, TokenFile::encode(&tok, &vk)).unwrap();
+        let hash = static_config_hash(cfg).unwrap();
+        let led = Ledger {
+            running: Some(Running { hash, at: now_rfc3339(), origin: "cli".into(), actor: None }),
+            ..Ledger::default()
+        };
+        led.save(dir).unwrap();
+        let opts = ExecuteOpts { origin: "local", actor: None };
+        let out =
+            execute_with_liveness(dir, Topology::CliRun, false, &opts, &|_, _, _| true).unwrap();
+        match &out {
+            Outcome::Refused { reason } => {
+                assert!(reason.contains("token pre-check (ACL)"), "reason={reason}");
+                assert!(reason.contains("token renew"), "reason={reason}");
+            }
+            other => panic!("expected Refused before NoOp, got {other:?}"),
+        }
+        crate::link_tokens::renew_link_tokens(dir, Some(&roster)).unwrap();
+        let after =
+            execute_with_liveness(dir, Topology::CliRun, false, &opts, &|_, _, _| true).unwrap();
+        assert!(matches!(after, Outcome::NoOp { .. }), "fresh tokens should NoOp: {after:?}");
     }
 }
