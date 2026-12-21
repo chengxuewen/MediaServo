@@ -140,7 +140,8 @@ control:
 #   # Optional live Foxglove WebSocket bridge (unified-logging Phase 5).
 #   # Requires diag.enabled: true (host-diag hosts the bridge). Default off;
 #   # bind_host must be a numeric IPv4/IPv6 (127.0.0.1 default; LAN IP only
-#   # on a trusted network -- no auth/TLS).
+#   # on a trusted network -- no auth/TLS). For remote agent reads keep
+#   # loopback and use an SSH tunnel (local-mcap read_live); do not expose it.
 #   foxglove_bridge:
 #     enabled: false
 #     bind_host: 127.0.0.1

@@ -329,6 +329,19 @@ the same payload and `log_time` as the mcap slice written at the same point.
   logs an outbox-full INFO once per throttle window). Publishing is
   non-blocking for the recorder; a healthy client continues to receive fresh
   messages while a slow client is connected.
+- **Agent live read (`local-mcap` MCP)**: the same bridge can be read by the
+  `local-mcap` MCP tools `list_live_channels(endpoint?)` and
+  `read_live(topics, endpoint?, duration_ms=2000, limit=200, min_level?)`
+  over an SSH-forwarded loopback endpoint configured by
+  `MEDIASERVO_FOXGLOVE_LIVE_ENDPOINTS=name=ws://127.0.0.1:<port>[,...]`
+  (only loopback URLs; default single endpoint if unnamed; restart MCP after
+  env changes). Reads are bounded: `topics` required, `duration_ms<=10000`,
+  `limit<=5000`, 1 MiB per message, 4 MiB total output; `/diag/log`
+  `min_level` maps 1=debug/trace, 2=info, 3=warn, 4=error, 5=fatal and never
+  filters level=0 plain text. Messages return `channel_id/topic/log_time_ns/
+  payload` (no `publish_time_ns`; Foxglove messageData has one timestamp).
+  Non-loopback/malformed endpoints are rejected without writes; remote sealed
+  slices stay on the SSH file-copy path (`scp`/`sftp`, not `.tmp`).
 - **Verification**: quick unit/config tests run via `cargo test -p
   mediaservo-diag --lib foxglove_bridge`, `cargo test -p mediaservo-host
   --bin host-diag`, and `--test foxglove_config`; full-lane `cargo test -p
@@ -339,8 +352,10 @@ the same payload and `log_time` as the mcap slice written at the same point.
   isolated project-local iceoryx2 bus (`config/iceoryx2.toml` `root-path`/
   `prefix` under the script temp dir, so it never touches a live host
   instance's SHM services). Server profile is covered by
-  `scripts/e2e-foxglove-bridge-server.sh`. Real Foxglove Studio acceptance is
-  recorded separately (O-4).
+  `scripts/e2e-foxglove-bridge-server.sh`; `scripts/e2e-foxglove-live-mcp.sh`
+  drives real host-diag + local-mcap live MCP tools (8 channels/schema/bounded
+  read/limit/errors), and `mcp-selftest-mcap` covers the mock/edge/contract
+  cases. Real Foxglove Studio acceptance is recorded separately (O-4).
 
 ## Change discipline
 

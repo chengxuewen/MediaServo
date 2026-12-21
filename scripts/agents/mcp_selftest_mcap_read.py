@@ -16,9 +16,11 @@ def check_protocol(ctx):
     expected_tools = {
         "list_roots", "list_slices", "describe_slice",
         "read_messages", "write_slice", "verify_slice",
+        "list_live_channels", "read_live",
     }
-    check("1 tools/list 6 tools", set(names) == expected_tools and len(names) == 6, names)
+    check("1 tools/list 8 tools", set(names) == expected_tools and len(names) == 8, names)
     by_name = {tool["name"]: tool for tool in listed}
+    read_live_schema = by_name["read_live"]["inputSchema"]
     check(
         "1 tool input schemas",
         set(by_name["describe_slice"]["inputSchema"].get("properties", {})) == {"path"}
@@ -27,6 +29,11 @@ def check_protocol(ctx):
         == {"path", "topics", "start_time_ns", "end_time_ns", "limit"}
         and set(by_name["write_slice"]["inputSchema"].get("properties", {}))
         == {"path", "channels", "messages", "options"}
+        and set(by_name["list_live_channels"]["inputSchema"].get("properties", {}))
+        == {"endpoint"}
+        and set(read_live_schema.get("properties", {}))
+        == {"topics", "endpoint", "duration_ms", "limit", "min_level"}
+        and "topics" in read_live_schema.get("required", [])
         and "properties" in by_name["list_roots"]["inputSchema"]
         and "properties" in by_name["list_slices"]["inputSchema"],
         "schema mismatch",

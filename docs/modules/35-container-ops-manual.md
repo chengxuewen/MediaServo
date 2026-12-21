@@ -375,3 +375,22 @@ configuration via the admin UI, or edit inside the volume and recreate).
   direct server-diag records with `failed: invalid config`).
 - Rollback: set `foxglove_bridge.enabled: false` (and opt-in flags false) in
   `server.yaml`, restart server-diag; no MCAP recorder format changes.
+- Agent remote debug (local-mcap MCP): use loopback bridge + SSH local forward
+  (`ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 -p 2222 mediaservo@<server>`) and
+  set `MEDIASERVO_FOXGLOVE_LIVE_ENDPOINTS=server=ws://127.0.0.1:18765` before
+  starting the MCP server (multi-target: comma-separated `name=url`; only
+  loopback URLs accepted; restart MCP after env changes). Cross-host targets
+  use one forward per target (`ProxyJump` if needed); never expose the bridge
+  on a non-loopback bind just for agent access. The local forwarded port is
+  reachable by local users/processes: use on a single-user trusted host or an
+  isolated environment.
+- Forensics slices: `scp`/`sftp` (no `rsync` in the runtime image) only sealed
+  `.mcap` files for the needed window into a private cache (`0700` dirs, `0600`
+  files) and add it via `MEDIASERVO_MCAP_ROOTS`; never copy `.tmp`; clean the
+  cache per retention policy. Do not read live logs from `.tmp`.
+- Host-side enable/disable is a struct-tier change: stop → apply/restart diag
+  in a maintenance window (interrupts diag-related processes); rollback =
+  `enabled: false` then apply/restart. Host live e2e:
+  `bash scripts/e2e-foxglove-live-mcp.sh` (full gate) plus
+  `scripts/e2e-foxglove-bridge.sh`; MCP live selftest runs in the quick
+  `mcp mcap selftest` gate.

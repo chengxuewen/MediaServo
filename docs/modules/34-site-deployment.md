@@ -425,3 +425,31 @@ and open it in the host firewall (`firewall-cmd --permanent --add-port=40000-401
   bridge config; a directly started `server-diag` keeps recording and reports
   `foxglove_bridge=failed: invalid config` (other static errors still refuse
   startup). Disable/rollback by setting `enabled: false` and restarting diag.
+
+### Remote agent diagnostics (MCAP + live bridge)
+
+The `local-mcap` MCP server reads local sealed `.mcap` slices and, via
+allowlisted loopback WebSocket endpoints only, live Foxglove bridge data
+(`list_live_channels`, `read_live`). Keep the remote bridge bound to loopback
+and reach it over SSH local forwarding:
+
+```bash
+ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 -p 2222 mediaservo@<server>
+# Local MCP environment (restart the MCP server after changing it):
+MEDIASERVO_FOXGLOVE_LIVE_ENDPOINTS=server=ws://127.0.0.1:18765
+```
+
+- Multi-target/cross-host: one local forward port per target, comma-separated
+  `name=ws://127.0.0.1:<port>` entries (loopback URLs only; non-loopback
+  returns `access_denied`). Optional `ProxyJump` handles bastion hosts. A
+  non-loopback bridge bind remains outside this flow (no auth/TLS).
+- Live reads are bounded: explicit `topics`, `duration_ms<=10000`, `limit<=5000`,
+  `MAX_LIVE_MESSAGE_BYTES=1 MiB`, `MAX_LIVE_TOTAL_BYTES=4 MiB`; messages carry
+  `log_time_ns` only (the Foxglove messageData frame has no publish time).
+- Historical/forensics slices stay on the sealed `.mcap` path. Copy the needed
+  time window with `scp`/`sftp` (the server runtime image has no `rsync`) into a
+  private per-target cache root (`0700` dirs, `0600` files), then add it via
+  `MEDIASERVO_MCAP_ROOTS` and use `describe_slice` / `read_messages` /
+  `verify_slice`. Do not read `.tmp` and clean the cache per retention policy.
+- `host.yaml`/`server.yaml` template comments keep the same default-off
+  loopback bridge; the same SSH-tunnel env mapping works for host targets.

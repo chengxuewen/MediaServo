@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""local-mcap MCP server: local MCAP read / write / verify leg.
+"""local-mcap MCP server: local MCAP + live Foxglove bridge read leg.
 
 Read tools enforce the root boundary (read roots + write roots); write_slice
 only publishes new files atomically inside explicit sandbox write roots and
-never touches live run/diag. Debug flags (--probe/--read/--describe/
---write-slice/--verify) are CLI-only and are not exposed as MCP tools.
+never touches live run/diag. Live tools only connect to allowlisted loopback
+ws endpoints and return bounded read-only snapshots. Debug flags (--probe/
+--read/--describe/--write-slice/--verify) are CLI-only, not MCP tools.
 """
 
 import argparse
@@ -24,10 +25,15 @@ from mcp.types import CallToolResult, TextContent  # noqa: E402
 from mcp_types import INVALID_PARAMS  # noqa: E402
 
 from mcp_mcap_common import (  # noqa: E402
+    DEFAULT_DURATION_MS,
     DEFAULT_LIMIT,
     SERVER_VERSION,
     fail,
     list_roots_data,
+)
+from mcp_mcap_live import (  # noqa: E402
+    list_live_channels_data,
+    read_live_data,
 )
 from mcp_mcap_store import (  # noqa: E402
     describe_slice_data,
@@ -115,6 +121,30 @@ def build_server() -> MCPServer:
     def verify_slice(path: str) -> str:
         """Stream-verify a sealed slice and return a structured integrity result."""
         return _json_text(verify_slice_data(path))
+
+    @server.tool()
+    @_guard_tool
+    def list_live_channels(endpoint: str | None = None) -> str:
+        """List channels advertised by an allowlisted loopback Foxglove bridge."""
+        return _json_text(list_live_channels_data(endpoint))
+
+    @server.tool()
+    @_guard_tool
+    def read_live(
+        topics: list[str],
+        endpoint: str | None = None,
+        duration_ms: int = DEFAULT_DURATION_MS,
+        limit: int = DEFAULT_LIMIT,
+        min_level: str | None = None,
+    ) -> str:
+        """Read bounded live messages from an allowlisted loopback Foxglove bridge."""
+        return _json_text(read_live_data(
+            topics=topics,
+            endpoint=endpoint,
+            duration_ms=duration_ms,
+            limit=limit,
+            min_level=min_level,
+        ))
 
     return server
 

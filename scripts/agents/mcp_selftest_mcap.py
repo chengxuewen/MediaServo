@@ -27,6 +27,7 @@ import lz4  # noqa: E402
 import mcap  # noqa: E402
 import zstandard  # noqa: E402
 
+from mcp_selftest_mcap_live import check_live  # noqa: E402
 from mcp_selftest_mcap_read import (  # noqa: E402
     check_read_boundaries,
     check_read_face,
@@ -99,6 +100,7 @@ def main():
         check("1 server info local-mcap", ctx.client.server_info.get("name") == "local-mcap",
               ctx.client.server_info)
         check_read_face(ctx)
+        check_live(ctx)
         check_write_positive(ctx)
         check_verify(ctx)
         check_read_boundaries(ctx)

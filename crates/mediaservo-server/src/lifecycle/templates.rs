@@ -235,6 +235,7 @@ diag:
     anomaly_sustain_secs: 10
   # Optional live Foxglove WebSocket bridge (default off; no auth/TLS --
   # enable only on trusted networks; bind_host must be numeric IPv4/IPv6).
+  # For remote agent reads keep loopback and use an SSH tunnel; never expose.
   foxglove_bridge:
     enabled: false
     bind_host: 127.0.0.1

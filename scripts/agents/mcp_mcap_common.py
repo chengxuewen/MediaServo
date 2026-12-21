@@ -14,6 +14,12 @@ SERVER_VERSION = "2.3.0"  # pinned MCP SDK version recorded by MCP registry
 DEFAULT_READ_ROOT = Path(os.path.abspath(os.path.join(ROOT, "run", "diag")))
 READ_ROOTS_ENV = "MEDIASERVO_MCAP_ROOTS"
 WRITE_ROOTS_ENV = "MEDIASERVO_MCAP_WRITE_ROOTS"
+LIVE_ENDPOINTS_ENV = "MEDIASERVO_FOXGLOVE_LIVE_ENDPOINTS"
+DEFAULT_DURATION_MS = 2000
+MAX_DURATION_MS = 10000
+MAX_LIVE_MESSAGE_BYTES = 1024 * 1024
+MAX_LIVE_TOTAL_BYTES = 4 * 1024 * 1024
+LIVE_LEVELS = {"debug": 1, "info": 2, "warn": 3, "error": 4, "fatal": 5}
 READ_HINT = "Hint: add that directory via MEDIASERVO_MCAP_ROOTS=<path> and restart the MCP server."
 WRITE_HINT = (
     "Hint: add a writable directory via MEDIASERVO_MCAP_WRITE_ROOTS=<path> "

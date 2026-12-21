@@ -3,6 +3,22 @@
 This file records behavior changes aimed at consumers (deployment, ops, cockpit/vehicle-side
 teams); for development process details, consult git log directly. Newest version first.
 
+## Unreleased
+
+### Added
+- **local-mcap live Foxglove MCP tools**: `list_live_channels` and
+  `read_live` read bounded live data from allowlisted loopback Foxglove bridge
+  endpoints (`MEDIASERVO_FOXGLOVE_LIVE_ENDPOINTS=name=ws://127.0.0.1:<port>`),
+  designed for SSH-tunneled remote host/server debugging. Reads return JSON
+  payloads with `log_time_ns`, optional `/diag/log` `min_level` filtering,
+  and 1 MiB per-message / 4 MiB total caps; non-loopback endpoints are
+  rejected (`access_denied`). Sealed MCAP slice reads stay local and continue
+  to reject `.tmp`. Added `scripts/e2e-foxglove-live-mcp.sh` (full gate) and
+  expanded `mcp-selftest-mcap` coverage (mock bridge, protocol robustness,
+  multi-endpoint, server profile opt-in/dynamic channels) plus
+  `docs/modules/34-site-deployment.md` / `35-container-ops-manual.md` /
+  `docs/reference/diag-channels.md` remote-debug guidance.
+
 ## v0.1.7 (2026-12-18) — On-demand publishing v5 + Foxglove bridges + unified logging + Phase S diagnostics
 
 ### Added

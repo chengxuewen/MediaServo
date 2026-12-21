@@ -181,6 +181,7 @@ if [ "$FULL" = 1 ]; then
     gate "foxglove bridge security" cargo test -p mediaservo-host --test foxglove_bridge_security
     gate "e2e foxglove bridge"    bash scripts/e2e-foxglove-bridge.sh
     gate "e2e foxglove bridge server" bash scripts/e2e-foxglove-bridge-server.sh
+    gate "e2e foxglove live mcp"  bash scripts/e2e-foxglove-live-mcp.sh
     gate "deploy host e2e"        bash scripts/e2e-deploy-host.sh
     gate "deploy profile e2e"     bash scripts/e2e-deploy-profile.sh
     gate "diag delivery e2e"      bash scripts/e2e-deliver-diag.sh

@@ -258,7 +258,9 @@ def check_registry_and_gates(ctx):
     gates_text = (ROOT / "scripts" / "all-gates.sh").read_text(encoding="utf-8")
     check(
         "12 all-gates wiring quick/perf",
-        "mcp-selftest-mcap" in gates_text and "mcp-perf-mcap" in gates_text,
+        "mcp-selftest-mcap" in gates_text
+        and "mcp-perf-mcap" in gates_text
+        and "e2e-foxglove-live-mcp.sh" in gates_text,
         "missing gate wiring",
     )
     surfaces_ok, surfaces_detail = check_host_surfaces(ROOT, "submodule")
