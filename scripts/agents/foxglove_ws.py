@@ -7,6 +7,8 @@ third-party dependency.
 """
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import socket
@@ -15,6 +17,7 @@ import time
 from urllib.parse import urlsplit
 
 SUBPROTOCOL = "foxglove.sdk.v1"
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CONNECT_TIMEOUT = 3.0
 ADVERTISE_TIMEOUT = 3.0
 HANDSHAKE_MAX_BYTES = 16 * 1024
@@ -87,12 +90,13 @@ def encode_frame(opcode, payload, mask=True):
 def _handshake_request(host, port):
     key = base64.b64encode(os.urandom(16)).decode("ascii")
     host_header = f"[{host}]" if ":" in host else host
-    return (
+    request = (
         f"GET / HTTP/1.1\r\nHost: {host_header}:{port}\r\n"
         "Upgrade: websocket\r\nConnection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
         f"Sec-WebSocket-Protocol: {SUBPROTOCOL}\r\n\r\n"
     ).encode("ascii")
+    return request, key
 
 
 def _read_handshake(sock, deadline, clock):
@@ -117,7 +121,7 @@ def _read_handshake(sock, deadline, clock):
     return head, rest
 
 
-def _validate_handshake(head):
+def _validate_handshake(head, key):
     lines = head.split(b"\r\n")
     status = lines[0].split(b" ") if lines else []
     if len(status) < 2 or status[1] != b"101":
@@ -129,6 +133,11 @@ def _validate_handshake(head):
         if b":" in line:
             name, value = line.split(b":", 1)
             headers[name.strip().lower()] = value.strip()
+    expected_accept = base64.b64encode(
+        hashlib.sha1((key + WS_GUID).encode("ascii")).digest()
+    )
+    if not hmac.compare_digest(headers.get(b"sec-websocket-accept", b""), expected_accept):
+        raise FoxgloveConnectError("websocket Sec-WebSocket-Accept mismatch")
     protocols = [
         item.strip()
         for item in headers.get(b"sec-websocket-protocol", b"").split(b",")
@@ -167,12 +176,13 @@ class FoxgloveClient:
             if remaining <= 0:
                 raise FoxgloveTimeoutError("handshake timeout")
             sock.settimeout(remaining)
+            request, key = _handshake_request(host, port)
             try:
-                sock.sendall(_handshake_request(host, port))
+                sock.sendall(request)
             except OSError as exc:
                 raise FoxgloveConnectError(f"handshake send failed: {exc}") from exc
             head, rest = _read_handshake(sock, deadline, clock)
-            _validate_handshake(head)
+            _validate_handshake(head, key)
             client = cls(sock, host, port, clock=clock)
             client._buf.extend(rest)
             return client

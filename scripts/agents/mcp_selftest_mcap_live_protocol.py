@@ -33,7 +33,8 @@ def _check_list_failure(label, mode, expected="read_failed", timeout=0.5):
 
 
 def _check_handshake_failures():
-    for mode in ("bad_status", "no_subprotocol", "bad_upgrade", "close_mid"):
+    modes = ("bad_status", "bad_accept", "no_subprotocol", "bad_upgrade", "close_mid")
+    for mode in modes:
         _check_list_failure(
             f"13 handshake {mode} maps read_failed",
             {"handshake_mode": mode},
@@ -170,14 +171,22 @@ def _message_script(build_body):
     return actions
 
 
+def _raw_frame_script(build_payload):
+    def actions(_bridge, conn, _sub):
+        payload = build_payload(conn)
+        if payload is not None:
+            conn.sendall(payload)
+    return actions
+
+
 def _check_malformed_frames():
     script_cases = [
         ("13 short messageData maps read_failed",
-         lambda conn: conn.sendall(_frame(2, b"\x01\x00")), "read_failed"),
+         _raw_frame_script(lambda _conn: _frame(2, b"\x01\x00")), "read_failed"),
         ("13 bad messageData opcode maps read_failed",
-         lambda conn: conn.sendall(
-             _frame(2, b"\x02" + struct.pack("<I", 1) + struct.pack("<Q", 1))
-         ), "read_failed"),
+         _raw_frame_script(lambda _conn: _frame(
+             2, b"\x02" + struct.pack("<I", 1) + struct.pack("<Q", 1)
+         )), "read_failed"),
         ("13 invalid JSON payload maps payload_decode_error",
          _message_script(lambda _sid: b"not-json"), "payload_decode_error"),
         ("13 invalid UTF-8 payload maps payload_decode_error",
@@ -187,19 +196,15 @@ def _check_malformed_frames():
              lambda _sid: json.dumps({"message": "\ud800"}).encode("ascii")
          ), "payload_decode_error"),
         ("13 close after subscribe maps read_failed",
-         lambda conn: conn.close(), "read_failed"),
+         _raw_frame_script(lambda conn: conn.close()), "read_failed"),
         ("13 illegal opcode maps read_failed",
-         lambda conn: conn.sendall(_frame(0x3, b"bad")), "read_failed"),
+         _raw_frame_script(lambda _conn: _frame(0x3, b"bad")), "read_failed"),
         ("13 oversized frame maps read_failed",
-         lambda conn: conn.sendall(
+         _raw_frame_script(lambda _conn: (
              bytes([0x82, 127]) + struct.pack(">Q", MAX_FRAME_BYTES + 1)
-         ), "read_failed"),
+         )), "read_failed"),
     ]
-    for label, action, expected in script_cases:
-        actions = (
-            action if getattr(action, "__name__", "") == "actions"
-            else lambda _bridge, conn, _sub, fn=action: fn(conn)
-        )
+    for label, actions, expected in script_cases:
         bridge = MockBridge(script=_custom_script(actions))
         try:
             _expect_code(

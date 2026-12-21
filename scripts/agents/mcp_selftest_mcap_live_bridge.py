@@ -169,13 +169,15 @@ def _handshake(conn, mode="ok"):
         return "closed"
     key = headers.get(b"sec-websocket-key", b"")
     accept = base64.b64encode(hashlib.sha1(key + WS_GUID.encode()).digest()).decode()
+    if mode == "bad_accept":
+        accept = base64.b64encode(b"wrong-accept").decode()
     lines = ["HTTP/1.1 101 Switching Protocols", f"Sec-WebSocket-Accept: {accept}"]
     if mode != "bad_upgrade":
         lines += ["Upgrade: websocket", "Connection: Upgrade"]
     if mode != "no_subprotocol":
         lines.append("Sec-WebSocket-Protocol: foxglove.sdk.v1")
     conn.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
-    return "ok"
+    return "closed" if mode == "bad_accept" else "ok"
 
 
 class MockBridge:

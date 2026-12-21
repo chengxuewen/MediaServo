@@ -55,7 +55,13 @@ cleanup() {
 trap cleanup EXIT
 
 free_port() {
-    "$PY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'
+    "$PY" - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
 }
 
 wait_log() { # <file> <needle> <timeout_secs>
@@ -101,11 +107,14 @@ if ! wait_log "$TMP/diag.log" "foxglove_bridge=ws://127.0.0.1:$PORT" 10; then
     exit 1
 fi
 
-(cd "$WORK" && exec "$ROOT/target/debug/framebus_pub_loop" telemetry/stream/s0 64 2 0 json >"$TMP/pub-stream.log" 2>&1) &
+(cd "$WORK" && exec "$ROOT/target/debug/framebus_pub_loop" \
+    telemetry/stream/s0 64 2 0 json >"$TMP/pub-stream.log" 2>&1) &
 PIDS+=("$!")
-(cd "$WORK" && exec "$ROOT/target/debug/framebus_pub_loop" telemetry/video/cam0 64 1 0 >"$TMP/pub-source.log" 2>&1) &
+(cd "$WORK" && exec "$ROOT/target/debug/framebus_pub_loop" \
+    telemetry/video/cam0 64 1 0 >"$TMP/pub-source.log" 2>&1) &
 PIDS+=("$!")
-(cd "$WORK" && exec "$ROOT/target/debug/framebus_pub_loop" diag/log/recorder 64 2 0 json >"$TMP/pub-log.log" 2>&1) &
+(cd "$WORK" && exec "$ROOT/target/debug/framebus_pub_loop" \
+    diag/log/recorder 64 2 0 json >"$TMP/pub-log.log" 2>&1) &
 PIDS+=("$!")
 
 if ! "$PY" - "$ROOT" "$PORT" "$OUT" <<'PYEOF'
