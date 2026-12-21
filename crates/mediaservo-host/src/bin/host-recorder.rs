@@ -125,7 +125,14 @@ impl Frames for LinkFrames {
             // direct recv (no inner timeout — the outer 50ms pump polling handles wakeup/cancel)
             let f = self.stream.recv().await?;
             let meta = f.meta();
-            if let Some(frame) = payload_to_frame(meta, f.payload()) {
+            let payload = match f.payload_i420() {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(topic = %self.topic, seq = meta.seq, error = %e, "v1 frame rejected");
+                    continue;
+                }
+            };
+            if let Some(frame) = payload_to_frame(meta, payload) {
                 self.last_frame = Instant::now();
                 return Some(frame);
             }
@@ -133,7 +140,7 @@ impl Frames for LinkFrames {
                 topic = %self.topic,
                 seq = meta.seq,
                 "invalid frame skipped (format={} {}x{} payload={})",
-                meta.format, meta.width, meta.height, f.payload().len()
+                meta.format, meta.width, meta.height, payload.len()
             );
         }
     }
@@ -212,6 +219,13 @@ async fn main() -> ExitCode {
         );
         return ExitCode::from(1);
     }
+    let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
+        Ok(w) => w.legacy_v0,
+        Err(e) => {
+            tracing::error!("recorder: {e}");
+            return ExitCode::from(1);
+        }
+    };
 
     // deck-disable round (2026-12-09 D8): with deck's ffmpeg backend off, Recorder::record()
     // would fail INSIDE its blocking worker, log one line, and still return Ok(()) —
@@ -272,7 +286,20 @@ async fn main() -> ExitCode {
         Vec::new();
     let mut ids: Vec<String> = Vec::new();
     for cam in &cams {
-        let topic = FrameTopic::new(format!("video/raw/{}", cam.id));
+        let base_topic = format!("video/raw/{}", cam.id);
+        let topic_name = if legacy_v0 {
+            base_topic.clone()
+        } else {
+            match mediaservo_link::frame_v1::dialect_topic(&base_topic, 1) {
+                Some(t) => t,
+                None => {
+                    stop_and_finish(&stops, tasks).await;
+                    tracing::error!("recorder: v1 topic dialect unavailable for {base_topic}");
+                    return ExitCode::from(1);
+                }
+            }
+        };
+        let topic = FrameTopic::new(topic_name);
         let frames = match bus.subscribe(&topic) {
             Ok(f) => f,
             Err(e) => {

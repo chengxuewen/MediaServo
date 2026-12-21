@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct CaptureStats {
     frames: AtomicU64,
+    publish_write_passes: AtomicU64,
     capture_wait_ns: AtomicU64,
     convert_ns: AtomicU64,
     publish_ns: AtomicU64,
@@ -29,6 +30,11 @@ impl CaptureStats {
         self.capture_wait_ns.fetch_add(capture_wait_ns, Ordering::Relaxed);
         self.convert_ns.fetch_add(convert_ns, Ordering::Relaxed);
         self.publish_ns.fetch_add(publish_ns, Ordering::Relaxed);
+    }
+
+    /// Record SHM publish write passes for published frames (FrameBus counter delta).
+    pub fn record_write_passes(&self, passes: u64) {
+        self.publish_write_passes.fetch_add(passes, Ordering::Relaxed);
     }
 
     /// Record streamer-side wait for the next frame (before delivery).
@@ -83,7 +89,8 @@ impl CaptureStats {
         };
         let proc = sampler.sample();
         format!(
-            "capture stats: frames={frames} streamer_frames={streamer_frames} capture_wait_ms={} convert_ms={} publish_ms={} subscribe_wait_ms={} encode_entry_ms={} drops={} reconnects={} cpu_pct={:.1} write_bytes={} allocs=not_measured pool_empty=not_measured {}",
+            "capture stats: frames={frames} publish_write_passes={} streamer_frames={streamer_frames} capture_wait_ms={} convert_ms={} publish_ms={} subscribe_wait_ms={} encode_entry_ms={} drops={} reconnects={} cpu_pct={:.1} write_bytes={} allocs=not_measured pool_empty=not_measured {}",
+            self.publish_write_passes.load(Ordering::Relaxed),
             avg_ms(&self.capture_wait_ns, frames),
             avg_ms(&self.convert_ns, frames),
             avg_ms(&self.publish_ns, frames),
@@ -102,6 +109,7 @@ impl CaptureStats {
         // Keep structural counters (drops/reconnects) monotonic over process lifetime;
         // only stage averages are per-window.
         self.frames.store(0, Ordering::Relaxed);
+        self.publish_write_passes.store(0, Ordering::Relaxed);
         self.capture_wait_ns.store(0, Ordering::Relaxed);
         self.convert_ns.store(0, Ordering::Relaxed);
         self.publish_ns.store(0, Ordering::Relaxed);

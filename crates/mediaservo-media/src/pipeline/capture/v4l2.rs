@@ -12,6 +12,7 @@
 //! frame is synchronously copied into the compact output here (C5 boundary).
 
 use std::io;
+use std::mem::MaybeUninit;
 use std::time::{Duration, Instant};
 
 use v4l::buffer::{Flags as BufferFlags, Type};
@@ -184,6 +185,47 @@ pub struct V4l2Backend {
     convert_scratch: Vec<u8>,
 }
 
+/// Raw V4L2 mmap frame view passed to `read_frame_with` while the buffer is still valid.
+/// The pixel slice is volatile (valid only during the callback); conversion must finish inside.
+pub struct RawCapturedFrame<'a> {
+    bytes: &'a [u8],
+    fourcc: FourCC,
+    width: u32,
+    height: u32,
+    stride: u32,
+    ts_mono_ns: u64,
+    capture_wait_ns: u64,
+}
+impl<'a> RawCapturedFrame<'a> {
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+    pub fn ts_mono_ns(&self) -> u64 {
+        self.ts_mono_ns
+    }
+    pub fn capture_wait_ns(&self) -> u64 {
+        self.capture_wait_ns
+    }
+    /// Convert directly into an uninitialized caller destination (e.g. a FrameBus SHM loan).
+    /// Every destination byte is written on `Ok`; on `Err` the destination must be treated as
+    /// partially written (the caller drops the loan without publishing).
+    pub fn convert_to_compact_i420_into_uninit(
+        &self,
+        out: &mut [MaybeUninit<u8>],
+    ) -> Result<(), CaptureError> {
+        convert_to_compact_i420_into_uninit(
+            self.bytes,
+            self.fourcc,
+            self.width,
+            self.height,
+            self.stride,
+            out,
+        )
+    }
+}
 impl V4l2Backend {
     /// Create a backend for `path` (e.g. `/dev/video0`) requesting the given
     /// geometry. The timestamp anchor is sampled here — once per instance,
@@ -357,6 +399,57 @@ impl V4l2Backend {
         Ok(())
     }
 
+    /// Whether the negotiated format can convert straight into an uninitialized loan destination
+    /// (YUYV/NV12 via libyuv; MJPG keeps the pooled fallback path).
+    pub fn supports_direct_i420(&self) -> bool {
+        self.negotiated.as_ref().is_some_and(|f| f.fourcc == YUYV || f.fourcc == NV12)
+    }
+    /// Read the next accepted frame and pass a borrowed raw view to `f` while the mmap
+    /// buffer is valid. Used by the T5 direct-to-SHM path; callers must not retain `RawCapturedFrame`.
+    pub fn read_frame_with<R>(
+        &mut self,
+        f: impl FnOnce(&RawCapturedFrame<'_>) -> Result<R, CaptureError>,
+    ) -> Result<R, CaptureError> {
+        let Self { path, stream, negotiated, ts_mapper, framerate, .. } = self;
+        let not_open = || CaptureError::Stream {
+            path: path.clone(),
+            source: io::Error::new(io::ErrorKind::NotConnected, "device not open"),
+        };
+        let fmt = negotiated.as_ref().ok_or_else(not_open)?;
+        let (fourcc, width, height, stride) = (fmt.fourcc, fmt.width, fmt.height, fmt.stride);
+        let stream = stream.as_mut().ok_or_else(not_open)?;
+        loop {
+            let wait_start = Instant::now();
+            let (bytes, meta) = stream
+                .next()
+                .map_err(|e| CaptureError::Stream { path: path.clone(), source: e })?;
+            let capture_wait_ns = wait_start.elapsed().as_nanos() as u64;
+            let kts_ns = Duration::from(meta.timestamp).as_nanos() as i64;
+            if framerate.should_drop_frame(kts_ns) {
+                continue;
+            }
+            let used = meta.bytesused.min(bytes.len() as u32) as usize;
+            let ts = if meta.flags.contains(BufferFlags::TIMESTAMP_MONOTONIC) {
+                ts_mapper.map(Duration::from(meta.timestamp))
+            } else {
+                tracing::debug!(
+                    path = %path,
+                    "buffer lacks TIMESTAMP_MONOTONIC flag — falling back to Instant::now()"
+                );
+                ts_mapper.map_now()
+            };
+            let raw = RawCapturedFrame {
+                bytes: &bytes[..used],
+                fourcc,
+                width,
+                height,
+                stride,
+                ts_mono_ns: ts,
+                capture_wait_ns,
+            };
+            return f(&raw);
+        }
+    }
     /// Block until the next frame; converts to compact I420 synchronously.
     fn read_frame(&mut self) -> Result<CapturedFrame, CaptureError> {
         let not_open = || CaptureError::Stream {
@@ -574,12 +667,46 @@ fn decode_mjpg_to_i420_into(
     Ok(())
 }
 
-fn yuyv_to_compact_i420_into(
+fn convert_to_compact_i420_into_uninit(
+    raw: &[u8],
+    fourcc: FourCC,
+    width: u32,
+    height: u32,
+    stride: u32,
+    out: &mut [MaybeUninit<u8>],
+) -> Result<(), CaptureError> {
+    let (w, h) = (width as usize, height as usize);
+    let stride = stride as usize;
+    if fourcc == YUYV {
+        yuyv_to_compact_i420_uninit(raw, w, h, stride, out)
+    } else if fourcc == NV12 {
+        nv12_to_compact_i420_uninit(raw, w, h, stride, out)
+    } else if fourcc == MJPG {
+        Err(CaptureError::Unsupported(
+            "MJPG direct uninitialized conversion is not supported (use pooled path)".into(),
+        ))
+    } else {
+        Err(CaptureError::Unsupported(format!(
+            "FourCC {} decode not implemented (currently YUYV/NV12/MJPG)",
+            fourcc.str().unwrap_or("????")
+        )))
+    }
+}
+fn check_out_len_uninit(out_len: usize, needed: usize) -> Result<(), CaptureError> {
+    if out_len != needed {
+        return Err(CaptureError::Convert {
+            message: format!("I420 output slot mismatch: {out_len} bytes != needed {needed}"),
+            source: None,
+        });
+    }
+    Ok(())
+}
+fn yuyv_to_compact_i420_raw(
     raw: &[u8],
     w: usize,
     h: usize,
     stride: usize,
-    out: &mut [u8],
+    out: *mut u8,
 ) -> Result<(), CaptureError> {
     let needed = stride * h;
     if raw.len() < needed {
@@ -595,19 +722,17 @@ fn yuyv_to_compact_i420_into(
     }
     let y_len = w * h;
     let c_len = w * h / 4;
-    check_out_len(out, y_len + 2 * c_len)?;
-    // SAFETY: `raw` covers stride×h (checked above); `out` covers compact
-    // I420 planes (y_len + 2×c_len); libyuv reads only within src rows and
-    // writes only within dst rows.
+    // SAFETY: raw covers stride×h (checked above); the caller checked out covers
+    // compact I420 planes (y_len + 2×c_len); libyuv writes rows only within dst.
     let r = unsafe {
         yuv_sys::rs_YUY2ToI420(
             raw.as_ptr(),
             stride as i32,
-            out.as_mut_ptr(),
+            out,
             w as i32,
-            out.as_mut_ptr().add(y_len),
+            out.add(y_len),
             (w / 2) as i32,
-            out.as_mut_ptr().add(y_len + c_len),
+            out.add(y_len + c_len),
             (w / 2) as i32,
             w as i32,
             h as i32,
@@ -621,13 +746,37 @@ fn yuyv_to_compact_i420_into(
     }
     Ok(())
 }
-
-fn nv12_to_compact_i420_into(
+fn yuyv_to_compact_i420_into(
     raw: &[u8],
     w: usize,
     h: usize,
     stride: usize,
     out: &mut [u8],
+) -> Result<(), CaptureError> {
+    let y_len = w * h;
+    let c_len = w * h / 4;
+    check_out_len(out, y_len + 2 * c_len)?;
+    yuyv_to_compact_i420_raw(raw, w, h, stride, out.as_mut_ptr())
+}
+fn yuyv_to_compact_i420_uninit(
+    raw: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    out: &mut [MaybeUninit<u8>],
+) -> Result<(), CaptureError> {
+    let y_len = w * h;
+    let c_len = w * h / 4;
+    check_out_len_uninit(out.len(), y_len + 2 * c_len)?;
+    yuyv_to_compact_i420_raw(raw, w, h, stride, out.as_mut_ptr().cast::<u8>())
+}
+
+fn nv12_to_compact_i420_raw(
+    raw: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    out: *mut u8,
 ) -> Result<(), CaptureError> {
     let y_len = stride * h;
     let uv_offset = y_len; // UV plane offset = stride×h (NOT width×h — padded)
@@ -645,20 +794,19 @@ fn nv12_to_compact_i420_into(
     }
     let out_y = w * h;
     let out_c = w * h / 4;
-    check_out_len(out, out_y + 2 * out_c)?;
-    // SAFETY: `raw` covers stride×h + stride×(h/2) interleaved UV (checked
-    // above); `out` covers compact I420 planes; libyuv reads/writes rows only.
+    // SAFETY: raw covers stride×h + stride×(h/2) interleaved UV (checked above);
+    // caller checked out covers compact I420 planes; libyuv writes rows only.
     let r = unsafe {
         yuv_sys::rs_NV12ToI420(
             raw.as_ptr(),
             stride as i32,
             raw.as_ptr().add(uv_offset),
             stride as i32,
-            out.as_mut_ptr(),
+            out,
             w as i32,
-            out.as_mut_ptr().add(out_y),
+            out.add(out_y),
             (w / 2) as i32,
-            out.as_mut_ptr().add(out_y + out_c),
+            out.add(out_y + out_c),
             (w / 2) as i32,
             w as i32,
             h as i32,
@@ -671,6 +819,30 @@ fn nv12_to_compact_i420_into(
         });
     }
     Ok(())
+}
+fn nv12_to_compact_i420_into(
+    raw: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    out: &mut [u8],
+) -> Result<(), CaptureError> {
+    let out_y = w * h;
+    let out_c = w * h / 4;
+    check_out_len(out, out_y + 2 * out_c)?;
+    nv12_to_compact_i420_raw(raw, w, h, stride, out.as_mut_ptr())
+}
+fn nv12_to_compact_i420_uninit(
+    raw: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    out: &mut [MaybeUninit<u8>],
+) -> Result<(), CaptureError> {
+    let out_y = w * h;
+    let out_c = w * h / 4;
+    check_out_len_uninit(out.len(), out_y + 2 * out_c)?;
+    nv12_to_compact_i420_raw(raw, w, h, stride, out.as_mut_ptr().cast::<u8>())
 }
 
 #[cfg(test)]
@@ -881,5 +1053,35 @@ mod tests {
 
         let err = convert_to_compact_i420(b"not a jpeg", MJPG, 4, 2, 4).unwrap_err();
         assert!(matches!(err, CaptureError::Convert { .. }), "got {err:?}");
+    }
+    #[test]
+    fn uninit_conversion_matches_safe_yuyv_and_nv12() {
+        let raw_yuyv = vec![0x11u8; 16 * 2];
+        let safe_y = convert_to_compact_i420(&raw_yuyv, YUYV, 4, 2, 8).expect("safe YUYV");
+        let mut dst_y: Vec<std::mem::MaybeUninit<u8>> =
+            vec![std::mem::MaybeUninit::uninit(); safe_y.len()];
+        convert_to_compact_i420_into_uninit(&raw_yuyv, YUYV, 4, 2, 8, &mut dst_y)
+            .expect("uninit YUYV");
+        let got_y: Vec<u8> = dst_y.iter().map(|b| unsafe { b.assume_init() }).collect();
+        assert_eq!(got_y, safe_y);
+
+        let raw_nv12: Vec<u8> = (0..32u8).collect();
+        let safe_n = convert_to_compact_i420(&raw_nv12, NV12, 4, 2, 8).expect("safe NV12");
+        let mut dst_n: Vec<std::mem::MaybeUninit<u8>> =
+            vec![std::mem::MaybeUninit::uninit(); safe_n.len()];
+        convert_to_compact_i420_into_uninit(&raw_nv12, NV12, 4, 2, 8, &mut dst_n)
+            .expect("uninit NV12");
+        let got_n: Vec<u8> = dst_n.iter().map(|b| unsafe { b.assume_init() }).collect();
+        assert_eq!(got_n, safe_n);
+
+        let mut short: Vec<std::mem::MaybeUninit<u8>> = vec![std::mem::MaybeUninit::uninit(); 3];
+        assert!(matches!(
+            convert_to_compact_i420_into_uninit(&raw_yuyv, YUYV, 4, 2, 8, &mut short),
+            Err(CaptureError::Convert { .. })
+        ));
+        assert!(matches!(
+            convert_to_compact_i420_into_uninit(b"not a jpeg", MJPG, 4, 2, 4, &mut dst_y),
+            Err(CaptureError::Unsupported(_))
+        ));
     }
 }

@@ -120,6 +120,91 @@ pub fn ext_for_packed_i420(width: u32, height: u32, payload_len: usize) -> Optio
     write_packed_i420_ext(width, height, payload_len, &mut out)?;
     Some(out.to_vec())
 }
+/// Validate a v1 extension slice (after the 36B FrameMeta prefix) and return the tight
+/// packed-I420 payload zero-copy. Rejects non-canonical planes/lengths; no heap allocation
+/// on the consumer hot path.
+pub fn packed_i420_payload(meta: FrameMeta, extra: &[u8]) -> Result<&[u8], LinkError> {
+    let err = |m: String| LinkError::Bus(format!("frame v1: {m}"));
+    if meta.version != 1 {
+        return Err(err(format!("wire major {} is not v1", meta.version)));
+    }
+    if extra.len() < EXT_FIXED_LEN {
+        return Err(err(format!("too short: {} < {EXT_FIXED_LEN}", extra.len())));
+    }
+    if extra[0..4] != MAGIC {
+        return Err(err("bad magic".into()));
+    }
+    let ext_len = u32::from_le_bytes(extra[4..8].try_into().expect("4 bytes")) as usize;
+    let _flags = u32::from_le_bytes(extra[8..12].try_into().expect("4 bytes"));
+    let payload_len = u32::from_le_bytes(extra[12..16].try_into().expect("4 bytes")) as usize;
+    let plane_count = extra[16] as usize;
+    let _wire_minor = extra[17];
+    let reserved = u16::from_le_bytes(extra[18..20].try_into().expect("2 bytes"));
+    if reserved != 0 {
+        return Err(err(format!("reserved must be 0, got {reserved}")));
+    }
+    if plane_count != MAX_PLANES {
+        return Err(err(format!("packed I420 requires {MAX_PLANES} planes, got {plane_count}")));
+    }
+    if ext_len < PACKED_I420_EXT_LEN || !ext_len.is_multiple_of(4) {
+        return Err(err(format!("bad ext_len {ext_len}")));
+    }
+    if ext_len > extra.len() {
+        return Err(err(format!("ext_len {ext_len} > ext bytes {}", extra.len())));
+    }
+    if payload_len != extra.len() - ext_len {
+        return Err(err(format!("payload_len {payload_len} != actual {}", extra.len() - ext_len)));
+    }
+    if meta.width == 0
+        || meta.height == 0
+        || !meta.width.is_multiple_of(2)
+        || !meta.height.is_multiple_of(2)
+    {
+        return Err(err(format!("bad packed I420 dimensions {}x{}", meta.width, meta.height)));
+    }
+    let w = meta.width as usize;
+    let h = meta.height as usize;
+    let y = w.checked_mul(h).ok_or_else(|| err("packed I420 size overflow".into()))?;
+    let c = (w / 2).checked_mul(h / 2).ok_or_else(|| err("packed I420 chroma overflow".into()))?;
+    if payload_len != y + 2 * c {
+        return Err(err(format!("packed I420 payload_len {payload_len} != {y}+2*{c}")));
+    }
+    let expected = [(0usize, w, w, h), (y, w / 2, w / 2, h / 2), (y + c, w / 2, w / 2, h / 2)];
+    for (i, (offset, stride, pw, ph)) in expected.iter().enumerate() {
+        let p = EXT_FIXED_LEN + i * PLANE_DESC_LEN;
+        let actual_offset =
+            u32::from_le_bytes(extra[p..p + 4].try_into().expect("4 bytes")) as usize;
+        let actual_stride = u32::from_le_bytes(extra[p + 4..p + 8].try_into().expect("4 bytes"));
+        let actual_width = u32::from_le_bytes(extra[p + 8..p + 12].try_into().expect("4 bytes"));
+        let actual_height = u32::from_le_bytes(extra[p + 12..p + 16].try_into().expect("4 bytes"));
+        if actual_offset != *offset
+            || actual_stride as usize != *stride
+            || actual_width as usize != *pw
+            || actual_height as usize != *ph
+        {
+            return Err(err(format!("plane {i} is not canonical packed I420")));
+        }
+    }
+    let mut pos = EXT_FIXED_LEN + plane_count * PLANE_DESC_LEN;
+    while pos < ext_len {
+        if pos + TLV_HEADER_LEN > ext_len {
+            return Err(err(format!("truncated TLV header at {pos}")));
+        }
+        let tag = u16::from_le_bytes(extra[pos..pos + 2].try_into().expect("2 bytes"));
+        let len = u16::from_le_bytes(extra[pos + 2..pos + 4].try_into().expect("2 bytes")) as usize;
+        pos += TLV_HEADER_LEN;
+        if pos + len > ext_len {
+            return Err(err(format!("TLV {tag} len {len} overflows ext_len {ext_len}")));
+        }
+        pos += len;
+        let pad = (4 - (len % 4)) % 4;
+        if pos + pad > ext_len {
+            return Err(err(format!("TLV {tag} padding overflows ext_len {ext_len}")));
+        }
+        pos += pad;
+    }
+    Ok(&extra[ext_len..])
+}
 
 impl<'a> FrameExtV1<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self, LinkError> {
@@ -412,6 +497,28 @@ mod tests {
         assert!(ext_for_packed_i420(0, 2, 0).is_none(), "zero width");
     }
 
+    #[test]
+    fn packed_i420_payload_matches_and_rejects_corruption() {
+        let payload = i420_payload();
+        let ext = ext_for_packed_i420(4, 2, payload.len()).expect("packed ext");
+        let meta = FrameMeta { width: 4, height: 2, format: 1, version: 1, ..Default::default() };
+        let mut extra = ext.clone();
+        extra.extend_from_slice(&payload);
+        assert_eq!(packed_i420_payload(meta, &extra).unwrap(), payload.as_slice());
+        let mut bad_magic = extra.clone();
+        bad_magic[0] = b'X';
+        assert!(packed_i420_payload(meta, &bad_magic).is_err());
+        let mut bad_len = extra.clone();
+        bad_len.push(0);
+        assert!(packed_i420_payload(meta, &bad_len).is_err());
+        let mut bad_plane = extra.clone();
+        bad_plane[EXT_FIXED_LEN + 4] ^= 0xff;
+        assert!(packed_i420_payload(meta, &bad_plane).is_err());
+        let mut bad_meta = meta;
+        bad_meta.version = 0;
+        assert!(packed_i420_payload(bad_meta, &extra).is_err());
+        assert!(packed_i420_payload(meta, &extra[..EXT_FIXED_LEN - 1]).is_err());
+    }
     #[test]
     fn dialect_topic_names() {
         // Two-segment names keep the exact old behaviour (byte-identical).

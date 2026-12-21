@@ -105,6 +105,100 @@ fn probe_matches_own_service_builder_config() {
     assert_eq!(bus.probe_topic_live(&topic), TopicLive::Publishers(1));
 }
 
+#[tokio::test]
+async fn publish_segments_scatter_layout_exact() {
+    let (tok_pub, vk_pub) = token(Role::Capture, "capture-scatter");
+    let bus_pub = FrameBus::attach("", &tok_pub, &vk_pub).unwrap();
+    let (tok_sub, vk_sub) = token(Role::Processor, "proc-scatter");
+    let bus_sub = FrameBus::attach("", &tok_sub, &vk_sub).unwrap();
+    let topic = FrameTopic::new(format!("video/raw/scatter-{}", std::process::id()));
+    let stream = bus_sub.subscribe(&topic).unwrap();
+    let meta = FrameMeta {
+        seq: 42,
+        width: 4,
+        height: 2,
+        format: 1,
+        version: 1,
+        is_keyframe: true,
+        ts_mono_ns: 77,
+        ts_epoch_ns: 88,
+    };
+    bus_pub.publish_segments(&topic, &[&[1u8, 2], &[], &[3u8, 4, 5, 6]], &meta).unwrap();
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(3), stream.recv())
+        .await
+        .expect("recv timeout")
+        .expect("frame");
+    assert_eq!(frame.meta(), &meta);
+    assert_eq!(frame.payload(), &[1u8, 2, 3, 4, 5, 6]);
+}
+#[tokio::test]
+async fn publish_oversize_is_rejected_without_delivery() {
+    let (tok_pub, vk_pub) = token(Role::Capture, "capture-oversize");
+    let bus_pub = FrameBus::attach("", &tok_pub, &vk_pub).unwrap();
+    let (tok_sub, vk_sub) = token(Role::Processor, "proc-oversize");
+    let bus_sub = FrameBus::attach("", &tok_sub, &vk_sub).unwrap();
+    let topic = FrameTopic::new(format!("video/raw/oversize-{}", std::process::id()));
+    let stream = bus_sub.subscribe(&topic).unwrap();
+    let oversized = vec![0u8; 4 * 1024 * 1024];
+    let err = bus_pub.publish(&topic, &oversized, &FrameMeta::default()).unwrap_err();
+    assert!(matches!(err, LinkError::Bus(_)), "oversize must be a bus error: {err:?}");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), stream.recv()).await.is_err(),
+        "rejected oversize publish must not deliver a frame"
+    );
+}
+#[tokio::test]
+async fn publish_with_payload_uninit_success_and_error_drops_loan() {
+    let (tok_pub, vk_pub) = token(Role::Capture, "capture-uninit");
+    let bus_pub = FrameBus::attach("", &tok_pub, &vk_pub).unwrap();
+    let (tok_sub, vk_sub) = token(Role::Processor, "proc-uninit");
+    let bus_sub = FrameBus::attach("", &tok_sub, &vk_sub).unwrap();
+    let topic = FrameTopic::new(format!("video/raw/uninit-{}", std::process::id()));
+    let stream = bus_sub.subscribe(&topic).unwrap();
+    let meta =
+        FrameMeta { seq: 9, width: 4, height: 2, format: 1, version: 1, ..Default::default() };
+    let prefix = [0xAAu8];
+    let pattern: Vec<u8> = (0..16u8).map(|i| i.wrapping_mul(3)).collect();
+    // SAFETY: the closure initializes every byte of the loaned payload slice.
+    unsafe {
+        bus_pub
+            .publish_with_payload_uninit(
+                &topic,
+                &[&prefix],
+                pattern.len(),
+                &meta,
+                |dst| -> Result<(), String> {
+                    for (slot, &byte) in dst.iter_mut().zip(pattern.iter()) {
+                        slot.write(byte);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(3), stream.recv())
+        .await
+        .expect("recv timeout")
+        .expect("frame");
+    assert_eq!(frame.payload()[0], 0xAA);
+    assert_eq!(&frame.payload()[1..], pattern.as_slice());
+
+    let passes = bus_pub.publish_write_passes();
+    // SAFETY: closure deliberately returns Err after partial write; FrameBus must drop the loan.
+    let err = unsafe {
+        bus_pub.publish_with_payload_uninit(&topic, &[], 8, &meta, |dst| -> Result<(), String> {
+            dst[0].write(1);
+            Err("conversion failed".to_string())
+        })
+    }
+    .unwrap_err();
+    assert!(matches!(err, LinkError::Bus(_)), "fill error must surface as Bus error: {err:?}");
+    assert_eq!(bus_pub.publish_write_passes(), passes, "failed fill must not count a send");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), stream.recv()).await.is_err(),
+        "errored fill must not deliver a partial frame"
+    );
+}
 #[test]
 fn publish_write_passes_match_frame_shape() {
     // CC38/S-9 write-count fixture: one SHM write pass per publish call.

@@ -349,3 +349,110 @@ async fn recorder_survives_missing_capturer_and_resumes() {
     let ct = capturer.wait().expect("wait capturer");
     assert_eq!(ct.code(), Some(0), "capturer should exit gracefully with 0, got {ct:?}");
 }
+
+/// U6 v1-only variant (T4): capturer publishes only `video/raw/v1/<id>`; recorder subscribes v1
+/// and writes a valid MP4, all on a private iceoryx2 bus.
+///
+/// Ignored while deck's backend-ffmpeg is disabled (host-recorder refuses `[record] enabled=true`
+/// up front, deck-disable round D8). Run with `--ignored` once the FFmpeg backend is restored.
+#[tokio::test]
+#[ignore = "requires deck backend-ffmpeg (currently disabled in mediaservo-host/Cargo.toml)"]
+async fn recorder_writes_mp4_from_capturer_frames_v1_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pid = std::process::id();
+    let out_dir = dir.path().join("recordings");
+    let bus_root = dir.path().join("iox2");
+    std::fs::create_dir_all(&bus_root).expect("create bus root");
+    let bus_prefix = format!("recv1{}", pid);
+
+    let cfg_path = dir.path().join("host.yaml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    fps: 30\n\
+             record:\n  enabled: true\n  out_dir: \"{}\"\n\
+             wire:\n  legacy_v0: false\n",
+            out_dir.display()
+        ),
+    )
+    .expect("write host.yaml");
+
+    let (cap_tok, cap_vk) = token(Role::Capture, &format!("capture-v1-{pid}"));
+    let cap_path = dir.path().join("cam0.token");
+    std::fs::write(&cap_path, TokenFile::encode(&cap_tok, &cap_vk)).expect("write cap token");
+    let (rec_tok, rec_vk) = token(Role::Recorder, &format!("recorder-v1-{pid}"));
+    let rec_path = dir.path().join("recorder.token");
+    std::fs::write(&rec_path, TokenFile::encode(&rec_tok, &rec_vk)).expect("write rec token");
+
+    let cap_log = tempfile::NamedTempFile::new().expect("cap log");
+    let mut cap_cmd = Command::new(env!("CARGO_BIN_EXE_host-capturer"));
+    cap_cmd
+        .args([
+            "--camera",
+            "cam0",
+            "--config",
+            cfg_path.to_str().expect("cfg utf8"),
+            "--token",
+            cap_path.to_str().expect("cap token utf8"),
+        ])
+        .env("MEDIASERVO_FRAMEBUS_ROOT", &bus_root)
+        .env("MEDIASERVO_FRAMEBUS_PREFIX", &bus_prefix)
+        .stdout(Stdio::from(cap_log.reopen().expect("reopen cap log")))
+        .stderr(Stdio::from(cap_log.reopen().expect("reopen cap log")));
+    let mut capturer = cap_cmd.spawn().expect("spawn host-capturer");
+    wait_for(&cap_log, "capturer ready");
+
+    let rec_log = tempfile::NamedTempFile::new().expect("rec log");
+    let mut rec_cmd = Command::new(env!("CARGO_BIN_EXE_host-recorder"));
+    rec_cmd
+        .args([
+            "--config",
+            cfg_path.to_str().expect("cfg utf8"),
+            "--token",
+            rec_path.to_str().expect("rec token utf8"),
+        ])
+        .env("MEDIASERVO_FRAMEBUS_ROOT", &bus_root)
+        .env("MEDIASERVO_FRAMEBUS_PREFIX", &bus_prefix)
+        .stdout(Stdio::from(rec_log.reopen().expect("reopen rec log")))
+        .stderr(Stdio::from(rec_log.reopen().expect("reopen rec log")));
+    let mut recorder = rec_cmd.spawn().expect("spawn host-recorder");
+    wait_for(&rec_log, "recorder ready");
+    wait_for(&rec_log, "video/raw/v1/cam0");
+
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    unsafe { libc::kill(recorder.id() as i32, libc::SIGTERM) };
+    let st = recorder.wait().expect("wait recorder");
+    assert_eq!(st.code(), Some(0), "recorder should exit gracefully with 0, got {st:?}");
+
+    let mp4 = out_dir.join("cam0.mp4");
+    let duration = ffprobe(&[
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "csv=p=0",
+        mp4.to_str().expect("mp4 utf8"),
+    ]);
+    let codec = ffprobe(&[
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name",
+        "-of",
+        "csv=p=0",
+        mp4.to_str().expect("mp4 utf8"),
+    ]);
+    eprintln!("[recorder_e2e v1-only] duration={duration}s codec={codec}");
+    assert!(
+        duration.parse::<f64>().unwrap_or(0.0) > 0.5,
+        "duration should be > 0.5s, got: {duration}"
+    );
+    assert_eq!(codec.trim(), "h264", "codec should be h264, got: {codec}");
+
+    unsafe { libc::kill(capturer.id() as i32, libc::SIGTERM) };
+    let ct = capturer.wait().expect("wait capturer");
+    assert_eq!(ct.code(), Some(0), "capturer should exit gracefully with 0, got {ct:?}");
+}

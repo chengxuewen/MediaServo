@@ -140,6 +140,8 @@ gate "host logging bin units"     cargo test -p mediaservo-host --bin host-captu
 gate "host token acl preflight"   cargo test -p mediaservo-host --test token_cli --test doctor --test config_cli --test token_runtime_acl
 gate "server diag bin units"      cargo test -p mediaservo-server --no-default-features --bin server-diag
 gate "v1 fuzz (frame_v1)"         cargo test -p mediaservo-link --lib frame_v1
+# video-copy T1/T2/T3/T5: U1-U5 targeted unit/e2e surface (isolated bus in tests).
+gate "video-copy unit"            bash -c 'cargo test -p mediaservo-link --test framebus --test framebus_multiproc --test frame && cargo test -p mediaservo-media --lib && cargo test -p mediaservo-host --test capturer_framebus'
 gate "openapi validate"           target/debug/mediaservo-gates openapi
 # ffmpeg edge stays on host-recorder only (T5). The gate script skips itself
 # (exit 2) when artifacts are missing, but gate() treats any nonzero as FAIL —
@@ -197,6 +199,7 @@ if [ "$FULL" = 1 ]; then
     gate "link compat matrix"     bash scripts/e2e-link-compat.sh
     gate "auth multiuser"         bash scripts/e2e-auth-multiuser.sh
     gate "multipublish bench"     bash scripts/bench-multipublish.sh
+    gate "video-copy e2e"         bash scripts/e2e-video-copy.sh
     gate "gui example"            bash -c 'MSRTC_RUN_SECS=0 bash mediaservo.sh build example && ctest --test-dir target/examples/build -R core --output-on-failure'
     gate "viewer dummy"           bash scripts/e2e-viewer.sh
     gate "viewer ui layout"       bash scripts/e2e-viewer-ui.sh

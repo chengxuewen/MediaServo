@@ -37,7 +37,7 @@ use mediaservo_media::pipeline::sink::{VideoSink, VideoSinkWants};
 use mediaservo_media::pipeline::source::VideoSource;
 
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
-use mediaservo_media::pipeline::capture::v4l2::{CaptureFormat, V4l2Backend};
+use mediaservo_media::pipeline::capture::v4l2::{CaptureFormat, RawCapturedFrame, V4l2Backend};
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
 use mediaservo_media::pipeline::capture::{CaptureBackend, CaptureError};
 
@@ -178,8 +178,67 @@ struct FrameBusSink {
     last_frame_at: std::sync::Mutex<Option<Instant>>,
     keyframe_signal: Arc<KeyframeSignal>,
     first_frame: std::sync::atomic::AtomicBool,
-    /// S3: reusable packed-I420 staging buffer (no per-frame allocation after warm-up).
-    pack_buf: std::sync::Mutex<Vec<u8>>,
+}
+
+fn build_v1_header(
+    base_topic: &FrameTopic,
+    seq: u64,
+    width: u32,
+    height: u32,
+    payload_len: usize,
+    keyframe: bool,
+    ts_mono_ns: u64,
+) -> Option<(FrameTopic, FrameMeta, [u8; mediaservo_link::frame_v1::PACKED_I420_EXT_LEN])> {
+    let Some(v1_topic_name) = mediaservo_link::frame_v1::dialect_topic(base_topic.as_str(), 1)
+    else {
+        tracing::error!(topic = %base_topic.as_str(), "v1 topic dialect unavailable (no '/')");
+        return None;
+    };
+    let mut ext = [0u8; mediaservo_link::frame_v1::PACKED_I420_EXT_LEN];
+    if mediaservo_link::frame_v1::write_packed_i420_ext(width, height, payload_len, &mut ext)
+        .is_none()
+    {
+        tracing::error!(
+            width,
+            height,
+            len = payload_len,
+            "v1 extension unavailable (bad I420 shape)"
+        );
+        return None;
+    }
+    let meta = FrameMeta {
+        seq,
+        width,
+        height,
+        format: FORMAT_I420,
+        version: 1,
+        is_keyframe: keyframe,
+        ts_mono_ns,
+        ts_epoch_ns: 0,
+    };
+    Some((FrameTopic::new(v1_topic_name), meta, ext))
+}
+
+/// Report a publish failure; returns true when the link error is fatal (token ACL/permanent open error).
+fn report_publish_error(
+    version: &str,
+    topic: &FrameTopic,
+    seq: u64,
+    e: &mediaservo_link::LinkError,
+) -> bool {
+    if mediaservo_host::link_tokens::is_fatal_link_open_error(e) {
+        if !FATAL_PUBLISH.swap(true, Ordering::AcqRel) {
+            tracing::error!(
+                topic = %topic.as_str(),
+                seq,
+                error = %e,
+                "publish {version} failed permanently — fix token ACL with `msrtc-host token renew <dir>`"
+            );
+        }
+        return true;
+    }
+    tracing::error!(topic = %topic.as_str(), seq, "publish {version} failed: {e}");
+    false
 }
 
 /// Publish one packed I420 frame: v0 (`video/raw/<id>`) and v1 (`video/raw/v1/<id>`, MSF1 extension).
@@ -195,9 +254,11 @@ fn publish_i420(
     width: u32,
     height: u32,
     ts_mono_ns: u64,
-    data: &[u8],
-) {
+    segments: &[&[u8]],
+) -> u64 {
+    let mut passes = 0u64;
     let seq = seq.fetch_add(1, Ordering::Relaxed);
+    let payload_len = segments.iter().map(|s| s.len()).sum::<usize>();
     if legacy_v0 {
         let meta = FrameMeta {
             seq,
@@ -209,64 +270,41 @@ fn publish_i420(
             ts_mono_ns,
             ts_epoch_ns: 0,
         };
-        if let Err(e) = bus.publish(base_topic, data, &meta) {
-            if mediaservo_host::link_tokens::is_fatal_link_open_error(&e) {
-                if !FATAL_PUBLISH.swap(true, Ordering::AcqRel) {
-                    tracing::error!(
-                        topic = %base_topic.as_str(),
-                        seq,
-                        error = %e,
-                        "publish v0 failed permanently — fix token ACL with `msrtc-host token renew <dir>`"
-                    );
+        match bus.publish_segments(base_topic, segments, &meta) {
+            Ok(()) => passes += 1,
+            Err(e) => {
+                if report_publish_error("v0", base_topic, seq, &e) {
+                    return passes;
                 }
-                return;
             }
-            tracing::error!(topic = %base_topic.as_str(), seq, "publish v0 failed: {e}");
         }
     }
-    let Some(v1_topic_name) = mediaservo_link::frame_v1::dialect_topic(base_topic.as_str(), 1)
+    let Some((v1_topic, meta, ext)) =
+        build_v1_header(base_topic, seq, width, height, payload_len, keyframe, ts_mono_ns)
     else {
-        tracing::error!(topic = %base_topic.as_str(), "v1 topic dialect unavailable (no '/')");
-        return;
+        return passes;
     };
-    let mut ext = [0u8; mediaservo_link::frame_v1::PACKED_I420_EXT_LEN];
-    if mediaservo_link::frame_v1::write_packed_i420_ext(width, height, data.len(), &mut ext)
-        .is_none()
-    {
+    // S3 v1 scatter write: meta + MSF1 extension + payload segments, no join allocation.
+    let empty: &[u8] = &[];
+    let mut v1_segments = [empty; 4];
+    if segments.len() > 3 {
         tracing::error!(
-            width,
-            height,
-            len = data.len(),
-            "v1 extension unavailable (bad I420 shape)"
+            segments = segments.len(),
+            "I420 publish supports at most 3 payload segments"
         );
-        return;
+        return passes;
     }
-    let meta = FrameMeta {
-        seq,
-        width,
-        height,
-        format: FORMAT_I420,
-        version: 1,
-        is_keyframe: keyframe,
-        ts_mono_ns,
-        ts_epoch_ns: 0,
-    };
-    let v1_topic = FrameTopic::new(v1_topic_name);
-    // S3 v1 three-segment write: meta + MSF1 extension + payload, no join allocation.
-    if let Err(e) = bus.publish_segments(&v1_topic, &[&ext, data], &meta) {
-        if mediaservo_host::link_tokens::is_fatal_link_open_error(&e) {
-            if !FATAL_PUBLISH.swap(true, Ordering::AcqRel) {
-                tracing::error!(
-                    topic = %v1_topic.as_str(),
-                    seq,
-                    error = %e,
-                    "publish v1 failed permanently — fix token ACL with `msrtc-host token renew <dir>`"
-                );
+    v1_segments[0] = &ext;
+    v1_segments[1..=segments.len()].copy_from_slice(segments);
+    match bus.publish_segments(&v1_topic, &v1_segments[..segments.len() + 1], &meta) {
+        Ok(()) => passes += 1,
+        Err(e) => {
+            if report_publish_error("v1", &v1_topic, seq, &e) {
+                return passes;
             }
-            return;
         }
-        tracing::error!(topic = %v1_topic.as_str(), seq, "publish v1 failed: {e}");
     }
+    passes
 }
 
 impl VideoSink<BoxVideoFrame> for FrameBusSink {
@@ -288,17 +326,14 @@ impl VideoSink<BoxVideoFrame> for FrameBusSink {
             buf.width(),
             "generator buffer must use packed layout (payload wire-format assumption)"
         );
-        let pack_start = Instant::now();
-        let mut payload = self.pack_buf.lock().unwrap_or_else(|e| e.into_inner());
-        payload.clear();
-        payload.extend_from_slice(&buf.data_y);
-        payload.extend_from_slice(&buf.data_u);
-        payload.extend_from_slice(&buf.data_v);
-        let convert_ns = pack_start.elapsed().as_nanos() as u64;
+        let convert_start = Instant::now();
+        let segments: [&[u8]; 3] =
+            [buf.data_y.as_slice(), buf.data_u.as_slice(), buf.data_v.as_slice()];
+        let convert_ns = convert_start.elapsed().as_nanos() as u64;
         let keyframe = self.first_frame.swap(false, std::sync::atomic::Ordering::AcqRel)
             || self.keyframe_signal.take_request();
         let publish_start = Instant::now();
-        publish_i420(
+        let passes = publish_i420(
             &self.bus,
             &self.topic,
             self.legacy_v0,
@@ -307,10 +342,11 @@ impl VideoSink<BoxVideoFrame> for FrameBusSink {
             buf.width(),
             buf.height(),
             (frame.timestamp_us.max(0) as u64) * 1000,
-            &payload,
+            &segments,
         );
         let publish_ns = publish_start.elapsed().as_nanos() as u64;
         self.stats.record_frame(capture_wait_ns, convert_ns, publish_ns);
+        self.stats.record_write_passes(passes);
         Ok(VideoSinkWants::default())
     }
 }
@@ -368,6 +404,57 @@ fn reopen_with_backoff(
 }
 
 #[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
+fn publish_direct_frame(
+    raw: &RawCapturedFrame<'_>,
+    bus: &FrameBus,
+    base_topic: &FrameTopic,
+    seq: u64,
+    keyframe: bool,
+    stats: &CaptureStats,
+) -> Result<(u64, u64, u64), CaptureError> {
+    let width = raw.width();
+    let height = raw.height();
+    let payload_len = (width as usize) * (height as usize) * 3 / 2;
+    let Some((v1_topic, meta, ext)) =
+        build_v1_header(base_topic, seq, width, height, payload_len, keyframe, raw.ts_mono_ns())
+    else {
+        return Ok((raw.capture_wait_ns(), 0, 0));
+    };
+    let mut convert_err: Option<String> = None;
+    let mut convert_ns = 0u64;
+    let op_start = Instant::now();
+    // SAFETY: the converter writes every payload byte on Ok; on Err the closure
+    // returns Err and FrameBus drops the loan without publishing/sending.
+    let publish_result = unsafe {
+        bus.publish_with_payload_uninit(&v1_topic, &[&ext], payload_len, &meta, |dst| {
+            let convert_start = Instant::now();
+            match raw.convert_to_compact_i420_into_uninit(dst) {
+                Ok(()) => {
+                    convert_ns = convert_start.elapsed().as_nanos() as u64;
+                    Ok(())
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    convert_err = Some(msg.clone());
+                    Err(msg)
+                }
+            }
+        })
+    };
+    if let Some(message) = convert_err {
+        return Err(CaptureError::Convert { message, source: None });
+    }
+    if publish_result.is_ok() {
+        stats.record_write_passes(1);
+    }
+    if let Err(e) = publish_result {
+        report_publish_error("v1", &v1_topic, seq, &e);
+    }
+    let publish_ns = op_start.elapsed().as_nanos().saturating_sub(convert_ns as u128) as u64;
+    Ok((raw.capture_wait_ns(), convert_ns, publish_ns))
+}
+
+#[cfg(all(feature = "capture-v4l2", target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
 fn run_v4l2_capture(
     mut backend: V4l2Backend,
@@ -422,15 +509,28 @@ fn run_v4l2_capture(
         if FATAL_PUBLISH.load(Ordering::Acquire) {
             return;
         }
-        match backend.read_frame() {
-            Ok(frame) => {
+        let direct = !legacy_v0 && backend.supports_direct_i420();
+        let frame_result: Result<(u64, u64, u64), CaptureError> = if direct {
+            backend.read_frame_with(|raw| {
+                if healthy_since.elapsed() >= Duration::from_secs(10) {
+                    backoff.reset();
+                }
+                let keyframe = first_after_reconnect || keyframe_signal.take_request();
+                first_after_reconnect = false;
+                let seq_val = seq.fetch_add(1, Ordering::Relaxed);
+                publish_direct_frame(raw, &bus, &topic, seq_val, keyframe, &stats)
+            })
+        } else {
+            backend.read_frame().map(|frame| {
                 if healthy_since.elapsed() >= Duration::from_secs(10) {
                     backoff.reset();
                 }
                 let keyframe = first_after_reconnect || keyframe_signal.take_request();
                 first_after_reconnect = false;
                 let publish_start = Instant::now();
-                publish_i420(
+                let data = frame.data();
+                let segments: [&[u8]; 1] = [&data];
+                let passes = publish_i420(
                     &bus,
                     &topic,
                     legacy_v0,
@@ -439,13 +539,19 @@ fn run_v4l2_capture(
                     frame.width,
                     frame.height,
                     frame.ts_mono_ns,
-                    &frame.data(),
+                    &segments,
                 );
+                let publish_ns = publish_start.elapsed().as_nanos() as u64;
+                stats.record_write_passes(passes);
+                (frame.capture_wait_ns, frame.convert_ns, publish_ns)
+            })
+        };
+        match frame_result {
+            Ok((capture_wait_ns, convert_ns, publish_ns)) => {
                 if FATAL_PUBLISH.load(Ordering::Acquire) {
                     return;
                 }
-                let publish_ns = publish_start.elapsed().as_nanos() as u64;
-                stats.record_frame(frame.capture_wait_ns, frame.convert_ns, publish_ns);
+                stats.record_frame(capture_wait_ns, convert_ns, publish_ns);
                 publish_camera_status(
                     &status_pub,
                     CameraStatus::new(CameraState::Running, None, "capture frames flowing"),
@@ -697,7 +803,6 @@ async fn main() -> ExitCode {
                     last_frame_at: std::sync::Mutex::new(None),
                     keyframe_signal: keyframe_signal.clone(),
                     first_frame: std::sync::atomic::AtomicBool::new(true),
-                    pack_buf: std::sync::Mutex::new(Vec::new()),
                 }),
                 VideoSinkWants::default(),
             );

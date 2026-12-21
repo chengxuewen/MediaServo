@@ -80,6 +80,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+      - name: video-copy targeted (U1-U5: link/media/host)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo test -p mediaservo-link --test framebus --test framebus_multiproc --test frame
+          cargo test -p mediaservo-link --lib frame_v1
+          cargo test -p mediaservo-media --lib
+          cargo test -p mediaservo-host --test capturer_framebus
+
+  video-copy-bench:
+    # Isolated synthetic 1080p30 Debug bench (no live /tmp/iceoryx2 touch); records TSV.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: video-copy bench (synthetic debug v1-only)
+        run: bash scripts/bench-video-copy.sh --mode synthetic --profile debug --wire v1 --secs 6 --no-assert --out video-copy-debug.tsv
 
   v1-fuzz:
     # B0a: the FrameMeta v1 extension parser is fuzzed with a deterministic corpus (random 36B prefix +

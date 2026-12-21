@@ -442,6 +442,25 @@ fn valid_i420(meta: &FrameMeta, payload_len: usize) -> bool {
         && payload_len == (meta.width * meta.height * 3 / 2) as usize
 }
 
+/// First-frame gate: v1 payloads carry the MSF1 extension, so validate through
+/// `payload_i420()` (same zero-copy path as the steady-state loop).
+fn first_frame_payload(first: &mediaservo_link::FrameRef) -> Result<&[u8], String> {
+    let meta = first.meta();
+    let payload = first
+        .payload_i420()
+        .map_err(|e| format!("format={} {}x{} error={e}", meta.format, meta.width, meta.height))?;
+    if !valid_i420(meta, payload.len()) {
+        return Err(format!(
+            "format={} {}x{} payload={}",
+            meta.format,
+            meta.width,
+            meta.height,
+            payload.len()
+        ));
+    }
+    Ok(payload)
+}
+
 /// Wait for SIGINT/SIGTERM (unix main path; other platforms only ctrl_c).
 async fn shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
@@ -656,6 +675,13 @@ async fn main() -> ExitCode {
         .flatten()
         .unwrap_or_else(|| "vehicle".to_string());
     let room = vehicle_room;
+    let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
+        Ok(w) => w.legacy_v0,
+        Err(e) => {
+            tracing::error!("streamer: {e}");
+            return ExitCode::from(1);
+        }
+    };
 
     // token → FrameBus attach → subscribe video/raw/<source-id>
     let token_bytes = match std::fs::read(&args.token) {
@@ -679,7 +705,19 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let topic = FrameTopic::new(format!("video/raw/{}", cam.id));
+    let base_topic = format!("video/raw/{}", cam.id);
+    let topic_name = if legacy_v0 {
+        base_topic.clone()
+    } else {
+        match mediaservo_link::frame_v1::dialect_topic(&base_topic, 1) {
+            Some(t) => t,
+            None => {
+                tracing::error!("streamer: v1 topic dialect unavailable for {base_topic}");
+                return ExitCode::from(1);
+            }
+        }
+    };
+    let topic = FrameTopic::new(topic_name);
     // D-H14 order-agnostic + SystemInFlux residue tolerance: only transient failures retry
     // (capturer-late / SHM residue), bounded to 10 attempts (30s). Permanent ACL/config errors
     // exit immediately with one actionable diagnostic instead of spinning and flooding logs.
@@ -872,14 +910,8 @@ async fn main() -> ExitCode {
             }
         }
     };
-    if !valid_i420(first.meta(), first.payload().len()) {
-        tracing::error!(
-            "streamer: first frame invalid (format={} {}x{} payload={})",
-            first.meta().format,
-            first.meta().width,
-            first.meta().height,
-            first.payload().len()
-        );
+    if let Err(detail) = first_frame_payload(&first) {
+        tracing::error!("streamer: first frame invalid ({detail})");
         return ExitCode::from(1);
     }
     cfg.width = first.meta().width;
@@ -986,11 +1018,18 @@ async fn main() -> ExitCode {
             frame = tokio::time::timeout(NO_FRAME_TIMEOUT, frames.recv()) => match frame {
                 Ok(Some(f)) => {
                     let meta = f.meta();
-                    if !valid_i420(meta, f.payload().len()) {
+                    let payload = match f.payload_i420() {
+                        Ok(p) => p,
+                        Err(e) => {
+                            tracing::warn!(seq = meta.seq, error = %e, "v1 frame rejected");
+                            continue;
+                        }
+                    };
+                    if !valid_i420(meta, payload.len()) {
                         tracing::warn!(
                             seq = meta.seq,
                             "invalid frame (format={} {}x{} payload={})",
-                            meta.format, meta.width, meta.height, f.payload().len()
+                            meta.format, meta.width, meta.height, payload.len()
                         );
                         continue;
                     }
@@ -999,7 +1038,7 @@ async fn main() -> ExitCode {
                     let encode_start = Instant::now();
                     let write_result = gate
                         .submit_video_i420(
-                            f.payload(),
+                            payload,
                             meta.width,
                             meta.height,
                             Some(ts_us),
@@ -1150,10 +1189,30 @@ fn fail_exit(msg: &str, code: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_encoder_status, gateway_url, upstream_unavailable, vision_meta_ok,
-        vision_payload_text, vision_topic,
+        build_encoder_status, first_frame_payload, gateway_url, upstream_unavailable,
+        vision_meta_ok, vision_payload_text, vision_topic,
     };
-    use mediaservo_link::FrameMeta;
+    use mediaservo_link::{FrameMeta, FrameRef};
+
+    #[test]
+    fn first_frame_payload_strips_v1_extension() {
+        let meta = FrameMeta {
+            width: 4,
+            height: 2,
+            format: super::FORMAT_I420,
+            version: 1,
+            ..Default::default()
+        };
+        let raw = vec![0u8; 4 * 2 * 3 / 2];
+        let ext = mediaservo_link::frame_v1::ext_for_packed_i420(4, 2, raw.len()).unwrap();
+        let mut v1_raw = ext;
+        v1_raw.extend_from_slice(&raw);
+        assert_eq!(first_frame_payload(&FrameRef::new(meta, v1_raw)).unwrap(), raw.as_slice());
+        let v0 = FrameRef::new(FrameMeta { version: 0, ..meta }, raw.clone());
+        assert_eq!(first_frame_payload(&v0).unwrap(), raw.as_slice());
+        let bad = FrameRef::new(FrameMeta { version: 1, ..meta }, vec![0u8; 10]);
+        assert!(first_frame_payload(&bad).is_err());
+    }
 
     #[test]
     fn upstream_unavailable_matches_gateway_5001_only() {

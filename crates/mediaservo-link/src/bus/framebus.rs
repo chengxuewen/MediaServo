@@ -1,6 +1,7 @@
 //! FrameBus (iceoryx2 SHM zero-copy frame bus, latest-frame overwrite semantics).
 
 use std::collections::HashMap;
+use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,20 @@ const TOPIC_OPEN_RETRY_MAX_MS: u64 = 100;
 
 fn is_transient_topic_open_error(debug: &str) -> bool {
     debug.contains("SystemInFlux")
+}
+/// Copy `src` into an equally-sized `MaybeUninit<u8>` slice.
+/// SAFETY: the caller guarantees the slices have equal length; every destination
+/// byte is initialized by the memcpy before any `assume_init`.
+fn write_uninit_bytes(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
+    debug_assert_eq!(dst.len(), src.len());
+    if src.is_empty() {
+        return;
+    }
+    // SAFETY: `MaybeUninit<u8>` is layout-identical to `u8`; dst has src.len()
+    // elements and non-overlap holds because src is a separate caller slice.
+    unsafe {
+        std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast::<u8>(), src.len());
+    }
 }
 
 /// Build the iceoryx2 config with optional per-run isolation overrides.
@@ -427,6 +442,19 @@ impl FrameBus {
         segments: &[&[u8]],
         meta: &FrameMeta,
     ) -> Result<(), LinkError> {
+        self.publish_loaned(topic, segments, 0, meta, |_| Ok(()))
+    }
+    fn publish_loaned<F>(
+        &self,
+        topic: &FrameTopic,
+        prefix_segments: &[&[u8]],
+        payload_len: usize,
+        meta: &FrameMeta,
+        fill_payload: F,
+    ) -> Result<(), LinkError>
+    where
+        F: FnOnce(&mut [MaybeUninit<u8>]) -> Result<(), String>,
+    {
         if !self.acl.can_publish(topic) {
             let live = self.probe_topic_live(topic);
             return Err(self.acl.denial(topic.as_str(), true, Some(live)));
@@ -438,7 +466,14 @@ impl FrameBus {
         {
             return Err(LinkError::TopicConflict { topic: topic.as_str().into() });
         }
-        let total_len = FrameMeta::WIRE_LEN + segments.iter().map(|s| s.len()).sum::<usize>();
+        let prefix_len = prefix_segments
+            .iter()
+            .try_fold(0usize, |acc, s| acc.checked_add(s.len()))
+            .ok_or_else(|| LinkError::Bus("frame size overflow".into()))?;
+        let total_len = FrameMeta::WIRE_LEN
+            .checked_add(prefix_len)
+            .and_then(|n| n.checked_add(payload_len))
+            .ok_or_else(|| LinkError::Bus("frame size overflow".into()))?;
         if total_len > MAX_FRAME_BYTES {
             return Err(LinkError::Bus(format!(
                 "frame too large: {total_len} > {MAX_FRAME_BYTES}"
@@ -465,40 +500,46 @@ impl FrameBus {
             publishers.insert(topic.as_str().to_string(), publisher);
         }
         let publisher = publishers.get(topic.as_str()).expect("just inserted");
-        // S3: write FrameMeta + payload segments straight into the SHM loan.
-        // No temporary Vec / concatenation allocation on the publish path.
-        let extra_len: usize = segments.iter().map(|s| s.len()).sum();
-        let buf_len = FrameMeta::WIRE_LEN + extra_len;
         let meta_bytes = meta.encode();
-        let sample = publisher
-            .loan_slice_uninit(buf_len)
+        let mut sample = publisher
+            .loan_slice_uninit(total_len)
             .map_err(|e| LinkError::Bus(format!("loan: {e:?}")))?;
-        let sample = sample.write_from_fn(|i| {
-            if i < FrameMeta::WIRE_LEN {
-                meta_bytes[i]
-            } else {
-                let mut idx = i - FrameMeta::WIRE_LEN;
-                for seg in segments {
-                    if idx < seg.len() {
-                        return seg[idx];
-                    }
-                    idx -= seg.len();
-                }
-                0
+        {
+            let dst = sample.payload_mut();
+            if dst.len() != total_len {
+                return Err(LinkError::Bus(format!(
+                    "loan length mismatch: {} != {total_len}",
+                    dst.len()
+                )));
             }
-        });
+            let mut offset = 0usize;
+            write_uninit_bytes(&mut dst[offset..offset + FrameMeta::WIRE_LEN], &meta_bytes);
+            offset += FrameMeta::WIRE_LEN;
+            for seg in prefix_segments {
+                if !seg.is_empty() {
+                    write_uninit_bytes(&mut dst[offset..offset + seg.len()], seg);
+                    offset += seg.len();
+                }
+            }
+            if offset + payload_len != total_len {
+                return Err(LinkError::Bus(format!(
+                    "scatter length mismatch: {offset}+{payload_len} != {total_len}"
+                )));
+            }
+            if payload_len > 0 {
+                fill_payload(&mut dst[offset..offset + payload_len])
+                    .map_err(|e| LinkError::Bus(format!("publish fill failed: {e}")))?;
+            }
+        }
+        // SAFETY: meta + prefix segments were written above; fill_payload initialized the
+        // remaining payload_len bytes (or returned Err, in which case we never reach here).
+        let sample = unsafe { sample.assume_init() };
         sample.send().map_err(|e| LinkError::Bus(format!("send: {e:?}")))?;
         self.publish_write_passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Registry::mark_publisher(topic, &self.node_id)
             .map_err(|e| LinkError::Bus(e.to_string()))?;
         Ok(())
     }
-
-    /// CC38 write-count fixture: total SHM write passes performed by this bus.
-    pub fn publish_write_passes(&self) -> u64 {
-        self.publish_write_passes.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     /// S3 zero-copy multi-segment publish (meta + segments written directly into the SHM loan).
     /// The v1 dialect uses three segments (meta + MSF1 ext + packed payload).
     pub fn publish_segments(
@@ -508,6 +549,28 @@ impl FrameBus {
         meta: &FrameMeta,
     ) -> Result<(), LinkError> {
         self.publish_inner(topic, segments, meta)
+    }
+    /// Direct-fill publish for zero-copy conversion (T5): meta and prefix segments are written
+    /// by FrameBus, then `fill_payload` writes the payload bytes directly into the SHM loan.
+    ///
+    /// # Safety
+    /// `fill_payload` MUST initialize every byte of the slice passed to it before returning
+    /// `Ok`. Returning `Err` leaves the sample unpublished and dropped (partial writes are safe).
+    pub unsafe fn publish_with_payload_uninit<E: std::fmt::Display>(
+        &self,
+        topic: &FrameTopic,
+        prefix_segments: &[&[u8]],
+        payload_len: usize,
+        meta: &FrameMeta,
+        fill_payload: impl FnOnce(&mut [MaybeUninit<u8>]) -> Result<(), E>,
+    ) -> Result<(), LinkError> {
+        self.publish_loaned(topic, prefix_segments, payload_len, meta, |dst| {
+            fill_payload(dst).map_err(|e| e.to_string())
+        })
+    }
+    /// CC38 write-count fixture: total SHM write passes performed by this bus.
+    pub fn publish_write_passes(&self) -> u64 {
+        self.publish_write_passes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Subscribe a topic: ACL check -> subscriber (buffer_size=1) -> background thread delivers into the latest-slot.

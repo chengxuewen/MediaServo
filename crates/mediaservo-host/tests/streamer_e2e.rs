@@ -458,3 +458,99 @@ async fn two_streamers_share_one_vehicle_session() {
     let at = agent.wait().expect("wait agent");
     assert_eq!(at.code(), Some(0), "agent should exit gracefully with 0, got {at:?}");
 }
+
+/// E2E v1-only (T4/U6): capturer + streamer + gateway on `wire.legacy_v0: false`.
+/// Runs on a private iceoryx2 root/prefix so it never touches a live bus.
+#[tokio::test]
+async fn streamer_pushes_v1_only_through_gateway_to_server() {
+    let _guard = ROOM_E2E_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _url = ws_url();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pid = std::process::id();
+    let stream_id = format!("s{pid}-v1stream");
+    let bus_root = dir.path().join("iox2");
+    std::fs::create_dir_all(&bus_root).expect("create bus root");
+    let bus_prefix = format!("v1only{}", pid);
+
+    let cfg_path = dir.path().join("host.yaml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "sources:\n  - id: \"cam0\"\n    mode: \"generator\"\n    fps: 30\n\
+             streams:\n  - id: \"{stream_id}\"\n    source: \"cam0\"\n    codec: \"vp8\"\n\
+             wire:\n  legacy_v0: false\n"
+        ),
+    )
+    .expect("write host.yaml");
+
+    let (cap_tok, cap_vk) = token(Role::Capture, &format!("capture-v1-{pid}"));
+    let cap_path = dir.path().join("cam0.token");
+    std::fs::write(&cap_path, TokenFile::encode(&cap_tok, &cap_vk)).expect("write cap token");
+    let (str_tok, str_vk) = token(Role::Recorder, &format!("streamer-v1-{pid}"));
+    let str_path = dir.path().join("streamer.token");
+    std::fs::write(&str_path, TokenFile::encode(&str_tok, &str_vk)).expect("write str token");
+
+    let gw_port = free_local_port();
+    let agent_log = tempfile::NamedTempFile::new().expect("agent log");
+    let mut agent_cmd = Command::new(env!("CARGO_BIN_EXE_host-agent"));
+    agent_cmd
+        .args(["--port", &gw_port.to_string(), "--remote", &ws_url(), "--room", "vehicle"])
+        .env("MEDIASERVO_FRAMEBUS_ROOT", &bus_root)
+        .env("MEDIASERVO_FRAMEBUS_PREFIX", &bus_prefix)
+        .stdout(Stdio::from(agent_log.reopen().expect("reopen agent log")))
+        .stderr(Stdio::from(agent_log.reopen().expect("reopen agent log")));
+    let mut agent = agent_cmd.spawn().expect("spawn host-agent");
+    wait_for(&agent_log, "agent joined the vehicle room");
+
+    let cap_log = tempfile::NamedTempFile::new().expect("cap log");
+    let mut cap_cmd = Command::new(env!("CARGO_BIN_EXE_host-capturer"));
+    cap_cmd
+        .args([
+            "--camera",
+            "cam0",
+            "--config",
+            cfg_path.to_str().expect("cfg utf8"),
+            "--token",
+            cap_path.to_str().expect("cap token utf8"),
+        ])
+        .env("MEDIASERVO_FRAMEBUS_ROOT", &bus_root)
+        .env("MEDIASERVO_FRAMEBUS_PREFIX", &bus_prefix)
+        .stdout(Stdio::from(cap_log.reopen().expect("reopen cap log")))
+        .stderr(Stdio::from(cap_log.reopen().expect("reopen cap log")));
+    let mut capturer = cap_cmd.spawn().expect("spawn host-capturer");
+    wait_for(&cap_log, "capturer ready");
+
+    let str_log = tempfile::NamedTempFile::new().expect("str log");
+    let mut str_cmd = Command::new(env!("CARGO_BIN_EXE_host-streamer"));
+    str_cmd
+        .args([
+            "--stream",
+            &stream_id,
+            "--config",
+            cfg_path.to_str().expect("cfg utf8"),
+            "--token",
+            str_path.to_str().expect("str token utf8"),
+            "--gateway",
+            &format!("ws://127.0.0.1:{gw_port}/ws"),
+        ])
+        .env("MEDIASERVO_FRAMEBUS_ROOT", &bus_root)
+        .env("MEDIASERVO_FRAMEBUS_PREFIX", &bus_prefix)
+        .stdout(Stdio::from(str_log.reopen().expect("reopen str log")))
+        .stderr(Stdio::from(str_log.reopen().expect("reopen str log")));
+    let mut streamer = str_cmd.spawn().expect("spawn host-streamer");
+    wait_for(&str_log, "streamer ready");
+    wait_for(&str_log, "video/raw/v1/cam0");
+
+    let evidence = wait_for_flow(&str_log);
+    eprintln!("[streamer_e2e v1-only] stream evidence: {evidence}");
+
+    unsafe { libc::kill(streamer.id() as i32, libc::SIGTERM) };
+    let st = streamer.wait().expect("wait streamer");
+    assert_eq!(st.code(), Some(0), "v1-only streamer should exit gracefully with 0, got {st:?}");
+    unsafe { libc::kill(capturer.id() as i32, libc::SIGTERM) };
+    let ct = capturer.wait().expect("wait capturer");
+    assert_eq!(ct.code(), Some(0), "v1-only capturer should exit gracefully with 0, got {ct:?}");
+    unsafe { libc::kill(agent.id() as i32, libc::SIGTERM) };
+    let at = agent.wait().expect("wait agent");
+    assert_eq!(at.code(), Some(0), "agent should exit gracefully with 0, got {at:?}");
+}

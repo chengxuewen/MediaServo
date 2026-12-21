@@ -29,6 +29,53 @@ fn token(role: Role, node_id: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
     (CapabilityToken::sign(&acl, 3600, &sk).unwrap(), vk)
 }
 
+/// Isolated iceoryx2 bus for this test binary: private root + unique prefix so tests never
+/// read or wipe a live `/tmp/iceoryx2` bus. Serialized because env vars are process-global.
+static BUS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static BUS_PREFIX_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct IsolatedBus {
+    _guard: std::sync::MutexGuard<'static, ()>,
+    _root_dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    prefix: String,
+}
+
+impl IsolatedBus {
+    fn new() -> Self {
+        let guard = BUS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root_dir = tempfile::tempdir().expect("bus tempdir");
+        let root = root_dir.path().join("iox2");
+        std::fs::create_dir_all(&root).expect("create isolated bus root");
+        let prefix = format!(
+            "vtest{}-{}",
+            std::process::id(),
+            BUS_PREFIX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        // SAFETY: serialized by BUS_ENV_LOCK; restored in Drop before the guard releases.
+        unsafe {
+            std::env::set_var("MEDIASERVO_FRAMEBUS_ROOT", &root);
+            std::env::set_var("MEDIASERVO_FRAMEBUS_PREFIX", &prefix);
+        }
+        Self { _guard: guard, _root_dir: root_dir, root, prefix }
+    }
+
+    fn apply(&self, cmd: &mut Command) {
+        cmd.env("MEDIASERVO_FRAMEBUS_ROOT", &self.root)
+            .env("MEDIASERVO_FRAMEBUS_PREFIX", &self.prefix);
+    }
+}
+
+impl Drop for IsolatedBus {
+    fn drop(&mut self) {
+        // SAFETY: serialized by BUS_ENV_LOCK held until after this Drop returns.
+        unsafe {
+            std::env::remove_var("MEDIASERVO_FRAMEBUS_ROOT");
+            std::env::remove_var("MEDIASERVO_FRAMEBUS_PREFIX");
+        }
+    }
+}
+
 #[test]
 fn bad_args_exit_2_with_usage() {
     for args in [
@@ -97,6 +144,7 @@ fn unsupported_modes_blocked_not_exit_with_clear_error() {
 
 #[tokio::test]
 async fn capturer_publishes_i420_frames_to_framebus() {
+    let bus_env = IsolatedBus::new();
     let id = format!("cam0{}", std::process::id());
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
@@ -121,19 +169,19 @@ async fn capturer_publishes_i420_frames_to_framebus() {
     let v1_stream = bus.subscribe(&v1_topic).expect("subscribe video/raw/v1/cam0");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
-        .args([
-            "--camera",
-            &id,
-            "--config",
-            cfg_path.to_str().expect("cfg path utf8"),
-            "--token",
-            tok_path.to_str().expect("token path utf8"),
-        ])
-        .stdout(Stdio::from(log.reopen().expect("reopen log")))
-        .stderr(Stdio::from(log.reopen().expect("reopen log")))
-        .spawn()
-        .expect("spawn host-capturer");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_host-capturer"));
+    cmd.args([
+        "--camera",
+        &id,
+        "--config",
+        cfg_path.to_str().expect("cfg path utf8"),
+        "--token",
+        tok_path.to_str().expect("token path utf8"),
+    ])
+    .stdout(Stdio::from(log.reopen().expect("reopen log")))
+    .stderr(Stdio::from(log.reopen().expect("reopen log")));
+    bus_env.apply(&mut cmd);
+    let mut child = cmd.spawn().expect("spawn host-capturer");
 
     // Receive 3 frames, assert meta + payload
     let mut last_seq: Option<u64> = None;
@@ -207,6 +255,7 @@ async fn capturer_publishes_i420_frames_to_framebus() {
 /// a Monitor token can read it (Pusher default token cannot read telemetry/stream/*).
 #[tokio::test]
 async fn capturer_publishes_camera_status_on_telemetry_video() {
+    let bus_env = IsolatedBus::new();
     let id = format!("s2stat{}", std::process::id());
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
@@ -227,19 +276,19 @@ async fn capturer_publishes_camera_status_on_telemetry_video() {
     let stream = bus.subscribe(&topic).expect("subscribe telemetry/video/<id>");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
-        .args([
-            "--camera",
-            &id,
-            "--config",
-            cfg_path.to_str().expect("cfg path utf8"),
-            "--token",
-            tok_path.to_str().expect("token path utf8"),
-        ])
-        .stdout(Stdio::from(log.as_file().try_clone().expect("clone log")))
-        .stderr(Stdio::from(log.as_file().try_clone().expect("clone log")))
-        .spawn()
-        .expect("spawn host-capturer");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_host-capturer"));
+    cmd.args([
+        "--camera",
+        &id,
+        "--config",
+        cfg_path.to_str().expect("cfg path utf8"),
+        "--token",
+        tok_path.to_str().expect("token path utf8"),
+    ])
+    .stdout(Stdio::from(log.as_file().try_clone().expect("clone log")))
+    .stderr(Stdio::from(log.as_file().try_clone().expect("clone log")));
+    bus_env.apply(&mut cmd);
+    let mut child = cmd.spawn().expect("spawn host-capturer");
 
     let status = tokio::time::timeout(Duration::from_secs(10), stream.recv())
         .await
@@ -268,6 +317,7 @@ async fn capturer_publishes_camera_status_on_telemetry_video() {
 /// PLAN §1.10 row #6: `wire.legacy_v0: false` publishes the v1 dialect only; the v0 topic stays silent.
 #[tokio::test]
 async fn v1_only_window_skips_v0_topic() {
+    let bus_env = IsolatedBus::new();
     let id = format!("camv1{}", std::process::id());
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
@@ -289,19 +339,19 @@ async fn v1_only_window_skips_v0_topic() {
         bus.subscribe(&FrameTopic::new(format!("video/raw/v1/{id}"))).expect("subscribe v1");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_host-capturer"))
-        .args([
-            "--camera",
-            &id,
-            "--config",
-            cfg_path.to_str().expect("cfg path utf8"),
-            "--token",
-            tok_path.to_str().expect("token path utf8"),
-        ])
-        .stdout(Stdio::from(log.reopen().expect("reopen log")))
-        .stderr(Stdio::from(log.reopen().expect("reopen log")))
-        .spawn()
-        .expect("spawn host-capturer");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_host-capturer"));
+    cmd.args([
+        "--camera",
+        &id,
+        "--config",
+        cfg_path.to_str().expect("cfg path utf8"),
+        "--token",
+        tok_path.to_str().expect("token path utf8"),
+    ])
+    .stdout(Stdio::from(log.reopen().expect("reopen log")))
+    .stderr(Stdio::from(log.reopen().expect("reopen log")));
+    bus_env.apply(&mut cmd);
+    let mut child = cmd.spawn().expect("spawn host-capturer");
 
     let frame = tokio::time::timeout(Duration::from_secs(10), v1_stream.recv())
         .await

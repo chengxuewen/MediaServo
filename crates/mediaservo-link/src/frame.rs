@@ -112,6 +112,19 @@ impl FrameRef {
             FramePayload::Sample(sample) => &sample[FrameMeta::WIRE_LEN..],
         }
     }
+    /// Tight-I420 payload for the frame's wire major, zero-copy.
+    /// v0 returns the raw payload; v1 validates MSF1 and strips the extension (packed I420 only).
+    pub fn payload_i420(&self) -> Result<&[u8], crate::LinkError> {
+        let raw = match &self.payload {
+            FramePayload::Owned(v) => v.as_slice(),
+            FramePayload::Sample(sample) => &sample[FrameMeta::WIRE_LEN..],
+        };
+        match self.meta.version {
+            0 => Ok(raw),
+            1 => crate::frame_v1::packed_i420_payload(self.meta, raw),
+            v => Err(crate::LinkError::Bus(format!("unsupported wire major {v}"))),
+        }
+    }
 }
 
 /// Frame-stream inner state (background thread delivers via [`Weak`]; auto-stops when the stream is dropped).
@@ -236,5 +249,27 @@ mod tests {
         assert_eq!(m.version, 9);
         assert_eq!(m.seq, 7);
         assert_eq!(m.width, 4);
+    }
+    #[test]
+    fn payload_i420_strips_v1_extension_and_rejects_unknown_major() {
+        let payload: Vec<u8> = (0..12u8).collect();
+        let ext = crate::frame_v1::ext_for_packed_i420(4, 2, payload.len()).unwrap();
+        let mut raw = ext.clone();
+        raw.extend_from_slice(&payload);
+        let meta_v1 =
+            FrameMeta { width: 4, height: 2, format: 1, version: 1, ..Default::default() };
+        let frame_v1 = FrameRef::new(meta_v1, raw);
+        assert_eq!(frame_v1.payload_i420().unwrap(), payload.as_slice());
+        let mut bad_raw = ext;
+        bad_raw.extend_from_slice(&payload);
+        bad_raw[0] = b'Z';
+        assert!(FrameRef::new(meta_v1, bad_raw).payload_i420().is_err());
+        let meta_v2 = FrameMeta { version: 2, ..meta_v1 };
+        assert!(FrameRef::new(meta_v2, vec![1, 2, 3]).payload_i420().is_err());
+        let meta_v0 = FrameMeta { version: 0, ..meta_v1 };
+        assert_eq!(
+            FrameRef::new(meta_v0, payload.clone()).payload_i420().unwrap(),
+            payload.as_slice()
+        );
     }
 }

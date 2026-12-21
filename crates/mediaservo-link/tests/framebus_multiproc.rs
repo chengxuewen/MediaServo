@@ -31,6 +31,10 @@ async fn multiproc_zero_copy_1080p() {
     assert_eq!(frame.meta().seq, 7);
     assert_eq!(frame.meta().width, 1920);
     assert_eq!(frame.meta().height, 1080);
+    assert!(
+        frame.payload().iter().all(|&b| b == 0xAB),
+        "1080p payload bytes must survive the multiproc scatter-write path"
+    );
     let status = child.wait().expect("wait child");
     assert!(status.success(), "child must succeed");
 }
