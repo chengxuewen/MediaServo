@@ -36,8 +36,8 @@ Subcommands:
   init [<dir>]       create instance: host.yaml template + signing.pem(0600) + identity.json + standard token set
   config migrate [<dir>] [--yes] [--prefer-main|--prefer-legacy]  migrate legacy etc/diag.runtime.yaml into host.yaml
   config validate [<dir>]  two-stage validate static host.yaml + diag.runtime (with legacy fallback source)
-  residue [list] [<dir>] [--owner <OXMGR_HOME> | --all-owners]  read-only residue scan (CURRENT + UNKNOWN OWNER WARNING or every known owner)
-  residue clean [<dir>] [--owner <OXMGR_HOME> | --all-owners] [--yes] [--force] [--allow-live-owner]  clean residue (dry-run without --yes; --all-owners stops foreign owners through oxmgr first)
+  residue [list] [<dir>] [--owner <OXMGR_HOME>]  read-only residue scan (CURRENT + UNKNOWN OWNER WARNING)
+  residue clean [<dir>] [--owner <OXMGR_HOME>] [--yes] [--force] [--allow-live-owner]  clean residue (dry-run without --yes)
   start [<dir>]      read host.yaml → validate → translate oxfile → oxmgr apply to bring up all processes
   apply [<dir>]      apply config changes via the config core (full teardown-restart on change, liveness recovery on half-dead cluster; no-op only when fingerprint matches AND all apps running)
   restart [<dir>]    full restart (re-apply after oxmgr stop)
@@ -522,7 +522,6 @@ struct ResidueCli {
     clean: bool,
     positional: Vec<String>,
     owner: Option<String>,
-    all_owners: bool,
     yes: bool,
     force: bool,
     allow_live_owner: bool,
@@ -545,7 +544,6 @@ fn parse_residue_cli(args: &mut impl Iterator<Item = String>) -> Result<ResidueC
         clean,
         positional: Vec::new(),
         owner: None,
-        all_owners: false,
         yes: false,
         force: false,
         allow_live_owner: false,
@@ -564,7 +562,6 @@ fn parse_residue_cli(args: &mut impl Iterator<Item = String>) -> Result<ResidueC
                 i += 2;
                 continue;
             }
-            "--all-owners" => cli.all_owners = true,
             "--yes" | "--force" | "--allow-live-owner" => {
                 if !cli.clean {
                     return Err(format!("option {} is only valid for `residue clean`", tokens[i]));
@@ -580,9 +577,6 @@ fn parse_residue_cli(args: &mut impl Iterator<Item = String>) -> Result<ResidueC
             t => cli.positional.push(t.to_string()),
         }
         i += 1;
-    }
-    if cli.all_owners && cli.owner.is_some() {
-        return Err("--owner and --all-owners are mutually exclusive".to_string());
     }
     Ok(cli)
 }
@@ -634,46 +628,8 @@ fn cmd_residue(args: &mut impl Iterator<Item = String>) -> i32 {
         mediaservo_host::translate::oxmgr_home(&dir).to_string_lossy().into_owned();
     let current_home = mediaservo_host::residue::normalize_owner_path(&current_home_raw)
         .unwrap_or(current_home_raw);
-    let survivors = mediaservo_host::conflict::stop_survivors(&dir);
-    if cli.all_owners {
-        if cli.clean {
-            let input = mediaservo_host::residue::AllOwnersCleanInput {
-                home: &current_home,
-                yes: cli.yes,
-                force: cli.force,
-                allow_live_owner: cli.allow_live_owner,
-                survivors,
-            };
-            let probe = |owner: &str| mediaservo_host::residue::probe_owner_state(owner);
-            let autostart = |owner: &str| owner_autostart_unit(owner);
-            let mut stop_owner = |owner: &str| stop_owner_via_oxmgr(owner);
-            let mut terminate = |sv: &mediaservo_host::conflict::SurvivorInfo| {
-                mediaservo_host::residue::terminate_real(sv, cli.force)
-            };
-            let rescan = || mediaservo_host::conflict::stop_survivors(&dir);
-            let result = mediaservo_host::residue::run_all_owners_clean_flow(
-                input,
-                &probe,
-                &autostart,
-                &mut stop_owner,
-                &mut terminate,
-                &rescan,
-            );
-            for line in result.messages {
-                println!("{line}");
-            }
-            return result.exit_code;
-        }
-        let lines =
-            mediaservo_host::residue::format_all_owners_list(&survivors, &current_home, &|owner| {
-                mediaservo_host::residue::probe_owner_state(owner)
-            });
-        for line in lines {
-            println!("{line}");
-        }
-        return 0;
-    }
     let effective_owner = cli.owner.clone().unwrap_or_else(|| current_home.clone());
+    let survivors = mediaservo_host::conflict::stop_survivors(&dir);
     let owner_state = mediaservo_host::residue::probe_owner_state(&effective_owner);
     if cli.clean {
         return run_residue_clean(&dir, &current_home, &cli, owner_state, survivors);
@@ -754,52 +710,12 @@ fn format_stop_survivors(
     dir: &Path,
     survivors: &[mediaservo_host::conflict::SurvivorInfo],
 ) -> (Vec<String>, bool) {
-    let home_raw =
-        mediaservo_host::translate::oxmgr_home(dir).to_string_lossy().into_owned();
-    let home = mediaservo_host::residue::normalize_owner_path(&home_raw).unwrap_or(home_raw);
     let mut lines = Vec::new();
-    let mut current = 0usize;
-    let mut foreign = 0usize;
-    let mut unknown = 0usize;
     for sv in survivors {
-        let scope = match mediaservo_host::residue::classify_survivor(sv, &home) {
-            mediaservo_host::residue::SurvivorScope::Current => {
-                current += 1;
-                "Current"
-            }
-            mediaservo_host::residue::SurvivorScope::ForeignOwner(_) => {
-                foreign += 1;
-                "ForeignOwner"
-            }
-            mediaservo_host::residue::SurvivorScope::UnknownOwner => {
-                unknown += 1;
-                "UnknownOwner"
-            }
-        };
-        lines.push(format!(
-            "stop: SURVIVOR pid={} exe={} owner={} scope={scope}",
-            sv.pid, sv.first_arg, sv.owner
-        ));
+        lines
+            .push(format!("stop: SURVIVOR pid={} exe={} owner={}", sv.pid, sv.first_arg, sv.owner));
     }
     if !survivors.is_empty() {
-        if current > 0 {
-            lines.push(format!(
-                "stop: {current} current-instance process(es) survived teardown — inspect ps / run `{prog} residue clean {quoted} --yes`",
-                quoted = mediaservo_common::path_safe::quote_shell_arg(&dir.to_string_lossy())
-            ));
-        }
-        if foreign > 0 {
-            lines.push(format!(
-                "stop: {foreign} foreign-owner process(es) remain — clean them with `{prog} residue clean {quoted} --all-owners --yes`",
-                quoted = mediaservo_common::path_safe::quote_shell_arg(&dir.to_string_lossy())
-            ));
-        }
-        if unknown > 0 {
-            lines.push(format!(
-                "stop: {unknown} owner-unknown process(es) remain — refused for automatic clean; inspect with `{prog} residue list {quoted} --all-owners`",
-                quoted = mediaservo_common::path_safe::quote_shell_arg(&dir.to_string_lossy())
-            ));
-        }
         lines.push(mediaservo_host::residue::residue_hint(prog, dir));
     }
     (lines, !survivors.is_empty())
@@ -1128,11 +1044,11 @@ fn cmd_stop(args: &mut impl Iterator<Item = String>) -> i32 {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
         println!(
-            "stop: current-instance teardown finished{}",
+            "stop: all host processes stopped{}",
             if verified {
-                " — sweep verified ✓ (no host-family processes left)"
+                " — sweep verified ✓"
             } else {
-                " — sweep found remaining host-family processes (see below)"
+                " — ⚠ sweep could not be verified (see leftovers in ps)"
             }
         );
     }
@@ -2765,149 +2681,6 @@ fn run_oxmgr_in(dir: Option<&std::path::Path>, args: &[&str]) -> i32 {
             1
         }
     }
-}
-fn run_oxmgr_env_args(env: &[(String, String)], args: &[&str]) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(oxmgr_path());
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let out = cmd.args(args).output().map_err(|e| {
-        format!(
-            "oxmgr execution failed: {e} — install OxMgr and add it to PATH first (npm install -g oxmgr, see https://github.com/Vladimir-Urik/OxMgr#install)"
-        )
-    })?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let detail = if !stderr.is_empty() {
-        stderr
-    } else if !stdout.is_empty() {
-        stdout
-    } else {
-        "no output".to_string()
-    };
-    Err(format!(
-        "oxmgr {} failed (exit {}): {detail}",
-        args.join(" "),
-        out.status.code().unwrap_or(1)
-    ))
-}
-fn owner_instance_dir(owner_home: &str) -> Option<std::path::PathBuf> {
-    let path = std::path::Path::new(owner_home);
-    if path.file_name()? != "oxmgr" || path.parent()?.file_name()? != "run" {
-        return None;
-    }
-    path.parent()?.parent().map(|p| p.to_path_buf())
-}
-fn owner_autostart_unit(owner_home: &str) -> Option<String> {
-    let instance_dir = owner_instance_dir(owner_home)?;
-    let units_dir =
-        std::path::Path::new(&std::env::var("HOME").ok()?).join(".config/systemd/user");
-    let current = startup_unit_name(&instance_dir);
-    if units_dir.join(&current).exists() {
-        return Some(current);
-    }
-    // Legacy units (pre path-space-safety) replaced '/' with '-' without systemd \x2d escapes.
-    let legacy = format!(
-        "{}{}.service",
-        mediaservo_common::brand::media_brand().unit_prefix,
-        instance_dir.to_string_lossy().trim_matches('/').replace('/', "-")
-    );
-    if units_dir.join(&legacy).exists() {
-        return Some(legacy);
-    }
-    // Last resort: match the unit's Environment=OXMGR_HOME/DATA_DIR value itself.
-    let entries = std::fs::read_dir(&units_dir).ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.ends_with(".service") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let owner_key = format!("OXMGR_HOME={owner_home}");
-        let data_key = format!("OXMGR_DATA_DIR={owner_home}");
-        let matched = text.lines().any(|line| {
-            line.trim()
-                .strip_prefix("Environment=")
-                .is_some_and(|kv| {
-                    kv.split_whitespace()
-                        .any(|p| p == owner_key.as_str() || p == data_key.as_str())
-                })
-        });
-        if matched {
-            return Some(name);
-        }
-    }
-    None
-}
-fn stop_owner_systemd_autostart(owner_home: &str, unit: &str) -> Result<Vec<String>, String> {
-    let unit_path = std::path::Path::new(&std::env::var("HOME").unwrap_or_default())
-        .join(".config/systemd/user")
-        .join(unit);
-    let out = std::process::Command::new("systemctl")
-        .args(["--user", "disable", "--now", unit])
-        .output()
-        .map_err(|e| format!("systemctl --user disable --now {unit} failed to execute: {e}"))?;
-    if !out.status.success() {
-        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(format!(
-            "systemctl --user disable --now {unit} failed (exit {}): {detail}",
-            out.status.code().unwrap_or(1)
-        ));
-    }
-    if unit_path.exists() {
-        std::fs::remove_file(&unit_path)
-            .map_err(|e| format!("remove {} failed: {e}", unit_path.display()))?;
-    }
-    let _ = std::process::Command::new("systemctl").args(["--user", "daemon-reload"]).output();
-    Ok(vec![format!(
-        "clean: stopped and unregistered systemd autostart {unit} (owner={owner_home})"
-    )])
-}
-/// Owner-scoped teardown for `residue clean --all-owners`: stop any systemd
-/// autostart unit first (Restart=always would otherwise revive the daemon),
-/// then stop running apps in teardown order, delete persisted rows and stop the
-/// daemon. Never invokes oxmgr unless the derived daemon address answers.
-fn stop_owner_via_oxmgr(owner_home: &str) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    let mut stopped_systemd = false;
-    if let Some(unit) = owner_autostart_unit(owner_home) {
-        lines.extend(stop_owner_systemd_autostart(owner_home, &unit)?);
-        stopped_systemd = true;
-    }
-    let env = mediaservo_host::translate::oxmgr_env_for_home(std::path::Path::new(owner_home));
-    let daemon_addr =
-        env.iter().find(|(k, _)| k == "OXMGR_DAEMON_ADDR").map(|(_, v)| v.as_str()).unwrap_or("");
-    if !probe_oxmgr_addr(daemon_addr) {
-        if stopped_systemd {
-            lines.push(format!("clean: oxmgr daemon stopped with systemd unit (owner={owner_home})"));
-            return Ok(lines);
-        }
-        return Err(format!("oxmgr daemon unreachable at {daemon_addr}"));
-    }
-    let running = mediaservo_host::translate::running_host_apps(&env)?;
-    for name in mediaservo_host::config_core::order_teardown(&running) {
-        run_oxmgr_env_args(&env, &["stop", name.as_str()])
-            .map_err(|e| format!("{e} (owner={owner_home})"))?;
-        if !wait_host_app_stopped(&env, &name) {
-            return Err(format!("timeout waiting for {name} to stop (owner={owner_home})"));
-        }
-        lines.push(format!("clean: stopped app {name} (owner={owner_home})"));
-    }
-    let live = mediaservo_host::translate::live_host_apps(&env)?;
-    for name in mediaservo_host::config_core::order_teardown(&live) {
-        run_oxmgr_env_args(&env, &["delete", name.as_str()])
-            .map_err(|e| format!("{e} (owner={owner_home})"))?;
-        lines.push(format!("clean: deleted app {name} (owner={owner_home})"));
-    }
-    run_oxmgr_env_args(&env, &["daemon", "stop"])
-        .map_err(|e| format!("{e} (owner={owner_home})"))?;
-    lines.push(format!("clean: stopped oxmgr daemon (owner={owner_home})"));
-    Ok(lines)
 }
 // ── k12 (F19): parasite-spawn prohibition — daemon-alive truth before any vendor exec ──────
 
@@ -5232,8 +5005,6 @@ mod residue_hint_tests {
         assert!(any);
         let joined = lines.join("\n");
         assert!(joined.contains("SURVIVOR"), "{joined}");
-        assert!(joined.contains("scope=ForeignOwner"), "{joined}");
-        assert!(joined.contains("foreign-owner process(es) remain"), "{joined}");
         assert!(joined.contains("residue list"), "{joined}");
         assert!(joined.contains("residue clean"), "{joined}");
         let (empty, none) = format_stop_survivors("msrtc-host", dir, &[]);
