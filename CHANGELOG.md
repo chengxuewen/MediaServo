@@ -6,7 +6,7 @@ teams); for development process details, consult git log directly. Newest versio
 ## Unreleased
 
 ### Added
-- **local-mcap live Foxglove MCP tools**: `list_live_channels` and
+- [host] [server] **local-mcap live Foxglove MCP tools**: `list_live_channels` and
   `read_live` read bounded live data from allowlisted loopback Foxglove bridge
   endpoints (`MEDIASERVO_FOXGLOVE_LIVE_ENDPOINTS=name=ws://127.0.0.1:<port>`),
   designed for SSH-tunneled remote host/server debugging. Reads return JSON
@@ -18,6 +18,34 @@ teams); for development process details, consult git log directly. Newest versio
   multi-endpoint, server profile opt-in/dynamic channels) plus
   `docs/modules/34-site-deployment.md` / `35-container-ops-manual.md` /
   `docs/reference/diag-channels.md` remote-debug guidance.
+
+## v0.1.8-rc.1 (2026-12-22) — RC version scheme + packaging RC gate + Release defaults
+
+### Added
+- **RC version scheme**: workspace version accepts formal `X.Y.Z` and candidate
+  `X.Y.Z-rc.N`; binaries, logs, diag, signaling `server_version`, package names,
+  version contracts, manifests and image tags carry the same full version while
+  `.pc`, CMake Config and ABI `SOVERSION` use the numeric core.
+- **RC packaging gate**: every `package` verb (host/server/sdk-field/sdk-client/
+  sdk/image) requires an unpublished-core RC `X.Y.Z-rc.N`; formal, invalid and
+  released-core versions are refused. `package -h`, `package image -h`,
+  `package sdk -h`, top-level `-h` and parent shell help document the rule.
+- **Version regression suite**: `scripts/e2e-version-rc.sh` covers parsing,
+  SemVer ordering, candidate monotonicity, deploy-probe shape, `clean sdk --keep`,
+  SUPERSEDED markers, CMake parser fixtures, pkg-config numeric core, workspace
+  uniformity and packaging RC refusal; wired into quick gates and CI.
+- **Video pipeline copy reduction**: staged FrameBus memcpy, direct V4L2
+  shared-memory loan and dual-publish migration path cut host capture copies.
+
+### Changed
+- **Release deploy/package defaults**: deploy and package default to Release
+  (`--debug` selects Debug).
+- **Packaging contracts**: Python wheel metadata uses PEP 440 normalization
+  while embedded `__version__` and npm `package.json` keep the full RC string.
+
+### Fixed
+- **Full package e2e**: define `SCRIPT_DIR` for cleanup sourcing and restore the
+  release `libmediaservo_link.so.0` shim before host staging.
 
 ## v0.1.7 (2026-12-18) — On-demand publishing v5 + Foxglove bridges + unified logging + Phase S diagnostics
 
