@@ -19,6 +19,10 @@ pub mod host_state;
 pub mod link_tokens;
 /// host.yaml -> oxfile.toml translator (Task A2).
 pub mod translate;
+/// Per-instance FrameBus namespace + safe scoped residue cleanup (host-upgrade-safety).
+pub mod framebus_ns;
+/// Shared gateway connect retry helper (audio/emergency backoff + shutdown cancellation).
+pub mod retry;
 
 /// S0 camera-chain T0 stage timings + /proc sampling.
 pub mod perf_stats;
@@ -30,7 +34,7 @@ pub mod camera_policy;
 pub mod camera_capability;
 
 mod tee_install;
-pub use crate::tee_install::{attach_log_bus, start_tee_stats_writer};
+pub use crate::tee_install::{TeeHandle, attach_log_bus, start_tee_stats_writer};
 
 /// Initializes the logging system; role is the identifying field of the first log event.
 ///

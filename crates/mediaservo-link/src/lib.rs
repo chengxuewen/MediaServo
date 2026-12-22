@@ -22,7 +22,10 @@ pub mod signal;
 pub mod token;
 
 pub use acl::{NodeAcl, Role};
-pub use bus::framebus::{FrameBus, OpenPreset};
+pub use bus::framebus::{
+    CleanupRetry, DeadNodeCleanup, FrameBus, OpenPreset, RawCleanupState, cleanup_dead_nodes_in_scope,
+    cleanup_with_retry,
+};
 pub use caps::Caps;
 pub use error::LinkError;
 pub use frame::{FrameMeta, FrameRef, FrameStream};

@@ -177,7 +177,7 @@ fn start_local_auth(_dir: Option<&Path>, _cfg: &str) -> Option<()> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let tee = init_logging("agent");
+    let tee: Option<Arc<mediaservo_host::TeeHandle>> = init_logging("agent").map(Arc::new);
     let (mut cfg, config_path, token_path) = match parse_args() {
         Ok(c) => c,
         Err(e) => fail_exit(&e, 2),
@@ -252,17 +252,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    // Blackbox log channel (2026-12-11): the tee was bound to `_tee` and never
-    // attached, so this process's logs never reached diag. Monitor now carries
-    // the diag/log publish right, so attaching the bus is enough.
-    mediaservo_host::attach_log_bus(
-        tee.as_ref(),
-        token_path.as_deref().map(std::path::Path::new),
-        "agent",
-    );
-    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-agent.stats.
+    // Blackbox log channel: attached AFTER the boot config pass (host-upgrade-safety T1)
+    // so the agent's own FrameBus/log-bus node cannot be torn down by its own boot cleanup.
+    // Ruling 19=A: publish tee counters to <diag.out_dir>/tee-agent.stats (stats writer does
+    // not touch the bus, safe to start before attach).
     mediaservo_host::start_tee_stats_writer(
-        tee.as_ref(),
+        tee.as_deref(),
         config_path.as_deref().map(std::path::Path::new),
     );
     // E1-E3: topology + data-flow + signaling monitoring + StatusReport reporting (single loop, 5s)
@@ -284,6 +279,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::error!("boot config pass join failed: {e}");
         }
     }
+    // T1: attach the log bus only after the boot config pass completed.
+    mediaservo_host::attach_log_bus(
+        tee.as_deref(),
+        token_path.as_deref().map(std::path::Path::new),
+        "agent",
+    );
     // E4: the cloud config apply loop (polls the gateway every 500ms for a pending ConfigPush; the latest wins over older)
     // T1b3 (k2): plus the agent-owned file-watch bell for local edits (2s sampling, debounce).
     match &config_dir {
@@ -293,8 +294,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 dir.clone(),
                 config_version.clone(),
                 apply_state.clone(),
+                tee.clone(),
+                token_path.as_deref().map(std::path::PathBuf::from),
             );
-            spawn_config_watcher(dir.clone(), apply_state.clone());
+            spawn_config_watcher(
+                dir.clone(),
+                apply_state.clone(),
+                tee.clone(),
+                token_path.as_deref().map(std::path::PathBuf::from),
+            );
         }
         None => tracing::warn!(
             "--config not provided (<dir>/etc/host.yaml cannot be derived) -- cloud config push disabled"
@@ -426,11 +434,29 @@ fn removed_sources(old: &[String], new: &[String]) -> Vec<CameraStatusJson> {
         .collect()
 }
 
+/// Re-attach the tee log bus after a successful AgentRun apply (replaceable slot).
+/// Refused/Residue/Err outcomes keep the existing bus untouched.
+fn reattach_after_apply(
+    outcome: &Result<Outcome, String>,
+    tee: Option<&Arc<mediaservo_host::TeeHandle>>,
+    token_path: Option<&Path>,
+) {
+    let applied = matches!(outcome, Ok(Outcome::Applied { .. }));
+    if applied && let Some(tee) = tee
+        && let Some(token) = token_path
+        && let Err(e) = tee.attach_bus(token)
+    {
+        tracing::warn!(path = %token.display(), "tee bus re-attach after apply failed: {e}");
+    }
+}
+
 fn spawn_config_applier(
     handle: GatewayHandle,
     dir: PathBuf,
     config_version: Arc<AtomicU64>,
     state: Arc<ApplyState>,
+    tee: Option<Arc<mediaservo_host::TeeHandle>>,
+    token_path: Option<PathBuf>,
 ) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -485,6 +511,7 @@ fn spawn_config_applier(
                 }
                 Err(e) => tracing::error!(version = v, "config-core (push) failed: {e}"),
             }
+            reattach_after_apply(&outcome, tee.as_ref(), token_path.as_deref());
         }
     });
 }
@@ -516,7 +543,12 @@ fn process_watch_sample(
     }
 }
 
-fn spawn_config_watcher(dir: PathBuf, state: Arc<ApplyState>) {
+fn spawn_config_watcher(
+    dir: PathBuf,
+    state: Arc<ApplyState>,
+    tee: Option<Arc<mediaservo_host::TeeHandle>>,
+    token_path: Option<PathBuf>,
+) {
     tokio::spawn(async move {
         let cfg_path = dir.join("etc").join("host.yaml");
         let mut baseline = std::fs::read(&cfg_path).map(|b| file_hash(&b)).unwrap_or_default();
@@ -559,6 +591,7 @@ fn spawn_config_watcher(dir: PathBuf, state: Arc<ApplyState>) {
                     Ok(o) => log_core_outcome("local", &dir, o),
                     Err(e) => tracing::error!("config-core (local) failed: {e}"),
                 }
+                reattach_after_apply(&outcome, tee.as_ref(), token_path.as_deref());
             }
         }
     });

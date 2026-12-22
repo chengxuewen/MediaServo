@@ -233,15 +233,30 @@ async fn main() -> ExitCode {
             }
         };
 
-    // Signaling: via local gateway (D2 envelope wire; gateway intercepts RoomJoin and synthesizes RoomJoined)
-    let signal =
-        match SignalClient::new_gateway(&gateway, SRC, ROOM, PeerRole::Host).connect().await {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::error!("emergency: signaling connect failed: {e}");
-                return ExitCode::from(1);
-            }
-        };
+    // Signaling: via local gateway (D2 envelope wire; gateway intercepts RoomJoin and synthesizes RoomJoined).
+    // Host-upgrade-safety T3: retry gateway-not-ready/refused errors with backoff; fail fast on
+    // auth/protocol errors; SIGTERM/SIGINT cancels the wait and exits cleanly (0).
+    let gateway_client = SignalClient::new_gateway(&gateway, SRC, ROOM, PeerRole::Host);
+    let signal = match mediaservo_host::retry::connect_until_ready(
+        &gateway_client,
+        mediaservo_host::retry::RETRY_BASE_DELAY,
+        mediaservo_host::retry::RETRY_MAX_DELAY,
+        async {
+            let _ = shutdown_signal().await;
+        },
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(mediaservo_host::retry::RetryLoopError::Cancelled) => {
+            tracing::info!("emergency: shutdown during signaling connect, exiting cleanly");
+            return ExitCode::SUCCESS;
+        }
+        Err(mediaservo_host::retry::RetryLoopError::Fatal(e)) => {
+            tracing::error!("emergency: signaling connect failed (non-retryable): {e}");
+            return ExitCode::from(1);
+        }
+    };
     tracing::info!(room = %signal.room_id(), "emergency joined local room");
 
     // DC-only PC (no tracks) — independent of controller's PC (D-H3)

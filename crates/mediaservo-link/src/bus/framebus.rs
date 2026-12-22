@@ -39,33 +39,132 @@ fn write_uninit_bytes(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
     }
 }
 
-/// Build the iceoryx2 config with optional per-run isolation overrides.
-/// `MEDIASERVO_FRAMEBUS_ROOT` selects a private runtime root (trailing slash added) and
-/// `MEDIASERVO_FRAMEBUS_PREFIX` selects a private file/service prefix. Both are set by
-/// `scripts/e2e-on-demand-env.sh` for isolated acceptance runs; production keeps defaults.
-fn framebus_config() -> Config {
+/// Build an iceoryx2 config with explicit optional root/prefix overrides.
+/// `prefix` validation is strict (invalid = Err, never silently falls back to the default namespace).
+fn config_with_overrides(root: Option<&str>, prefix: Option<&str>) -> Result<Config, String> {
     let mut config = Config::global_config().clone();
-    if let Ok(root) = std::env::var("MEDIASERVO_FRAMEBUS_ROOT")
-        && !root.is_empty()
-    {
-        let root = if root.ends_with('/') { root } else { format!("{root}/") };
+    if let Some(root) = root.filter(|r| !r.is_empty()) {
+        let root = if root.ends_with('/') { root.to_string() } else { format!("{root}/") };
         if let Err(e) = std::fs::create_dir_all(&root) {
             tracing::warn!("FrameBus root {root} create failed: {e}");
         }
         match Path::new(root.as_bytes()) {
             Ok(path) => config.global.set_root_path(&path),
-            Err(e) => tracing::warn!("FrameBus root {root} invalid: {e:?}"),
+            Err(e) => return Err(format!("FrameBus root {root} invalid: {e:?}")),
         }
     }
-    if let Ok(prefix) = std::env::var("MEDIASERVO_FRAMEBUS_PREFIX")
-        && !prefix.is_empty()
-    {
+    if let Some(prefix) = prefix.filter(|p| !p.is_empty()) {
         match FileName::new(prefix.as_bytes()) {
             Ok(name) => config.global.prefix = name,
-            Err(e) => tracing::warn!("FrameBus prefix {prefix} invalid: {e:?}"),
+            Err(e) => return Err(format!("FrameBus prefix {prefix:?} invalid: {e:?}")),
         }
     }
-    config
+    Ok(config)
+}
+
+/// Build the iceoryx2 config from env overrides (production: per-instance oxfile [apps.env]).
+fn framebus_config() -> Config {
+    let root = std::env::var("MEDIASERVO_FRAMEBUS_ROOT").ok();
+    let prefix = std::env::var("MEDIASERVO_FRAMEBUS_PREFIX").ok();
+    match config_with_overrides(root.as_deref(), prefix.as_deref()) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            tracing::warn!("{e} -- keeping iceoryx2 default config");
+            Config::global_config().clone()
+        }
+    }
+}
+
+/// Raw iceoryx2 dead-node cleanup counters (`CleanupState`, 0.9.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawCleanupState {
+    pub cleanups: u64,
+    pub failed_cleanups: u64,
+}
+
+/// Bounded retry result: try first; one bounded blocking retry only when failed_cleanups > 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CleanupRetry {
+    pub cleanups: u64,
+    pub failed_cleanups: u64,
+    pub retried: bool,
+}
+
+/// Pure bounded-retry driver (test seam for failure injection). `call(false)` = try,
+/// `call(true)` = one bounded blocking retry with the supplied timeout.
+pub fn cleanup_with_retry<F>(retry_timeout: Duration, mut call: F) -> CleanupRetry
+where
+    F: FnMut(bool) -> RawCleanupState,
+{
+    let first = call(false);
+    let mut cleanups = first.cleanups;
+    let mut failed_cleanups = first.failed_cleanups;
+    let mut retried = false;
+    if failed_cleanups > 0 && !retry_timeout.is_zero() {
+        retried = true;
+        let second = call(true);
+        cleanups += second.cleanups;
+        failed_cleanups = second.failed_cleanups;
+    }
+    CleanupRetry { cleanups, failed_cleanups, retried }
+}
+
+/// Structured dead-node cleanup outcome for config-core logging/assertions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadNodeCleanup {
+    pub cleanups: u64,
+    pub failed_cleanups: u64,
+    pub retried: bool,
+    pub root: String,
+    pub prefix: String,
+}
+
+/// iceoryx2 0.9.3 dead-node cleanup scoped to one instance root/prefix.
+/// Failure is not fatal (official semantics: insufficient permission is not an error);
+/// bounded retry is applied and `failed_cleanups` is reported to the caller.
+pub fn cleanup_dead_nodes_in_scope(
+    root: &str,
+    prefix: &str,
+    retry_timeout: Duration,
+) -> Result<DeadNodeCleanup, String> {
+    if root.is_empty() {
+        return Err("dead-node cleanup requires a non-empty root".to_string());
+    }
+    let config = config_with_overrides(Some(root), Some(prefix))?;
+    let outcome = cleanup_with_retry(retry_timeout, |blocking| {
+        let st = if blocking {
+            Node::<ipc_threadsafe::Service>::blocking_cleanup_dead_nodes(&config, retry_timeout)
+        } else {
+            Node::<ipc_threadsafe::Service>::try_cleanup_dead_nodes(&config)
+        };
+        RawCleanupState { cleanups: st.cleanups, failed_cleanups: st.failed_cleanups }
+    });
+    let out = DeadNodeCleanup {
+        cleanups: outcome.cleanups,
+        failed_cleanups: outcome.failed_cleanups,
+        retried: outcome.retried,
+        root: root.to_string(),
+        prefix: prefix.to_string(),
+    };
+    tracing::info!(
+        scope_root = %out.root,
+        scope_prefix = %out.prefix,
+        cleanups = out.cleanups,
+        failed_cleanups = out.failed_cleanups,
+        retried = out.retried,
+        "FrameBus dead-node cleanup"
+    );
+    if out.failed_cleanups > 0 {
+        tracing::warn!(
+            scope_root = %out.root,
+            scope_prefix = %out.prefix,
+            cleanups = out.cleanups,
+            failed_cleanups = out.failed_cleanups,
+            retried = out.retried,
+            "FrameBus dead-node cleanup incomplete (non-fatal)"
+        );
+    }
+    Ok(out)
 }
 
 fn next_topic_open_backoff_ms(current_ms: u64) -> u64 {
@@ -723,5 +822,84 @@ mod topic_open_retry_tests {
             assert_eq!(backoff, expected);
         }
         assert!(TOPIC_OPEN_RETRY_BUDGET >= Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod dead_node_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn retry_runs_once_only_on_failure_and_is_bounded() {
+        let mut calls = Vec::new();
+        let out = cleanup_with_retry(Duration::from_millis(10), |blocking| {
+            calls.push(blocking);
+            if blocking {
+                RawCleanupState { cleanups: 1, failed_cleanups: 0 }
+            } else {
+                RawCleanupState { cleanups: 0, failed_cleanups: 2 }
+            }
+        });
+        assert_eq!(calls, vec![false, true]);
+        assert!(out.retried);
+        assert_eq!(out.failed_cleanups, 0);
+        assert_eq!(out.cleanups, 1);
+
+        let mut calls = 0;
+        let out = cleanup_with_retry(Duration::from_millis(10), |_| {
+            calls += 1;
+            RawCleanupState { cleanups: 3, failed_cleanups: 0 }
+        });
+        assert_eq!(calls, 1, "no retry when first pass has no failures");
+        assert!(!out.retried);
+        assert_eq!(out.cleanups, 3);
+
+        // Failure that persists after the single bounded retry is reported, not retried forever.
+        let mut calls = 0;
+        let out = cleanup_with_retry(Duration::from_millis(10), |blocking| {
+            calls += 1;
+            if blocking {
+                RawCleanupState { cleanups: 0, failed_cleanups: 1 }
+            } else {
+                RawCleanupState { cleanups: 0, failed_cleanups: 1 }
+            }
+        });
+        assert_eq!(calls, 2);
+        assert!(out.retried);
+        assert_eq!(out.failed_cleanups, 1);
+
+        let mut calls = 0;
+        let out = cleanup_with_retry(Duration::ZERO, |_| {
+            calls += 1;
+            RawCleanupState { cleanups: 0, failed_cleanups: 1 }
+        });
+        assert_eq!(calls, 1, "zero timeout disables the blocking retry");
+        assert!(!out.retried);
+        assert_eq!(out.failed_cleanups, 1);
+    }
+
+    #[test]
+    fn invalid_scope_fails_closed_without_fallback() {
+        assert!(cleanup_dead_nodes_in_scope("", "iox_0123456789ab_", Duration::from_millis(1)).is_err());
+        assert!(
+            cleanup_dead_nodes_in_scope("/tmp/x", "bad prefix*", Duration::from_millis(1)).is_err()
+        );
+    }
+
+    #[test]
+    fn active_node_in_scope_is_preserved_by_dead_node_cleanup() {
+        let root = std::env::temp_dir()
+            .join(format!("msrtc-cleanup-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let prefix = "iox_abcdef012345_";
+        let cfg = config_with_overrides(Some(&root.to_string_lossy()), Some(prefix)).unwrap();
+        let node = NodeBuilder::new().config(&cfg).create::<ipc_threadsafe::Service>().unwrap();
+        let id = format!("{:?}", node.id());
+        let out = cleanup_dead_nodes_in_scope(&root.to_string_lossy(), prefix, Duration::from_millis(10)).unwrap();
+        assert_eq!(out.prefix, prefix);
+        assert_eq!(out.failed_cleanups, 0, "{out:?}");
+        assert_eq!(out.cleanups, 0, "all nodes in scope are alive: {out:?}");
+        assert_eq!(format!("{:?}", node.id()), id, "active node still usable");
+        drop(node);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

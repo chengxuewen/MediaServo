@@ -11,13 +11,44 @@
 //! itself; the declarative apply swaps it last), `CliRun` = a CLI process executes and
 //! may stop the agent too.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use self::ledger::{Ledger, file_hash, short12};
 pub use self::static_hash::{static_config_hash, static_config_hash_bytes};
 use crate::conflict::{self, SurvivorInfo};
+use crate::framebus_ns;
 use crate::translate;
+
+/// Bounded retry budget for iceoryx2 dead-node cleanup after the first try pass.
+const DEAD_NODE_RETRY_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Cleanup degradation decision (pure, table-tested): a failed_cleanups count alone never
+/// blocks apply; only a retried failure combined with observed child service-open failure or
+/// repeated degradation falls back to "AgentRun skips cleanup + CliRun scoped residue clear".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupFallback {
+    None,
+    FailedNonFatal,
+    CliRunScopedOnly,
+}
+
+pub fn cleanup_fallback_decision(
+    retried: bool,
+    failed_cleanups: u64,
+    child_service_open_failure: bool,
+    repeated_degradation: bool,
+) -> CleanupFallback {
+    if failed_cleanups == 0 {
+        return CleanupFallback::None;
+    }
+    if retried && (child_service_open_failure || repeated_degradation) {
+        return CleanupFallback::CliRunScopedOnly;
+    }
+    CleanupFallback::FailedNonFatal
+}
 
 pub mod ledger;
 pub mod static_hash;
@@ -242,8 +273,23 @@ pub fn execute_with_liveness(
         stop_and_delete(&env, &name);
     }
 
-    // ── step4 — C25 SHM residue clear (safe: the instance just tore down) ──
-    clear_iceoryx_residue("config-core");
+    // ── step4 — C25 SHM residue clear (instance-scoped; AgentRun never deletes its own root) ──
+    match topo {
+        Topology::AgentRun => cleanup_agent_run_iceoryx(dir),
+        Topology::CliRun => {
+            let cleared = framebus_ns::clear_instance_bus_residue(dir);
+            for w in &cleared.warnings {
+                tracing::warn!(warning = %w, "config-core: C25 scoped cleanup warning");
+            }
+            tracing::info!(
+                root_removed = cleared.root_removed,
+                shm_removed = cleared.shm_removed,
+                warnings = cleared.warnings.len(),
+                "config-core: cleared instance iceoryx2 SHM residue (C25 scoped)"
+            );
+            println!("config-core: cleared instance iceoryx2 SHM residue (C25 scoped)");
+        }
+    }
 
     // ── step5 — teardown-verification gate (hard, dual-topology). Never start over
     // corpses: a dirty gate refuses before the new config is activated. ──
@@ -488,22 +534,123 @@ fn noop_liveness(dir: &Path, bytes: &[u8]) -> Result<(Vec<String>, usize), Strin
     Ok((dead_apps(&expected, &registry), expected.len()))
 }
 
-/// Shared k13 gate: Ok(live)? => true only when every expected app is `running`; the
-/// recovery reason is logged here (C15) and false returned so the caller executes.
+/// k13 liveness recovery policy (host-upgrade-safety T3): startup grace + consecutive-missing
+/// debounce so transient child restarts during gateway connect do not trigger full teardown.
+#[derive(Debug, Clone, Copy)]
+pub struct K13Policy {
+    pub grace: Duration,
+    pub required_missing: u32,
+}
+
+impl Default for K13Policy {
+    fn default() -> Self {
+        Self { grace: Duration::from_secs(10), required_missing: 2 }
+    }
+}
+
+/// Pure k13 verdict with injected age/observation count (table-tested).
+pub fn k13_verdict(
+    fingerprint_matches: bool,
+    dead_count: usize,
+    running_age: Option<Duration>,
+    consecutive_missing: u32,
+    policy: K13Policy,
+) -> NoOpVerdict {
+    if dead_count == 0 {
+        return noop_verdict(fingerprint_matches, true);
+    }
+    if fingerprint_matches && running_age.is_some_and(|age| age < policy.grace) {
+        return NoOpVerdict::NoOp;
+    }
+    if fingerprint_matches && consecutive_missing < policy.required_missing {
+        return NoOpVerdict::NoOp;
+    }
+    NoOpVerdict::Execute
+}
+
+/// Consecutive-missing observation tracker per instance+hash (pure state machine).
+#[derive(Default)]
+pub struct MissingTracker {
+    hash: Option<String>,
+    consecutive: u32,
+}
+
+impl MissingTracker {
+    /// Feed one observation result; returns the consecutive-missing count (0 on live).
+    pub fn observe(&mut self, hash: &str, dead: bool) -> u32 {
+        if !dead {
+            self.hash = None;
+            self.consecutive = 0;
+            return 0;
+        }
+        if self.hash.as_deref() == Some(hash) {
+            self.consecutive = self.consecutive.saturating_add(1);
+        } else {
+            self.hash = Some(hash.to_string());
+            self.consecutive = 1;
+        }
+        self.consecutive
+    }
+}
+
+fn missing_trackers() -> &'static Mutex<HashMap<PathBuf, MissingTracker>> {
+    static TRACKERS: OnceLock<Mutex<HashMap<PathBuf, MissingTracker>>> = OnceLock::new();
+    TRACKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn observe_missing(dir: &Path, hash: &str, dead: bool) -> u32 {
+    let mut map = missing_trackers().lock().unwrap_or_else(|e| e.into_inner());
+    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    map.entry(key).or_default().observe(hash, dead)
+}
+
+/// Parse the ledger `Running.at` RFC3339 timestamp into its age at `now`.
+pub fn running_age_at(at: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
+    let then = chrono::DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&chrono::Utc);
+    let delta = now.signed_duration_since(then);
+    delta.to_std().ok()
+}
+
+/// Shared k13 gate: Ok(true) => caller may skip (NoOp); the recovery reason is logged here
+/// (C15) and false returned so the caller executes. Dead children inside the startup grace
+/// or before the consecutive-missing debounce threshold are tolerated.
 /// `fingerprint_matches` is passed through to the pure verdict (both call sites hold
 /// the ledger-current precondition; kept explicit for the table tests' sake).
 fn noop_may_skip(dir: &Path, bytes: &[u8], fingerprint_matches: bool) -> bool {
     match noop_liveness(dir, bytes) {
         Ok((dead, total)) => {
             let live = dead.is_empty();
-            if !live {
-                tracing::warn!(
-                    "config-core: ledger current but {} of {total} expected apps not running ({}) -- executing liveness recovery",
-                    dead.len(),
-                    dead.join(", ")
-                );
+            let hash = static_config_hash_bytes(bytes).unwrap_or_default();
+            let consecutive = observe_missing(dir, &hash, !live);
+            if live {
+                return noop_verdict(fingerprint_matches, true) == NoOpVerdict::NoOp;
             }
-            noop_verdict(fingerprint_matches, live) == NoOpVerdict::NoOp
+            let policy = K13Policy::default();
+            let age = Ledger::load(dir)
+                .running
+                .as_ref()
+                .and_then(|r| running_age_at(&r.at, chrono::Utc::now()));
+            let verdict =
+                k13_verdict(fingerprint_matches, dead.len(), age, consecutive, policy);
+            if verdict == NoOpVerdict::NoOp {
+                tracing::info!(
+                    dead = dead.len(),
+                    total,
+                    apps = %dead.join(", "),
+                    running_age_ms = age.map(|d| d.as_millis() as u64),
+                    grace_ms = policy.grace.as_millis() as u64,
+                    consecutive_missing = consecutive,
+                    required_missing = policy.required_missing,
+                    "config-core: k13 liveness recovery suppressed (startup grace / debounce)"
+                );
+                return true;
+            }
+            tracing::warn!(
+                "config-core: ledger current but {} of {total} expected apps not running ({}) -- executing liveness recovery",
+                dead.len(),
+                dead.join(", ")
+            );
+            noop_verdict(fingerprint_matches, false) == NoOpVerdict::NoOp
         }
         Err(e) => {
             tracing::warn!(
@@ -558,13 +705,36 @@ pub fn startup_reconcile(dir: &Path, origin: &str) -> Result<Outcome, String> {
 
 /// C25: iceoryx2 SHM residue (SystemInFlux) makes capturer/streamer subscription open
 /// fail — must clean after a full stop (start/restart/core step4); hot apply does not
-/// (processes running, SHM in use). Moved out of bin/host.rs (T1b2): the CLI verbs and
-/// the core share one implementation (single source).
-pub fn clear_iceoryx_residue(verb: &str) {
-    for p in ["/tmp/iceoryx2", "/dev/shm/iox2_*"] {
-        let _ = std::process::Command::new("rm").args(["-rf", p]).status();
+/// (processes running, SHM in use). Scope is strictly the instance namespace derived
+/// from the canonical instance dir (never global /tmp/iceoryx2 or /dev/shm/iox2_*).
+///
+/// AgentRun: the executor agent + FlowMonitor still hold live FrameBus/log-bus nodes,
+/// so we only run iceoryx2's dead-node cleanup in the instance root/prefix scope and
+/// never remove the active root or leave the global namespace untouched.
+fn cleanup_agent_run_iceoryx(dir: &Path) {
+    let ns = framebus_ns::instance_bus_ns(dir);
+    let root = ns.root.to_string_lossy().into_owned();
+    match mediaservo_link::cleanup_dead_nodes_in_scope(&root, &ns.prefix, DEAD_NODE_RETRY_TIMEOUT) {
+        Ok(c) => {
+            let fallback = cleanup_fallback_decision(c.retried, c.failed_cleanups, false, false);
+            tracing::info!(
+                scope_root = %root,
+                scope_prefix = %ns.prefix,
+                cleanups = c.cleanups,
+                failed_cleanups = c.failed_cleanups,
+                retried = c.retried,
+                fallback = ?fallback,
+                "config-core: C25 agent dead-node cleanup (instance scope)"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                scope_root = %root,
+                scope_prefix = %ns.prefix,
+                "config-core: C25 agent dead-node cleanup unavailable (non-fatal): {e}"
+            );
+        }
     }
-    println!("{verb}: cleared iceoryx2 SHM residue (C25)");
 }
 
 /// step0 — per-instance advisory lock. flock auto-releases on process death, so a
@@ -1255,5 +1425,111 @@ mod tests {
         let after =
             execute_with_liveness(dir, Topology::CliRun, false, &opts, &|_, _, _| true).unwrap();
         assert!(matches!(after, Outcome::NoOp { .. }), "fresh tokens should NoOp: {after:?}");
+    }
+
+    #[test]
+    fn cleanup_fallback_decision_table() {
+        assert_eq!(cleanup_fallback_decision(false, 0, false, false), CleanupFallback::None);
+        // failed_cleanups alone never blocks/falls back
+        assert_eq!(
+            cleanup_fallback_decision(false, 3, false, false),
+            CleanupFallback::FailedNonFatal
+        );
+        assert_eq!(
+            cleanup_fallback_decision(true, 2, false, false),
+            CleanupFallback::FailedNonFatal
+        );
+        // only retried failure + observed child open failure / repeated degradation triggers fallback
+        assert_eq!(
+            cleanup_fallback_decision(true, 2, true, false),
+            CleanupFallback::CliRunScopedOnly
+        );
+        assert_eq!(
+            cleanup_fallback_decision(true, 2, false, true),
+            CleanupFallback::CliRunScopedOnly
+        );
+        assert_eq!(
+            cleanup_fallback_decision(false, 2, true, true),
+            CleanupFallback::FailedNonFatal
+        );
+    }
+
+    #[test]
+    fn agent_run_dead_node_cleanup_preserves_instance_root_and_neighbors() {
+        let t = tempfile::tempdir().unwrap();
+        let mine = t.path().join("instance-a");
+        let sibling = t.path().join("instance-b");
+        for d in [&mine, &sibling] {
+            std::fs::create_dir_all(d.join("run/iox2")).unwrap();
+            std::fs::write(d.join("run/iox2/sentinel"), "keep").unwrap();
+        }
+        cleanup_agent_run_iceoryx(&mine);
+        assert!(mine.join("run/iox2/sentinel").exists(), "active root sentinel preserved");
+        assert!(sibling.join("run/iox2/sentinel").exists(), "sibling untouched");
+        assert!(
+            !std::path::Path::new("/tmp/iceoryx2_deleted_by_test").exists(),
+            "sanity: global path never created"
+        );
+    }
+
+    #[test]
+    fn cli_run_scoped_residue_clear_keeps_siblings_and_etc() {
+        let t = tempfile::tempdir().unwrap();
+        let mine = t.path().join("instance-a");
+        let sibling = t.path().join("instance-b");
+        for d in [&mine, &sibling] {
+            std::fs::create_dir_all(d.join("run/iox2/nodes/n")).unwrap();
+            std::fs::write(d.join("run/iox2/nodes/n/data"), "x").unwrap();
+            std::fs::create_dir_all(d.join("etc")).unwrap();
+            std::fs::write(d.join("etc/host.yaml"), "keep").unwrap();
+        }
+        let cleared = crate::framebus_ns::clear_instance_bus_residue(&mine);
+        assert!(cleared.root_removed);
+        assert!(!mine.join("run/iox2").exists());
+        assert!(mine.join("etc/host.yaml").exists());
+        assert!(sibling.join("run/iox2/nodes/n/data").exists(), "sibling instance untouched");
+    }
+
+    #[test]
+    fn k13_grace_debounce_table() {
+        use NoOpVerdict::*;
+        let p = K13Policy { grace: Duration::from_secs(10), required_missing: 2 };
+        // healthy roster is always NoOp when fingerprint matches
+        assert_eq!(k13_verdict(true, 0, Some(Duration::from_secs(99)), 0, p), NoOp);
+        // dead inside startup grace is suppressed even on first sighting
+        assert_eq!(k13_verdict(true, 2, Some(Duration::from_secs(3)), 1, p), NoOp);
+        // dead after grace with first observation is still debounced
+        assert_eq!(k13_verdict(true, 2, Some(Duration::from_secs(11)), 1, p), NoOp);
+        // dead after grace on second consecutive observation triggers recovery
+        assert_eq!(k13_verdict(true, 2, Some(Duration::from_secs(11)), 2, p), Execute);
+        // live again resets tracker; missing without ledger age needs debounce
+        assert_eq!(k13_verdict(true, 2, None, 1, p), NoOp);
+        assert_eq!(k13_verdict(true, 2, None, 2, p), Execute);
+        // fingerprint mismatch always executes (never suppressed)
+        assert_eq!(k13_verdict(false, 2, Some(Duration::from_millis(1)), 1, p), Execute);
+    }
+
+    #[test]
+    fn missing_tracker_counts_consecutively_and_resets() {
+        let mut t = MissingTracker::default();
+        assert_eq!(t.observe("h1", false), 0);
+        assert_eq!(t.observe("h1", true), 1);
+        assert_eq!(t.observe("h1", true), 2);
+        // live reset
+        assert_eq!(t.observe("h1", false), 0);
+        assert_eq!(t.observe("h1", true), 1, "re-armed after live");
+        // different config hash resets count
+        assert_eq!(t.observe("h2", true), 1);
+    }
+
+    #[test]
+    fn running_age_parses_rfc3339() {
+        let now = chrono::Utc::now();
+        let at = (now - chrono::Duration::seconds(12)).to_rfc3339();
+        let age = running_age_at(&at, now).unwrap();
+        assert!(age >= Duration::from_secs(11) && age <= Duration::from_secs(13), "{age:?}");
+        assert!(running_age_at("not-a-date", now).is_none());
+        let future = (now + chrono::Duration::seconds(5)).to_rfc3339();
+        assert!(running_age_at(&future, now).is_none());
     }
 }

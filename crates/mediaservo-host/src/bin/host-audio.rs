@@ -443,13 +443,13 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     mediaservo_host::start_tee_stats_writer(tee.as_ref(), args.config.as_deref());
 
     // Signaling connect (gateway mode = vehicle session child process; --server = direct)
-    let signal = match (&args.gateway, &args.server) {
-        (Some(gw), _) => {
-            SignalClient::new_gateway(gw, "audio", &args.room, PeerRole::Consumer).connect().await
-        }
+    // Host-upgrade-safety T3: retry gateway-not-ready/refused errors with backoff; fail fast
+    // on auth/protocol errors; SIGTERM/SIGINT cancels the wait and exits cleanly (0).
+    let client = match (&args.gateway, &args.server) {
+        (Some(gw), _) => SignalClient::new_gateway(gw, "audio", &args.room, PeerRole::Consumer),
         (_, Some(srv)) => {
             let psk = args.psk.clone().ok_or("direct mode requires --psk")?;
-            SignalClient::new(srv, &psk, &args.room, PeerRole::Consumer).connect().await
+            SignalClient::new(srv, &psk, &args.room, PeerRole::Consumer)
         }
         _ => {
             // default: local gateway (D2 vehicle architecture)
@@ -459,14 +459,23 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 &args.room,
                 PeerRole::Consumer,
             )
-            .connect()
-            .await
         }
     };
-    let signal = match signal {
+    let signal = match mediaservo_host::retry::connect_until_ready(
+        &client,
+        mediaservo_host::retry::RETRY_BASE_DELAY,
+        mediaservo_host::retry::RETRY_MAX_DELAY,
+        mediaservo_host::retry::shutdown_signal(),
+    )
+    .await
+    {
         Ok(s) => Arc::new(s),
-        Err(e) => {
-            tracing::error!("host-audio: signaling connect failed: {e}");
+        Err(mediaservo_host::retry::RetryLoopError::Cancelled) => {
+            tracing::info!("host-audio: shutdown during signaling connect, exiting cleanly");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(mediaservo_host::retry::RetryLoopError::Fatal(e)) => {
+            tracing::error!("host-audio: signaling connect failed (non-retryable): {e}");
             return Ok(ExitCode::from(1));
         }
     };

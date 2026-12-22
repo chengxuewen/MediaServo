@@ -945,6 +945,10 @@ fn to_oxfile_with_paths(
         out.push_str(&format!("cwd = {}\n", path_safe::toml_string(cwd)));
     }
     out.push('\n');
+    // host-upgrade-safety T2: production oxfile renders per-instance FrameBus env into
+    // every app's [apps.env] (root/prefix single-sourced with config-core cleanup and
+    // start conflict checks). Pathless `to_oxfile` has no instance dir -> no env block.
+    let bus_ns = inst_root.as_deref().map(|d| crate::framebus_ns::instance_bus_ns(Path::new(d)));
     // PIT: absolute log paths (instance run/logs) — OxMgr resolves relative paths against the daemon cwd, and a leftover
     // daemon with misaligned reuse (cwd pointing at a deleted temp dir) yields failed to create ./run/logs; absolute paths are daemon-cwd independent.
     let log_dir = inst_root.as_deref().map(|d| format!("{d}/run/logs"));
@@ -1052,7 +1056,7 @@ fn to_oxfile_with_paths(
         if name == app_name("diag") && !config_path.as_os_str().is_empty() {
             path_safe::push_flag(&mut cmd, "--config", &config_path_display);
         }
-        push_app(&mut out, &name, &cmd, policy, log_dir.as_deref());
+        push_app(&mut out, &name, &cmd, policy, log_dir.as_deref(), bus_ns.as_ref());
     }
     for src in &sources {
         let name = instance_name(&app_name("capturer"), &src.id);
@@ -1087,7 +1091,7 @@ fn to_oxfile_with_paths(
             path_safe::push_flag(&mut cmd, "--config", &config_path_display);
             path_safe::push_flag(&mut cmd, "--token", &token);
         }
-        push_app(&mut out, &name, &cmd, "always", log_dir.as_deref());
+        push_app(&mut out, &name, &cmd, "always", log_dir.as_deref(), bus_ns.as_ref());
     }
     // stream id → config map (encoder-param passthrough; the streams loop works on an id list)
     let stream_cfgs: std::collections::HashMap<String, StreamConfig> =
@@ -1158,7 +1162,7 @@ fn to_oxfile_with_paths(
             path_safe::push_flag(&mut cmd, "--config", &config_path_display);
             path_safe::push_flag(&mut cmd, "--token", &token);
         }
-        push_app(&mut out, &name, &cmd, "always", log_dir.as_deref());
+        push_app(&mut out, &name, &cmd, "always", log_dir.as_deref(), bus_ns.as_ref());
     }
     Ok(RenderedOxfile { text: out, tokens })
 }
@@ -1449,6 +1453,7 @@ fn push_app(
     command: &str,
     restart_policy: &str,
     log_dir: Option<&str>,
+    bus_ns: Option<&crate::framebus_ns::InstanceBusNs>,
 ) {
     out.push_str(&format!(
         "[[apps]]\nname = {}\ncommand = {}\nrestart_policy = {}\nrestart_delay_secs = {RESTART_DELAY_SECS}\nstop_timeout_secs = {}\n",
@@ -1457,6 +1462,13 @@ fn push_app(
         path_safe::toml_string(restart_policy),
         mediaservo_diag::shutdown::SHUTDOWN_STOP_TIMEOUT_SECS
     ));
+    if let Some(ns) = bus_ns {
+        out.push_str(&format!(
+            "[apps.env]\nMEDIASERVO_FRAMEBUS_ROOT = {}\nMEDIASERVO_FRAMEBUS_PREFIX = {}\n",
+            path_safe::toml_string(&ns.root.to_string_lossy()),
+            path_safe::toml_string(&ns.prefix)
+        ));
+    }
     // D-H13 + PIT: absolute log paths (instance run/logs) — OxMgr resolves relative paths against the daemon cwd,
     // and a leftover daemon with misaligned reuse yields failed to create ./run/logs; the pathless variant (doctor) keeps them relative.
     // Rotation is controlled by the OxMgr daemon env (OXMGR_LOG_MAX_SIZE_MB/MAX_FILES/MAX_DAYS — default 20MB×5×14d)
@@ -2808,5 +2820,47 @@ control:
             roles.contains(&published),
             "publisher sends {published:?} but diag subscribes {roles:?} — logs would go nowhere"
         );
+    }
+
+    #[test]
+    fn pathless_oxfile_omits_instance_framebus_env() {
+        let ox = to_oxfile(CFG_V0).unwrap();
+        assert!(!ox.contains("[apps.env]"), "pathless render keeps compatibility: {ox}");
+        assert!(!ox.contains("MEDIASERVO_FRAMEBUS_ROOT"));
+    }
+
+    #[test]
+    fn production_oxfile_renders_per_instance_framebus_env_for_every_app() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        write_host_yaml(a.path(), CFG_V0);
+        write_host_yaml(b.path(), CFG_V0);
+        let oxa = to_oxfile_in_dir(CFG_V0, a.path()).unwrap().text;
+        let oxb = to_oxfile_in_dir(CFG_V0, b.path()).unwrap().text;
+        let apps = oxa.matches("[[apps]]").count();
+        assert!(apps > 0);
+        assert_eq!(oxa.matches("[apps.env]").count(), apps, "every app gets env: {oxa}");
+        assert_eq!(oxa.matches("MEDIASERVO_FRAMEBUS_ROOT").count(), apps);
+        assert_eq!(oxa.matches("MEDIASERVO_FRAMEBUS_PREFIX").count(), apps);
+        let nsa = crate::framebus_ns::instance_bus_ns(a.path());
+        let nsb = crate::framebus_ns::instance_bus_ns(b.path());
+        assert_ne!(nsa.prefix, nsb.prefix);
+        assert!(oxa.contains(&nsa.prefix));
+        assert!(oxb.contains(&nsb.prefix));
+        assert!(!oxa.contains(&nsb.prefix), "instance A must not reference B prefix");
+        assert!(oxa.contains("run/iox2"));
+    }
+
+    #[test]
+    fn instance_path_with_space_renders_quoted_safe_env() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("inst with space");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_host_yaml(&dir, CFG_V0);
+        let ox = to_oxfile_in_dir(CFG_V0, &dir).unwrap().text;
+        let ns = crate::framebus_ns::instance_bus_ns(&dir);
+        assert!(ox.contains(&format!("MEDIASERVO_FRAMEBUS_PREFIX = \"{}\"", ns.prefix)));
+        assert!(ox.contains("MEDIASERVO_FRAMEBUS_ROOT = \""), "{ox}");
+        assert!(crate::framebus_ns::is_valid_prefix(&ns.prefix));
     }
 }

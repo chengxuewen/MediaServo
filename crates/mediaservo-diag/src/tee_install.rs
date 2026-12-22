@@ -5,14 +5,14 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::tee::TeeStats;
 
-/// The process's tee handle: stats observability + late bus attach.
+/// The process's tee handle: stats observability + late/replaceable bus attach.
 pub struct TeeHandle {
     stats: Arc<TeeStats>,
-    publish: Arc<OnceLock<PublishSlot>>,
+    publish: Arc<RwLock<Option<PublishSlot>>>,
     role: String,
 }
 
@@ -28,11 +28,10 @@ fn ts_mono_ns() -> u64 {
 }
 
 impl TeeHandle {
-    /// Attach the publishing bus (after `--token` is parsed). Idempotent.
+    /// Attach (or replace) the publishing bus. Replacing drops the previous bus before
+    /// installing the fresh one — used after an AgentRun apply to re-bind after dead-node
+    /// cleanup and keep log publication alive across repeated applies.
     pub fn attach_bus(&self, token_path: &Path) -> Result<(), String> {
-        if self.publish.get().is_some() {
-            return Ok(());
-        }
         let bytes = std::fs::read(token_path).map_err(|e| e.to_string())?;
         let (verifying_key, token) =
             mediaservo_link::TokenFile::decode(&bytes).map_err(|e| e.to_string())?;
@@ -49,8 +48,20 @@ impl TeeHandle {
             sink: crate::bus_sink::FrameBusSink::new(Arc::new(bus), &self.role),
             instance_dir,
         };
-        let _ = self.publish.set(slot);
+        let mut guard = self.publish.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(slot);
         Ok(())
+    }
+
+    /// Detach the publishing bus (keeps write-back + stats; only log publication stops).
+    pub fn detach_bus(&self) {
+        let mut guard = self.publish.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
+    /// Test/observability: whether a publishing bus is currently attached.
+    pub fn has_bus(&self) -> bool {
+        self.publish.read().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     pub fn stats(&self) -> &TeeStats {
@@ -112,12 +123,13 @@ pub fn start_tee_stats_writer_at(tee: Option<&TeeHandle>, out_dir: Option<&Path>
 struct StreamSink {
     role: String,
     stream: &'static str,
-    publish: Arc<OnceLock<PublishSlot>>,
+    publish: Arc<RwLock<Option<PublishSlot>>>,
 }
 
 impl crate::tee::LineSink for StreamSink {
     fn accept(&mut self, line: &[u8]) {
-        if let Some(PublishSlot { sink, instance_dir }) = self.publish.get() {
+        let guard = self.publish.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(PublishSlot { sink, instance_dir }) = guard.as_ref() {
             // CC26 / diag-blackbox §1.9.3: shared-layer required fields for all
             // 7 init_logging processes (never per-process field names).
             let payload = serde_json::json!({
@@ -137,7 +149,7 @@ impl crate::tee::LineSink for StreamSink {
 fn stream_sink(
     role: &str,
     stream: &'static str,
-    publish: Arc<OnceLock<PublishSlot>>,
+    publish: Arc<RwLock<Option<PublishSlot>>>,
 ) -> Box<dyn crate::tee::LineSink> {
     Box::new(StreamSink { role: role.to_string(), stream, publish })
 }
@@ -166,7 +178,7 @@ pub fn install_tee(role: &str) -> Option<TeeHandle> {
 
     let stats = Arc::new(TeeStats::default());
     let shutdown = Arc::new(AtomicBool::new(false));
-    let publish = Arc::new(OnceLock::new());
+    let publish = Arc::new(RwLock::new(None));
 
     let (out_read, out_write) = std::io::pipe().ok()?;
     let (err_read, err_write) = std::io::pipe().ok()?;
@@ -254,5 +266,20 @@ mod tests {
         assert_eq!(v["lines"], 7);
         assert_eq!(v["sink_dropped_lines"], 3);
         assert!(!tmp.path().join("tee-agent.stats.tmp").exists());
+    }
+
+    #[test]
+    fn replaceable_bus_slot_detach_and_failed_attach_keep_state_clean() {
+        let handle = TeeHandle {
+            stats: Arc::new(TeeStats::default()),
+            publish: Arc::new(RwLock::new(None)),
+            role: "agent".into(),
+        };
+        assert!(!handle.has_bus());
+        let missing = std::path::Path::new("/nonexistent/msrtc-token");
+        assert!(handle.attach_bus(missing).is_err());
+        assert!(!handle.has_bus(), "failed attach must not install a slot");
+        handle.detach_bus();
+        assert!(!handle.has_bus());
     }
 }
