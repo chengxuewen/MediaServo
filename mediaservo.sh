@@ -1318,7 +1318,8 @@ _ms_cpack_stage_app() {  # $1=staging $2=target $3=brand-arg $4=release(0/1) —
     [ "$4" = 1 ] && _prof=release
     _major="$(_ms_workspace_version)"; _major="${_major%%.*}"
     _ms_ensure_dev_cdylibs "$ROOT/target/$_prof" "$_major"
-    cfg=(cmake --preset default -B "$bdir" "-DMEDIASERVO_PKG=$target" "-DMEDIASERVO_APP_TREE=$target" "-DMEDIASERVO_OXMGR_BIN=$oxmgr" "-DMEDIASERVO_PKG_BRAND=$3")
+    local pkg_dbg=OFF; [ "$4" = 0 ] && pkg_dbg=ON
+    cfg=(cmake --preset default -B "$bdir" "-DMEDIASERVO_PKG=$target" "-DMEDIASERVO_APP_TREE=$target" "-DMEDIASERVO_OXMGR_BIN=$oxmgr" "-DMEDIASERVO_PKG_BRAND=$3" "-DMEDIASERVO_PKG_DEBUG=$pkg_dbg")
     if [ "$target" = server ]; then
         if [ ! -f "$src_root/web/index.html" ]; then
             echo "Error: no frontend artifacts in $src_root/web — run build web first (deploy does not trigger builds — D266)" >&2
@@ -2735,7 +2736,7 @@ first. Formal X.Y.Z or invalid versions are refused.
                  the legacy dist/ retired)
   --brand NAME   package brand (default MEDIASERVO_BRAND, else mediaservo)
   --release      Release configuration (default)
-  --debug        Debug configuration
+  --debug        Debug configuration (adds -debug to the package name/top-level dir)
 Examples:
   ./mediaservo.sh package host --release
   ./mediaservo.sh package sdk-field --release
