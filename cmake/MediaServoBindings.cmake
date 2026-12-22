@@ -237,11 +237,14 @@ function(mediaservo_setup_bindings)
             PACKAGE mediaservo-${_sdk}
             MANIFEST "${_root}/crates/mediaservo-${_sdk}/Cargo.toml"
             OUT_VAR _sdk_ver)
-        set(VERSION "${_sdk_ver}")
+        # pkg-config Version is the numeric core (ABI/version-check surface); the
+        # full X.Y.Z-rc.N stays in binaries, version contracts, manifests and package names.
+        mediaservo_semver_core("${_sdk_ver}" _sdk_pc_ver)
+        set(VERSION "${_sdk_pc_ver}")
         configure_file(
             "${_root}/bindings/c/mediaservo-${_sdk}-c/mediaservo-${_sdk}.pc.in"
             "${_gen}/pkgconfig/mediaservo-${_sdk}.pc" @ONLY)
-        message(STATUS "mediaservo-bindings-manifest: mediaservo-${_sdk}.pc @ ${_sdk_ver} (domain crate)")
+        message(STATUS "mediaservo-bindings-manifest: mediaservo-${_sdk}.pc @ ${_sdk_pc_ver} (domain crate ${_sdk_ver})")
     endforeach()
 
     # Config suite version = workspace root project version (documented choice).

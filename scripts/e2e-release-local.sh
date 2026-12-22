@@ -178,6 +178,7 @@ phase_bump() {
     run_step bump_release_pins 'release pins ok \(' cargo run --quiet -p mediaservo-gates -- release-pins || return 1
     run_step bump_changelog 'changelog markers ok' cargo run --quiet -p mediaservo-gates -- changelog || return 1
     run_step bump_parity 'bindings parity ok \(' cargo run --quiet -p mediaservo-gates -- parity || return 1
+    run_step bump_version_rc 'e2e-version-rc: PASS' bash scripts/e2e-version-rc.sh || return 1
     run_step bump_docs 'DOCS-CHECK PASS' bash scripts/check-on-demand-docs.sh || return 1
     run_step bump_doc_links '0 broken links' python3 scripts/agents/check_docs_links.py || return 1
     run_step bump_clean_sub '^clean-submodule$' check_clean_sub || return 1
@@ -239,6 +240,7 @@ phase_package() {
     ensure_cargo || return 1
     ensure_oxmgr || return 1
     log_summary "=== phase package ==="
+    # All package verbs require an RC workspace version (enforced by mediaservo.sh).
     run_step package_host 'packaged: .*host-.*\.tar\.gz' ms_run package host --release || return 1
     run_step package_server 'packaged: .*server-.*\.tar\.gz' ms_run package server --release || return 1
     run_step package_sdk_field 'packaged: .*sdk-field-.*\.tar\.gz' ms_run package sdk-field --release || return 1

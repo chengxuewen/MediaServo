@@ -4,6 +4,8 @@
 # Usage: ./mediaservo.sh <cmd> [-h]
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=scripts/version-lib.sh
+. "$ROOT/scripts/version-lib.sh"
 
 # Retired escape hatch (J1, 2026-12-01): the headless profile is gone, so a viewer
 # either has the X11 driver or is not built. Keep the name recognized so old scripts
@@ -48,7 +50,8 @@ Build:
 
 Release:
   package <target>           release tarball: host|server|sdk-field|sdk-client|sdk|
-                             image (offline site artifact set)
+                             image (offline site artifact set); requires an RC
+                             workspace version X.Y.Z-rc.N (see 'package -h')
   deploy <target>            install a built tree: bindings|host|server|sdk
 
 Observe:
@@ -80,6 +83,7 @@ Examples:
   ./mediaservo.sh build server                  # assemble out/ (bin/etc/web)
   ./mediaservo.sh deploy server --prefix <X>    # cmake install rows
   ./mediaservo.sh build image prod              # tree-packaged prod image
+  ./mediaservo.sh package host --release        # RC-host package (version must be X.Y.Z-rc.N)
   ./mediaservo.sh package image --dist dist/    # offline site artifact set
   ./mediaservo.sh build image dev && ./mediaservo.sh dev up   # dev container
   ./mediaservo.sh build gui-deps [--provider pixi]
@@ -489,7 +493,7 @@ _ms_deploy_via_target() {
             _ms_probe_env="LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}"
         fi
         if [ -x "$main_bin" ] && ! env -u MEDIASERVO_BRAND "$_ms_probe_env" "$main_bin" version 2>/dev/null \
-            | grep -qE '^[A-Za-z0-9][A-Za-z0-9_-]* [0-9]+\.[0-9]+\.[0-9]+$'; then
+            | ms_version_probe_stdout_ok; then
             echo "Warning: $main_bin version output anomalous — possible foreign byte-copy riding this deploy" >&2
             # Show what the probe actually saw, so a library gap is not mistaken
             # for a foreign binary again.
@@ -887,14 +891,7 @@ _ms_workspace_version() {
     sed -n '/\[workspace.package\]/,/^\[/p' "$ROOT/Cargo.toml" | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' | head -1
 }
 _ms_require_tag() {  # <value> <what>: empty or image-name-hostile names fail loudly, not at docker
-    [ -n "$1" ] || { echo "ERROR: $2: value is empty — Cargo.toml [workspace.package] unreadable?" >&2; return 1; }
-    case "$1" in
-        [A-Za-z0-9]*) ;;
-        *) echo "ERROR: $2: '$1' must start with a letter or digit (docker image-name rule)" >&2; return 1 ;;
-    esac
-    case "$1" in
-        *[!A-Za-z0-9._-]*) echo "ERROR: $2: '$1' has characters outside [A-Za-z0-9._-] (breaks image names and sed)" >&2; return 1 ;;
-    esac
+    ms_require_tag "$@"
 }
 _ms_ensure_dev_cdylibs() {  # $1=out_dir $2=major
     # CMake configure can leave the dev-tree unversioned cargo outputs absent
@@ -1293,9 +1290,10 @@ _ms_cpack_stage_sdk() {  # $1=staging $2=target $3=brand — L1/L2 halves
     if [ ! -e "$src" ]; then echo "Error: out/bindings does not exist — run build bindings first" >&2; exit 1; fi
     # Drift guard (D310 6/7): out/bindings is now an independent real tree, no longer
     # refreshed by `deploy sdk` — a stale tree silently ships the wrong version.
-    local _bver; _bver="$(_ms_workspace_version)"
-    ls "$src"/lib/libmediaservo_*.so."$_bver" >/dev/null 2>&1 \
-        || echo "WARN: out/bindings has no libmediaservo_*.so.$_bver — stale bindings tree; run 'deploy bindings' (deploy sdk no longer refreshes it)" >&2
+    local _bver _bcore; _bver="$(_ms_workspace_version)"; _bcore="$(ms_semver_core "$_bver")" \
+        || { echo "ERROR: invalid workspace version '$_bver' in Cargo.toml" >&2; exit 1; }
+    ls "$src"/lib/libmediaservo_*.so."$_bcore" >/dev/null 2>&1 \
+        || echo "WARN: out/bindings has no libmediaservo_*.so.$_bcore — stale bindings tree; run 'deploy bindings' (deploy sdk no longer refreshes it)" >&2
     # shellcheck disable=SC2100  # false positive: hyphenated literal assignment inside case body, not arithmetic
     case "$2" in bindings|sdk-field) pkg=sdk-field ;; *) pkg="$2" ;; esac
     bdir="$ROOT/build/packages/$2"   # alias keeps its own cache dir
@@ -1313,8 +1311,14 @@ _ms_cpack_stage_app() {  # $1=staging $2=target $3=brand-arg $4=release(0/1) —
     local oxmgr brand bi cfg
     _msvc_oxmgr_resolve "$target"   # hard gate, same fail-loud message as deploy legs
     oxmgr=$MS_OXMGR_SRC
-    cfg=(cmake --preset default -B "$bdir" "-DMEDIASERVO_PKG=$target" "-DMEDIASERVO_APP_TREE=$target" "-DMEDIASERVO_OXMGR_BIN=$oxmgr" "-DMEDIASERVO_PKG_BRAND=$3")
     local sbt=Debug; [ "$4" = 1 ] && sbt=Release
+    # AppTree stages libmediaservo_link.so* from target/<profile>; restore the
+    # dev-tree SONAME shim when only build bindings created it on another profile.
+    local _prof=debug _major
+    [ "$4" = 1 ] && _prof=release
+    _major="$(_ms_workspace_version)"; _major="${_major%%.*}"
+    _ms_ensure_dev_cdylibs "$ROOT/target/$_prof" "$_major"
+    cfg=(cmake --preset default -B "$bdir" "-DMEDIASERVO_PKG=$target" "-DMEDIASERVO_APP_TREE=$target" "-DMEDIASERVO_OXMGR_BIN=$oxmgr" "-DMEDIASERVO_PKG_BRAND=$3")
     if [ "$target" = server ]; then
         if [ ! -f "$src_root/web/index.html" ]; then
             echo "Error: no frontend artifacts in $src_root/web — run build web first (deploy does not trigger builds — D266)" >&2
@@ -1386,7 +1390,7 @@ _ms_clean_sdk() {  # S3.4: [--keep N | --all] [--dry-run] [-h]; active-root mode
         case "$1" in
             -h|--help) echo "usage: mediaservo clean sdk [--keep N | --all] [--dry-run]"
                        echo "  active root = \$MEDIASERVO_SDK_ROOT (default <out>/sdk/<ver>)"
-                       echo "  --keep N   keep the latest N semver (X.Y.Z) versions under <out>/sdk (override unset only)"
+                       echo "  --keep N   keep the latest N semver (X.Y.Z or X.Y.Z-rc.N) versions under <out>/sdk (override unset only)"
                        echo "  --all      clear the active SDK root (override single tree, else <out>/sdk)"
                        echo "  bare       report only; nothing is deleted"; exit 0 ;;
             --dry-run) dry=1; shift ;;
@@ -1421,13 +1425,13 @@ _ms_clean_sdk() {  # S3.4: [--keep N | --all] [--dry-run] [-h]; active-root mode
         for d in "$active"/*; do
             [ -d "$d" ] || continue
             b=$(basename "$d")
-            [[ "$b" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            ms_semver_valid "$b" || continue
             vers+=("$b")
         done
         local total=${#vers[@]}
         if [ "$total" -le "$keep" ]; then echo "clean sdk: $total version(s) <= keep $keep — nothing to delete"; exit 0; fi
         local victim
-        for victim in $(printf '%s\n' "${vers[@]}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n "$((total-keep))"); do
+        for victim in $(printf '%s\n' "${vers[@]}" | ms_semver_sort | head -n "$((total-keep))"); do
             if [ "$dry" = 1 ]; then echo "would delete: $active/$victim"; else echo "deleting: $active/$victim"; rm -rf "${active:?}/$victim"; fi
         done
         exit 0
@@ -1520,6 +1524,7 @@ _ms_package_sdk() {  # $1=dist $2=brand $3=release $4=only-lang $5=allow-dirty  
 }
 _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
     case "$1" in host|server|bindings|sdk-field|sdk-client|sdk) ;; *) echo "package: argument target: invalid choice: '$1' (choose from 'host', 'server', 'bindings', 'sdk-field', 'sdk-client', 'sdk')" >&2; exit 2 ;; esac
+    _ms_package_version_guard "package $1" || exit 1
     local _pkg_brand="${3:-${MEDIASERVO_BRAND:-}}"   # ruling 5: --brand > env > cmake default
     if [ "$1" = sdk ]; then _ms_package_sdk "$2" "$3" "$4" "${5:-}" "${6:-0}"; return $?; fi
     if [ "$1" = bindings ]; then echo 'WARN: target `bindings` renamed to `sdk-field` (F12 dual-half split; this alias stays for one version cycle)' >&2; fi
@@ -1592,36 +1597,18 @@ _ms_package() {  # $1=target $2=dist $3=brand $4=release(0/1)
 # D303/Q4 -- one set per tag; every older sibling set gets a SUPERSEDED marker
 # ("newest wins"). Nothing is ever deleted: the old tar IS the offline rollback.
 # =============================================================================
-_ms_semver() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; }
 _ms_mark_superseded() {  # <dist> <brand> <tag just packaged>
-    local dist="$1" brand="$2" newest="$3" d t max
-    local -a tags=()
-    _ms_semver "$newest" || {
-        echo "WARN: tag '$newest' is not semver — SUPERSEDED marks skipped (cannot order sets)" >&2
-        return 0
-    }
-    for d in "$dist/$brand"-server-image-*; do
-        [ -d "$d" ] || continue
-        t="${d##*/}"; t="${t#"$brand"-server-image-}"
-        _ms_semver "$t" || { echo "WARN: skipping non-semver set '$t'" >&2; continue; }
-        # A set is "complete" only when its SHA256SUMS exists too: with the atomic save
-    # below, an interrupted run leaves either a `.tmp` or a tar without a manifest.
-        [ -f "$d/$brand-server-$t.tar" ] && [ -f "$d/SHA256SUMS" ] \
-            || { echo "WARN: skipping incomplete set '$t' (tar or SHA256SUMS missing)" >&2; continue; }
-        tags+=("$t")
-    done
-    [ ${#tags[@]} -gt 0 ] || return 0   # nothing complete to order (the current set is always in here)
-    if printf '2\n1\n' | sort -V >/dev/null 2>&1; then
-        max="$(printf '%s\n' "${tags[@]}" | sort -V | tail -n1)"
-    else
-        echo "WARN: sort -V unavailable — falling back to plain string order for SUPERSEDED" >&2
-        max="$(printf '%s\n' "${tags[@]}" | sort | tail -n1)"
+    ms_superseded_mark "$@"
+}
+
+_ms_package_version_guard() {  # <what> — all package verbs require an unpublished-core RC
+    local what="${1:-package}" ver
+    ver="$(_ms_workspace_version)"
+    ms_require_rc_version "$ver" "$what" || return 1
+    if ! ms_candidate_core_allowed "$ver" "$ROOT/CHANGELOG.md"; then
+        echo "ERROR: $what: candidate $ver repeats an already released core (CHANGELOG.md has ## v${ver%%-*}); bump to the next unpublished core (e.g. X.Y.Z-rc.1)." >&2
+        return 1
     fi
-    for t in "${tags[@]}"; do
-        d="$dist/$brand-server-image-$t"
-        if [ "$t" = "$max" ]; then rm -f "$d/SUPERSEDED"
-        else printf 'superseded by %s (newest in this dist)\n' "$max" > "$d/SUPERSEDED"; fi
-    done
 }
 
 # =============================================================================
@@ -1663,8 +1650,10 @@ Offline site artifact set (container-build-rework B3.6):
                    folder set is also written as
                    <brand>-server-image-<tag>-<os>-<arch>.tar.gz (os/arch from the
                    image, .env excluded) so packages/ stays pure archives
-  --tag TAG        image tag (default: workspace version — C43/D303 single source)
+  --tag TAG        image tag (default: workspace version — C43/D303 single source;
+                   must be an RC X.Y.Z-rc.N whose core is not already released)
   --brand NAME     image brand (default MEDIASERVO_BRAND or mediaservo)
+Requires an RC workspace version X.Y.Z-rc.N; formal X.Y.Z is refused.
 Site: docker load -i <tar> && cp .env.example .env (fill) && docker compose --env-file .env up -d
 PIEOF
                 return 0 ;;
@@ -1676,7 +1665,13 @@ PIEOF
     # D303/Q7: the default tag comes from the tree only. "Snapshot whatever is
     # running" is an explicit --tag, not a default: docker inspect matches stopped
     # containers too, and a stale tag would refresh an old folder in place.
+    _ms_package_version_guard "package image" || return 1
     [ -n "$tag" ] || tag=$(_ms_workspace_version)
+    ms_require_rc_version "$tag" "package image" || return 1
+    if ! ms_candidate_core_allowed "$tag" "$ROOT/CHANGELOG.md"; then
+        echo "ERROR: package image: tag $tag repeats an already released core (CHANGELOG.md has ## v${tag%%-*}); use the next unpublished RC core." >&2
+        return 1
+    fi
     _ms_require_tag "$tag" "package image" || return 1
     local image="${brand}-server:${tag}"
     docker image inspect "$image" >/dev/null 2>&1 || { echo "Error: image $image absent — build it first (docker/server/Dockerfile / build image prod)" >&2; return 1; }
@@ -2730,6 +2725,10 @@ with a versioned top-level directory (bindings = one-cycle alias of sdk-field).
 `package image` is the offline site artifact set (image tar + sha256 + compose
 + .env template + runbook; see `package image -h`); it writes the working-set
 folder to <out-root>/images/ and the arch-named archive to <out-root>/packages/.
+PACKAGING REQUIRES AN RC VERSION: the workspace version in Cargo.toml must be
+X.Y.Z-rc.N (lowercase rc, dot-separated N >= 1), its core must not already be
+released in CHANGELOG.md, and the version pins + CHANGELOG.md must be committed
+first. Formal X.Y.Z or invalid versions are refused.
   --dist DIR     output directory (default <out-root>/packages; `package image`
                  defaults to <out-root>/images/ — the parent release shell injects
                  the workspace out/, a standalone run defaults to this repo's out/;
@@ -2737,6 +2736,10 @@ folder to <out-root>/images/ and the arch-named archive to <out-root>/packages/.
   --brand NAME   package brand (default MEDIASERVO_BRAND, else mediaservo)
   --release      Release configuration (default)
   --debug        Debug configuration
+Examples:
+  ./mediaservo.sh package host --release
+  ./mediaservo.sh package sdk-field --release
+  ./mediaservo.sh package image --tag 0.1.8-rc.1
 Unpack: tar xzf pkg.tar.gz -C <prefix> --strip-components=1
 PKEOF
                 exit 0
@@ -2756,7 +2759,7 @@ PKEOF
                 --only) pkg_only="${2:?package sdk --only needs a value}"; shift 2 ;;
                 --allow-dirty) pkg_dirty=1; shift ;;
                 -h|--help) . "$ROOT/scripts/sdk/legs.sh" 2>/dev/null
-                           if [ "$tgt" = sdk ]; then echo "usage: mediaservo package sdk [--only LEG] [--dist DIR] [--allow-dirty] [--release|--debug]"; echo "  LEG: $SDK_PACKAGE_LEGS (--only c|cxx: deprecated aliases of native)"; else echo "usage: mediaservo package <target> ... (see 'mediaservo package -h')"; fi; exit 0 ;;
+                           if [ "$tgt" = sdk ]; then echo "usage: mediaservo package sdk [--only LEG] [--dist DIR] [--allow-dirty] [--release|--debug]"; echo "  LEG: $SDK_PACKAGE_LEGS (--only c|cxx: deprecated aliases of native)"; echo "  Requires RC workspace version X.Y.Z-rc.N (see 'mediaservo package -h')"; else echo "usage: mediaservo package <target> ... (see 'mediaservo package -h'; packaging requires an RC version X.Y.Z-rc.N)"; fi; exit 0 ;;
                 *) if [ "$tgt" = sdk ] && [ "${1#-}" = "$1" ]; then echo "package: unexpected argument $1 (did you mean --only $1? see 'package sdk -h')" >&2; else echo "package: unexpected argument $1" >&2; fi; exit 2 ;;
             esac
         done

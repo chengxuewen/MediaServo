@@ -12,7 +12,8 @@ Build:
 
 Release:
   package <target>           release tarball: host|server|sdk-field|sdk-client|sdk|
-                             image (offline site artifact set)
+                             image (offline site artifact set); requires an RC
+                             workspace version X.Y.Z-rc.N (see 'package -h')
   deploy <target>            install a built tree: bindings|host|server|sdk
 
 Observe:
@@ -44,6 +45,7 @@ Examples:
   ./mediaservo.sh build server                  # assemble out/ (bin/etc/web)
   ./mediaservo.sh deploy server --prefix <X>    # cmake install rows
   ./mediaservo.sh build image prod              # tree-packaged prod image
+  ./mediaservo.sh package host --release        # RC-host package (version must be X.Y.Z-rc.N)
   ./mediaservo.sh package image --dist dist/    # offline site artifact set
   ./mediaservo.sh build image dev && ./mediaservo.sh dev up   # dev container
   ./mediaservo.sh build gui-deps [--provider pixi]

@@ -17,13 +17,66 @@ replace the release decision, tag, or rollout rules in `SKILL.md`.
 The script is deterministic orchestration only. It does not edit version pins
 or `CHANGELOG.md`, and it never runs `git tag`, `git push`, or remote publish.
 
+## Version Numbering and RC Candidates
+
+The only accepted version forms are standard three-part SemVer:
+
+- Formal release: `X.Y.Z` (for example `0.1.7`)
+- Release candidate: `X.Y.Z-rc.N` (lowercase `rc`, dot-separated numeric `N >= 1`,
+  no leading zeros anywhere; `rc2`, `RC2`, `rc.02`, `-weak.1`, `-alpha.1`,
+  `-pre`, and fourth numeric segments are rejected)
+
+Candidate bump workflow:
+
+1. Commit one bump to the next unpublished core candidate (for example
+   `0.1.8-rc.1`). The candidate core must not already have a released
+   `## v<core>` heading in `CHANGELOG.md`; `scripts/e2e-version-rc.sh` enforces
+   this monotonicity rule. `0.1.7-rc.N` is rejected after `v0.1.7` was released
+   and is only a parser/order/package test fixture.
+2. **Packaging requires an RC version**: every `package` verb (host, server,
+   sdk-field, sdk-client, sdk, image) refuses a formal `X.Y.Z`, invalid
+   version, or RC whose core is already released. The version bump + pins +
+   CHANGELOG heading must be committed before packaging (`package -h` and
+   `package image -h` document this). For a final release, commit the formal
+   `X.Y.Z` bump after the RC line closes; packaging still needs an RC candidate.
+3. `Cargo.toml` `[workspace.package].version` remains the single source (C43).
+   The full candidate string flows to binaries, logs, diag, `server_version`,
+   version contracts, package names, manifests, and image tags.
+4. `.pc` `Version`, CMake Config `PACKAGE_VERSION`, and ABI `SOVERSION` use the
+   numeric core (`X.Y.Z`); `.so` filenames stay `libmediaservo_*.so.X.Y.Z`.
+5. Build provenance (`source_commit`, `source_dirty`, `generated_at`) stays in
+   manifest metadata; `+g<sha>` never enters the version string, image tag, or
+   package name.
+
+CHANGELOG headings:
+
+- Every externally published RC gets its own heading:
+  `## vX.Y.Z-rc.N (YYYY-MM-DD) — <summary>` (for example
+  `## v0.1.8-rc.1 (YYYY-MM-DD) — ...`).
+- The final release gets a cumulative heading:
+  `## vX.Y.Z (YYYY-MM-DD) — <summary>`.
+- Keep historical RC headings; do not delete them.
+
+Git tags:
+
+- After local acceptance passes, create one annotated tag in the **parent
+  workspace repo**: `git tag -a vX.Y.Z[-rc.N] -m "..."` (for example
+  `git tag -a v0.1.8-rc.1 -m "MediaServo 0.1.8-rc.1"`).
+- Do not tag the `3rdparty/MediaServo` submodule.
+- `scripts/e2e-release-local.sh` never creates tags automatically; an optional
+  read-only check may verify the tag exists and points at parent `HEAD`.
+- `v0.1.7-rc.2` is a fixture only and must never be published as a real tag.
+
 ## Source of Truth for a Version Bump
 
-Update these in the true source, then commit before building release artifacts
-so packaged `CHANGES.md` and `MANIFEST` carry a clean git anchor:
+Update these in the true source in the same bump commit, then commit before
+building release artifacts so packaged `CHANGES.md` and `MANIFEST` carry a
+clean git anchor. `mediaservo.sh` warns when `Cargo.toml` has uncommitted
+version changes; commit the bump first.
 
 - `Cargo.toml` `[workspace.package].version`, then refresh `Cargo.lock`
-- `CHANGELOG.md`: replace the `Unreleased` heading with `## v<ver> (YYYY-MM-DD) — ...`
+- `CHANGELOG.md`: add the RC heading or replace `Unreleased` with the final
+  heading (see CHANGELOG rules above)
 - `.env.example` `TAG=<ver>`
 - `docker/server/Dockerfile` `ARG MEDIASERVO_VERSION=<ver>`
 - `bindings/node/package.json`, `bindings/python/mediaservo/pyproject.toml`,
@@ -32,9 +85,12 @@ so packaged `CHANGES.md` and `MANIFEST` carry a clean git anchor:
 - Parent workspace: bump the `3rdparty/MediaServo` gitlink in the same
   closeout commit when the submodule is colocated.
 
+All pins above carry the full version string, including `-rc.N`.
 `mediaservo-gates release-pins` validates these pins plus the three bindings
 copies. `changelog` and `parity` validate the changelog markers and bindings
-version parity.
+version parity. `scripts/e2e-version-rc.sh` validates version syntax, ordering,
+monotonicity, deploy-probe shape, CMake parser, `.pc` numeric core, and
+workspace version uniformity; it runs in the quick gates and CI.
 
 ## Phase Matrix
 
@@ -43,6 +99,7 @@ version parity.
 - `cargo run -q -p mediaservo-gates -- release-pins`
 - `cargo run -q -p mediaservo-gates -- changelog`
 - `cargo run -q -p mediaservo-gates -- parity`
+- `bash scripts/e2e-version-rc.sh`
 - `check-on-demand-docs.sh` and `scripts/agents/check_docs_links.py`
 - Submodule and parent working trees clean; parent gitlink equals submodule
   `HEAD` when colocated
@@ -62,6 +119,8 @@ cache and rerun; do not bypass the ABI ceiling gate.
 
 ### `package` (fail-fast)
 
+- Requires RC workspace version `X.Y.Z-rc.N` (unpublished core); non-RC
+  versions are refused before any packaging work.
 - `package host|server|sdk-field|sdk-client|sdk --release`
 - `build image prod`
 - `package image`
@@ -106,6 +165,15 @@ modules, Docker daemon, oxmgr, or a failing suite is a blocking failure, not a
 skip. `scripts/e2e-sdk-examples.sh` remains an optional extended lane because
 its embedded capturer test is timing-sensitive under heavy host load and it
 clears shared iceoryx2 state.
+
+Package e2e gate tier: `scripts/e2e-package.sh` runs only in the full
+`scripts/all-gates.sh --full` lane (and needs oxmgr/Docker for host/image legs),
+not in CI or the quick gate. CI/quick cover the RC parser/monotonicity,
+delivery smoke (`.pc`/ConfigVersion numeric core), and deploy-profile contract;
+run the full package e2e (or at least `--sdk-only`) before a real release.
+Python wheel metadata follows PEP 440 normalization (`0.1.7-rc.2` ->
+`0.1.7rc2`), while npm `package.json` and the wheel's embedded `__version__`
+keep the formal workspace string; `e2e-package.sh` asserts both.
 
 ## Safety and Failure Rules
 

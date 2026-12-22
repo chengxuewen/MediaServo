@@ -35,7 +35,7 @@ set(MEDIASERVO_OXMGR_BIN "" CACHE PATH "CLI-resolved oxmgr binary (host/server p
 set(MEDIASERVO_PACK_LEGS "${CMAKE_CURRENT_LIST_DIR}/pack-legs")
 
 # Crate version reader (python _crate_version port): the quoted [package] version;
-# workspace-inherited or absent = root project version (C43 single source).
+# workspace-inherited or absent = full workspace version (C43 single source; keeps -rc.N).
 function(_msr_crate_version crate out_var)
     file(READ "${MEDIASERVO_REPO_ROOT}/crates/${crate}/Cargo.toml" _t)
     string(REGEX MATCH "\\[package\\][^\\[]*" _seg "${_t}")
@@ -43,7 +43,7 @@ function(_msr_crate_version crate out_var)
     if(_m)
         set(${out_var} "${CMAKE_MATCH_2}" PARENT_SCOPE)
     else()
-        set(${out_var} "${PROJECT_VERSION}" PARENT_SCOPE)
+        set(${out_var} "${MEDIASERVO_WORKSPACE_VERSION}" PARENT_SCOPE)
     endif()
 endfunction()
 
@@ -187,10 +187,10 @@ function(_msr_pack_sdk domain crate sdks)
     install(DIRECTORY "${MEDIASERVO_BIND_OUT}/docs" DESTINATION .)
 
     # per-domain Config pair (python template .replace port; @ONLY expands the
-    # in-comment occurrences exactly like python did)
-    set(VERSION "${_ver}")
-    string(REGEX MATCH "^([0-9]+)" _maj "${_ver}")
-    set(MAJOR "${_maj}")
+    # in-comment occurrences exactly like python did). Config carries the suite
+    # numeric core; the full X.Y.Z-rc.N stays in package name/version contracts.
+    set(VERSION "${PROJECT_VERSION}")
+    set(MAJOR "${PROJECT_VERSION_MAJOR}")
     string(REPLACE ";" " " SDK_LIST "${sdks}")
     set(_gen "${CMAKE_CURRENT_BINARY_DIR}/pkg-gen")
     configure_file("${MEDIASERVO_REPO_ROOT}/bindings/c/cmake/mediaservoConfig.cmake.in"

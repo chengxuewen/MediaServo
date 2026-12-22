@@ -129,6 +129,13 @@ run (before any tag, push, or production handoff):
 - Call out breaking changes and migration steps.
 - Link the decision/issue; do not paste the diff.
 - "No user-facing change" is a valid entry when true.
+- Version headings: each published RC gets its own
+  `## vX.Y.Z-rc.N (YYYY-MM-DD) — ...` heading (keep historical RC headings);
+  the final release gets a cumulative `## vX.Y.Z (YYYY-MM-DD) — ...` heading.
+  Only formal `X.Y.Z` and candidate `X.Y.Z-rc.N` exist; tag the verified commit
+  (parent repo annotated tag `vX.Y.Z[-rc.N]`, never a submodule tag). See
+  `references/release-prep-acceptance.md` for the RC monotonicity rule,
+  numeric-core `.pc`/ABI boundary, and build-provenance fields.
 
 ## Anti-Patterns
 

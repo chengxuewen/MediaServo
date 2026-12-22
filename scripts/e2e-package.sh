@@ -3,7 +3,8 @@
 # doctor/start/status/stop smoke -> SDK package versioned top-level dir key-file asserts -> version contract files -> dist/ gitignore. C22: runs natively on the host.
 # Prereq: the host binaries in target/release (package default profile) + 3 SDK .so + node binding (built automatically if missing).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+cd "$SCRIPT_DIR/.."
 
 # SR4/P-0 (full-review B-3): the host section runs doctor/start/status/stop smoke AND
 # its EXIT trap wipes /tmp/iceoryx2 = the live-cluster mutual-exclusion face (PIT-192/
@@ -22,7 +23,10 @@ note() { echo "== $1"; }
 # splits the four package names this must switch to per-target domain reads (same source as the cli _TARGET_CRATE table) — host package checks the host crate, sdk package checks the field crate.
 VER=$(sed -n '/\[workspace.package\]/,/^\[/p' Cargo.toml | sed -n 's/^version *= *"\(.*\)"/\1/p' | head -1)
 [ -n "$VER" ] || { echo "FAIL: cannot resolve workspace version"; exit 1; }
-MAJOR=${VER%%.*}
+CORE=${VER%%-*}
+MAJOR=${CORE%%.*}
+MINOR=$(echo "$CORE" | cut -d. -f2)
+PATCH=$(echo "$CORE" | cut -d. -f3)
 
 # ── 0. Prereq build (build whatever is missing, same pattern as e2e-deploy-host.sh) ──
 if [ ! -x target/release/mediaservo-host ]; then
@@ -159,7 +163,6 @@ env MEDIASERVO_BRAND=mediaservo bash ./mediaservo.sh package sdk-field --dist "$
 note "sdk tar contents"
 LIST=$(tar tzf "$SDK_TGZ" || true)
 [ -n "$LIST" ] || { echo "FAIL: cannot read $SDK_TGZ"; FAIL=1; }
-MINOR=$(echo "$VER" | cut -d. -f2); PATCH=$(echo "$VER" | cut -d. -f3)
 for f in \
     lib/libmediaservo_field.so.$MAJOR.$MINOR.$PATCH \
     lib/libmediaservo_link.so.$MAJOR.$MINOR.$PATCH \
@@ -218,7 +221,48 @@ else:
         sys.exit(f"FAIL: bad gui provider/supply {prov}/{sup}")
 print(f"OK: manifest gui triple reconciled (profile={prof} provider={prov} supply={sup})")
 PYG
-echo "$LIST" | grep -qE "^$SDK_ROOT/wheel/mediaservo-.*\.whl$" || { echo "FAIL: SDK package lacks the wheel"; FAIL=1; }
+WHEEL_ENTRY=$(echo "$LIST" | grep -E "^$SDK_ROOT/wheel/mediaservo-.*\.whl$" | head -1 || true)
+[ -n "$WHEEL_ENTRY" ] || { echo "FAIL: SDK package lacks the wheel"; FAIL=1; }
+if [ -n "$WHEEL_ENTRY" ]; then
+    mkdir -p "$TMP/sdkver"
+    tar xzf "$SDK_TGZ" -C "$TMP/sdkver" "$WHEEL_ENTRY" "$SDK_ROOT/node/mediaservo/package.json" \
+        "$SDK_ROOT/lib/cmake/mediaservo/mediaservoConfigVersion.cmake" \
+        "$SDK_ROOT/lib/pkgconfig/mediaservo-field.pc" 2>/dev/null
+    grep -q "set(PACKAGE_VERSION \"$CORE\")" "$TMP/sdkver/$SDK_ROOT/lib/cmake/mediaservo/mediaservoConfigVersion.cmake" \
+        || { echo "FAIL: packaged ConfigVersion != suite core $CORE"; FAIL=1; }
+    grep -q "^Version: $CORE$" "$TMP/sdkver/$SDK_ROOT/lib/pkgconfig/mediaservo-field.pc" \
+        || { echo "FAIL: packaged mediaservo-field.pc Version != core $CORE"; FAIL=1; }
+    VER="$VER" python3 - "$TMP/sdkver/$SDK_ROOT/node/mediaservo/package.json" "$TMP/sdkver/$WHEEL_ENTRY" <<'PYRC' || FAIL=1
+import json, os, re, sys, zipfile
+ver = os.environ["VER"]
+m = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)-rc\.([1-9][0-9]*)", ver)
+pep = f"{m.group(1)}rc{m.group(2)}" if m else ver
+pkg = json.load(open(sys.argv[1]))
+if pkg.get("version") != ver:
+    sys.exit(f"FAIL: node package.json version {pkg.get('version')} != workspace {ver}")
+wheel = sys.argv[2]
+if not os.path.basename(wheel).startswith(f"mediaservo-{pep}-"):
+    sys.exit(f"FAIL: wheel filename {os.path.basename(wheel)} does not match normalized version {pep}")
+with zipfile.ZipFile(wheel) as z:
+    meta = [n for n in z.namelist() if n.endswith(".dist-info/METADATA")]
+    if len(meta) != 1:
+        sys.exit(f"FAIL: wheel METADATA count {len(meta)}")
+    got = None
+    for line in z.read(meta[0]).decode().splitlines():
+        if line.startswith("Version: "):
+            got = line.split(": ", 1)[1].strip()
+            break
+    if got != pep:
+        sys.exit(f"FAIL: wheel METADATA Version {got} != PEP 440 normalized {pep} (workspace {ver})")
+    init = [n for n in z.namelist() if n.endswith("mediaservo/__init__.py")]
+    if len(init) != 1:
+        sys.exit(f"FAIL: wheel mediaservo/__init__.py count {len(init)}")
+    init_text = z.read(init[0]).decode()
+    if f'__version__ = "{ver}"' not in init_text:
+        sys.exit(f"FAIL: wheel __init__.py __version__ != {ver}")
+print(f"OK: node package.json == {ver}; wheel filename/METADATA == {pep}; embedded __version__ == {ver}")
+PYRC
+fi
 echo "$LIST" | grep -q "^$SDK_ROOT/docs/sdk-cxx/client.md$" && { echo "FAIL: sdk-field package polluted by cockpit-side docs"; FAIL=1; }
 echo "OK: SDK package key files complete (versioned top dir $SDK_ROOT/ + lib triplet real files+symlinks + include + python + wheel + node + .pc + cmake + sdk-field-version.txt)"
 

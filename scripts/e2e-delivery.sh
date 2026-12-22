@@ -2,7 +2,7 @@
 # V5 delivery-surface smoke (the pure-library-consumption lightweight twin of e2e-package): after out/bindings assembly,
 # ① component purity (link/field lightweight components must not have FFmpeg DT_NEEDED = V1 sdk-field componentization dependency assertion)
 # ② find_package COMPONENTS link+client: compile, link and run against real symbols (V2 drill, full form in CI)
-# ③ pkg-config version == workspace actual value (C43 parity, extended to the delivery surface)
+# ③ pkg-config/Config version == numeric core of workspace version (C43 parity; RC keeps full version elsewhere)
 # Prereq: ./mediaservo.sh build bindings (this script runs it itself; zero extra CI steps).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,6 +13,7 @@ FAIL=0
 bash ./mediaservo.sh build bindings >/dev/null
 OUT="$PWD/out/bindings"
 VER=$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+CORE="${VER%%-*}"
 
 # ① Lightweight components: FFmpeg immunity
 for lib in link field; do
@@ -67,7 +68,7 @@ LD_LIBRARY_PATH="$OUT/lib" "$TMP/pkg/build/smoke" && echo "OK: find_package(link
 
 # ③ pkg-config version reconciliation (S3: per-DOMAIN stamp, workspace inheritance
 # resolved — the renderer is cmake/MediaServoBindings.cmake; a workspace-only assert
-# would silently pass while domains drift). Config = suite version.
+# would silently pass while domains drift). Config = suite numeric core.
 ver_of() {  # domain crate version; version.workspace=true resolves against the root manifest
     python3 - "$1" <<'PY'
 import sys, tomllib
@@ -79,13 +80,20 @@ print(v)
 PY
 }
 for sdk in link client deck field; do
-    want=$(ver_of "crates/mediaservo-$sdk/Cargo.toml")
+    want_full=$(ver_of "crates/mediaservo-$sdk/Cargo.toml")
+    want="${want_full%%-*}"
+    next="${want%.*}.$(( ${want##*.} + 1 ))"
     got=$(PKG_CONFIG_PATH="$OUT/lib/pkgconfig" pkg-config --modversion "mediaservo-$sdk")
-    [ "$got" = "$want" ] || { echo "FAIL: mediaservo-$sdk.pc version $got != domain $want"; FAIL=1; }
+    [ "$got" = "$want" ] || { echo "FAIL: mediaservo-$sdk.pc version $got != domain core $want"; FAIL=1; }
+    PKG_CONFIG_PATH="$OUT/lib/pkgconfig" pkg-config --atleast-version="$want" "mediaservo-$sdk" \
+        || { echo "FAIL: mediaservo-$sdk.pc atleast $want should pass"; FAIL=1; }
+    if PKG_CONFIG_PATH="$OUT/lib/pkgconfig" pkg-config --atleast-version="$next" "mediaservo-$sdk"; then
+        echo "FAIL: mediaservo-$sdk.pc atleast $next should fail (version $got)"; FAIL=1
+    fi
 done
-[ "$FAIL" = 0 ] && echo "OK: four pkg-config files == their domain crate versions"
-grep -q "set(PACKAGE_VERSION \"$VER\")" "$OUT/lib/cmake/mediaservo/mediaservoConfigVersion.cmake" \
-  || { echo "FAIL: ConfigVersion != suite/workspace $VER"; FAIL=1; }
+[ "$FAIL" = 0 ] && echo "OK: four pkg-config files == their domain numeric core versions"
+grep -q "set(PACKAGE_VERSION \"$CORE\")" "$OUT/lib/cmake/mediaservo/mediaservoConfigVersion.cmake" \
+  || { echo "FAIL: ConfigVersion != suite/workspace core $CORE"; FAIL=1; }
 
 # ④ Reuse existing drift checks (zero-cost hardening)
 bash scripts/check-abi-drift.sh

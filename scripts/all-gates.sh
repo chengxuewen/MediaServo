@@ -83,7 +83,11 @@ gate "changelog markers (F11-X)"  target/debug/mediaservo-gates changelog
 gate "wire changelog pairing (G3)"  bash scripts/gate-wire-changelog.sh
 gate "bindings version parity"    target/debug/mediaservo-gates parity
 gate "release pins (D303)"        target/debug/mediaservo-gates release-pins
-gate "crate literal versions"     bash -c '! git grep -l "^version = \"" -- "crates/*/Cargo.toml" | grep -q .'
+gate "version rc scheme"          bash scripts/e2e-version-rc.sh
+gate "crate literal versions"     bash -c '
+  hits=$(git ls-files "*Cargo.toml" | grep -Ev "^(Cargo.toml$|vendor/)" | xargs -r grep -l "^version = \"" || true)
+  [ -z "$hits" ] || { echo "$hits"; exit 1; }
+'
 gate "crate lanes reconciliation" target/debug/mediaservo-gates lanes
 if [ -f "$PWD/../../scripts/gate-py-retirement.sh" ]; then # SR6 P4: tracked .py minus the allowlist = 0, permanently (checker spans both repos = parent-owned)
     gate "python retirement closure"  bash "$PWD/../../scripts/gate-py-retirement.sh" --final

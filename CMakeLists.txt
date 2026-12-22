@@ -6,16 +6,15 @@
 cmake_minimum_required(VERSION 3.25)
 
 # Version single source: the workspace Cargo.toml (C43 — do NOT copy the five-literal
-# debt; mismatch = hard configure error). First 3-component match is [workspace.package].
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml" _ws)
-string(REGEX MATCH "version = \"([0-9]+\\.[0-9]+\\.[0-9]+)\"" _m "${_ws}")
-if(NOT _m)
-  message(FATAL_ERROR "Failed to read the Cargo.toml workspace version (single-source contract broken)")
-endif()
+# debt; mismatch = hard configure error). Accepts X.Y.Z and X.Y.Z-rc.N; project()
+# carries the numeric core, MEDIASERVO_WORKSPACE_VERSION carries the full string.
+include(cmake/MediaServoVersion.cmake)
+mediaservo_read_workspace_version("${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
+  MEDIASERVO_WORKSPACE_VERSION MEDIASERVO_PROJECT_VERSION)
 
 # CXX identity required BEFORE the PolyOrch embed (PlatformSupport contract; both
 # sibling consumers bled on this first — measured, not folklore).
-project(mediaservo VERSION ${CMAKE_MATCH_1} LANGUAGES CXX)
+project(mediaservo VERSION ${MEDIASERVO_PROJECT_VERSION} LANGUAGES CXX)
 
 # Must run before ALL add_subdirectory calls (measured sibling lesson: a late add_test
 # in a subdirectory is silently dropped). The parent also carries its own copy;
