@@ -17,13 +17,15 @@ fn sample_cfg() -> &'static str {
 #[test]
 fn expected_process_names_covers_fixed_and_instances() {
     let names = mediaservo_host::translate::expected_process_names(sample_cfg()).unwrap();
-    // 5 fixed processes minus recorder ([record] defaults to disabled -> exits 0 by design without restart, E1 review)
-    // + 3 capturer instances (multi-instance -> id suffix) + 1 streamer (single instance -> no suffix)
+    // 6 fixed processes (incl. diag, default on) minus recorder ([record] defaults to disabled ->
+    // exits 0 by design without restart, E1 review)
+    // + 3 capturer instances + 1 streamer = 9 expected processes.
     for want in [
         "host-agent",
         "host-controller",
         "host-emergency",
         "host-audio",
+        "host-diag",
         "host-capturer-cam0",
         "host-capturer-cam1",
         "host-capturer-cam2",
@@ -35,7 +37,7 @@ fn expected_process_names_covers_fixed_and_instances() {
         !names.contains(&"host-recorder".to_string()),
         "with record disabled the recorder must not be expected: {names:?}"
     );
-    assert_eq!(names.len(), 8);
+    assert_eq!(names.len(), 9);
 }
 
 #[test]

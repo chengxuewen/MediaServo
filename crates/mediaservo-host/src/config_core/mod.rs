@@ -130,8 +130,14 @@ pub fn execute(
     force: bool,
     opts: &ExecuteOpts<'_>,
 ) -> Result<Outcome, String> {
+    // k13 grace/debounce only protects the agent's autonomous boot/apply path; an explicit
+    // CLI start/apply (CliRun) must recover a dead roster immediately (no debounce stall).
+    let policy = match topo {
+        Topology::AgentRun => K13Policy::default(),
+        Topology::CliRun => K13Policy { grace: Duration::ZERO, required_missing: 1 },
+    };
     execute_with_liveness(dir, topo, force, opts, &|dir, bytes, matches| {
-        noop_may_skip(dir, bytes, matches)
+        noop_may_skip_with(dir, bytes, matches, policy)
     })
 }
 
@@ -616,7 +622,12 @@ pub fn running_age_at(at: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Du
 /// or before the consecutive-missing debounce threshold are tolerated.
 /// `fingerprint_matches` is passed through to the pure verdict (both call sites hold
 /// the ledger-current precondition; kept explicit for the table tests' sake).
-fn noop_may_skip(dir: &Path, bytes: &[u8], fingerprint_matches: bool) -> bool {
+fn noop_may_skip_with(
+    dir: &Path,
+    bytes: &[u8],
+    fingerprint_matches: bool,
+    policy: K13Policy,
+) -> bool {
     match noop_liveness(dir, bytes) {
         Ok((dead, total)) => {
             let live = dead.is_empty();
@@ -625,7 +636,6 @@ fn noop_may_skip(dir: &Path, bytes: &[u8], fingerprint_matches: bool) -> bool {
             if live {
                 return noop_verdict(fingerprint_matches, true) == NoOpVerdict::NoOp;
             }
-            let policy = K13Policy::default();
             let age = Ledger::load(dir)
                 .running
                 .as_ref()
@@ -690,7 +700,11 @@ pub fn startup_reconcile_with(dir: &Path, topo: Topology, origin: &str) -> Resul
     }
     let led = Ledger::load(dir);
     let wake_match = led.running.as_ref().is_some_and(|r| r.hash == hash);
-    if !gate_needs_reconcile(&led, &hash) && noop_may_skip(dir, &bytes, wake_match) {
+    let policy = match topo {
+        Topology::AgentRun => K13Policy::default(),
+        Topology::CliRun => K13Policy { grace: Duration::ZERO, required_missing: 1 },
+    };
+    if !gate_needs_reconcile(&led, &hash) && noop_may_skip_with(dir, &bytes, wake_match, policy) {
         return Ok(Outcome::NoOp { hash });
     }
     let actor = env_actor();

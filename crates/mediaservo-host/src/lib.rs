@@ -23,6 +23,8 @@ pub mod translate;
 pub mod framebus_ns;
 /// Shared gateway connect retry helper (audio/emergency backoff + shutdown cancellation).
 pub mod retry;
+/// Read-only upgrade preflight, conflict matrix, compare and health-wait primitives.
+pub mod upgrade_guard;
 
 /// S0 camera-chain T0 stage timings + /proc sampling.
 pub mod perf_stats;

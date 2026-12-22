@@ -38,27 +38,77 @@ Subcommands:
   config validate [<dir>]  two-stage validate static host.yaml + diag.runtime (with legacy fallback source)
   residue [list] [<dir>] [--owner <OXMGR_HOME> | --all-owners]  read-only residue scan (CURRENT + UNKNOWN OWNER WARNING or every known owner)
   residue clean [<dir>] [--owner <OXMGR_HOME> | --all-owners] [--yes] [--force] [--allow-live-owner]  clean residue (dry-run without --yes; --all-owners stops foreign owners through oxmgr first)
-  start [<dir>]      read host.yaml → validate → translate oxfile → oxmgr apply to bring up all processes
+  start [<dir>] [--take-over] [--wait-ready <sec>]  read host.yaml → read-only preflight → translate oxfile → start all processes (default refuses conflicts; --take-over stops only a matching old instance, disables its unit, waits local release, starts new, and auto-rolls back on failure; --wait-ready observes health: continuous <sec> healthy; >=300s is acceptance, <300s is smoke only; the old instance dir is never modified)
   apply [<dir>]      apply config changes via the config core (full teardown-restart on change, liveness recovery on half-dead cluster; no-op only when fingerprint matches AND all apps running)
   restart [<dir>]    full restart (re-apply after oxmgr stop)
-  stop [<dir>]       stop all (oxmgr stop + delete)
+  stop [<dir>] [--disable-autostart]  stop all (oxmgr stop + delete); default never touches systemd units; --disable-autostart unregisters this dir's unit only
   status [<dir>]     show process status table (oxmgr list filtered to the host namespace)
-  doctor [--fix] [<dir>]  environment diagnostics (oxmgr/config/translate/token ACL; exit code = failure count); --fix renews stale roster tokens only when stopped
+  doctor [<dir>] [--fix | --compare <old-dir>] [--wait-ready <sec>] [--json]  read-only preflight unless --fix (renews stale roster tokens only when stopped; --fix cannot combine with --compare/--wait-ready/--json). --compare diffs old/new config/streams/identity; --wait-ready <sec> runs bounded health observation (>=300s acceptance, <300s smoke); --json prints one JSON object (redacted, no secrets); exit 0 ok / 1 failure / 2 usage error
   token issue --role R --node N [--topic T] --out O [<dir>]   issue a link capability token
   token --all [<dir>]  issue the standard token set (camera/stream/recorder/agent)
   link consumer add --name N --user U [--role R] [--wire 0,1] [--token P] [<dir>]  add a local-auth consumer drop-in
   link consumer list [<dir>]   list host.yaml + consumers.d consumers
   link consumer remove --name N [<dir>]   remove a drop-in consumer (and its token file)
   link check [<dir>]           validate signing key / consumer users / token readability + ACL freshness / socket dir
-  startup on/off/status [<dir>]             boot autostart REGISTRATION only -- on/off never touch running processes (runtime: start/stop; Linux = systemd user unit); off exits 1 when nothing was installed
+  startup on/off/status [<dir>]             boot autostart REGISTRATION only -- on/off never touch running processes (runtime: start/stop; Linux = systemd user unit); off exits 1 when nothing was installed; unit ownership is checked against this instance dir and legacy 0.1.2 naming; no-systemd environments get an explicit degraded error
   monit               open the oxmgr TUI (process monitoring/logs/restart — requires oxmgr on PATH)
   ps                  process list (oxmgr list — includes CPU/RAM/uptime columns)
   logs [<proc>]       view oxmgr logs (logs all = every process)
   version            version info
 
+Safety rules:
+  - manual upgrade model: copy/extract the new version to a new dir, configure it, stop old, start new; no online upgrade, no upgrade script, no current symlink
+  - identity modes: reuse old identity.json (same device_id) or new init identity (requires enroll approval before switching)
+  - old/other instance dirs are read-only; preflight/takeover never edits their config or identity
+  - multi-instance isolation: each instance uses its own room, local_port, FrameBus namespace and identity
+
+Exit codes:
+  start/stop: 0 ok, 1 failure/refused/timeout/rollback failed, 2 usage error
+  doctor: 0 all checks ok, 1 any check/wait-ready failure, 2 usage error
+
 Examples:
   mediaservo-host start /opt/mediaservo-host    start a deployed instance
+  mediaservo-host start /opt/new --take-over --wait-ready 300   switch from a matching old instance (auto-rollback on failure)
+  mediaservo-host doctor /opt/new --compare /opt/old --json     read-only upgrade preflight
+  mediaservo-host stop /opt/new --disable-autostart             stop and unregister this dir's autostart unit
   mediaservo-host -h                            this help";
+
+const START_USAGE: &str = "Usage: mediaservo-host start [<dir>] [--take-over] [--wait-ready <sec>] [-h]
+Read-only preflight runs before any teardown/start: same room / local_port / FrameBus namespace / identity with another live or registered instance is refused with occupant dir/PID/unit details.
+  --take-over          only stop a provably matching old instance (old dir's own host stop, else oxmgr stop/delete), disable its systemd user unit (ownership checked), wait until old processes and local port are released, then start this dir. Non-interactive runs require --take-over; interactive runs prompt y/n. Unknown occupants are refused. The old dir/config/identity stay read-only.
+                       Transaction (default on): if new start or --wait-ready fails after old was stopped, automatically stop new, unregister new unit if registered, restore old via its own commands + restore old unit/autostart + bounded old health check. If rollback itself fails, both states and manual commands are printed and exit is non-zero.
+  --wait-ready <sec>   1..=3600. Healthy means all expected roster processes running, fresh agent signaling snapshot remote_connected=true, per-stream frames_encoded growing, and no agent restart_count increase / SIGSEGV / liveness recovery during observation. Readiness must be reached within <sec>; health must stay continuous for <sec>. >=300s is final acceptance; <300s is smoke only (non-acceptance).
+Exit codes: 0 ok; 1 refused/conflict/timeout/start or wait-ready failure/rollback failure; 2 usage error.
+Example: mediaservo-host start /opt/new --take-over --wait-ready 300";
+
+const DOCTOR_USAGE: &str = "Usage: mediaservo-host doctor [<dir>] [--fix | --compare <old-dir>] [--wait-ready <sec>] [--json] [-h]
+Read-only by default: never writes host.yaml/token/ledger/oxfile, never starts/stops processes, never edits systemd units.
+  --fix                renew stale roster tokens only (refused while host is running); only valid with [<dir>], mutually exclusive with --compare/--wait-ready/--json (exit 2).
+  --compare <old-dir>  read-only diff vs old dir: sources/streams counts, room, local_port, identity mode (reuse = same device_id; new/different = enroll approval required; missing = PSK fallback/admin check). Missing identity fails compare precheck.
+  --wait-ready <sec>   1..=3600 bounded health observation (same healthy criteria as start --wait-ready). >=300s = acceptance; <300s = smoke only (acceptance=false, smoke=true).
+  --json               print one JSON object to stdout (redacted: no PSK/token/private key values; device_id masked); diagnostics go to stderr.
+Exit codes: 0 all checks ok (and wait-ready ok if requested); 1 any check/conflict/wait-ready failure; 2 usage error.
+Examples:
+  mediaservo-host doctor /opt/new --compare /opt/old
+  mediaservo-host doctor /opt/new --wait-ready 300 --json";
+
+const STOP_USAGE: &str = "Usage: mediaservo-host stop [<dir>] [--disable-autostart] [-h]
+Stops runtime processes (oxmgr stop + delete) and never touches systemd units by default.
+  --disable-autostart  after stopping, unregister only the systemd user unit(s) owned by this instance dir (ownership checked against OXMGR_HOME/OXMGR_DATA_DIR pin + legacy naming); missing unit is reported without failing stop; if systemd user services are unavailable, warn and keep the stop exit code.
+Exit codes: 0 ok; 1 failure; 2 usage error.";
+
+const STARTUP_USAGE: &str = "Usage: mediaservo-host startup <on|off|status> [--delay-ms N] [<dir>] [-h]
+Boot autostart REGISTRATION only: on/off never start or stop running processes (runtime: start/stop).
+  on [--delay-ms N]    install/enable this dir's systemd user unit (absolute oxmgr path required); --delay-ms 0..=120000
+  off [<dir>]          unregister this dir's unit (without <dir>: machine inventory selection; nothing installed exits 1)
+  status [<dir>]       show unit status (without <dir>: full machine inventory)
+Unit ownership is validated against this instance dir and legacy 0.1.2 unit naming; unrelated units are never removed. If systemd user services are unavailable, commands report an explicit degraded error instead of pretending success.
+Exit codes: 0 ok; 1 failure/not installed; 2 usage error.";
+
+fn print_sub_usage(text: &str) {
+    let b = mediaservo_common::brand::media_brand();
+    println!("{}", text.replace("mediaservo-host", b.product));
+}
 
 fn print_usage() {
     let b = mediaservo_common::brand::media_brand();
@@ -95,7 +145,7 @@ fn main() {
     }
     let code = match cmd.as_str() {
         "init" => cmd_init(&mut args),
-        "start" => cmd_apply_impl(&mut args, "start"),
+        "start" => cmd_start(&mut args),
         "apply" => cmd_apply_impl(&mut args, "apply"),
         "restart" => cmd_restart(&mut args),
         "stop" => cmd_stop(&mut args),
@@ -849,85 +899,34 @@ fn cmd_apply_impl(args: &mut impl Iterator<Item = String>, verb: &str) -> i32 {
             return 2;
         }
     };
+    if verb == "start" {
+        return run_start_core(&dir, verb, None).0;
+    }
+    run_start_core(&dir, verb, None).0
+}
+
+/// Core start/apply executor (preflight already done by caller for start).
+/// Returns (exit code, health report when --wait-ready requested).
+fn run_start_core(
+    dir: &Path,
+    verb: &str,
+    wait_ready: Option<u64>,
+) -> (i32, Option<mediaservo_host::upgrade_guard::WaitReadyReport>) {
     // k12 (F19): daemon-alive truth before the core's vendor apply (start/apply exec oxmgr).
-    if let Err(rc) = daemon_spawn_guard(&dir) {
-        return rc;
+    if let Err(rc) = daemon_spawn_guard(dir) {
+        return (rc, None);
     }
-    // multi-instance contention detection: the host-agent local gateway port is taken = another host instance is running.
-    // interactive either/or (non-interactive defaults to exit): quit / take over (stop the old instance, start this one).
-    if verb == "start"
-        && let Some(port) = agent_port_in_use(&dir)
-    {
-        let old_dir = find_other_instance_dir();
-        eprintln!(
-            "detected another running host instance (local signaling gateway port {port} in use)"
-        );
-        // start-conflict-doctor T3: identify the occupant (pid/exe/deleted/parent) — identification only, no killing.
-        for r in mediaservo_host::conflict::diagnose_port(port) {
-            eprintln!("  {}", r.line());
-            if r.deleted {
-                eprintln!("  → exe deleted (upgrade leftover); kill {} then rerun", r.pid);
-            }
-        }
-        if let Some(od) = &old_dir {
-            eprintln!("  old instance dir: {}", od.display());
-        } else {
-            eprintln!("  (could not locate the old instance dir — port held by another program?)");
-        }
-        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            eprintln!(
-                "  non-interactive environment — exiting (for intentional multi-instance: configure distinct [signaling] local_port + room to coexist)"
-            );
-            return 1;
-        }
-        eprint!(
-            "  enter y to take over (stop the old instance and start this one) / any other input to quit: "
-        );
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-        let mut ans = String::new();
-        let _ = std::io::stdin().read_line(&mut ans);
-        if !ans.trim().eq_ignore_ascii_case("y") {
-            return 1;
-        }
-        if let Some(od) = old_dir {
-            let oxfile = od.join("run").join("oxfile.toml");
-            let ox = oxfile.to_str().unwrap_or_default().to_string();
-            eprintln!("takeover: stopping old instance {}", od.display());
-            let _ = run_oxmgr_in(Some(&od), &["stop", &ox]);
-            let _ = run_oxmgr_in(Some(&od), &["delete", &ox]);
-        } else {
-            // PIT-155: under a branded deploy the old instance may not be locatable (process name msrtc-agent, not host-agent) —
-            // continuing to clear SHM + apply would then clash with the surviving old process (camera EBUSY / SHM link drop → black web page).
-            eprintln!(
-                "takeover aborted: old instance dir not located — old process may still be running"
-            );
-            eprintln!(
-                "  starting directly would cause resource contention (camera EBUSY / SHM link drop)"
-            );
-            eprintln!(
-                "  stop the old instance manually first (e.g. kill <old pid> or reboot) then retry"
-            );
-            return 1;
-        }
-    }
-    // k3 (T1b4): start/apply runs the config-core — validate gate (incl. the C40 token
-    // pre-check whose refusal carries the `token issue --all` hint), staging render,
-    // reverse teardown from the live registry, C25 SHM clear (core step4: exactly one
-    // clear per RECONCILED run — the old pre-start clear wiped SHM under a live cluster
-    // on unchanged re-starts), residue-verifying gate, ledger.
     let actor = mediaservo_host::config_core::env_actor();
-    match mediaservo_host::config_core::execute(
-        &dir,
+    let code = match mediaservo_host::config_core::execute(
+        dir,
         mediaservo_host::config_core::Topology::CliRun,
         false,
         &mediaservo_host::config_core::ExecuteOpts { origin: "cli", actor: actor.as_deref() },
     ) {
         Ok(o) => {
-            let code = report_core_outcome(verb, &dir, &o);
+            let code = report_core_outcome(verb, dir, &o);
             if code == 0 {
-                // log sync: OxMgr 0.5.0 [apps.logs] override not wired (upstream) —
-                // logs land in the oxmgr log_dir; symlink host process logs into the instance run/logs/ (D-H13 layout)
-                sync_host_logs(&dir);
+                sync_host_logs(dir);
             }
             code
         }
@@ -935,7 +934,615 @@ fn cmd_apply_impl(args: &mut impl Iterator<Item = String>, verb: &str) -> i32 {
             eprintln!("{verb}: {e}");
             1
         }
+    };
+    if code != 0 {
+        return (code, None);
     }
+    let Some(sec) = wait_ready else {
+        return (0, None);
+    };
+    let cfg = match std::fs::read_to_string(dir.join("etc").join("host.yaml")) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{verb}: --wait-ready failed to read host.yaml: {e}");
+            return (1, None);
+        }
+    };
+    let rep = mediaservo_host::upgrade_guard::wait_ready(
+        dir,
+        &cfg,
+        sec,
+        std::time::Duration::from_secs(1),
+    );
+    print_wait_ready("start", &rep);
+    let ok = rep.ok;
+    (if ok { 0 } else { 1 }, Some(rep))
+}
+
+fn print_wait_ready(verb: &str, rep: &mediaservo_host::upgrade_guard::WaitReadyReport) {
+    let label = if rep.acceptance { "acceptance" } else { "smoke (non-acceptance)" };
+    if rep.ok {
+        println!(
+            "{verb}: wait-ready ok ({label}, continuous {}s, ready after {}s, seconds={})",
+            rep.healthy_secs, rep.ready_elapsed_secs, rep.seconds
+        );
+    } else {
+        println!(
+            "{verb}: wait-ready FAILED ({label}, seconds={}): {}",
+            rep.seconds,
+            rep.failed_reason.as_deref().unwrap_or("unknown failure")
+        );
+    }
+}
+
+/// `start` with read-only preflight + optional interactive/--take-over + transactional rollback.
+fn cmd_start(args: &mut impl Iterator<Item = String>) -> i32 {
+    let mut take_over = false;
+    let mut wait_ready: Option<u64> = None;
+    let mut positional: Option<String> = None;
+    let mut want_help = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-h" | "--help" => want_help = true,
+            "--take-over" => take_over = true,
+            "--wait-ready" => {
+                let Some(v) = args.next() else {
+                    eprintln!("start: --wait-ready missing value");
+                    return 2;
+                };
+                match v.parse::<u64>() {
+                    Ok(n) if (1..=3600).contains(&n) => wait_ready = Some(n),
+                    _ => {
+                        eprintln!("start: --wait-ready must be an integer in 1..=3600, got {v}");
+                        return 2;
+                    }
+                }
+            }
+            s => {
+                if positional.is_some() {
+                    eprintln!("start: the instance dir accepts exactly one positional argument");
+                    return 2;
+                }
+                positional = Some(s.to_string());
+            }
+        }
+    }
+    if want_help {
+        print_sub_usage(START_USAGE);
+        return 0;
+    }
+    let dir = match positional {
+        Some(s) => {
+            let mut it = vec![s].into_iter();
+            match parse_dir(&mut it) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            }
+        }
+        None => {
+            let mut empty = std::iter::empty::<String>();
+            match parse_dir(&mut empty) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            }
+        }
+    };
+    // Missing config -> same diagnostic shape as the legacy start/apply path.
+    let cfg_path = dir.join("etc").join("host.yaml");
+    if let Err(e) = std::fs::read_to_string(&cfg_path) {
+        eprintln!("start: failed to read {}: {e} — run host init <dir> first", cfg_path.display());
+        return 1;
+    }
+    let mine = match mediaservo_host::upgrade_guard::read_instance_summary(&dir) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("start: preflight failed: {e}");
+            return 1;
+        }
+    };
+    // Full legacy port check (diagnose port occupant) + instance scan.
+    let (others, warnings) = mediaservo_host::upgrade_guard::discover_instances(&dir);
+    for w in warnings {
+        eprintln!("start: warning: {w}");
+    }
+    let mut conflicts = mediaservo_host::upgrade_guard::detect_conflicts(&mine, &others);
+    let self_pids =
+        mediaservo_host::upgrade_guard::live_agent_pids_for_dir(&dir);
+    let known_pids: std::collections::HashSet<u32> =
+        others.iter().flat_map(|o| o.pids.iter().copied()).collect();
+    for r in mediaservo_host::conflict::diagnose_port(mine.local_port) {
+        if r.pid == std::process::id()
+            || self_pids.contains(&r.pid)
+            || known_pids.contains(&r.pid)
+        {
+            continue;
+        }
+        conflicts.push(mediaservo_host::upgrade_guard::Conflict {
+            field: "local_port".into(),
+            other_dir: "<unknown>".into(),
+            pid: r.pid,
+            unit: String::new(),
+            self_value: mine.local_port.to_string(),
+            other_value: format!("pid {} ({})", r.pid, r.cmd),
+        });
+    }
+    if !conflicts.is_empty() {
+        eprintln!("start: preflight found conflicting instance(s):");
+        for c in &conflicts {
+            eprintln!(
+                "  conflict field={} other_dir={} pid={} unit={} ours={} theirs={}",
+                c.field, c.other_dir, c.pid,
+                if c.unit.is_empty() { "-" } else { &c.unit },
+                c.self_value, c.other_value
+            );
+        }
+        let unknown = conflicts.iter().any(|c| c.other_dir == "<unknown>");
+        let mut dirs: Vec<String> =
+            conflicts.iter().map(|c| c.other_dir.clone()).collect();
+        dirs.sort();
+        dirs.dedup();
+        if unknown {
+            eprintln!(
+                "start: refusing takeover: conflict owner could not be proven to be a matching old instance — stop/inspect it manually (read-only: this command touched nothing)"
+            );
+            return 1;
+        }
+        if dirs.len() != 1 {
+            eprintln!(
+                "start: refusing takeover: conflicts span multiple instances ({}) — resolve manually",
+                dirs.join(", ")
+            );
+            return 1;
+        }
+        let proceed = if take_over {
+            true
+        } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            eprint!("start: take over old instance {}? [y/N]: ", dirs[0]);
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut ans = String::new();
+            let _ = std::io::stdin().read_line(&mut ans);
+            ans.trim().eq_ignore_ascii_case("y")
+        } else {
+            eprintln!(
+                "start: conflict refused in non-interactive mode — rerun with --take-over to replace the matching old instance (nothing was modified)"
+            );
+            false
+        };
+        if !proceed {
+            return 1;
+        }
+        return takeover_and_start(
+            &dir,
+            &mine,
+            std::path::Path::new(&dirs[0]),
+            wait_ready,
+        );
+    }
+    // No conflicts: normal start (read-only preflight touched nothing).
+    run_start_core(&dir, "start", wait_ready).0
+}
+
+#[derive(Clone)]
+struct SavedUnit {
+    name: String,
+    path: std::path::PathBuf,
+    content: String,
+    enabled: bool,
+}
+
+fn systemd_unit_dir() -> std::path::PathBuf {
+    std::path::Path::new(&std::env::var("HOME").unwrap_or_default())
+        .join(".config/systemd/user")
+}
+
+fn systemctl_run(args: &[&str]) -> Result<std::process::ExitStatus, String> {
+    std::process::Command::new("systemctl")
+        .args(args)
+        .output()
+        .map(|o| o.status)
+        .map_err(|e| e.to_string())
+}
+
+fn capture_units_for_dir(dir: &Path) -> Vec<SavedUnit> {
+    let units = autostart_units_for_dir(dir);
+    let mut out = Vec::new();
+    for name in units {
+        let path = systemd_unit_dir().join(&name);
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        let enabled = systemctl_run(&["--user", "is-enabled", &name])
+            .map(|s| s.success())
+            .unwrap_or_else(|_| {
+                systemd_unit_dir()
+                    .join("default.target.wants")
+                    .join(&name)
+                    .exists()
+            });
+        out.push(SavedUnit { name, path, content, enabled });
+    }
+    out
+}
+
+fn disable_units_best_effort(units: &[SavedUnit], verb: &str) {
+    for u in units {
+        match systemctl_run(&["--user", "disable", &u.name]) {
+            Ok(st) if st.success() => {
+                println!("{verb}: disabled old autostart unit {}", u.name);
+            }
+            Ok(st) => eprintln!(
+                "{verb}: warning: systemctl --user disable {} exited {} (degraded)",
+                u.name,
+                st.code().unwrap_or(-1)
+            ),
+            Err(e) => eprintln!(
+                "{verb}: warning: systemd user services unavailable ({e}) — unit {} not disabled (degraded)",
+                u.name
+            ),
+        }
+    }
+    let _ = systemctl_run(&["--user", "daemon-reload"]);
+}
+
+fn restore_units(units: &[SavedUnit], verb: &str) -> bool {
+    let mut ok = true;
+    for u in units {
+        if let Some(parent) = u.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if !u.path.exists()
+            && let Err(e) = std::fs::write(&u.path, &u.content)
+        {
+            eprintln!("{verb}: restore unit {} failed: {e}", u.name);
+            ok = false;
+        }
+    }
+    let _ = systemctl_run(&["--user", "daemon-reload"]);
+    for u in units {
+        if u.enabled {
+            match systemctl_run(&["--user", "enable", &u.name]) {
+                Ok(st) if st.success() => println!("{verb}: re-enabled old autostart unit {}", u.name),
+                Ok(st) => {
+                    eprintln!(
+                        "{verb}: warning: systemctl --user enable {} exited {} (degraded)",
+                        u.name,
+                        st.code().unwrap_or(-1)
+                    );
+                }
+                Err(e) => eprintln!(
+                    "{verb}: warning: systemd user services unavailable ({e}) — old unit {} file kept, enable skipped",
+                    u.name
+                ),
+            }
+        }
+    }
+    ok
+}
+
+/// Stop the matching old instance using its own host stop first, else oxmgr stop+delete.
+fn stop_old_instance(old_dir: &Path) -> Result<(), String> {
+    let bin_dir = old_dir.join("bin");
+    let brand = mediaservo_common::brand::media_brand();
+    let candidates = [
+        format!("{}-host", brand.product),
+        brand_prog(),
+        "msrtc-host".to_string(),
+        "mediaservo-host".to_string(),
+    ];
+    let mut last_err: Option<String> = None;
+    for cand in candidates.iter() {
+        let p = bin_dir.join(cand);
+        if !p.is_file() {
+            continue;
+        }
+        match std::process::Command::new(&p).arg("stop").arg(old_dir).output() {
+            Ok(out) if out.status.success() => {
+                println!("takeover: stopped old instance via {}", p.display());
+                return Ok(());
+            }
+            Ok(out) => {
+                last_err = Some(format!(
+                    "{} stop exited {}: {}",
+                    p.display(),
+                    out.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            Err(e) => last_err = Some(format!("{} exec failed: {e}", p.display())),
+        }
+    }
+    // A nonzero old-host stop exit can simply mean foreign-owner survivors were reported
+    // (multi-instance host); if the old instance's own agent is gone, the old instance is
+    // stopped for takeover purposes.
+    if mediaservo_host::upgrade_guard::live_agent_pids_for_dir(old_dir).is_empty() {
+        if let Some(err) = &last_err {
+            eprintln!("takeover: old host stop reported non-zero ({err}); old agent is gone — continuing");
+        }
+        return Ok(());
+    }
+    // Fallback: oxmgr stop/delete with the old instance's own daemon env.
+    let env = mediaservo_host::translate::oxmgr_env(old_dir);
+    let oxfile = old_dir.join("run").join("oxfile.toml");
+    let oxfile_s = oxfile.to_string_lossy().into_owned();
+    let old_oxmgr = old_dir.join("bin").join("oxmgr");
+    let bin = if old_oxmgr.is_file() { old_oxmgr } else { oxmgr_path() };
+    let mut stop_ok = false;
+    for verb in ["stop", "delete"] {
+        let mut cmd = std::process::Command::new(&bin);
+        for (k, v) in &env {
+            cmd.env(k, v);
+        }
+        if oxfile.exists() {
+            cmd.arg(verb).arg(&oxfile_s);
+        } else {
+            // no oxfile: stop running apps by name list from the old daemon
+            let mut list = std::process::Command::new(&bin);
+            for (k, v) in &env {
+                list.env(k, v);
+            }
+            let out = list.args(["list", "--json"]).output().map_err(|e| {
+                format!("old instance oxmgr list failed: {e}{}", last_err.as_deref().map(|s| format!(" (old host stop: {s})")).unwrap_or_default())
+            })?;
+            if !out.status.success() {
+                return Err(format!(
+                    "stop old instance failed: old host stop: {}, oxmgr list exit {}",
+                    last_err.clone().unwrap_or_else(|| "no old host binary".into()),
+                    out.status.code().unwrap_or(1)
+                ));
+            }
+            let procs = mediaservo_host::monitor::topology::parse_oxmgr_json(
+                &String::from_utf8_lossy(&out.stdout),
+            )?;
+            for p in procs {
+                let mut c = std::process::Command::new(&bin);
+                for (k, v) in &env {
+                    c.env(k, v);
+                }
+                let _ = c.arg(verb).arg(&p.name).output();
+            }
+            stop_ok = true;
+            break;
+        }
+        match cmd.output() {
+            Ok(out) if out.status.success() => stop_ok = true,
+            Ok(out) => {
+                last_err = Some(format!(
+                    "oxmgr {verb} exited {}: {}",
+                    out.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            Err(e) => last_err = Some(format!("oxmgr {verb} exec failed: {e}")),
+        }
+    }
+    if stop_ok {
+        println!("takeover: stopped old instance via oxmgr ({})", old_dir.display());
+        Ok(())
+    } else {
+        Err(format!(
+            "stop old instance failed: {}",
+            last_err.unwrap_or_else(|| "unknown error".into())
+        ))
+    }
+}
+
+/// Wait until old agent processes for `old_dir` are gone and the shared local_port is free.
+fn wait_local_release(old_dir: &Path, port: u16, timeout: std::time::Duration) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let pids = mediaservo_host::upgrade_guard::live_agent_pids_for_dir(old_dir);
+        let port_busy = std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::time::Duration::from_millis(200),
+        )
+        .is_ok();
+        if pids.is_empty() && !port_busy {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "timeout waiting for local release: old agent pids={pids:?}, local_port {port} busy={port_busy}"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// Bounded old-version liveness check after rollback: old agent process appears + local port responds.
+fn old_health_check(old_dir: &Path, port: u16, timeout: std::time::Duration) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let pids = mediaservo_host::upgrade_guard::live_agent_pids_for_dir(old_dir);
+        let port_up = std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::time::Duration::from_millis(200),
+        )
+        .is_ok();
+        if !pids.is_empty() && port_up {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "old health check failed: old agent pids={pids:?}, local_port {port} up={port_up}"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// Rollback after old was already stopped: stop new, restore old start + unit/autostart,
+/// bounded old health check. Prints both states + manual commands on failure.
+fn rollback_to_old(
+    old_dir: &Path,
+    old_summary: Option<&mediaservo_host::upgrade_guard::InstanceSummary>,
+    old_units: &[SavedUnit],
+    new_dir: &Path,
+) -> i32 {
+    eprintln!(
+        "takeover: new start/health failed — rolling back to old instance {}",
+        old_dir.display()
+    );
+    // 1. stop new (ignore stop failure but record)
+    let _ = run_stop_runtime(new_dir);
+    // 2. unregister/disable new unit if registered
+    let new_units = capture_units_for_dir(new_dir);
+    if !new_units.is_empty() {
+        disable_units_best_effort(&new_units, "rollback");
+        for u in &new_units {
+            let _ = std::fs::remove_file(&u.path);
+        }
+    }
+    // 3. restore old via its own commands (old 0.1.2: plain start, no new flags)
+    let old_bin = {
+        let brand = mediaservo_common::brand::media_brand();
+        let candidates = [
+            old_dir.join("bin").join(format!("{}-host", brand.product)),
+            old_dir.join("bin").join(brand_prog()),
+            old_dir.join("bin").join("msrtc-host"),
+            old_dir.join("bin").join("mediaservo-host"),
+        ];
+        candidates.into_iter().find(|p| p.is_file())
+    };
+    let mut rollback_errors: Vec<String> = Vec::new();
+    let old_start = match old_bin {
+        Some(bin) => std::process::Command::new(&bin)
+            .arg("start")
+            .arg(old_dir)
+            .output()
+            .map(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "old host start exited {}: {}",
+                        o.status.code().unwrap_or(-1),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ))
+                }
+            })
+            .unwrap_or_else(|e| Err(format!("old host start exec failed: {e}"))),
+        None => {
+            // Fallback: oxmgr apply old oxfile with old env
+            let env = mediaservo_host::translate::oxmgr_env(old_dir);
+            let oxfile = old_dir.join("run").join("oxfile.toml");
+            let bin = old_dir.join("bin").join("oxmgr");
+            let bin = if bin.is_file() { bin } else { oxmgr_path() };
+            let mut c = std::process::Command::new(bin);
+            for (k, v) in &env {
+                c.env(k, v);
+            }
+            c.arg("apply").arg(&oxfile).output().map_or_else(
+                |e| Err(format!("old oxmgr apply exec failed: {e}")),
+                |o| {
+                    if o.status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "old oxmgr apply exited {}: {}",
+                            o.status.code().unwrap_or(-1),
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        ))
+                    }
+                },
+            )
+        }
+    };
+    if let Err(e) = old_start {
+        rollback_errors.push(e);
+    }
+    // 4. restore old unit(s)/autostart
+    if !restore_units(old_units, "rollback") {
+        rollback_errors.push("restore old autostart unit failed".into());
+    }
+    // 5. bounded old health check
+    let old_port = old_summary
+        .map(|s| s.local_port)
+        .or_else(|| mediaservo_host::upgrade_guard::read_instance_summary(old_dir).ok().map(|s| s.local_port))
+        .unwrap_or(mediaservo_host::gateway::DEFAULT_LOCAL_PORT);
+    if rollback_errors.is_empty() {
+        match old_health_check(old_dir, old_port, std::time::Duration::from_secs(15)) {
+            Ok(()) => {
+                println!(
+                    "rollback: restored old instance {} (old health ok, old unit(s) restored={})",
+                    old_dir.display(),
+                    old_units.len()
+                );
+                return 1;
+            }
+            Err(e) => rollback_errors.push(e),
+        }
+    }
+    eprintln!("rollback: FAILED — both states:");
+    eprintln!(
+        "  old dir {}: errors={:?}",
+        old_dir.display(),
+        rollback_errors
+    );
+    eprintln!("  new dir {}: stopped; unit(s) unregistered", new_dir.display());
+    eprintln!("  manual commands (old dir):");
+    eprintln!("    <old-dir>/bin/<brand>-host start {}", old_dir.display());
+    eprintln!("    <old-dir>/bin/<brand>-host startup on {}", old_dir.display());
+    eprintln!("  manual commands (new dir):");
+    eprintln!("    <new-dir>/bin/<brand>-host stop {} --disable-autostart", new_dir.display());
+    1
+}
+
+/// Transactional takeover: record old state -> stop old -> disable old unit -> wait release
+/// -> start new (+ optional wait-ready) -> on failure auto-rollback to old.
+fn takeover_and_start(
+    new_dir: &Path,
+    _mine: &mediaservo_host::upgrade_guard::InstanceSummary,
+    old_dir: &Path,
+    wait_ready: Option<u64>,
+) -> i32 {
+    let old_summary = mediaservo_host::upgrade_guard::read_instance_summary(old_dir).ok();
+    let old_units = capture_units_for_dir(old_dir);
+    eprintln!(
+        "takeover: old instance {} (units={}, pids={:?})",
+        old_dir.display(),
+        old_units.len(),
+        old_summary.as_ref().map(|s| s.pids.clone()).unwrap_or_default()
+    );
+    // 1. stop old — failure before any new start = no new changes, abort.
+    if let Err(e) = stop_old_instance(old_dir) {
+        eprintln!("takeover: aborted before starting new instance: {e}");
+        return 1;
+    }
+    // 2. disable old unit(s) — ownership already checked by capture_units_for_dir.
+    disable_units_best_effort(&old_units, "takeover");
+    // 3. wait local release (port from new summary / old summary); timeout aborts, no new start.
+    let port = old_summary
+        .as_ref()
+        .map(|s| s.local_port)
+        .or_else(|| {
+            mediaservo_host::upgrade_guard::read_instance_summary(new_dir).ok().map(|s| s.local_port)
+        })
+        .unwrap_or(mediaservo_host::gateway::DEFAULT_LOCAL_PORT);
+    if let Err(e) = wait_local_release(old_dir, port, std::time::Duration::from_secs(15)) {
+        eprintln!("takeover: aborted before starting new instance: {e}");
+        // old was stopped; attempt restore old since transaction started
+        return rollback_to_old(old_dir, old_summary.as_ref(), &old_units, new_dir);
+    }
+    // 4. start new (+ wait-ready)
+    let (code, rep) = run_start_core(new_dir, "start", wait_ready);
+    let healthy = code == 0 && rep.as_ref().is_none_or(|r| r.ok) && wait_ready.is_none_or(|_| rep.is_some());
+    if !healthy {
+        eprintln!(
+            "takeover: new instance did not pass start/health (exit code {code}) — auto-rollback"
+        );
+        return rollback_to_old(old_dir, old_summary.as_ref(), &old_units, new_dir);
+    }
+    println!(
+        "takeover: switched to new instance {} (old {} kept as rollback point; register autostart with `startup on {}`)",
+        new_dir.display(),
+        old_dir.display(),
+        new_dir.display()
+    );
+    0
 }
 
 // C25 clear moved to mediaservo_host::config_core::clear_iceoryx_residue (T1b2 single source).
@@ -1051,18 +1658,85 @@ fn residual_diag_tmp_failed(dir: &Path) -> bool {
     }
 }
 
-/// `host stop [<dir>]`: ordered stop of non-diag -> diag, delete live entries, fallback cleanup of
-/// leftover host-namespace apps (from historical renames / interrupted applies) — the namespace must be empty after stop.
-///
-/// With no run/oxfile.toml (never applied, or already deleted) → still sweep leftovers; succeed directly if none.
+/// `host stop [<dir>] [--disable-autostart]`: ordered stop of non-diag -> diag, delete live entries,
+/// fallback cleanup of leftover host-namespace apps — namespace must be empty after stop.
+/// Default never touches systemd units; --disable-autostart unregisters only this dir's unit(s).
 fn cmd_stop(args: &mut impl Iterator<Item = String>) -> i32 {
-    let dir = match parse_dir(args) {
+    let mut disable_autostart = false;
+    let mut positional: Vec<String> = Vec::new();
+    let mut want_help = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-h" | "--help" => want_help = true,
+            "--disable-autostart" => disable_autostart = true,
+            _ => positional.push(a),
+        }
+    }
+    if want_help {
+        print_sub_usage(STOP_USAGE);
+        return 0;
+    }
+    let dir = match parse_dir(&mut positional.into_iter()) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
+    let mut rc = run_stop_runtime(&dir);
+    if disable_autostart {
+        match disable_autostart_for_dir(&dir) {
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("stop: --disable-autostart failed: {e}");
+                if rc == 0 {
+                    rc = 1;
+                }
+            }
+        }
+    }
+    rc
+}
+
+/// Unregister only the units owned by `dir` (never a foreign/unknown unit). Missing unit is
+/// reported without failing stop; unavailable systemd is a warning (degraded) and the unit
+/// file is still removed so boot autostart is gone.
+fn disable_autostart_for_dir(dir: &Path) -> Result<(), String> {
+    let units = autostart_units_for_dir(dir);
+    if units.is_empty() {
+        println!(
+            "stop: no autostart unit registered for {} (nothing to unregister)",
+            dir.display()
+        );
+        return Ok(());
+    }
+    let unit_dir = systemd_unit_dir();
+    for unit in units {
+        let path = unit_dir.join(&unit);
+        match systemctl_run(&["--user", "disable", &unit]) {
+            Ok(st) if st.success() => {}
+            Ok(st) => eprintln!(
+                "stop: warning: systemctl --user disable {unit} exited {} (degraded)",
+                st.code().unwrap_or(-1)
+            ),
+            Err(e) => eprintln!(
+                "stop: warning: systemd user services unavailable ({e}) — removing unit file only for {unit}"
+            ),
+        }
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("remove {} failed: {e}", path.display()))?;
+        }
+        println!("stop: un-registered autostart unit {unit} (this dir only)");
+    }
+    let _ = systemctl_run(&["--user", "daemon-reload"]);
+    Ok(())
+}
+
+/// Runtime stop implementation (shared by `stop` and takeover rollback).
+/// With no run/oxfile.toml (never applied, or already deleted) → still sweep leftovers; succeed directly if none.
+fn run_stop_runtime(dir: &Path) -> i32 {
+    let dir = dir.to_path_buf();
     let mut failed = 0;
     let oxfile = dir.join("run").join("oxfile.toml");
     let env = mediaservo_host::translate::oxmgr_env(&dir);
@@ -2481,13 +3155,48 @@ fn doctor_token_check(dir: &Path, fix: bool) -> i32 {
 
 fn cmd_doctor(args: &mut impl Iterator<Item = String>) -> i32 {
     let mut fix = false;
+    let mut json = false;
+    let mut compare: Option<PathBuf> = None;
+    let mut wait_ready: Option<u64> = None;
     let mut rest = Vec::new();
-    for arg in args {
-        if arg == "--fix" {
-            fix = true;
-        } else {
-            rest.push(arg);
+    let mut want_help = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-h" | "--help" => want_help = true,
+            "--fix" => fix = true,
+            "--json" => json = true,
+            "--compare" => {
+                let Some(v) = args.next() else {
+                    eprintln!("doctor: --compare missing value");
+                    return 2;
+                };
+                compare = Some(PathBuf::from(v));
+            }
+            "--wait-ready" => {
+                let Some(v) = args.next() else {
+                    eprintln!("doctor: --wait-ready missing value");
+                    return 2;
+                };
+                match v.parse::<u64>() {
+                    Ok(n) if (1..=3600).contains(&n) => wait_ready = Some(n),
+                    _ => {
+                        eprintln!("doctor: --wait-ready must be an integer in 1..=3600, got {v}");
+                        return 2;
+                    }
+                }
+            }
+            _ => rest.push(a),
         }
+    }
+    if want_help {
+        print_sub_usage(DOCTOR_USAGE);
+        return 0;
+    }
+    if fix && (compare.is_some() || wait_ready.is_some() || json) {
+        eprintln!(
+            "doctor: --fix cannot be combined with --compare/--wait-ready/--json (those modes are read-only)"
+        );
+        return 2;
     }
     let mut rest = rest.into_iter();
     let dir = match parse_dir(&mut rest) {
@@ -2497,6 +3206,9 @@ fn cmd_doctor(args: &mut impl Iterator<Item = String>) -> i32 {
             return 2;
         }
     };
+    if json {
+        return cmd_doctor_json(&dir, compare.as_deref(), wait_ready);
+    }
     let mut failed = 0;
 
     match Command::new(oxmgr_path()).arg("--version").output() {
@@ -2549,7 +3261,7 @@ fn cmd_doctor(args: &mut impl Iterator<Item = String>) -> i32 {
         }
         Err(e) => println!("[warn] runtime config invalid ({e}) — startup uses defaults"),
     }
-    match mediaservo_host::translate::to_oxfile(&cfg) {
+    match mediaservo_host::translate::to_oxfile_in_dir(&cfg, &dir) {
         Ok(_) => println!("[ok] oxfile generated successfully"),
         Err(e) => {
             println!("[fail] oxfile generation failed: {e}");
@@ -2586,10 +3298,331 @@ fn cmd_doctor(args: &mut impl Iterator<Item = String>) -> i32 {
             println!("[ok] config ledger consistent");
         }
     }
+    // Upgrade precheck additions (only active when explicitly requested; read-only).
+    if let Some(old_dir) = compare.as_deref() {
+        let new_sum = mediaservo_host::upgrade_guard::read_instance_summary(&dir);
+        let old_sum = mediaservo_host::upgrade_guard::read_instance_summary(old_dir);
+        let (mine, others_good) = match (&new_sum, &old_sum) {
+            (Ok(n), Ok(o)) => {
+                let rep = mediaservo_host::upgrade_guard::compare_summaries(n, o);
+                println!(
+                    "[info] compare old={} new={} sources {}->{} streams {}->{} room {}->{} local_port {}->{} identity mode={} old={} new={}",
+                    old_dir.display(), dir.display(),
+                    rep.sources.old, rep.sources.new,
+                    rep.streams.old, rep.streams.new,
+                    rep.room.old, rep.room.new,
+                    rep.local_port.old, rep.local_port.new,
+                    rep.identity.mode, rep.identity.old_device_id, rep.identity.new_device_id
+                );
+                if rep.identity.mode == "missing" {
+                    println!("[fail] identity missing in {} — create identity.json or copy old identity", dir.display());
+                    failed += 1;
+                }
+                if rep.identity.enroll_pending {
+                    println!("[warn] identity mode={} requires enroll approval before switching (device_id={})", rep.identity.mode, rep.identity.new_device_id);
+                }
+                (Some(n.clone()), true)
+            }
+            (Err(e), _) => {
+                println!("[fail] compare new dir: {e}");
+                failed += 1;
+                (None, false)
+            }
+            (_, Err(e)) => {
+                println!("[fail] compare old dir: {e}");
+                failed += 1;
+                (new_sum.ok(), false)
+            }
+        };
+        let _ = others_good;
+        if let Some(mine) = mine {
+            let (others, warns) = mediaservo_host::upgrade_guard::discover_instances(&dir);
+            for w in warns {
+                println!("[warn] {w}");
+            }
+            let conflicts = mediaservo_host::upgrade_guard::detect_conflicts(&mine, &others);
+            if conflicts.is_empty() {
+                println!("[ok] no start conflicts");
+            } else {
+                for c in &conflicts {
+                    println!(
+                        "[fail] conflict field={} other_dir={} pid={} unit={} ours={} theirs={}",
+                        c.field, c.other_dir, c.pid, c.unit, c.self_value, c.other_value
+                    );
+                }
+                failed += 1;
+            }
+        }
+    }
+    if let Some(sec) = wait_ready {
+        let rep = mediaservo_host::upgrade_guard::wait_ready(
+            &dir,
+            &cfg,
+            sec,
+            std::time::Duration::from_secs(1),
+        );
+        print_wait_ready("doctor", &rep);
+        if !rep.ok {
+            failed += 1;
+        }
+    }
     if failed == 0 {
         println!("doctor: all checks passed ({})", cfg_path.display());
     }
     failed
+}
+
+/// Temporarily silence native/C stdout writes (e.g. encoder static-init banner lines) so
+/// `doctor --json` keeps stdout as one valid JSON object. stderr is unaffected.
+fn silence_stdout<T>(f: impl FnOnce() -> T) -> T {
+    use std::os::unix::io::AsRawFd;
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    // SAFETY: dup/dup2/close operate on valid fds; saved fd is restored before returning.
+    unsafe {
+        let saved = libc::dup(1);
+        if saved < 0 {
+            return f();
+        }
+        let devnull = std::fs::OpenOptions::new().write(true).open("/dev/null");
+        if let Ok(dn) = &devnull {
+            let _ = libc::dup2(dn.as_raw_fd(), 1);
+        }
+        let out = f();
+        let _ = libc::dup2(saved, 1);
+        let _ = libc::close(saved);
+        out
+    }
+}
+
+/// JSON doctor mode: single JSON object on stdout, diagnostics on stderr, strict redaction.
+fn cmd_doctor_json(dir: &Path, compare: Option<&Path>, wait_ready_secs: Option<u64>) -> i32 {
+    let (text, code) =
+        silence_stdout(|| doctor_json_build(dir, compare, wait_ready_secs));
+    println!("{text}");
+    code
+}
+
+fn doctor_json_build(
+    dir: &Path,
+    compare: Option<&Path>,
+    wait_ready_secs: Option<u64>,
+) -> (String, i32) {
+    use mediaservo_host::upgrade_guard as ug;
+    let mut checks: Vec<ug::Check> = Vec::new();
+    let mut conflicts: Vec<ug::Conflict> = Vec::new();
+    let mut compare_report: Option<ug::CompareReport> = None;
+    let mut units: Vec<ug::UnitInfo> = Vec::new();
+    let mut wait_report: Option<ug::WaitReadyReport> = None;
+    let mut secrets: Vec<String> = Vec::new();
+
+    let oxmgr_ok = Command::new(oxmgr_path()).arg("--version").output().is_ok();
+    checks.push(ug::Check {
+        name: "oxmgr".into(),
+        ok: oxmgr_ok,
+        detail: if oxmgr_ok { "oxmgr available".into() } else { "oxmgr unavailable".into() },
+    });
+    let cfg_path = dir.join("etc").join("host.yaml");
+    let cfg_res = std::fs::read_to_string(&cfg_path);
+    let cfg = match &cfg_res {
+        Ok(c) => {
+            if let Ok(Some(psk)) = mediaservo_host::translate::signaling_psk(c) {
+                secrets.push(psk);
+            }
+            Some(c.clone())
+        }
+        Err(_) => None,
+    };
+    match &cfg {
+        Some(c) => {
+            let val_ok = mediaservo_host::translate::validate(c).is_ok();
+            checks.push(ug::Check {
+                name: "config".into(),
+                ok: val_ok,
+                detail: if val_ok {
+                    "host.yaml parseable".into()
+                } else {
+                    mediaservo_host::translate::validate(c).err().unwrap_or_default()
+                },
+            });
+            let ox_ok = mediaservo_host::translate::to_oxfile_in_dir(c, dir).is_ok();
+            checks.push(ug::Check {
+                name: "oxfile".into(),
+                ok: ox_ok,
+                detail: if ox_ok { "oxfile generated".into() } else { "oxfile generation failed".into() },
+            });
+            let roster = mediaservo_host::link_tokens::roster_token_paths(dir);
+            let (tok_ok, detail) = match roster {
+                Ok(roster) => match mediaservo_host::link_tokens::scan_link_tokens(dir, Some(&roster)) {
+                    Ok(scan) => (
+                        !scan.has_referenced_issues(),
+                        format!("link token ACL: {} checked, {} stale/invalid referenced", scan.total, scan.stale_referenced.len() + scan.invalid_referenced.len()),
+                    ),
+                    Err(e) => (false, format!("link token scan failed: {e}")),
+                },
+                Err(e) => (false, format!("token roster unavailable: {e}")),
+            };
+            checks.push(ug::Check { name: "token_acl".into(), ok: tok_ok, detail });
+        }
+        None => {
+            checks.push(ug::Check {
+                name: "config".into(),
+                ok: false,
+                detail: format!("failed to read {}", cfg_path.display()),
+            });
+            checks.push(ug::Check {
+                name: "oxfile".into(),
+                ok: false,
+                detail: "no config to translate".into(),
+            });
+        }
+    }
+    let new_sum = ug::read_instance_summary(dir);
+    let new_dev = new_sum.as_ref().ok().and_then(|s| s.device_id.clone());
+    let id_ok = new_dev.is_some() || compare.is_none();
+    checks.push(ug::Check {
+        name: "identity".into(),
+        ok: id_ok,
+        detail: match &new_dev {
+            Some(id) => format!("identity present ({})", ug::mask_device_id(id)),
+            None if compare.is_some() => "identity missing — copy old identity or init+enroll".into(),
+            None => "identity missing (PSK fallback)".into(),
+        },
+    });
+    if let Some(old_dir) = compare {
+        match (new_sum.as_ref(), ug::read_instance_summary(old_dir)) {
+            (Ok(n), Ok(o)) => {
+                let rep = ug::compare_summaries(n, &o);
+                checks.push(ug::Check {
+                    name: "compare".into(),
+                    ok: true,
+                    detail: format!(
+                        "sources {}->{} streams {}->{} identity={}",
+                        rep.sources.old, rep.sources.new,
+                        rep.streams.old, rep.streams.new,
+                        rep.identity.mode
+                    ),
+                });
+                if rep.identity.enroll_pending {
+                    eprintln!(
+                        "doctor: note: identity mode={} — enroll approval required before switching",
+                        rep.identity.mode
+                    );
+                }
+                compare_report = Some(rep);
+            }
+            (Err(e), _) => {
+                checks.push(ug::Check { name: "compare".into(), ok: false, detail: format!("new dir: {e}") });
+            }
+            (_, Err(e)) => {
+                checks.push(ug::Check { name: "compare".into(), ok: false, detail: format!("old dir: {e}") });
+            }
+        }
+        if let Ok(old_cfg) = std::fs::read_to_string(old_dir.join("etc/host.yaml"))
+            && let Ok(Some(psk)) = mediaservo_host::translate::signaling_psk(&old_cfg)
+        {
+            secrets.push(psk);
+        }
+    }
+    if let Ok(mine) = &new_sum {
+        let (others, warns) = ug::discover_instances(dir);
+        for w in warns {
+            eprintln!("doctor: warning: {w}");
+        }
+        conflicts = ug::detect_conflicts(mine, &others);
+        let self_pids = ug::live_agent_pids_for_dir(dir);
+        let known_pids: std::collections::HashSet<u32> =
+            others.iter().flat_map(|o| o.pids.iter().copied()).collect();
+        for r in mediaservo_host::conflict::diagnose_port(mine.local_port) {
+            if r.pid == std::process::id()
+                || self_pids.contains(&r.pid)
+                || known_pids.contains(&r.pid)
+            {
+                continue;
+            }
+            conflicts.push(ug::Conflict {
+                field: "local_port".into(),
+                other_dir: "<unknown>".into(),
+                pid: r.pid,
+                unit: String::new(),
+                self_value: mine.local_port.to_string(),
+                other_value: format!("pid {} ({})", r.pid, r.cmd),
+            });
+        }
+    }
+    checks.push(ug::Check {
+        name: "conflicts".into(),
+        ok: conflicts.is_empty(),
+        detail: if conflicts.is_empty() {
+            "no conflicts".into()
+        } else {
+            format!("{} conflict(s)", conflicts.len())
+        },
+    });
+    let unit_files = ug::read_user_units(&std::env::var("HOME").map(PathBuf::from).unwrap_or_default());
+    let mut seen_units: Vec<(String, String)> = Vec::new();
+    for u in ug::units_for_dir(dir, &unit_files)
+        .into_iter()
+        .chain(compare.map(|o| ug::units_for_dir(o, &unit_files)).unwrap_or_default())
+    {
+        if !seen_units.contains(&(u.dir.clone(), u.name.clone())) {
+            seen_units.push((u.dir.clone(), u.name.clone()));
+            units.push(u);
+        }
+    }
+    checks.push(ug::Check {
+        name: "units".into(),
+        ok: true,
+        detail: format!("{} unit(s) belong to instance dirs", units.len()),
+    });
+    if let Some(sec) = wait_ready_secs {
+        if let Some(c) = &cfg {
+            let rep = ug::wait_ready(dir, c, sec, std::time::Duration::from_secs(1));
+            checks.push(ug::Check {
+                name: "wait_ready".into(),
+                ok: rep.ok,
+                detail: rep
+                    .failed_reason
+                    .clone()
+                    .unwrap_or_else(|| format!("healthy for {}s", rep.healthy_secs)),
+            });
+            wait_report = Some(rep);
+        } else {
+            let mut rep = ug::WaitReadyReport {
+                requested: true,
+                seconds: sec,
+                acceptance: sec >= 300,
+                smoke: sec < 300,
+                ok: false,
+                failed_reason: Some("host.yaml unreadable".into()),
+                ..ug::WaitReadyReport::default()
+            };
+            rep.sample = None;
+            checks.push(ug::Check {
+                name: "wait_ready".into(),
+                ok: false,
+                detail: "host.yaml unreadable".into(),
+            });
+            wait_report = Some(rep);
+        }
+    }
+    let ok = checks.iter().all(|c| c.ok) && conflicts.is_empty();
+    let acceptance = wait_report.as_ref().map(|w| w.acceptance).unwrap_or(false);
+    let dir_abs = dir
+        .canonicalize()
+        .unwrap_or_else(|_| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    let json = serde_json::json!({
+        "schema": 1,
+        "dir": dir_abs.to_string_lossy(),
+        "ok": ok,
+        "acceptance": acceptance,
+        "checks": checks,
+        "conflicts": conflicts,
+        "compare": compare_report,
+        "units": units,
+        "wait_ready": wait_report,
+    });
+    let text = serde_json::to_string_pretty(&json).unwrap_or_else(|_| "{}".into());
+    (ug::redact_text(&text, &secrets), if ok { 0 } else { 1 })
 }
 
 /// K3 audit of oxmgr subprocess call sites (startup-stop-followups — full surface of the IPC-spawn root fix):
@@ -3215,10 +4248,8 @@ fn dirs_log_dir() -> std::path::PathBuf {
 /// Injecting OXMGR_DATA_DIR keeps daemon state inside the instance (same env as host start; consistency after the service self-starts).
 /// First token of ExecStart= in the unit text (the status bin liveness criterion) — mirrored by the same name in server startup.rs.
 fn startup_first_token(unit_text: &str) -> Option<String> {
-    unit_text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("ExecStart="))
-        .and_then(|v| v.split_whitespace().next().map(String::from))
+    let rest = unit_text.lines().find_map(|l| l.trim().strip_prefix("ExecStart="))?;
+    path_safe::split_systemd_argv(rest).into_iter().next()
 }
 
 /// Four-line health view of a single unit (pure render) — mirrors server `status_line` semantics (S2 four-shape pinned tests).
@@ -3489,6 +4520,10 @@ fn write_boot_delay_to_host_yaml(dir: &std::path::Path, ms: u64) -> Result<(), S
 
 fn cmd_startup(args: &mut impl Iterator<Item = String>) -> i32 {
     let sub = args.next().unwrap_or_default();
+    if sub == "-h" || sub == "--help" {
+        print_sub_usage(STARTUP_USAGE);
+        return 0;
+    }
     if !matches!(sub.as_str(), "on" | "off" | "status") {
         eprintln!(
             "Usage: mediaservo-host startup <on|off|status> [--delay-ms N] [<dir>] (status/off with no arg = full inventory of this machine)"
@@ -3498,6 +4533,10 @@ fn cmd_startup(args: &mut impl Iterator<Item = String>) -> i32 {
     let mut delay_ms: Option<u64> = None;
     let mut rest: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
+        if a == "-h" || a == "--help" {
+            print_sub_usage(STARTUP_USAGE);
+            return 0;
+        }
         if a == "--delay-ms" {
             let Some(v) = args.next() else {
                 eprintln!("startup: --delay-ms missing value");
@@ -3684,13 +4723,24 @@ fn startup_unit_name(dir: &std::path::Path) -> String {
     path_safe::unit_name_within_limit(prefix, &escaped)
 }
 
-/// oxmgr binary path of the instance daemon (same dir as the host CLI)
+/// oxmgr binary path of the instance daemon: sibling of the host CLI first, then PATH (absolute).
 fn oxmgr_path() -> std::path::PathBuf {
-    std::env::current_exe()
+    if let Some(p) = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("oxmgr")))
         .filter(|p| p.exists())
-        .unwrap_or_else(|| std::path::PathBuf::from("oxmgr"))
+    {
+        return p;
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join("oxmgr");
+            if cand.is_file() {
+                return std::path::absolute(&cand).unwrap_or(cand);
+            }
+        }
+    }
+    std::path::PathBuf::from("oxmgr")
 }
 
 #[cfg(target_os = "linux")]
@@ -4026,9 +5076,26 @@ fn startup_uninstall(dir: &std::path::Path) -> i32 {
     }
     let units_dir = std::path::Path::new(&std::env::var("HOME").unwrap_or_default())
         .join(".config/systemd/user");
+    let mut degraded = false;
     for unit in &units {
         let unit_path = units_dir.join(unit);
-        let _ = std::process::Command::new("systemctl").args(["--user", "disable", unit]).status();
+        // R2: disable WITHOUT --now (pure registration; never touches running processes).
+        match std::process::Command::new("systemctl").args(["--user", "disable", unit]).output() {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => {
+                eprintln!(
+                    "startup off: warning: systemctl --user disable {unit} exited {} (degraded)",
+                    o.status.code().unwrap_or(-1)
+                );
+                degraded = true;
+            }
+            Err(e) => {
+                eprintln!(
+                    "startup off: systemd user services unavailable ({e}) — degraded: removing unit file only for {unit}"
+                );
+                degraded = true;
+            }
+        }
         let _ = std::fs::remove_file(&unit_path);
         println!(
             "startup off: un-registered {} -- any running processes stay up (use `stop {}` for runtime)",
@@ -4038,7 +5105,14 @@ fn startup_uninstall(dir: &std::path::Path) -> i32 {
     }
     let _ = std::process::Command::new("systemctl").args(["--user", "daemon-reload"]).status();
     warn_unmanaged_oxmgr_service();
-    0
+    if degraded {
+        eprintln!(
+            "startup off: degraded — systemd user services unavailable; unit file(s) removed but disable/daemon-reload not confirmed"
+        );
+        1
+    } else {
+        0
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -4058,6 +5132,15 @@ fn startup_status(dir: &std::path::Path) -> i32 {
     println!("startup: enabled ({})", unit_path.display());
     let enabled = startup_systemctl_enabled(&unit_name);
     let active = startup_systemctl_active(&unit_name);
+    if enabled.is_none()
+        && let Err(e) = std::process::Command::new("systemctl")
+            .args(["--user", "is-enabled", &unit_name])
+            .output()
+    {
+        eprintln!(
+            "startup status: systemd user services unavailable ({e}) — degraded: unit file present but enable/active state unknown (rc=1)"
+        );
+    }
     let bin_alive = std::fs::read_to_string(&unit_path)
         .ok()
         .and_then(|c| startup_first_token(&c))
@@ -4127,6 +5210,7 @@ fn startup_status(_dir: &std::path::Path) -> i32 {
 }
 
 /// Probe whether the host-agent local gateway port is in use ([signaling] local_port or the default 17980).
+#[allow(dead_code)]
 fn agent_port_in_use(dir: &std::path::Path) -> Option<u16> {
     let cfg_path = dir.join("etc").join("host.yaml");
     let port = std::fs::read_to_string(&cfg_path)
@@ -4143,6 +5227,7 @@ fn agent_port_in_use(dir: &std::path::Path) -> Option<u16> {
 
 /// argv of a `/proc/<pid>/cmdline` blob (NUL-separated). A space-joined string from a legacy caller or a
 /// test fixture still splits on whitespace, so both shapes work.
+#[allow(dead_code)]
 fn cmdline_argv(cmdline: &str) -> Vec<String> {
     if cmdline.contains('\0') {
         return path_safe::proc_argv(cmdline.as_bytes());
@@ -4151,6 +5236,7 @@ fn cmdline_argv(cmdline: &str) -> Vec<String> {
 }
 
 /// Extract the host instance dir from a process cmdline (brand-compat: an exe name ending in "-agent" hits, PIT-155).
+#[allow(dead_code)]
 fn probe_agent_dir(cmdline: &str) -> Option<std::path::PathBuf> {
     // The cmdline is NUL-separated on Linux; splitting on whitespace used to truncate a `--config` path
     // containing a space (ruling 6). Callers that only have a space-joined string still work, because an
@@ -4171,6 +5257,7 @@ fn probe_agent_dir(cmdline: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Decide whether a process cmdline is a host agent (brand-compat: exe name ends with "-agent").
+#[allow(dead_code)]
 fn is_agent_cmdline(cmdline: &str) -> bool {
     let argv = cmdline_argv(cmdline);
     argv.first()
@@ -4181,6 +5268,7 @@ fn is_agent_cmdline(cmdline: &str) -> bool {
 
 /// Locate another host instance's dir: scan agent process cmdlines for --config <dir>/etc/host.yaml.
 /// Brand-compat (host-agent/msrtc-agent — PIT-155). Linux /proc/*/cmdline; macOS ps; Windows None.
+#[allow(dead_code)]
 fn find_other_instance_dir() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "linux")]
     {

@@ -88,7 +88,12 @@ impl OxmgrClient {
         let out = Command::new(&self.bin)
             .args(["list", "--json"])
             .output()
-            .map_err(|e| format!("oxmgr list exec failed ({}): {e}", self.bin.display()))?;
+            .map_err(|e| {
+                format!(
+                    "oxmgr list exec failed ({}): {e} — use the package bin/oxmgr or put oxmgr on PATH",
+                    self.bin.display()
+                )
+            })?;
         if !out.status.success() {
             return Err(format!(
                 "oxmgr list non-zero exit: {}",
@@ -205,15 +210,111 @@ impl TopologyMonitor {
     }
 }
 
-/// Find oxmgr on PATH; on miss fall back to `$HOME/.local/bin/oxmgr`.
-fn find_oxmgr() -> PathBuf {
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
+/// Pure oxmgr resolution priority: instance `bin/oxmgr` (sibling of the running host
+/// binary) → PATH → `~/.local/bin/oxmgr`. Missing everywhere returns an explicit
+/// migration hint instead of silently pointing at a nonexistent legacy path.
+pub fn find_oxmgr_in(
+    exe_dir: Option<&std::path::Path>,
+    path_env: Option<&std::ffi::OsStr>,
+    home: Option<&std::path::Path>,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = exe_dir {
+        let cand = dir.join("oxmgr");
+        if cand.is_file() {
+            return Ok(cand);
+        }
+    }
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
             let cand = dir.join("oxmgr");
             if cand.is_file() {
-                return cand;
+                return Ok(cand);
             }
         }
     }
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".local/bin/oxmgr")
+    if let Some(h) = home {
+        let cand = h.join(".local/bin/oxmgr");
+        if cand.is_file() {
+            return Ok(cand);
+        }
+    }
+    Err("oxmgr not found: use the package bin/oxmgr (sibling of the host binary) or put oxmgr on PATH (legacy ~/.local/bin/oxmgr supported)".to_string())
+}
+
+/// Find oxmgr for the monitor. Missing -> logs the migration hint (C15) and keeps the
+/// legacy fallback path so callers still surface an explicit exec error per tick.
+fn find_oxmgr() -> PathBuf {
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let path_env = std::env::var_os("PATH");
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match find_oxmgr_in(exe_dir.as_deref(), path_env.as_deref(), home.as_deref()) {
+        Ok(p) => p,
+        Err(hint) => {
+            tracing::warn!("{hint}");
+            home.unwrap_or_default().join(".local/bin/oxmgr")
+        }
+    }
+}
+
+#[cfg(test)]
+mod oxmgr_resolution_tests {
+    use super::*;
+
+    fn fake_oxmgr(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("oxmgr");
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+    }
+
+    #[test]
+    fn priority_instance_bin_then_path_then_home() {
+        let t = tempfile::tempdir().unwrap();
+        let inst_bin = t.path().join("inst/bin");
+        let path_dir = t.path().join("pathbin");
+        let home = t.path().join("home");
+        let home_bin = home.join(".local/bin");
+        fake_oxmgr(&inst_bin);
+        fake_oxmgr(&path_dir);
+        fake_oxmgr(&home_bin);
+        let path_env = std::env::join_paths([&path_dir]).unwrap();
+        // 1. instance bin/oxmgr wins over PATH and HOME
+        let got = find_oxmgr_in(Some(&inst_bin), Some(path_env.as_os_str()), Some(&home)).unwrap();
+        assert_eq!(got, inst_bin.join("oxmgr"));
+        // 2. without instance bin -> PATH
+        let got = find_oxmgr_in(Some(t.path()), Some(path_env.as_os_str()), Some(&home)).unwrap();
+        assert_eq!(got, path_dir.join("oxmgr"));
+        // 3. without PATH hit -> ~/.local/bin/oxmgr
+        let empty_path = std::env::join_paths([t.path().join("empty")]).unwrap();
+        let got =
+            find_oxmgr_in(Some(t.path()), Some(empty_path.as_os_str()), Some(&home)).unwrap();
+        assert_eq!(got, home_bin.join("oxmgr"));
+        // 4. nowhere -> explicit migration hint (not a silent legacy path)
+        let err = find_oxmgr_in(Some(t.path()), Some(empty_path.as_os_str()), Some(t.path())).unwrap_err();
+        assert!(err.contains("bin/oxmgr") && err.contains("PATH"), "{err}");
+    }
+
+    #[test]
+    fn deployed_instance_uses_its_own_bin_and_reports_actual_procs() {
+        let t = tempfile::tempdir().unwrap();
+        let inst_bin = t.path().join("inst/bin");
+        fake_oxmgr(&inst_bin);
+        let bin = find_oxmgr_in(Some(&inst_bin), None, None).unwrap();
+        assert_eq!(bin, inst_bin.join("oxmgr"));
+        // With an explicit client pointing at the instance binary, list() parses real output (fixture echo).
+        let script = inst_bin.join("oxmgr");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho '[{\"name\":\"msrtc-agent\",\"status\":\"running\"}]'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let client = OxmgrClient::with_bin(bin);
+        let procs = client.list().unwrap();
+        assert_eq!(procs.len(), 1);
+        assert_eq!(procs[0].status, "running");
+    }
 }

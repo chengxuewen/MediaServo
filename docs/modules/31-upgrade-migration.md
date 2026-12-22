@@ -45,15 +45,172 @@ Remote (Client): MAJOR.minor.patch
 
 ## Binary Upgrade (Host, D-OPS-10)
 
-systemd service control (host binary name follows the configured brand):
+The deployed host package contains `bin/` (host CLI + child binaries + `oxmgr`),
+`etc/`, `env.sh`, `host-version.txt`, `lib/`, `licenses/`, `recordings/`, `run/`.
+It has **no `scripts/` directory and no in-product upgrade/online-upgrade command**.
+The supported model is a **manual side-by-side directory upgrade**: copy/extract the
+new package into a new independent version directory, configure it, stop the old
+instance, start the new one, and keep the old directory untouched as the rollback
+point. There is no `current` symlink and no overwriting of the old directory.
 
-```
-1. systemctl stop <host-unit>
-2. Replace the host binary (use build:deploy for installed trees)
-3. systemctl start <host-unit>
+Binary name follows the configured brand (`msrtc-host` for the `msrtc` brand;
+`mediaservo-host` for the default brand). `<old-dir>/bin/<brand>-host` and
+`<new-dir>/bin/<brand>-host` below mean the host CLI inside each version directory.
+
+### 1. Prepare the new version directory
+
+```sh
+# Manual operation: copy/extract the new package tar into a NEW directory
+mkdir -p /opt/<brand>-host-<new-version>
+tar -xzf <brand>-host-<new-version>-linux-arm64.tar.gz -C /opt/<brand>-host-<new-version> --strip-components=1
+# Configure the new instance (edit room/local_port/server_url/psk/streams as needed)
+vi /opt/<brand>-host-<new-version>/etc/host.yaml
 ```
 
-The Host reads `host.conf` as YAML with serde defaults; there is no automatic schema migration chain today. Remotes receive update packages through the deployment/packaging flow.
+Identity has two modes:
+
+- **Reuse old identity (same `device_id`)** — usually no new enroll approval needed:
+  ```sh
+  cp /opt/<brand>-host-<old-version>/identity.json /opt/<brand>-host-<new-version>/identity.json
+  # also copy etc/link tokens if you intentionally keep the same keys (or re-run token issue --all)
+  ```
+- **New identity** — initialize a fresh identity on first init/deploy; this produces a
+  new `device_id` that **must finish enroll approval on the server before switching**,
+  otherwise the agent will stay in `enroll pending` / be rejected.
+
+### 2. Read-only precheck (does not modify old or new dir)
+
+```sh
+/opt/<brand>-host-<new-version>/bin/<brand>-host \
+  doctor /opt/<brand>-host-<new-version> --compare /opt/<brand>-host-<old-version>
+# Machine-readable (single JSON object, secrets redacted, device_id masked):
+/opt/<brand>-host-<new-version>/bin/<brand>-host \
+  doctor /opt/<brand>-host-<new-version> --compare /opt/<brand>-host-<old-version> --json
+```
+
+Checks: `bin/oxmgr`/binary availability, `host.yaml` parse, production oxfile render,
+link token ACL freshness, source/stream count diff, `room`/`local_port`/FrameBus
+namespace/`identity` conflicts with other live or autostart-registered instances,
+old/new systemd unit ownership, identity mode (`reuse` / `new` / `different` /
+`missing`), and whether enroll approval is required. Exit codes: `0` all checks ok,
+`1` any check/conflict failure, `2` usage error. `--fix` is the only write mode
+(stopped-only stale token renewal) and cannot be combined with
+`--compare`/`--wait-ready`/`--json` (exit 2).
+
+### 3. Stop old / switch with transactional takeover
+
+```sh
+# Read the confirmation prompt (interactive) or pass --take-over explicitly (non-interactive):
+/opt/<brand>-host-<new-version>/bin/<brand>-host \
+  start /opt/<brand>-host-<new-version> --take-over --wait-ready 300
+```
+
+Behavior:
+
+- Read-only preflight runs first. Any conflict with another instance (room,
+  `local_port`, FrameBus namespace or identity) is refused with occupant
+  dir/PID/unit details; nothing is stopped or changed.
+- Non-interactive runs require `--take-over`; interactive runs prompt `y/N`.
+  Unknown occupants (port held by an unidentifiable process) are refused — inspect
+  and stop manually; takeover never kills arbitrary processes.
+- `--take-over` records old dir/unit/autostart state, stops only the provably
+  matching old instance (prefers the old dir's own `<old>/bin/<brand>-host stop`,
+  falls back to oxmgr stop/delete with the old instance's daemon env), disables
+  the old dir's systemd user unit (ownership checked via `OXMGR_HOME`/
+  `OXMGR_DATA_DIR` pin and legacy naming), waits for old processes + local port
+  release (timeout aborts before starting new), then starts the new dir.
+- The old directory/config/identity are never edited or deleted (only runtime
+  stop state changes).
+- **Automatic rollback (default transaction semantics)**: if new start fails or
+  `--wait-ready` observes process missing / `remote_connected=false` / frames not
+  growing / restart / SIGSEGV / liveness recovery / timeout after the old instance
+  was stopped, the command automatically stops the new instance, unregisters the
+  new unit if registered, restores the old instance using its own commands,
+  restores the old unit/autostart, and runs a bounded old health check. If
+  rollback itself fails, both states and manual recovery commands are printed and
+  exit code is non-zero. Old 0.1.2 has no new flags: rollback invokes its plain
+  `<old>/bin/<brand>-host start <old-dir>` and restores captured unit information.
+- Server room release after stopping old is handled by the agent's 4031/5001
+  retry and backend liveness grace. Default is to wait/poll and print manual
+  guidance. If an operator explicitly chooses force-release, use the existing
+  admin endpoint only with a token from environment/stdin (never on the command
+  line/logs/evidence), and verify the target room matches the old instance's
+  room/device_id first:
+  ```sh
+  read -r -s -p "admin token: " ADMIN_TOKEN; echo
+  # verify old room/device_id first; the endpoint drops the room floor holder
+  curl -sS -X POST "http://127.0.0.1:9800/api/admin/floor/<verified-old-room>/force-release" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}"
+  unset ADMIN_TOKEN
+  ```
+  (Only when the operator explicitly decided to force-release; normal upgrades
+  do not call this API.)
+
+### 4. Register new autostart and final 300s acceptance
+
+```sh
+/opt/<brand>-host-<new-version>/bin/<brand>-host startup on /opt/<brand>-host-<new-version>
+/opt/<brand>-host-<new-version>/bin/<brand>-host \
+  doctor /opt/<brand>-host-<new-version> --wait-ready 300 --json
+```
+
+`startup on` is pure registration (writes/enables the unit; never starts or stops
+processes). `doctor --wait-ready` is strictly read-only and must pass a
+**continuous 300s healthy window** for final acceptance:
+
+- all expected roster processes `running` (9/expected in the standard template),
+- agent log latest `signaling snapshot` has `remote_connected=true` and is fresh,
+- every configured stream's `publish status` / streamer stats `frames_encoded` is
+  growing,
+- no `restart_count` increase during the window, no `SIGSEGV`/`signal: 11`, no
+  `liveness recovery` log lines.
+
+`--wait-ready <sec>` semantics: readiness must be reached within `<sec>`;
+health must then stay continuous for `<sec>`. `sec >= 300` marks
+`acceptance=true`; `sec < 300` is **smoke only** (`acceptance=false, smoke=true`)
+and must be labelled non-acceptance in records (never recorded as final
+acceptance).
+
+### 5. Rollback
+
+```sh
+# Stop new and unregister new autostart only (default stop never touches units)
+/opt/<brand>-host-<new-version>/bin/<brand>-host stop /opt/<brand>-host-<new-version> --disable-autostart
+# Restore old using its own binary (old 0.1.2 has no --wait-ready/--compare flags;
+# do not pass new flags to it — use its status/logs and observe old agent + local port)
+/opt/<brand>-host-<old-version>/bin/<brand>-host start /opt/<brand>-host-<old-version>
+/opt/<brand>-host-<old-version>/bin/<brand>-host startup on /opt/<brand>-host-<old-version>
+# Verify old health: if the old version supports wait-ready use it, otherwise use its own
+# status command + logs (old 0.1.2 has no --wait-ready; its own commands/state are authoritative)
+/opt/<brand>-host-<old-version>/bin/<brand>-host status /opt/<brand>-host-<old-version>
+```
+
+For same-version (>=0.1.8) directories the new binary's read-only
+`doctor <old-dir> --wait-ready 300 --json` may be used for the old health
+verification; for legacy 0.1.2 use its own supported commands and logs.
+
+The old directory/config/identity remain intact. Keep logs from both versions as
+evidence.
+
+### 6. Troubleshooting
+
+| Symptom | Cause | Action |
+|---|---|---|
+| `room join failed [4031]: device ... cannot join room owned by another vehicle` | Old instance/device still owns the vehicle room | Wait for old stop/room release, ensure old process is stopped and old unit disabled; only then consider the explicit admin force-release step above |
+| `device enroll pending: <id>` | New identity not approved on server | Stop new (or let it retry), complete admin enroll approval, then restart; do not switch with an unapproved identity |
+| `start: preflight found conflicting instance(s)` | Same room/local_port/FrameBus namespace/identity as another live or registered instance | Stop old instance first or use `--take-over` (interactive/flag) only for a matching old dir; isolate intentionally with distinct room/local_port/identity |
+| `start: refusing takeover: conflict owner could not be proven...` | Unknown process owns the port | Inspect PID/command, stop/inspect manually; never force-kill unknown occupants |
+| `start --take-over` fails after stopping old | New start/health failed; auto-rollback restores old if possible | Check printed rollback status; if rollback failed run the printed manual commands; keep old dir untouched |
+| `systemctl --user` unavailable / no systemd user bus | Degraded environment | `startup on/off/status` reports an explicit degraded error and non-zero exit; `stop --disable-autostart` warns and keeps the stop exit code; use unit files/manual supervision accordingly |
+| `doctor --compare` reports `identity missing` | New dir has no `identity.json` (PSK fallback); compare precheck intentionally fails | Copy the approved old identity (reuse mode), or initialize a new identity and finish enroll approval; only proceed without identity when the operator explicitly accepts PSK fallback (record the decision) |
+| `oxmgr unavailable` / topology `actual_procs=0` | Monitor resolved old `~/.local/bin/oxmgr` | Ensure the package `bin/oxmgr` exists beside the host binary or put `oxmgr` on PATH |
+| 0.1.2 unit name mismatch / no `identity.json` | Legacy fields missing | Doctor/preflight falls back to defaults (room hostname/vehicle, local_port 17980) and reports warnings; old dir is never modified |
+
+The Host reads `host.yaml` as YAML with serde defaults; there is no automatic
+schema migration chain today. Remotes receive update packages through the
+deployment/packaging flow.
+
+### Host link token ACL migration (topic namespace upgrades)
 
 ### Host link token ACL migration (topic namespace upgrades)
 
@@ -125,8 +282,8 @@ Data volumes are untouched by image rollback. For restoring the volume contents 
 | Distribution | Host tarball + SHA256 verification | Offline server image tar.gz + compose contract |
 | Execution | systemctl stop/start | docker load + pin TAG + compose up -d |
 | Verification | GET /health → 200 | verify-deploy.sh + compose healthcheck + /health |
-| Rollback | Restore the old binary | Re-load the old image tar + pin old TAG |
-| Auto rollback | Planned Phase 2 (health check failing for 60s) | Not implemented; manual rollback |
+| Rollback | Keep old version dir; stop new + start old (or `start --take-over` auto-rollback on failure) | Re-load the old image tar + pin old TAG |
+| Auto rollback | `start --take-over` restores old + old unit on new start/health failure | Not implemented; manual rollback |
 
 ## Database Migration (Server)
 
