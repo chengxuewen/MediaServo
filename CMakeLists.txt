@@ -107,9 +107,6 @@ endif()
 # delivery-manifest renderers (.pc per-domain / Config suite-version) — cmake/MediaServoBindings.cmake.
 include(cmake/MediaServoBindings.cmake)
 option(MEDIASERVO_BUILD_BINDINGS "Register bindings lanes + render delivery manifests (.pc / cmake config)" OFF)
-if(MEDIASERVO_BUILD_BINDINGS)
-  mediaservo_setup_bindings()
-endif()
 
 # Pinned meson wrap layer (Plan-Y family): mediasoup-sys worker deps resolve
 # offline from the parent's 3rdparty/mediasoup-worker/ when present -- consumed
@@ -124,6 +121,11 @@ include(cmake/MediaServoCrates.cmake)
 option(MEDIASERVO_BUILD_CRATES_LANES "Register crates lanes (IDE build/test buttons + ctest bridge)" OFF)
 if(MEDIASERVO_BUILD_CRATES_LANES)
   mediaservo_setup_crate_lanes()
+endif()
+# Bindings setup rides after the crates include: its cargo target-dir resolver
+# (mediaservo_cargo_target_base) lives in MediaServoCrates.cmake.
+if(MEDIASERVO_BUILD_BINDINGS)
+  mediaservo_setup_bindings()
 endif()
 
 # SR7 app-tree: the branded out/{host,server} bin layout as install rules (F32-C;

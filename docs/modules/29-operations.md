@@ -207,7 +207,9 @@ Retention is enforced by the in-container server-diag janitor and its configurat
   `producer_exists`, `transport_state`, `rtp_packets_total`, `rtp_bytes_total`,
   `consume_recv_us`, `demand_observed_state`, `dormant_ack_ts_us`.
   `transport_state` is `connected` (producer exists in the SFU) or `unknown`;
-  `demand_observed_state` is `dormant`, `activating`, `streaming`, or `draining`.
+  `demand_observed_state` is `dormant`, `activating`, `streaming`, or `draining`
+  (`always`-mode producers report `streaming`; the gate state machine only
+  applies to `on_demand` producers).
 - host-streamer writes single-line stderr records prefixed `ON_DEMAND_STATE `
   with JSON fields (`publish_state`, `state_generation`, `pc_created_count`,
   `demand_recv_ts_us`, `first_idr_ts_us`, ...) on every state change and at 1s

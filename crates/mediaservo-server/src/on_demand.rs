@@ -50,6 +50,9 @@ pub struct ProducerEntry {
 
 impl ProducerEntry {
     pub async fn observed_state(&self) -> DemandState {
+        if self.mode == PublishMode::Always {
+            return DemandState::Streaming;
+        }
         self.controller.lock().await.state()
     }
 }
@@ -633,5 +636,42 @@ mod counter_tests {
         assert_eq!(c.observe(2, 20, Some(2)), (27, 270));
         // empty stats keep the total unchanged.
         assert_eq!(c.observe(0, 0, None), (27, 270));
+    }
+}
+
+#[cfg(test)]
+mod observed_state_tests {
+    use super::{DemandState, OnDemandHub};
+    use mediaservo_common::config::DemandConfig;
+    use mediaservo_common::protocol::{MediaKind, PublishMode};
+
+    #[tokio::test]
+    async fn always_producer_reports_streaming_while_on_demand_stays_dormant() {
+        let hub = OnDemandHub::new(DemandConfig::default());
+        let _ = hub.register_producer(
+            "conn",
+            "room",
+            "p-always",
+            "peer",
+            None,
+            MediaKind::Video,
+            Some(PublishMode::Always),
+            5,
+            0,
+        );
+        let _ = hub.register_producer(
+            "conn",
+            "room",
+            "p-demand",
+            "peer",
+            None,
+            MediaKind::Video,
+            Some(PublishMode::OnDemand),
+            5,
+            0,
+        );
+        assert_eq!(hub.observed_state("p-always").await, Some(DemandState::Streaming));
+        assert_eq!(hub.observed_state("p-demand").await, Some(DemandState::Dormant));
+        assert_eq!(hub.observed_state("missing").await, None);
     }
 }

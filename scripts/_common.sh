@@ -63,7 +63,7 @@ ms_cargo_target_dir() {
                 --manifest-path "${PROJECT_ROOT}/Cargo.toml" 2>/dev/null \
                 | python3 -c 'import sys,json;print(json.load(sys.stdin).get("target_directory",""))' 2>/dev/null || true)"
     fi
-    [ -z "$td" ] && { echo "[ms_cargo_target_dir] WARN cargo metadata unavailable; fallback ${PROJECT_ROOT}/target" >&2; td="${PROJECT_ROOT}/target"; }
+    [ -z "$td" ] && { td="${CARGO_TARGET_DIR:-${PROJECT_ROOT}/target}"; echo "[ms_cargo_target_dir] WARN cargo metadata unavailable; fallback $td" >&2; }
     _ms_cargo_target_dir_cache="$td"
     printf '%s' "$td"
 }

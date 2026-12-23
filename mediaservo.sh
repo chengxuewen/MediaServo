@@ -456,7 +456,9 @@ _ms_deploy_via_target() {
     fi
     local -a extra=()
     for kv in "$@"; do extra+=("-D$kv"); done
-    local -a gates=(-DMEDIASERVO_BUILD_CRATES_LANES=ON)
+    # SHARE_CARGO_TARGET keeps the deploy-target resolver on the shared cargo
+    # target dir (not the lanes-only .cargo-target) so fresh goods match AppTree.
+    local -a gates=(-DMEDIASERVO_BUILD_CRATES_LANES=ON -DMEDIASERVO_SHARE_CARGO_TARGET=ON)
     [ "$suffix" = bindings ] && gates=(-DMEDIASERVO_BUILD_BINDINGS=ON)
     "$cmake_bin" -S "$ROOT" -B "$ROOT/build/deploy-$suffix" \
         "${gates[@]}" -DMEDIASERVO_APP_TREE= \
@@ -478,7 +480,7 @@ _ms_deploy_via_target() {
     # output will not coincidentally match that shape.
     if [ "$suffix" != bindings ]; then
         local main_bin _ms_probe_lib _ms_probe_env
-        main_bin="$ROOT/target/$(echo "$profile" | tr 'A-Z' 'a-z')/mediaservo-$suffix"
+        main_bin="$(_ms_cargo_target_base)/$(echo "$profile" | tr 'A-Z' 'a-z')/mediaservo-$suffix"
         # The probe must run where the binary can actually START: it links the
         # toolchain's libstdc++ (needs GLIBCXX_3.4.29+), and a shell without
         # LD_LIBRARY_PATH resolves the older system copy, so the binary dies with
@@ -572,6 +574,11 @@ _ms_check() {
 # echo/command shapes mirror the retired python exactly; the python
 # _run/_run_or_exit echo convention `$ cmd  (cwd: X)` is reproduced per leg).
 # =============================================================================
+_ms_cargo_target_base() {
+    # Reuse scripts/_common.sh single cargo target-dir resolver (cargo metadata,
+    # CARGO_TARGET_DIR fallback, then workspace target/).
+    bash "$ROOT/scripts/_common.sh" 2>/dev/null || printf '%s' "${CARGO_TARGET_DIR:-$ROOT/target}"
+}
 _ms_build_host() {
     local rel="${1:-0}" cmd=(cargo build)
     [ "$rel" = 1 ] && cmd+=(--release)
@@ -778,6 +785,7 @@ _ms_build_server() {
     if [ "$2" = 1 ] || [ -z "$1" ]; then
         _ms_ensure_admin_dist
         _ms_ensure_voice_dist
+        _ms_ensure_monitor_dist
         _ms_check cargo "pixi environment not activated? Run first: source bootstrap.sh / pixi.bat"
         if [ -z "${MESON:-}" ] && [ "${MEDIASERVO_NO_PIXI:-}" != 1 ]; then
             echo "Error: MESON environment variable not set — invoke via ./mediaservo.sh (source pixi-shell.sh injects the activation env)" >&2
@@ -1041,7 +1049,7 @@ _ms_build_sdk_node() {  # $1=release — napi module staged into staging/sdk/nod
     local cmd=(cargo build); [ "$release" = 1 ] && cmd+=(--release); cmd+=(-p mediaservo-node)
     echo "\$ ${cmd[*]}"; "${cmd[@]}" || exit $?
     local profile=debug; [ "$release" = 1 ] && profile=release
-    local art="$ROOT/target/$profile/libmediaservo_node.so"
+    local art="$(_ms_cargo_target_base)/$profile/libmediaservo_node.so"
     [ -e "$art" ] || { echo "build sdk --only node: artifact missing ($art)" >&2; exit 1; }
     local staging="${MSRTC_BUILD_ROOT:-$ROOT/build}/staging/sdk/node"
     rm -rf "$staging"; mkdir -p "$staging/mediaservo/lib"
@@ -1060,7 +1068,7 @@ _ms_build_sdk_python() {  # $1=release — wheel + pip --prefix into staging/sdk
     local ver major; ver=$(_ms_workspace_version); major=${ver%%.*}
     local profile=debug; [ "$release" = 1 ] && profile=release
     rm -rf "$staging/python"; mkdir -p "$staging/python"
-    _ms_build_pywheel "$ROOT/target/$profile" "$major" "$staging" "$staging/python" || exit $?
+    _ms_build_pywheel "$(_ms_cargo_target_base)/$profile" "$major" "$staging" "$staging/python" || exit $?
     echo "python staged: $staging/python"
 }
 _ms_build_sdk_native() {  # $1=release — cargo + cmake install --component native --component common into staging
@@ -1124,7 +1132,7 @@ _ms_build_bindings() {  # $1=release(0/1)
     "${cmd[@]}" || exit $?
     local major ver; ver=$(_ms_workspace_version); major=${ver%%.*}  # shim crates are workspace-inherited (S3)
     local profile=debug; [ "$1" = 1 ] && profile=release
-    local out_dir="$ROOT/target/$profile"
+    local out_dir="$(_ms_cargo_target_base)/$profile"
     for sdk in field link deck client; do
         # dev .so.<MAJOR> shim (D241 DT_NEEDED resolution) — ruled-away: the
         # target/ DEV tree, never the delivery layout
@@ -1682,7 +1690,7 @@ PIEOF
         echo "Error: cannot build mediaservo-gates (release-pins face) — cargo available / pixi activated?" >&2
         return 1
     fi
-    "$ROOT/target/debug/mediaservo-gates" release-pins --root "$ROOT" || return 1
+    "$(_ms_cargo_target_base)/debug/mediaservo-gates" release-pins --root "$ROOT" || return 1
     mkdir -p "$dist"
     # One wrapper dir per artifact set: the multi-file image set isolates inside
     # --dist — no mixing with the native release tarballs (host/server/sdk land
@@ -2048,8 +2056,10 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
         _ms_viewer_gate || exit 1
     fi
     local profile=debug; [ "$release" = 1 ] && profile=release
+    local _cargo_base; _cargo_base=$(_ms_cargo_target_base)
+    local _sdk_dir="$_cargo_base/debug"   # build-c always stages debug cdylibs (pixi.toml)
     # build-c prelude (PLAN G7; auto-added when missing — freshness is cargo's job)
-    if [ ! -f "$ROOT/target/$profile/libmediaservo_client.so" ]; then
+    if [ ! -f "$_sdk_dir/libmediaservo_client.so" ]; then
         echo "[example] libmediaservo_client.so missing → running build-c first" >&2
         (cd "$ROOT" && "${PIXI_BIN:-pixi}" run build-c) || exit $?
     fi
@@ -2113,7 +2123,7 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
     if [ -x "$ROOT/.pixi/envs/default/bin/cargo" ]; then
         rustinj=(-DPolyOrch_RUST_CARGO_EXECUTABLE="$ROOT/.pixi/envs/default/bin/cargo" -DPolyOrch_RUSTC_EXECUTABLE="$ROOT/.pixi/envs/default/bin/rustc")
     fi
-    local cfgargs=(-S "$ROOT" -B "$_MS_EXAMPLES_BUILD" "-DCMAKE_BUILD_TYPE=$gen" "-DMEDIASERVO_BUILD_EXAMPLES=ON" "-DMEDIASERVO_BUILD_BINDINGS=ON" "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" "-DPolyOrch_VSCODE_DEBUG_ALL=ON" "-DMEDIASERVO_GUI_DEPS_PROVIDER=$_gdprov" "-DMEDIASERVO_GUI_DEPS_ANCHOR=$_gdanchor" "${rustinj[@]}")
+    local cfgargs=(-S "$ROOT" -B "$_MS_EXAMPLES_BUILD" "-DCMAKE_BUILD_TYPE=$gen" "-DMEDIASERVO_BUILD_EXAMPLES=ON" "-DMEDIASERVO_BUILD_BINDINGS=ON" "-DMEDIASERVO_SDK_DIR=$_sdk_dir" "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" "-DPolyOrch_VSCODE_DEBUG_ALL=ON" "-DMEDIASERVO_GUI_DEPS_PROVIDER=$_gdprov" "-DMEDIASERVO_GUI_DEPS_ANCHOR=$_gdanchor" "${rustinj[@]}")
     # stale island-style cache (different source dir) = wipe, or cmake hard-errors
     if [ -f "$_MS_EXAMPLES_BUILD/CMakeCache.txt" ] && ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=$ROOT$" "$_MS_EXAMPLES_BUILD/CMakeCache.txt"; then
         rm -rf "$_MS_EXAMPLES_BUILD"
@@ -2124,11 +2134,13 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
     # build dir configured without the GUI band has no viewer target, and a dir pinned
     # to one provider tree must not silently import the other.
     local _want_supply=0; [ "$_MS_GUI_SUPPLY" != none ] && _want_supply=1
-    local _got_supply _got_prov
+    local _got_supply _got_prov _got_sdk
     _got_supply=$(sed -n 's/^MEDIASERVO_GUI_DEPS_AVAILABLE:[A-Z]*=//p' "$_MS_EXAMPLES_BUILD/CMakeCache.txt" 2>/dev/null | head -1)
     _got_prov=$(sed -n 's/^MEDIASERVO_GUI_DEPS_PROVIDER:[A-Z]*=//p' "$_MS_EXAMPLES_BUILD/CMakeCache.txt" 2>/dev/null | head -1)
+    _got_sdk=$(sed -n 's/^MEDIASERVO_SDK_DIR:PATH=//p' "$_MS_EXAMPLES_BUILD/CMakeCache.txt" 2>/dev/null | head -1)
     if [ ! -f "$_MS_EXAMPLES_BUILD/CMakeCache.txt" ] || [ "$profile" != debug ] ||
-        [ "${_got_supply:-}" != "$_want_supply" ] || [ "${_got_prov:-none}" != "$_gdprov" ]; then
+        [ "${_got_supply:-}" != "$_want_supply" ] || [ "${_got_prov:-none}" != "$_gdprov" ] ||
+        [ "${_got_sdk:-}" != "$_sdk_dir" ]; then
         echo "\$ cmake ${cfgargs[*]}  (cwd: $ROOT)"
         (cd "$ROOT" && "${_MS_STRIP_ENV[@]}" "$(_ms_bridge_env)" cmake "${cfgargs[@]}") || exit $?
     fi
@@ -2150,7 +2162,7 @@ _ms_build_example() {  # $1=release(0/1); rest = example names (empty = all)
     fi
     echo "\$ ${cmd[*]}  (cwd: $ROOT)"
     (cd "$ROOT" && "${_MS_STRIP_ENV[@]}" "$(_ms_bridge_env)" "${cmd[@]}") || exit $?
-    echo "[example] artifacts → target/examples/bin/ (run one directly: LD_LIBRARY_PATH=$ROOT/target/debug target/examples/bin/mediaservo-example-<name> [args…])"
+    echo "[example] artifacts → target/examples/bin/ (run one directly: LD_LIBRARY_PATH=$_sdk_dir target/examples/bin/mediaservo-example-<name> [args…])"
     # Windowing hint (moved from the retired run example plane, B7; shown only
     # when a runnable cxx artifact was built — rs/py lanes never need a display).
     # Probe + state, never set for the user — display is session semantics.
@@ -2661,7 +2673,7 @@ LIEOF
                     echo "Error: cannot build mediaservo-gates (config-validate face) — cargo available / pixi activated?" >&2
                     exit 1
                 fi
-                exec "$ROOT/target/debug/mediaservo-gates" config-validate --root "$ROOT"
+                exec "$(_ms_cargo_target_base)/debug/mediaservo-gates" config-validate --root "$ROOT"
                 ;;
             *)
                 echo "config: expected show|validate|set <key> <value> (got '${sub:-}')" >&2; exit 2

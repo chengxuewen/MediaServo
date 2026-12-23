@@ -76,7 +76,11 @@ function(mediaservo_cargo_target_base out_var)
     endif()
     get_property(_mctd DIRECTORY PROPERTY _MEDIASERVO_CARGO_TARGET_BASE)
     if(NOT _mctd)
-        set(_mctd "${MEDIASERVO_REPO_ROOT}/target")  # cargo default = fallback
+        if(DEFINED ENV{CARGO_TARGET_DIR} AND NOT "$ENV{CARGO_TARGET_DIR}" STREQUAL "")
+            set(_mctd "$ENV{CARGO_TARGET_DIR}")
+        else()
+            set(_mctd "${MEDIASERVO_REPO_ROOT}/target")  # cargo default = fallback
+        endif()
         find_program(_mctd_cargo cargo)
         if(_mctd_cargo)
             execute_process(
@@ -211,7 +215,7 @@ function(mediaservo_setup_crate_lanes)
             TARGET ${_app}-bin BINARY
             PACKAGE ${_app} CRATE ${_app}
             MANIFEST "${MEDIASERVO_REPO_ROOT}/crates/${_app}/Cargo.toml"
-            BASE_DIR "${MEDIASERVO_REPO_ROOT}/target"
+            BASE_DIR "${_base}"
             FOLDER "${MEDIASERVO_IDE_ROOT}crates/${_app}")
         set(_bin_env ${_c23_inject})
         if(_app STREQUAL "mediaservo-server" AND _meson_inject)
@@ -223,12 +227,11 @@ function(mediaservo_setup_crate_lanes)
         if(MEDIASERVO_SHARE_CARGO_TARGET)
             # N6 alias pair with -bin-build (user ruling 2026-10-22): deliberately
             # the SAME package-scoped command as ${_app}-clean above — registering
-            # the -p clean twice is idempotent by construction. Shared-branch gate
-            # REQUIRED: BASE_DIR hard-codes the workspace target/ here while the
-            # loop runs on BOTH faces.
+            # the -p clean twice is idempotent by construction. BASE_DIR rides the
+            # same shared resolver base as the build lane above.
             polyorch_rust_clean(NAME ${_app}-bin-clean PACKAGE ${_app}
                 MANIFEST "${MEDIASERVO_REPO_ROOT}/crates/${_app}/Cargo.toml"
-                BASE_DIR "${MEDIASERVO_REPO_ROOT}/target"
+                BASE_DIR "${_base}"
                 FOLDER "${MEDIASERVO_IDE_ROOT}crates/${_app}")
         endif()
     endforeach()

@@ -29,8 +29,13 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)   # load-bearing wall (plan batch ①/P3): band sits at depth 2 under the repo root
 
 # -- SDK delivery directory (build-c prerequisite) --
-set(MEDIASERVO_SDK_DIR "${REPO_ROOT}/target/debug" CACHE PATH
-    "build-c output directory (where libmediaservo_*.so lives)")
+if(DEFINED ENV{CARGO_TARGET_DIR} AND NOT "$ENV{CARGO_TARGET_DIR}" STREQUAL "")
+    set(_MEDIASERVO_SDK_BASE "$ENV{CARGO_TARGET_DIR}")
+else()
+    set(_MEDIASERVO_SDK_BASE "${REPO_ROOT}/target")
+endif()
+set(MEDIASERVO_SDK_DIR "${_MEDIASERVO_SDK_BASE}/debug" CACHE PATH
+    "build-c output directory (where libmediaservo_*.so lives; build-c stages debug)")
 if(NOT EXISTS "${MEDIASERVO_SDK_DIR}/libmediaservo_client.so")
     message(FATAL_ERROR
         "no libmediaservo_client.so inside MEDIASERVO_SDK_DIR='${MEDIASERVO_SDK_DIR}' —"

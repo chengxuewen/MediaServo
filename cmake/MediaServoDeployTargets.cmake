@@ -398,9 +398,10 @@ include(\"${CMAKE_BINARY_DIR}/deploy-${_name}-init-server-body.cmake\")
     endif()
     # Fresh-goods leg (2026-11-05, C+ ruling, inline form): the deploy
     # sequence OPENS with the CLI `build <tree>` cargo invocation — the FULL
-    # bin set into the SHARED workspace target/ (hard-coded on purpose, same
-    # posture as the app-bin lanes: the calling tree's isolated .cargo-target
-    # base never leaks into deploy goods). Inline COMMAND, not a separate
+    # bin set into the shared workspace target/ resolved by
+    # mediaservo_cargo_target_base (CARGO_TARGET_DIR/build.target-dir followed;
+    # deploy-target configure passes MEDIASERVO_SHARE_CARGO_TARGET=ON so the
+    # lanes-only .cargo-target base never leaks into deploy goods). Inline COMMAND, not a separate
     # goods target: the IDE target tree stays as flat as the CLI verb list
     # (one deploy button per tree, zero helper targets), and cargo still runs
     # incrementally before the pure-install pass — never ships stale bins.
@@ -417,6 +418,7 @@ include(\"${CMAKE_BINARY_DIR}/deploy-${_name}-init-server-body.cmake\")
         set(_goods_pkgs mediaservo-server)
     endif()
     set(_goods_args "")
+    mediaservo_cargo_target_base(_goods_base)
     if(_goods_pkgs)
         if(NOT POLYORCH_RUST_CARGO)
             message(FATAL_ERROR "deploy ${_name}: fresh-goods leg needs "
@@ -477,7 +479,7 @@ include(\"${CMAKE_BINARY_DIR}/deploy-${_name}-init-server-body.cmake\")
         endforeach()
         list(APPEND _goods_cmd
             --manifest-path "${MEDIASERVO_REPO_ROOT}/Cargo.toml"
-            --target-dir "${MEDIASERVO_REPO_ROOT}/target")
+            --target-dir "${_goods_base}")
         if(_cfg STREQUAL "Release")
             list(APPEND _goods_cmd --release)
         endif()
@@ -511,7 +513,7 @@ include(\"${CMAKE_BINARY_DIR}/deploy-${_name}-init-server-body.cmake\")
                 ${_goods_env}
                 "${POLYORCH_RUST_CARGO}" build -p mediaservo-host --bin host-recorder
                 --manifest-path "${MEDIASERVO_REPO_ROOT}/Cargo.toml"
-                --target-dir "${MEDIASERVO_REPO_ROOT}/target")
+                --target-dir "${_goods_base}")
             if(_cfg STREQUAL "Release")
                 list(APPEND _rec_face --release)
             endif()
@@ -529,7 +531,7 @@ include(\"${CMAKE_BINARY_DIR}/deploy-${_name}-init-server-body.cmake\")
             else()
                 set(_rec_dir debug)
             endif()
-            set(_rec_out "${MEDIASERVO_REPO_ROOT}/target/${_rec_dir}/host-recorder${CMAKE_EXECUTABLE_SUFFIX}")
+            set(_rec_out "${_goods_base}/${_rec_dir}/host-recorder${CMAKE_EXECUTABLE_SUFFIX}")
             configure_file("${_MSDT_TEMPLATE_DIR}/pack-legs/recorder-gate.cmake.in"
                            "${CMAKE_BINARY_DIR}/deploy-${_name}-recorder-gate.cmake" @ONLY)
             list(APPEND _goods_args

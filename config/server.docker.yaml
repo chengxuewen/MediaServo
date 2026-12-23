@@ -74,14 +74,18 @@ consumer_limit_per_stream: 50
 #allow_dev_enroll: true
 
 # ------------------------------------------------------------- SFU ---------
-# mediasoup SFU. When listen.host is 0.0.0.0 an announced address is REQUIRED
-# (auto-detection inside a container/NAT is unreachable — PIT-44/58/138).
+# mediasoup SFU. When listen.host is 0.0.0.0 an announced address is REQUIRED.
+# If omitted, the server auto-detects local non-loopback IPv4 addresses; in a
+# container/NAT that detects the unreachable container NIC — set announced_ips
+# or MEDIASERVO_SFU_ANNOUNCED_IP to the host-reachable IP there (PIT-44/58/138).
 sfu:
   # Reachable IPs across NICs/networks, most-specific first.
   # Precedence: env MEDIASERVO_SFU_ANNOUNCED_IP > announced_ips > auto-detect.
-  announced_ips:
-    - "192.168.2.127"
-    - "10.144.0.3"
+  # Left commented by default so native deploys auto-detect the current host
+  # instead of inheriting another machine's addresses.
+  #announced_ips:
+  #  - "192.168.2.127"
+  #  - "10.144.0.3"
   # ICE-lite UDP port (single port, all sessions). Default 20000.
   # Env fallback: MEDIASERVO_SFU_PORT.
   #port: 20000

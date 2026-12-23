@@ -43,7 +43,7 @@ function(mediaservo_setup_bindings)
     endif()
 
     set(_root "${MEDIASERVO_REPO_ROOT}")
-    set(_target_dir "${_root}/target")   # shared cache — see header for the why
+    mediaservo_cargo_target_base(_target_dir)   # single-source cargo target dir resolver
 
     # -- lanes: 4 C shims + node napi (SHARED kind; build buttons + artifact handles) --
     foreach(_sdk IN LISTS MEDIASERVO_BINDINGS_SDKS)
