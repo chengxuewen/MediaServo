@@ -355,6 +355,10 @@ function(mediaservo_setup_bindings)
     else()
         message(STATUS "bindings: mediaservo-framebus-viewer absent — run `build example framebus_viewer` on a box with the X11 dev headers to ship it")
     endif()
+    # PIT-347: install(PROGRAMS) keeps the build-tree RUNPATH; pin shipped tools to
+    # the package lib dir so build-host paths cannot load a stale link lib.
+    install(SCRIPT "${CMAKE_CURRENT_LIST_DIR}/install-fix-framebus-rpath.cmake"
+            COMPONENT native)
     # B2 third-party licenses for the prebuilt viewer — only when it is staged (D3).
     if(_ms_viewer_staged)
         file(GLOB _sdl_licenses "${_root}/build/3rdparty/sdl3*/sdl3/source/LICENSE.txt")

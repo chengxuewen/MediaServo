@@ -152,3 +152,10 @@ masked by the trailing echo.
 mutation is confirmed by a disk grep before cleanup.
 **Blocking condition**: multi-line-string transforms inline in the command line; trusting
 echo output as proof a patch applied.
+
+### 23. Packaged prebuilt ELFs get a package-relative RUNPATH at install time (2026-12-23)
+
+**Rule**: an ELF copied into a package with `install(PROGRAMS ...)` keeps its build-tree RPATH; it must be rewritten at install time by `cmake/install-fix-framebus-rpath.cmake` (or an equivalent install-time step) so shipped tools keep only `$ORIGIN/../lib`. A new prebuilt tool in `bin/` must be added to the fixer glob and `scripts/gate-package-rpath.sh`.
+**Precedent**: PIT-347 — `msrtc-framebus-{stats,top,viewer}` RUNPATH put `/home/.../target/{debug,release}` before `$ORIGIN/../lib`; on msrtv055 a stale checkout library won and raised `undefined symbol: mediaservo_link_list_topics_info`.
+**Verify**: `bash scripts/gate-package-rpath.sh --self-test`; `bash scripts/gate-package-rpath.sh out/packages/msrtc-{host,sdk,sdk-native}-<ver>-linux-arm64.tar.gz`; `readelf -d <pkg>/bin/*framebus-top | grep RUNPATH` shows only `$ORIGIN/../lib`.
+**Blocking condition**: any packaged ELF carries an absolute/build RUNPATH, or the gate does not cover a newly shipped tool.

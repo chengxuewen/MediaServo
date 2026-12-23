@@ -150,3 +150,4 @@ After claiming tests are written or features are working:
 - §20 index / worktree / report disagree -> disk is the referee
 - §21 patch script with multi-line strings -> land it as a file, not inline
 - §22 long session, exhausted context -> reconcile with `git log -1` first
+- §23 packaged prebuilt ELF RUNPATH -> pin $ORIGIN/../lib and run package rpath gate (PIT-347)

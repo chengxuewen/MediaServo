@@ -86,6 +86,7 @@
 | C88 | 守护进程运行时日志统一走 tracing/common init；parse→init→config 顺序；裸打印仅 CLI/usage/panic/FFI 例外并用 crate 级 clippy deny (2026-12-18) |
 | C89 | Foxglove live bridge 默认关闭、仅数字回环 IPv4/IPv6、同 Context 8 通道、跟随 mcap slice window、bind 失败 fail-open (2026-12-18) |
 | C90 | Foxglove 受信网络直连：默认关闭/默认 loopback，允许显式数字 IPv4/IPv6（含 LAN IP）；无 token/TLS 仅受信网络/防火墙内开启 (2026-12-18) |
+| C91 | 随包预编译 ELF 只能携带包内相对 RUNPATH（$ORIGIN/../lib），禁止构建机绝对路径进入发布包 (2026-12-23) |
 <!-- END:memory-index -->
 
 ## C1: 架构决策对比格式
@@ -1042,3 +1043,8 @@ rules/** = 每轮必需的约束（进 instructions）；memorys/** = 编年史�
 - **约束**: `diag.foxglove_bridge` 仍默认 `enabled=false` 且默认 `bind_host=127.0.0.1`；为支持其他主机 Foxglove Studio 直连，允许显式配置任意数字 IPv4/IPv6（如 `10.144.0.15`、`0.0.0.0`、`::`），仍拒绝 hostname（`localhost`/域名）和非法 port；v1 无 token/鉴权/TLS，文档与模板必须注明只在受信网络/防火墙内开启（不受信网络走 SSH 隧道）；`host validate/apply` 与直接 `host-diag` 对非法配置保持硬拒绝/保留录制并标 `failed: invalid config`，类型错误也需标 failed 而非 disabled。
 - **检查**: `cargo test -p mediaservo-diag --lib config`（含 `foxglove_bridge_defaults_disabled_and_validates_numeric_bind`）；`cargo test -p mediaservo-host --bin host-diag --test foxglove_config`（`10.144.0.15` 接受、hostname/port0 拒绝、类型错误检测）；`bash scripts/e2e-foxglove-bridge.sh`；`grep -n 'foxglove_bridge=' host-diag 日志确认 `ws://10.144.0.15:8765` 或 `disabled/failed`。
 - **来源**: 2026-12-18 用户更新裁决 §2.5 U1（受信网络直连，无 token/鉴权；覆盖旧 loopback-only 限制）。
+
+## C91: 随包预编译 ELF 只能携带包内相对 RUNPATH（$ORIGIN/../lib），禁止构建机绝对路径进入发布包 (2026-12-23)
+- **约束**: host/SDK 包内所有 ELF 的 RPATH/RUNPATH 不得包含绝对路径、`target/debug|release`、`.pixi` 或构建机 home；三个随包 FrameBus 工具（`*-framebus-stats|top|viewer`）必须固定为 `$ORIGIN/../lib`，并由包内 `lib/libmediaservo_link.so.0` 解析成功。构建树内工具仍保留构建 RPATH 供开发运行，规范化只发生在 install/package 阶段（`cmake/install-fix-framebus-rpath.cmake`）。
+- **检查**: `bash scripts/gate-package-rpath.sh --self-test`；打包后 `bash scripts/gate-package-rpath.sh out/packages/msrtc-{host,sdk,sdk-native}-<ver>-linux-arm64.tar.gz`；full gate `bash scripts/e2e-package.sh` 内含同一检查；`readelf -d <tool> | grep RUNPATH` 只应显示 `[$ORIGIN/../lib]`。
+- **来源**: 2026-12-23 msrtv55 解压 rc.2 报错分析（PIT-347）；`scripts/gate-package-rpath.sh` + `e2e-package.sh` 回归门禁。

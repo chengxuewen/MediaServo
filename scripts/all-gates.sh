@@ -83,6 +83,7 @@ gate "changelog markers (F11-X)"  target/debug/mediaservo-gates changelog
 gate "wire changelog pairing (G3)"  bash scripts/gate-wire-changelog.sh
 gate "bindings version parity"    target/debug/mediaservo-gates parity
 gate "release pins (D303)"        target/debug/mediaservo-gates release-pins
+gate "package rpath self-test"    bash scripts/gate-package-rpath.sh --self-test
 gate "version rc scheme"          bash scripts/e2e-version-rc.sh
 gate "crate literal versions"     bash -c '
   hits=$(git ls-files "*Cargo.toml" | grep -Ev "^(Cargo.toml$|vendor/)" | xargs -r grep -l "^version = \"" || true)
