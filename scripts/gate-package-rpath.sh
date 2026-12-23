@@ -6,6 +6,15 @@
 #   gate-package-rpath.sh --self-test          # fast gate; exercises the CMake fixer
 #   gate-package-rpath.sh <pkg.tar.gz> [...]   # full gate; validates real package tars
 set -uo pipefail
+# Resolve package arguments against the caller's cwd before cd'ing to repo root.
+_args=()
+for _a in "$@"; do
+    case "$_a" in
+        --self-test|/*) _args+=("$_a") ;;
+        *) _args+=("$PWD/$_a") ;;
+    esac
+done
+set -- "${_args[@]}"
 cd "$(dirname "$0")/.."
 FIX_SCRIPT="cmake/install-fix-framebus-rpath.cmake"
 
