@@ -4632,6 +4632,61 @@ backchannel_logout: {{ supported: true, uri: "/api/auth/backchannel-logout" }}
         assert_eq!(ok.status(), StatusCode::CREATED);
         fx.handle.abort();
     }
+
+    #[tokio::test]
+    async fn oidc_session_survives_provider_outage_and_break_glass_reachable() {
+        let fx = fixture().await;
+        let login_app = login_router(fx.state.clone());
+        let session_token = run_login_flow(&login_app, &fx.mock, &fx.issuer, "sid-outage").await;
+        // Provider goes away: existing local OIDC session stays valid until its local exp.
+        fx.handle.abort();
+        let sess = login_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/session")
+                    .header("cookie", format!("__Host-ms_session={session_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sess.status(), StatusCode::OK);
+        assert_eq!(json_body(sess).await["auth_mode"], "oidc");
+        // Break-glass path remains reachable while the provider is down.
+        fx.state
+            .accounts
+            .create_break_glass_account("bg-outage", "long-enough-password")
+            .unwrap();
+        let cred = fx
+            .state
+            .auth
+            .break_glass
+            .issue_credential("bg-outage", 60, crate::session::now_secs())
+            .unwrap();
+        let bg = login_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/break-glass")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "username": "bg-outage",
+                            "reason": "idp outage drill",
+                            "carrier": "credential",
+                            "secret": cred,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bg.status(), StatusCode::OK);
+        assert_eq!(json_body(bg).await["break_glass"], true);
+    }
 }
 
 #[cfg(test)]
