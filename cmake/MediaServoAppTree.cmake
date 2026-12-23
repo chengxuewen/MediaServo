@@ -534,7 +534,7 @@ function(_mediaservo_app_tree_host)
     endforeach()
     # PIT-347: install(PROGRAMS) keeps the build-tree RUNPATH; pin shipped tools to
     # the package lib dir so build-host paths cannot load a stale link lib.
-    install(SCRIPT "${CMAKE_CURRENT_LIST_DIR}/install-fix-framebus-rpath.cmake")
+    install(SCRIPT "${MEDIASERVO_REPO_ROOT}/cmake/install-fix-framebus-rpath.cmake")
     # -- D1 runtime cdylib: the FrameBus tools need it, not only the viewer -------
     # F1 (2026-12-01 review): outside the viewer branch on purpose — stats/top carry
     # NEEDED libmediaservo_link.so.0, so "skip the viewer" must never drop the lib.
