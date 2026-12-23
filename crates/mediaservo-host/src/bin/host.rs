@@ -34,6 +34,10 @@ const HOST_TOML_TEMPLATE: &str = include_str!("../host.yaml.template");
 const USAGE: &str = "Usage: mediaservo-host <init|start|apply|restart|stop|status|doctor|config|residue|token|startup|monit|ps|logs|version> [<dir>] (directory is a positional arg, default .host/)
 Subcommands:
   init [<dir>]       create instance: host.yaml template + signing.pem(0600) + identity.json + standard token set
+  identity set <dir> [--name <name>] [--note <note>]   update identity.json display metadata (no key change)
+  identity rotate-key <dir> [--backup]                 generate new signing.pem, keep identity.json/device_id (0600)
+  enroll <dir> --url <ws> --room <room> --token-file <file>|--stdin [--verify]
+                                                       enroll device identity with one-time token (exit 0-6)
   config migrate [<dir>] [--yes] [--prefer-main|--prefer-legacy]  migrate legacy etc/diag.runtime.yaml into host.yaml
   config validate [<dir>]  two-stage validate static host.yaml + diag.runtime (with legacy fallback source)
   residue [list] [<dir>] [--owner <OXMGR_HOME> | --all-owners]  read-only residue scan (CURRENT + UNKNOWN OWNER WARNING or every known owner)
@@ -155,6 +159,8 @@ fn main() {
         "residue" => cmd_residue(&mut args),
         "token" => cmd_token(&mut args),
         "link" => cmd_link(&mut args),
+        "identity" => cmd_identity(&mut args),
+        "enroll" => cmd_enroll(&mut args),
         // oxmgr proxy (mode D: unified entry inside the host dir) — oxmgr must be on PATH (install packs it into bin/)
         "startup" => cmd_startup(&mut args),
         "monit" => cmd_oxmgr(&mut args, &["ui"]),
@@ -6443,5 +6449,240 @@ mod item31_startup_off_tests {
         .unwrap();
         assert!(unit.contains("timedatectl show -p NTPSynchronized --value"), "{unit}");
         assert!(!unit.contains("show-properties"), "245-incompatible form must be gone: {unit}");
+    }
+}
+
+
+fn cmd_identity(args: &mut dyn Iterator<Item = String>) -> i32 {
+    let Some(action) = args.next() else {
+        eprintln!("usage: host identity set <dir> [--name <name>] [--note <note>] | host identity rotate-key <dir> [--backup]");
+        return 2;
+    };
+    match action.as_str() {
+        "set" => {
+            let Some(dir) = args.next() else {
+                eprintln!("identity set requires <dir>");
+                return 2;
+            };
+            let dir = std::path::PathBuf::from(dir);
+            let mut name: Option<Option<String>> = None;
+            let mut note: Option<Option<String>> = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--name" => {
+                        let Some(v) = args.next() else { eprintln!("--name requires a value"); return 2 };
+                        name = Some(if v.is_empty() { None } else { Some(v) });
+                    }
+                    "--note" => {
+                        let Some(v) = args.next() else { eprintln!("--note requires a value"); return 2 };
+                        note = Some(if v.is_empty() { None } else { Some(v) });
+                    }
+                    other => {
+                        eprintln!("unknown identity set argument: {other}");
+                        return 2;
+                    }
+                }
+            }
+            match mediaservo_host::identity::set_identity_meta(
+                &dir,
+                name.as_ref().map(|v| v.as_deref()),
+                note.as_ref().map(|v| v.as_deref()),
+            ) {
+                Ok(meta) => {
+                    println!("identity updated: device_id={} name={:?} note={:?}", meta.device_id, meta.device_name, meta.device_note);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("identity set failed: {e}");
+                    1
+                }
+            }
+        }
+        "rotate-key" => {
+            let Some(dir) = args.next() else {
+                eprintln!("identity rotate-key requires <dir>");
+                return 2;
+            };
+            let mut backup = false;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--backup" => backup = true,
+                    other => {
+                        eprintln!("unknown identity rotate-key argument: {other}");
+                        return 2;
+                    }
+                }
+            }
+            match mediaservo_host::identity::rotate_signing_key(std::path::Path::new(&dir), backup) {
+                Ok(device_id) => {
+                    println!("signing key rotated (identity.json/device_id preserved: {device_id}); run enroll with a pre-bound token to activate");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("identity rotate-key failed: {e}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("unknown identity action: {other}");
+            2
+        }
+    }
+}
+
+fn read_enroll_token_file(path: &str) -> Result<String, String> {
+    let p = std::path::Path::new(path);
+    let meta = std::fs::symlink_metadata(p).map_err(|e| format!("token file: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("token file must be a regular non-symlink file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err("token file permissions too open (need 0600)".into());
+        }
+    }
+    if meta.len() > 4096 {
+        return Err("token file too large".into());
+    }
+    let s = std::fs::read_to_string(p).map_err(|e| format!("token file read: {e}"))?;
+    Ok(s.trim().to_string())
+}
+
+fn cmd_enroll(args: &mut dyn Iterator<Item = String>) -> i32 {
+    let Some(dir) = args.next() else {
+        eprintln!("usage: host enroll <dir> --url <ws> --room <room> --token-file <file>|--stdin [--verify]");
+        return 2;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let mut url = String::new();
+    let mut room = String::new();
+    let mut token_file: Option<String> = None;
+    let mut use_stdin = false;
+    let mut verify_only = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--url" => {
+                let Some(v) = args.next() else { eprintln!("--url requires a value"); return 2 };
+                url = v;
+            }
+            "--room" => {
+                let Some(v) = args.next() else { eprintln!("--room requires a value"); return 2 };
+                room = v;
+            }
+            "--token-file" => {
+                let Some(v) = args.next() else { eprintln!("--token-file requires a value"); return 2 };
+                token_file = Some(v);
+            }
+            "--stdin" => use_stdin = true,
+            "--verify" => verify_only = true,
+            "--token" => {
+                eprintln!("warning: --token on argv is deprecated and visible in process listings; use --token-file or --stdin");
+                let Some(v) = args.next() else { eprintln!("--token requires a value"); return 2 };
+                token_file = Some(format!("__argv__:{v}"));
+            }
+            other => {
+                eprintln!("unknown enroll argument: {other}");
+                return 2;
+            }
+        }
+    }
+    if token_file.is_some() && use_stdin {
+        eprintln!("choose exactly one of --token-file / --stdin");
+        return 2;
+    }
+    let token = if use_stdin {
+        use std::io::Read;
+        let mut s = String::new();
+        if std::io::stdin().read_to_string(&mut s).is_err() {
+            eprintln!("failed to read token from stdin");
+            return 3;
+        }
+        s.trim().to_string()
+    } else if let Some(tf) = token_file {
+        if let Some(inline) = tf.strip_prefix("__argv__:") {
+            inline.to_string()
+        } else {
+            match read_enroll_token_file(&tf) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 3;
+                }
+            }
+        }
+    } else {
+        eprintln!("--token-file <file> or --stdin is required (no default token path)");
+        return 2;
+    };
+    // Local token shape check (never logs the secret).
+    let parsed = token.split_once('.');
+    let shape_ok = parsed.is_some_and(|(prefix, secret)| {
+        !prefix.is_empty()
+            && prefix.len() <= 32
+            && !secret.is_empty()
+            && secret.len() <= 128
+            && prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && secret.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    });
+    if !shape_ok {
+        eprintln!("invalid enrollment token shape");
+        return 3;
+    }
+    if verify_only {
+        println!("enrollment token shape valid (not consumed)");
+        return 0;
+    }
+    if url.is_empty() || room.is_empty() {
+        eprintln!("--url and --room are required for enrollment");
+        return 2;
+    }
+    let ident = match mediaservo_host::identity::load_device_identity(&dir) {
+        Ok(Some(i)) => i,
+        Ok(None) => {
+            eprintln!("identity.json missing (run host init first)");
+            return 3;
+        }
+        Err(e) => {
+            eprintln!("identity load failed: {e}");
+            return 3;
+        }
+    };
+    let meta = mediaservo_host::identity::load_identity_meta(&dir).ok().flatten();
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("runtime: {e}");
+            return 6;
+        }
+    };
+    let result = rt.block_on(async move {
+        let mut retry = mediaservo_link::RetryConfig::default();
+        retry.max_retries = 1;
+        let client = mediaservo_link::SignalClient::new(&url, "", &room, mediaservo_common::protocol::PeerRole::Host)
+            .with_device_identity(ident)
+            .with_enroll_token(Some(token))
+            .with_device_meta(
+                meta.as_ref().and_then(|m| m.device_name.clone()),
+                meta.as_ref().and_then(|m| m.device_note.clone()),
+                None,
+            );
+        client.connect_with_retry(retry).await
+    });
+    match result {
+        Ok(_session) => {
+            println!("enrollment succeeded");
+            0
+        }
+        Err(mediaservo_link::LinkError::EnrollPending { device_id }) => {
+            eprintln!("awaiting admin approval (device_id={device_id})");
+            4
+        }
+        Err(e) => {
+            eprintln!("enrollment failed: {e}");
+            5
+        }
     }
 }

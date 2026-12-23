@@ -100,6 +100,11 @@ impl SignalingClient {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         };
         let join_json = serde_json::to_string(&join_msg)
             .map_err(|e| CoreError::ConfigParse(format!("serialize RoomJoin: {}", e)))?;

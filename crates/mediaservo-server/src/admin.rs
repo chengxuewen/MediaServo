@@ -145,10 +145,33 @@ pub fn admin_router(state: AdminState) -> Router {
         .route("/api/admin/config", get(server_config))
         .route("/api/admin/config/push", axum::routing::post(push_config))
         .route("/api/admin/devices", get(list_devices).post(register_device))
-        .route("/api/admin/devices/:device_id", delete(revoke_device))
+        .route(
+            "/api/admin/devices/:device_id",
+            axum::routing::patch(patch_device).delete(revoke_device),
+        )
+        .route(
+            "/api/admin/devices/:device_id/restore",
+            axum::routing::post(restore_device),
+        )
+        .route(
+            "/api/admin/devices/:device_id/reset-key",
+            axum::routing::post(reset_device_key),
+        )
+        .route(
+            "/api/admin/devices/:device_id/approve",
+            axum::routing::post(approve_device_by_id),
+        )
         .route(
             "/api/admin/devices/:device_id/reset-secret",
             axum::routing::post(reset_device_secret),
+        )
+        .route(
+            "/api/admin/enrollment-tokens",
+            get(list_enrollment_tokens).post(issue_enrollment_tokens),
+        )
+        .route(
+            "/api/admin/enrollment-tokens/:prefix",
+            delete(revoke_enrollment_token),
         )
         // device-enroll S5.4: manual-mode pending queue (pending=GET list / approve=POST admit).
         // Role gate = the existing auth_middleware (admin full; dispatcher read-only -- POST denied).
@@ -671,21 +694,276 @@ pub struct RegisterDeviceRequest {
     pub secret: Option<String>,
 }
 
-#[derive(Serialize)]
-struct DeviceView {
-    device_id: String,
+/// GET /api/admin/devices -- unified device listing (status/name/note/labels/inventory; no hashes).
+async fn list_devices(State(state): State<AdminState>) -> Json<serde_json::Value> {
+    let devices = state.device_registry.list_views();
+    Json(serde_json::json!({ "devices": devices, "count": devices.len() }))
 }
 
-/// GET /api/admin/devices -- registry listing (authorized devices; online state is cross-checked by the frontend rooms view).
-async fn list_devices(State(state): State<AdminState>) -> Json<serde_json::Value> {
-    let mut devices: Vec<DeviceView> = state
+#[derive(Debug, Deserialize)]
+pub struct PatchDeviceRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub labels: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    pub inventory: Option<crate::devices::Inventory>,
+}
+
+/// PATCH /api/admin/devices/:device_id -- edit name/note/labels/inventory (admin only).
+async fn patch_device(
+    State(state): State<AdminState>,
+    Extension(claims): Extension<JwtClaims>,
+    Path(device_id): Path<String>,
+    axum::Json(req): axum::Json<PatchDeviceRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    state
         .device_registry
-        .device_ids()
-        .into_iter()
-        .map(|device_id| DeviceView { device_id })
+        .update_metadata(
+            &device_id,
+            req.name.as_deref().map(Some),
+            req.note.as_deref().map(Some),
+            req.labels.as_ref(),
+            req.inventory.as_ref().map(Some),
+        )
+        .map_err(map_device_reg_error)?;
+    if let Err(e) = state.device_registry.save(&state.devices_path) {
+        tracing::error!("device {device_id} patch: write failed: {e}");
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse { error: format!("device registry write failed: {e}") }),
+        ));
+    }
+    crate::audit::log_event(crate::audit::AuditEvent::DeviceUpdated {
+        device_id: device_id.clone(),
+        actor: claims.sub,
+    });
+    Ok(Json(serde_json::json!({ "updated": device_id })))
+}
+
+/// POST /api/admin/devices/:device_id/restore -- clear revoked tombstone.
+async fn restore_device(
+    State(state): State<AdminState>,
+    Extension(claims): Extension<JwtClaims>,
+    Path(device_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    state.device_registry.restore(&device_id).map_err(map_device_reg_error)?;
+    if let Err(e) = state.device_registry.save(&state.devices_path) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse { error: format!("device registry write failed: {e}") }),
+        ));
+    }
+    crate::audit::log_event(crate::audit::AuditEvent::DeviceRestored {
+        device_id: device_id.clone(),
+        actor: claims.sub,
+    });
+    Ok(Json(serde_json::json!({ "restored": device_id })))
+}
+
+/// POST /api/admin/devices/:device_id/reset-key -- clear public key -> awaiting -> same-id prebound token.
+async fn reset_device_key(
+    State(state): State<AdminState>,
+    Extension(claims): Extension<JwtClaims>,
+    Path(device_id): Path<String>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ErrorResponse>)> {
+    state.device_registry.reset_key(&device_id).map_err(map_device_reg_error)?;
+    if let Err(e) = state.device_registry.save(&state.devices_path) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse { error: format!("device registry write failed: {e}") }),
+        ));
+    }
+    state.signaling.terminate_device(&device_id);
+    crate::audit::log_event(crate::audit::AuditEvent::DeviceKeyReset {
+        device_id: device_id.clone(),
+        actor: claims.sub.clone(),
+    });
+    let token = state
+        .signaling
+        .enrollment
+        .as_ref()
+        .and_then(|enr| {
+            enr.issue(
+                1,
+                crate::enrollment::PREBOUND_TTL_SECS,
+                Some(&device_id),
+                Some("reset-key"),
+            )
+            .ok()
+        })
+        .map(|v| {
+            if let Some(enr) = state.signaling.enrollment.as_ref() {
+                let _ = enr.save(state.signaling.enrollment_path.as_ref());
+                if let Some(t) = v.first() {
+                    crate::audit::log_event(crate::audit::AuditEvent::EnrollmentTokenIssued {
+                        prefix: t.prefix.clone(),
+                        actor: claims.sub.clone(),
+                    });
+                }
+            }
+            v
+        });
+    let (token_plain, prefix, expires_at) = match token.as_ref().and_then(|v| v.first()) {
+        Some(t) => (Some(t.token.clone()), Some(t.prefix.clone()), Some(t.expires_at)),
+        None => (None, None, None),
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "device_id": device_id,
+            "status": "awaiting",
+            "enroll_token": token_plain,
+            "prefix": prefix,
+            "expires_at": expires_at,
+            "note": "one-time pre-bound enrollment token shown this once",
+        })),
+    ))
+}
+
+/// POST /api/admin/devices/:device_id/approve -- path-param form of pending approval.
+async fn approve_device_by_id(
+    State(state): State<AdminState>,
+    Extension(claims): Extension<JwtClaims>,
+    Path(device_id): Path<String>,
+    body: Option<Json<serde_json::Value>>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ErrorResponse>)> {
+    let name = body
+        .and_then(|Json(v)| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
+    approve_pending_impl(state, claims, device_id, name).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IssueEnrollmentRequest {
+    pub count: Option<usize>,
+    pub ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub bound_device_id: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+async fn issue_enrollment_tokens(
+    State(state): State<AdminState>,
+    Extension(claims): Extension<JwtClaims>,
+    axum::Json(req): axum::Json<IssueEnrollmentRequest>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
+    let Some(enr) = state.signaling.enrollment.clone() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse { error: "enrollment registry not configured".into() }),
+        ));
+    };
+    let count = req.count.unwrap_or(1);
+    let ttl = req.ttl_secs.unwrap_or(if req.bound_device_id.is_some() {
+        crate::enrollment::PREBOUND_TTL_SECS
+    } else {
+        crate::enrollment::DEFAULT_TTL_SECS
+    });
+    let issued = enr
+        .issue(count, ttl, req.bound_device_id.as_deref(), req.label.as_deref())
+        .map_err(map_enrollment_error)?;
+    if let Err(e) = enr.save(state.signaling.enrollment_path.as_ref()) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse { error: format!("enrollment write failed: {e}") }),
+        ));
+    }
+    for t in &issued {
+        crate::audit::log_event(crate::audit::AuditEvent::EnrollmentTokenIssued {
+            prefix: t.prefix.clone(),
+            actor: claims.sub.clone(),
+        });
+    }
+    let tokens: Vec<serde_json::Value> = issued
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "prefix": t.prefix,
+                "token": t.token,
+                "expires_at": t.expires_at,
+                "bound_device_id": t.bound_device_id,
+            })
+        })
         .collect();
-    devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
-    Json(serde_json::json!({ "devices": devices, "count": devices.len() }))
+    let csv = crate::enrollment::EnrollmentRegistry::issued_csv(&issued);
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "tokens": tokens,
+            "csv": csv,
+            "count": tokens.len(),
+            "note": "plaintext tokens shown this once only",
+        })),
+    ))
+}
+
+async fn list_enrollment_tokens(State(state): State<AdminState>) -> Json<serde_json::Value> {
+    let tokens = state
+        .signaling
+        .enrollment
+        .as_ref()
+        .map(|e| e.list())
+        .unwrap_or_default();
+    Json(serde_json::json!({ "tokens": tokens, "count": tokens.len() }))
+}
+
+async fn revoke_enrollment_token(
+    State(state): State<AdminState>,
+    Extension(claims): Extension<JwtClaims>,
+    Path(prefix): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    let Some(enr) = state.signaling.enrollment.clone() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse { error: "enrollment registry not configured".into() }),
+        ));
+    };
+    enr.revoke(&prefix).map_err(map_enrollment_error)?;
+    if let Err(e) = enr.save(state.signaling.enrollment_path.as_ref()) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse { error: format!("enrollment write failed: {e}") }),
+        ));
+    }
+    crate::audit::log_event(crate::audit::AuditEvent::EnrollmentTokenRevoked {
+        prefix: prefix.clone(),
+        actor: claims.sub,
+    });
+    Ok(Json(serde_json::json!({ "revoked": prefix })))
+}
+
+fn map_enrollment_error(e: crate::enrollment::EnrollmentError) -> (StatusCode, Json<ErrorResponse>) {
+    let status = match e {
+        crate::enrollment::EnrollmentError::Invalid(_) => StatusCode::BAD_REQUEST,
+        crate::enrollment::EnrollmentError::NotFound => StatusCode::NOT_FOUND,
+        crate::enrollment::EnrollmentError::TokenUsed => StatusCode::CONFLICT,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, Json(ErrorResponse { error: e.message().into() }))
+}
+
+fn map_device_reg_error(e: DeviceRegError) -> (StatusCode, Json<ErrorResponse>) {
+    match e {
+        DeviceRegError::Duplicate => {
+            (StatusCode::CONFLICT, Json(ErrorResponse { error: "device already registered".into() }))
+        }
+        DeviceRegError::Unknown => {
+            (StatusCode::NOT_FOUND, Json(ErrorResponse { error: "device not found".into() }))
+        }
+        DeviceRegError::InvalidSecret(m)
+        | DeviceRegError::InvalidPublicKey(m)
+        | DeviceRegError::InvalidMetadata(m) => {
+            (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: m }))
+        }
+        DeviceRegError::Revoked => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponse { error: "device is revoked (tombstone); restore first".into() }),
+        ),
+    }
 }
 
 /// POST /api/admin/devices -- register a device, returns the secret (plaintext shown exactly once).
@@ -713,6 +991,13 @@ async fn register_device(
                 (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
             }
             DeviceRegError::InvalidPublicKey(msg) => {
+                (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
+            }
+            DeviceRegError::Revoked => (
+                StatusCode::CONFLICT,
+                Json(ErrorResponse { error: "device is revoked (tombstone); restore first".into() }),
+            ),
+            DeviceRegError::InvalidMetadata(msg) => {
                 (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
             }
         })?;
@@ -758,6 +1043,12 @@ async fn revoke_device(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse { error: format!("device registry write failed: {e}") }),
         ));
+    }
+    state.signaling.terminate_device(&device_id);
+    if let Some(enr) = state.signaling.enrollment.as_ref()
+        && enr.revoke_for_device(&device_id) > 0
+    {
+        let _ = enr.save(state.signaling.enrollment_path.as_ref());
     }
     crate::audit::log_event(crate::audit::AuditEvent::DeviceRevoked {
         device_id: device_id.clone(),
@@ -816,8 +1107,13 @@ async fn list_pending_devices(State(state): State<AdminState>) -> Json<serde_jso
             serde_json::json!({
                 "device_id": device_id,
                 "public_key": format!("ed25519:{}", e.vk),
+                "public_key_short": e.vk.chars().take(12).collect::<String>(),
                 "first_seen_ms": e.first_seen_ms,
                 "verified": e.verified,
+                "name": e.name,
+                "note": e.note,
+                "inventory": e.inventory,
+                "first_seen_ip": e.ip,
             })
         })
         .collect();
@@ -840,60 +1136,71 @@ async fn approve_pending_device(
     Extension(claims): Extension<JwtClaims>,
     axum::Json(req): axum::Json<ApproveDeviceRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ErrorResponse>)> {
-    validate_device_id(&req.device_id)?;
-    let entry = state.signaling.pending_devices.remove(&req.device_id).ok_or_else(|| {
+    approve_pending_impl(state, claims, req.device_id, req.name).await
+}
+
+async fn approve_pending_impl(
+    state: AdminState,
+    claims: JwtClaims,
+    device_id: String,
+    name: Option<String>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ErrorResponse>)> {
+    validate_device_id(&device_id)?;
+    let entry = state.signaling.pending_devices.remove(&device_id).ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
             Json(ErrorResponse {
-                error: format!(
-                    "no pending device {} (never reported or already handled)",
-                    req.device_id
-                ),
+                error: format!("no pending device {device_id} (never reported or already handled)"),
             }),
         )
     })?;
-    state.device_registry.enroll_auto(&req.device_id, &entry.vk, req.name.as_deref()).map_err(
+    let final_name = name.clone().or(entry.name.clone());
+    state.device_registry.enroll_auto(&device_id, &entry.vk, final_name.as_deref()).map_err(
         |e| {
-            // Admission failure -> restore pending (do not swallow the device re-report window).
-            state.signaling.pending_devices.insert(&req.device_id, &entry.vk, entry.verified);
-            match e {
-                DeviceRegError::Duplicate => (
-                    StatusCode::CONFLICT,
-                    Json(ErrorResponse {
-                        error: format!("device {} already registered", req.device_id),
-                    }),
-                ),
-                other => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorResponse { error: format!("enroll failed: {other:?}") }),
-                ),
-            }
+            state.signaling.pending_devices.insert_full(
+                &device_id,
+                &entry.vk,
+                entry.verified,
+                entry.name.as_deref(),
+                entry.note.as_deref(),
+                entry.inventory.as_ref(),
+                entry.ip.as_deref(),
+            );
+            map_device_reg_error(e)
         },
     )?;
+    let _ = state.device_registry.apply_reported(
+        &device_id,
+        entry.name.as_deref(),
+        entry.note.as_deref(),
+        entry.inventory.as_ref(),
+        entry.ip.as_deref(),
+    );
+    if let Some(n) = name {
+        let _ = state.device_registry.update_metadata(&device_id, Some(Some(&n)), None, None, None);
+    }
     if let Err(e) = state.device_registry.save(&state.devices_path) {
-        // Disk write failure -> roll back memory + restore pending (single source of truth = disk, same rollback chain as register).
-        tracing::error!("device {} approve: write failed, rolling back: {e}", req.device_id);
-        let _ = state.device_registry.revoke(&req.device_id);
-        state.signaling.pending_devices.insert(&req.device_id, &entry.vk, entry.verified);
+        tracing::error!("device {device_id} approve: write failed, rolling back: {e}");
+        let _ = state.device_registry.revoke(&device_id);
+        state.signaling.pending_devices.insert_full(
+            &device_id,
+            &entry.vk,
+            entry.verified,
+            entry.name.as_deref(),
+            entry.note.as_deref(),
+            entry.inventory.as_ref(),
+            entry.ip.as_deref(),
+        );
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorResponse { error: format!("device registry write failed: {e}") }),
         ));
     }
     crate::audit::log_event(crate::audit::AuditEvent::DeviceRegistered {
-        device_id: req.device_id.clone(),
+        device_id: device_id.clone(),
         actor: claims.sub.clone(),
     });
-    tracing::info!("admin {} approved pending device {}", claims.sub, req.device_id);
-    Ok((
-        StatusCode::CREATED,
-        Json(serde_json::json!({
-            "device_id": req.device_id,
-            "public_key": format!("ed25519:{}", entry.vk),
-            "name": req.name,
-            "note": "admitted; on reconnect (with backoff) the device passes via public-key verification",
-        })),
-    ))
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "approved": device_id }))))
 }
 
 // ── Accounts admin (unified-device-admin) ────────────────────────────────
@@ -1080,6 +1387,7 @@ async fn audit_list(
         "retention": "server lifetime, ring cap 256 (persisted when audit log configured)",
     }))
 }
+
 
 /// GET /api/admin/accounts -- account listing (no password hashes).
 async fn list_accounts(State(state): State<AdminState>) -> Json<serde_json::Value> {

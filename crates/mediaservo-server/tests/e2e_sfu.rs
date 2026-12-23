@@ -70,6 +70,11 @@ async fn e2e_sfu_lifecycle() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -134,6 +139,11 @@ async fn e2e_sfu_lifecycle() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -228,6 +238,11 @@ async fn e2e_sfu_cleanup_on_disconnect() {
         protocol: Some(2),
         client_version: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     })
     .unwrap();
     ws.send(WsMsg::Text(join)).await.unwrap();
@@ -309,6 +324,11 @@ async fn e2e_sfu_consume_pipeline() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -413,6 +433,11 @@ async fn e2e_sfu_consume_pipeline() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -573,6 +598,11 @@ async fn g3_auth_and_join(ws: &mut KeepAliveWs, room: &str, role: PeerRole) {
         protocol: Some(2),
         client_version: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     })
     .unwrap();
     ws.send(WsMsg::Text(join)).await.unwrap();
@@ -666,6 +696,11 @@ async fn e2e_sfu_role_enforcement() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -891,6 +926,11 @@ async fn e2e_sfu_role_enforcement() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -973,6 +1013,11 @@ async fn e2e_sfu_data_domain() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -1328,6 +1373,11 @@ async fn e2e_audio_room_device_identity() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -1368,6 +1418,11 @@ async fn e2e_audio_room_device_identity() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();

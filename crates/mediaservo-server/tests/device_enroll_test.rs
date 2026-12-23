@@ -118,6 +118,11 @@ async fn join_pubkey(ws: &mut Ws, device: Option<&str>, secret: Option<&str>) {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         },
     )
     .await;
@@ -137,7 +142,7 @@ async fn expect_closed(ws: &mut Ws) {
 /// Asserts a DeviceAuthChallenge is received and returns the nonce.
 async fn get_challenge(ws: &mut Ws) -> String {
     match recv(ws).await {
-        SignalingMessage::DeviceAuthChallenge { nonce } => {
+        SignalingMessage::DeviceAuthChallenge { nonce, .. } => {
             assert_eq!(
                 base64::engine::general_purpose::STANDARD.decode(&nonce).unwrap().len(),
                 32,
@@ -350,6 +355,11 @@ async fn credential_shape_violations_rejected_4000() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         },
     )
     .await;
@@ -381,6 +391,11 @@ async fn secret_legacy_path_regression() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         },
     )
     .await;
@@ -400,6 +415,11 @@ async fn secret_legacy_path_regression() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         },
     )
     .await;

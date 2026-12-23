@@ -56,6 +56,11 @@ fn main() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         };
         serde_json::to_string(&msg).unwrap();
     });

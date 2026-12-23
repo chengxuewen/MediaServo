@@ -27,7 +27,7 @@ use base64::Engine as _;
 use mediaservo_common::error::CoreError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
@@ -72,12 +72,63 @@ pub enum DeviceRegError {
     InvalidSecret(String),
     /// enroll-admitted public_key is non-compliant (not a canonical base64(32B) Ed25519 vk).
     InvalidPublicKey(String),
+    /// Revoked tombstone refuses re-enrollment until restored.
+    Revoked,
+    /// Invalid metadata (name/note/labels/inventory).
+    InvalidMetadata(String),
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct RegistryFile {
+    #[serde(default = "default_schema_version")]
+    schema_version: u8,
     #[serde(default)]
     devices: HashMap<String, DeviceEntry>,
+}
+
+impl Default for RegistryFile {
+    fn default() -> Self {
+        Self { schema_version: 1, devices: HashMap::new() }
+    }
+}
+
+fn default_schema_version() -> u8 {
+    1
+}
+
+/// Read-only inventory reported by the device (display/filter only; never auth input).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Inventory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+struct DeviceMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    labels: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory: Option<Inventory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_seen_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -88,9 +139,25 @@ struct DeviceEntry {
     /// Public-key form: "ed25519:<base64 32B vk>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_key: Option<String>,
-    /// Optional display name for the public-key form (auto-admission -> None).
+    /// Optional display name (legacy field; mirrored into metadata).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    labels: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory: Option<Inventory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_seen_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_ip: Option<String>,
 }
 
 /// Registry entry dual form (device-enroll design S5.1).
@@ -106,6 +173,7 @@ pub enum Entry {
 #[derive(Debug)]
 struct RegistryInner {
     devices: HashMap<String, Entry>, // device_id → Secret("sha256:<hex>") | PublicKey{vk,name}
+    meta: HashMap<String, DeviceMeta>,
     /// Fixed comparison target for unknown devices (randomly generated at startup, same length as a real hash, never matches).
     /// review #1: unknown devices must also walk the full sha256 + ct_eq path; response time is indistinguishable.
     dummy_hash: String,
@@ -113,10 +181,17 @@ struct RegistryInner {
 
 impl RegistryInner {
     fn new(devices: HashMap<String, Entry>) -> Self {
-        Self { devices, dummy_hash: new_dummy_hash() }
+        Self { devices, meta: HashMap::new(), dummy_hash: new_dummy_hash() }
+    }
+
+    fn status_of(&self, device_id: &str) -> &str {
+        self.meta.get(device_id).and_then(|m| m.status.as_deref()).unwrap_or("approved")
     }
 
     fn verify(&self, device_id: &str, secret: &str) -> Result<(), DeviceAuthError> {
+        if matches!(self.status_of(device_id), "revoked" | "awaiting") {
+            return Err(DeviceAuthError::Unknown);
+        }
         let known = self.devices.contains_key(device_id);
         // review #1 anti-timing: unknown devices also walk the full sha256 + ct_eq with dummy_hash (no early return).
         // Known/unknown response times are indistinguishable; matching is decided by same-length ct_eq.
@@ -164,40 +239,74 @@ impl DeviceRegistry {
     pub fn from_yaml(content: &str) -> Result<Self, String> {
         let file: RegistryFile =
             serde_yaml::from_str(content).map_err(|e| format!("YAML parse error: {e}"))?;
-        let mut devices = HashMap::new();
-        for (id, entry) in file.devices {
-            let parsed = match (entry.secret_hash, entry.public_key) {
-                (Some(hash), None) => {
-                    if !hash.starts_with("sha256:") {
-                        return Err(format!(
-                            "device {id}: unsupported secret_hash scheme (want sha256:)"
-                        ));
-                    }
-                    if hash.len() != "sha256:".len() + 64 {
-                        return Err(format!("device {id}: malformed sha256 hex length"));
-                    }
-                    Entry::Secret(hash)
-                }
-                (None, Some(pk)) => {
-                    let vk = pk.strip_prefix("ed25519:").ok_or_else(|| {
-                        format!("device {id}: unsupported public_key scheme (want ed25519:)")
-                    })?;
-                    decode_vk(vk)
-                        .map_err(|e| format!("device {id}: malformed public_key ({e})"))?;
-                    Entry::PublicKey { vk: vk.to_string(), name: entry.name }
-                }
-                (Some(_), Some(_)) => {
-                    return Err(format!(
-                        "device {id}: entry carries both secret_hash and public_key (exactly one form allowed)"
-                    ));
-                }
-                (None, None) => {
-                    return Err(format!("device {id}: entry must carry secret_hash or public_key"));
-                }
-            };
-            devices.insert(id, parsed);
+        if file.schema_version != 1 {
+            return Err(format!("unsupported schema_version {} (want 1)", file.schema_version));
         }
-        Ok(Self { inner: RwLock::new(RegistryInner::new(devices)) })
+        let mut devices = HashMap::new();
+        let mut meta = HashMap::new();
+        for (id, entry) in file.devices {
+            let status = entry.status.clone().unwrap_or_else(|| "approved".into());
+            if !matches!(status.as_str(), "approved" | "awaiting" | "revoked") {
+                return Err(format!("device {id}: invalid status {status:?}"));
+            }
+            if let Some(name) = &entry.name {
+                validate_name(name).map_err(|e| format!("device {id}: {e}"))?;
+            }
+            if let Some(note) = &entry.note {
+                validate_note(note).map_err(|e| format!("device {id}: {e}"))?;
+            }
+            validate_labels(&entry.labels).map_err(|e| format!("device {id}: {e}"))?;
+            if let Some(inv) = &entry.inventory {
+                validate_inventory(inv).map_err(|e| format!("device {id}: {e}"))?;
+            }
+            let has_secret = entry.secret_hash.is_some();
+            let has_pub = entry.public_key.is_some();
+            if has_secret && has_pub {
+                return Err(format!(
+                    "device {id}: entry carries both secret_hash and public_key (exactly one form allowed)"
+                ));
+            }
+            let parsed = if let Some(hash) = entry.secret_hash.clone() {
+                if !hash.starts_with("sha256:") {
+                    return Err(format!("device {id}: unsupported secret_hash scheme (want sha256:)"));
+                }
+                if hash.len() != "sha256:".len() + 64 {
+                    return Err(format!("device {id}: malformed sha256 hex length"));
+                }
+                Some(Entry::Secret(hash))
+            } else if let Some(pk) = entry.public_key.clone() {
+                let vk = pk
+                    .strip_prefix("ed25519:")
+                    .ok_or_else(|| format!("device {id}: unsupported public_key scheme (want ed25519:)"))?;
+                decode_vk(vk).map_err(|e| format!("device {id}: malformed public_key ({e})"))?;
+                Some(Entry::PublicKey { vk: vk.to_string(), name: entry.name.clone() })
+            } else if matches!(status.as_str(), "awaiting" | "revoked") {
+                None
+            } else {
+                return Err(format!("device {id}: entry must carry secret_hash or public_key"));
+            };
+            if let Some(e) = parsed {
+                devices.insert(id.clone(), e);
+            }
+            let name_source = entry.name_source.or_else(|| entry.name.as_ref().map(|_| "manual".into()));
+            meta.insert(
+                id,
+                DeviceMeta {
+                    name: entry.name,
+                    note: entry.note,
+                    labels: entry.labels,
+                    name_source,
+                    note_source: entry.note_source,
+                    status: Some(status),
+                    inventory: entry.inventory,
+                    first_seen_ms: entry.first_seen_ms,
+                    last_ip: entry.last_ip,
+                },
+            );
+        }
+        let mut inner = RegistryInner::new(devices);
+        inner.meta = meta;
+        Ok(Self { inner: RwLock::new(inner) })
     }
 
     /// Standard lock-poison recovery: unpoisoned read lock; on poison take the consistent value left by the writer.
@@ -229,57 +338,54 @@ impl DeviceRegistry {
     /// Serialize to YAML file content (inverse of from_yaml format, stable round-trip).
     fn to_yaml(&self) -> Result<String, CoreError> {
         let inner = self.lock_read();
-        let file = RegistryFile {
-            devices: inner
-                .devices
-                .iter()
-                .map(|(id, entry)| {
-                    let fe = match entry {
-                        Entry::Secret(hash) => DeviceEntry {
-                            secret_hash: Some(hash.clone()),
-                            public_key: None,
-                            name: None,
-                        },
-                        Entry::PublicKey { vk, name } => DeviceEntry {
-                            secret_hash: None,
-                            public_key: Some(format!("ed25519:{vk}")),
-                            name: name.clone(),
-                        },
-                    };
-                    (id.clone(), fe)
-                })
-                .collect(),
-        };
+        let mut ids: Vec<String> = inner.devices.keys().cloned().collect();
+        for id in inner.meta.keys() {
+            if !inner.devices.contains_key(id) {
+                ids.push(id.clone());
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        let mut map = HashMap::new();
+        for id in ids {
+            let entry = inner.devices.get(&id);
+            let meta = inner.meta.get(&id).cloned().unwrap_or_default();
+            let (secret_hash, public_key) = match entry {
+                Some(Entry::Secret(h)) => (Some(h.clone()), None),
+                Some(Entry::PublicKey { vk, .. }) => (None, Some(format!("ed25519:{vk}"))),
+                None => (None, None),
+            };
+            map.insert(
+                id,
+                DeviceEntry {
+                    secret_hash,
+                    public_key,
+                    name: meta.name,
+                    note: meta.note,
+                    labels: meta.labels,
+                    name_source: meta.name_source,
+                    note_source: meta.note_source,
+                    status: meta.status.or_else(|| Some("approved".into())),
+                    inventory: meta.inventory,
+                    first_seen_ms: meta.first_seen_ms,
+                    last_ip: meta.last_ip,
+                },
+            );
+        }
+        let file = RegistryFile { schema_version: 1, devices: map };
         serde_yaml::to_string(&file)
             .map_err(|e| CoreError::ConfigParse(format!("devices serialize: {e}")))
     }
 
-    /// Atomic write-back of devices.yaml (temp + fsync + rename).
-    /// **Memory unchanged**: Ok only when serialization and disk write both succeed; on failure clean up temp and return Err.
-    /// The caller (admin API layer) owns the right to call this -- the write path is low-frequency with a short critical section.
+    /// Atomic write-back of devices.yaml (0600, symlink refusal; memory unchanged on failure).
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
         let path = path.as_ref();
         let yaml = self.to_yaml()?;
-        let tmp = path.with_extension("yaml.tmp");
-        let res = (|| -> std::io::Result<()> {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(yaml.as_bytes())?;
-            f.sync_all()?;
-            drop(f);
-            std::fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        match res {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp); // clean up residue (the success path leaves no tmp)
-                Err(CoreError::ConfigParse(format!(
-                    "devices file {}: write failed: {e}",
-                    path.display()
-                )))
-            }
-        }
+        crate::secure_fs::secure_write(path, yaml.as_bytes()).map_err(|e| {
+            CoreError::ConfigParse(format!("devices file {}: write failed: {e}", path.display()))
+        })
     }
+
     /// sha256(device_id + ":" + device_secret), hex encoded, `sha256:` prefix.
     /// Register a new device: generates a random secret by default.
     /// Returns `(secret_hash, secret)` -- the secret is the **one and only plaintext**, the caller hands it over;
@@ -320,11 +426,182 @@ impl DeviceRegistry {
         Ok((hash, secret))
     }
 
-    /// Revoke a device: remove from the registry (memory). The next access auth is Unknown -> 4010.
-    /// Existing online connections are unaffected (auth happens only at access time) -- operational semantics in the proposal.
+    /// Revoke a device: set revoked tombstone (keeps key metadata for restore; all auth rejects).
     pub fn revoke(&self, device_id: &str) -> Result<(), DeviceRegError> {
         let mut inner = self.lock_write();
-        inner.devices.remove(device_id).map(|_| ()).ok_or(DeviceRegError::Unknown)
+        if !inner.devices.contains_key(device_id) && !inner.meta.contains_key(device_id) {
+            return Err(DeviceRegError::Unknown);
+        }
+        let meta = inner.meta.entry(device_id.to_string()).or_default();
+        meta.status = Some("revoked".into());
+        Ok(())
+    }
+
+    /// Restore a revoked device (clears tombstone; key remains as before).
+    pub fn restore(&self, device_id: &str) -> Result<(), DeviceRegError> {
+        let mut inner = self.lock_write();
+        let Some(meta) = inner.meta.get_mut(device_id) else {
+            return Err(DeviceRegError::Unknown);
+        };
+        if meta.status.as_deref() != Some("revoked") {
+            return Err(DeviceRegError::InvalidMetadata("device is not revoked".into()));
+        }
+        meta.status = Some("approved".into());
+        Ok(())
+    }
+
+    /// Reset device key: clear public key, mark awaiting, same device_id; old key invalid immediately.
+    pub fn reset_key(&self, device_id: &str) -> Result<(), DeviceRegError> {
+        let mut inner = self.lock_write();
+        let exists = inner.devices.contains_key(device_id) || inner.meta.contains_key(device_id);
+        if !exists {
+            return Err(DeviceRegError::Unknown);
+        }
+        inner.devices.remove(device_id);
+        let meta = inner.meta.entry(device_id.to_string()).or_default();
+        if meta.status.as_deref() == Some("revoked") {
+            return Err(DeviceRegError::Revoked);
+        }
+        meta.status = Some("awaiting".into());
+        Ok(())
+    }
+
+    /// List all devices (unified management view; no secret hashes).
+    pub fn list_views(&self) -> Vec<DeviceView> {
+        let inner = self.lock_read();
+        let mut ids: Vec<String> = inner.devices.keys().cloned().collect();
+        for id in inner.meta.keys() {
+            if !inner.devices.contains_key(id) {
+                ids.push(id.clone());
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        ids.into_iter()
+            .map(|id| {
+                let meta = inner.meta.get(&id).cloned().unwrap_or_default();
+                let public_key = match inner.devices.get(&id) {
+                    Some(Entry::PublicKey { vk, .. }) => Some(format!("ed25519:{vk}")),
+                    _ => None,
+                };
+                DeviceView {
+                    device_id: id,
+                    public_key,
+                    status: meta.status.unwrap_or_else(|| "approved".into()),
+                    name: meta.name,
+                    note: meta.note,
+                    labels: meta.labels,
+                    name_source: meta.name_source,
+                    note_source: meta.note_source,
+                    inventory: meta.inventory,
+                    first_seen_ms: meta.first_seen_ms,
+                    last_ip: meta.last_ip,
+                }
+            })
+            .collect()
+    }
+
+    pub fn meta_of(&self, device_id: &str) -> Option<DeviceMeta> {
+        self.lock_read().meta.get(device_id).cloned()
+    }
+
+    pub fn status_of(&self, device_id: &str) -> String {
+        self.lock_read().status_of(device_id).to_string()
+    }
+
+    /// Update editable metadata (name/note/labels/inventory); labels replace atomically.
+    pub fn update_metadata(
+        &self,
+        device_id: &str,
+        name: Option<Option<&str>>,
+        note: Option<Option<&str>>,
+        labels: Option<&BTreeMap<String, String>>,
+        inventory: Option<Option<&Inventory>>,
+    ) -> Result<(), DeviceRegError> {
+        if let Some(Some(n)) = name {
+            validate_name(n).map_err(DeviceRegError::InvalidMetadata)?;
+        }
+        if let Some(Some(n)) = note {
+            validate_note(n).map_err(DeviceRegError::InvalidMetadata)?;
+        }
+        if let Some(l) = labels {
+            validate_labels(l).map_err(DeviceRegError::InvalidMetadata)?;
+        }
+        if let Some(Some(inv)) = inventory {
+            validate_inventory(inv).map_err(DeviceRegError::InvalidMetadata)?;
+        }
+        let mut inner = self.lock_write();
+        if !inner.devices.contains_key(device_id) && !inner.meta.contains_key(device_id) {
+            return Err(DeviceRegError::Unknown);
+        }
+        let meta = inner.meta.entry(device_id.to_string()).or_default();
+        if let Some(n) = name {
+            meta.name = n.map(str::to_string);
+            meta.name_source = n.map(|_| "manual".to_string());
+        }
+        if let Some(n) = note {
+            meta.note = n.map(str::to_string);
+            meta.note_source = n.map(|_| "manual".to_string());
+        }
+        if let Some(l) = labels {
+            meta.labels = l.clone();
+        }
+        if let Some(inv) = inventory {
+            meta.inventory = inv.cloned();
+        }
+        let updated_name = meta.name.clone();
+        if let Some(Entry::PublicKey { name: entry_name, .. }) = inner.devices.get_mut(device_id) {
+            *entry_name = updated_name;
+        }
+        Ok(())
+    }
+
+    /// Record self-reported metadata without overwriting manual values (priority manual > device > hostname).
+    pub fn apply_reported(
+        &self,
+        device_id: &str,
+        name: Option<&str>,
+        note: Option<&str>,
+        inventory: Option<&Inventory>,
+        ip: Option<&str>,
+    ) -> Result<(), DeviceRegError> {
+        if let Some(n) = name {
+            validate_name(n).map_err(DeviceRegError::InvalidMetadata)?;
+        }
+        if let Some(n) = note {
+            validate_note(n).map_err(DeviceRegError::InvalidMetadata)?;
+        }
+        if let Some(inv) = inventory {
+            validate_inventory(inv).map_err(DeviceRegError::InvalidMetadata)?;
+        }
+        let mut inner = self.lock_write();
+        let meta = inner.meta.entry(device_id.to_string()).or_default();
+        if meta.first_seen_ms.is_none() {
+            meta.first_seen_ms = Some(now_ms());
+        }
+        if let Some(ip) = ip {
+            meta.last_ip = Some(ip.to_string());
+        }
+        if let Some(n) = name
+            && matches!(meta.name_source.as_deref(), None | Some("device") | Some("hostname"))
+        {
+            meta.name = Some(n.to_string());
+            meta.name_source = Some("device".into());
+        }
+        if let Some(n) = note
+            && matches!(meta.note_source.as_deref(), None | Some("device"))
+        {
+            meta.note = Some(n.to_string());
+            meta.note_source = Some("device".into());
+        }
+        if let Some(inv) = inventory {
+            meta.inventory = Some(inv.clone());
+        }
+        let updated_name = meta.name.clone();
+        if let Some(Entry::PublicKey { name: entry_name, .. }) = inner.devices.get_mut(device_id) {
+            *entry_name = updated_name;
+        }
+        Ok(())
     }
 
     /// Reset a device secret: the old secret is invalidated immediately; returns the new secret (one-time plaintext).
@@ -357,12 +634,35 @@ impl DeviceRegistry {
         room_id: &str,
         sig_b64: &str,
     ) -> Result<(), DeviceAuthError> {
+        if matches!(self.status_of(device_id).as_str(), "revoked" | "awaiting") {
+            return Err(DeviceAuthError::Unknown);
+        }
         let vk = match self.entry_of(device_id) {
             Some(Entry::PublicKey { vk, .. }) => vk,
             Some(Entry::Secret(_)) => return Err(DeviceAuthError::BadSecret),
             None => return Err(DeviceAuthError::Unknown),
         };
         verify_signature(&vk, nonce_b64, device_id, room_id, sig_b64)
+    }
+
+    /// Device auth v2 verification (domain separator + length-prefixed server_audience).
+    pub fn verify_pubkey_v2(
+        &self,
+        device_id: &str,
+        nonce_b64: &str,
+        room_id: &str,
+        server_audience: &str,
+        sig_b64: &str,
+    ) -> Result<(), DeviceAuthError> {
+        if matches!(self.status_of(device_id).as_str(), "revoked" | "awaiting") {
+            return Err(DeviceAuthError::Unknown);
+        }
+        let vk = match self.entry_of(device_id) {
+            Some(Entry::PublicKey { vk, .. }) => vk,
+            Some(Entry::Secret(_)) => return Err(DeviceAuthError::BadSecret),
+            None => return Err(DeviceAuthError::Unknown),
+        };
+        verify_signature_v2(&vk, nonce_b64, device_id, room_id, server_audience, sig_b64)
     }
 
     /// Admit after verify passes (enroll_auto = shared entry for manual admin approve and auto mode): enters an
@@ -377,14 +677,29 @@ impl DeviceRegistry {
         decode_vk(vk_b64).map_err(|e| {
             DeviceRegError::InvalidPublicKey(format!("public_key not canonical: {e}"))
         })?;
+        if let Some(n) = name {
+            validate_name(n).map_err(DeviceRegError::InvalidMetadata)?;
+        }
         let mut inner = self.lock_write();
-        if inner.devices.contains_key(device_id) {
+        if inner.status_of(device_id) == "revoked" {
+            return Err(DeviceRegError::Revoked);
+        }
+        let awaiting = inner.status_of(device_id) == "awaiting";
+        if inner.devices.contains_key(device_id) && !awaiting {
             return Err(DeviceRegError::Duplicate);
         }
+        let meta_name = inner.meta.get(device_id).and_then(|m| m.name.clone());
+        let final_name = name.map(str::to_string).or(meta_name);
         inner.devices.insert(
             device_id.to_string(),
-            Entry::PublicKey { vk: vk_b64.to_string(), name: name.map(str::to_string) },
+            Entry::PublicKey { vk: vk_b64.to_string(), name: final_name.clone() },
         );
+        let meta = inner.meta.entry(device_id.to_string()).or_default();
+        meta.status = Some("approved".into());
+        if final_name.is_some() && meta.name.is_none() {
+            meta.name = final_name;
+            meta.name_source = Some("manual".into());
+        }
         Ok(())
     }
 }
@@ -448,6 +763,115 @@ pub fn verify_signature(
         .map_err(|_| DeviceAuthError::BadSecret)
 }
 
+/// Unified device list view (admin API; never exposes secret hashes).
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceView {
+    pub device_id: String,
+    pub public_key: Option<String>,
+    pub status: String,
+    pub name: Option<String>,
+    pub note: Option<String>,
+    pub labels: BTreeMap<String, String>,
+    pub name_source: Option<String>,
+    pub note_source: Option<String>,
+    pub inventory: Option<Inventory>,
+    pub first_seen_ms: Option<u64>,
+    pub last_ip: Option<String>,
+}
+
+fn validate_name(name: &str) -> Result<(), String> {
+    let n = name.chars().count();
+    if !(1..=32).contains(&n) || name.chars().any(char::is_control) {
+        return Err("name must be 1-32 chars without control characters".into());
+    }
+    Ok(())
+}
+
+fn validate_note(note: &str) -> Result<(), String> {
+    if note.chars().count() > 500 || note.chars().any(char::is_control) {
+        return Err("note must be 0-500 chars without control characters".into());
+    }
+    Ok(())
+}
+
+fn validate_labels(labels: &BTreeMap<String, String>) -> Result<(), String> {
+    if labels.len() > 16 {
+        return Err("labels: at most 16 entries".into());
+    }
+    let mut total = 0usize;
+    for (k, v) in labels {
+        if k.is_empty()
+            || k.len() > 32
+            || !k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-')
+        {
+            return Err("labels: keys must be 1-32 chars [a-z0-9._-]".into());
+        }
+        if v.len() > 64 || v.chars().any(char::is_control) {
+            return Err("labels: values <=64 chars without control chars".into());
+        }
+        total += k.len() + v.len();
+    }
+    if total > 1024 {
+        return Err("labels: total size must be <=1024 bytes".into());
+    }
+    Ok(())
+}
+
+fn validate_inventory(inv: &Inventory) -> Result<(), String> {
+    for (label, s) in [("serial", &inv.serial), ("model", &inv.model), ("os", &inv.os)] {
+        if let Some(v) = s
+            && (v.len() > 128 || v.chars().any(char::is_control))
+        {
+            return Err(format!("inventory.{label}: <=128 chars without control chars"));
+        }
+    }
+    if inv.macs.len() > 16 || inv.macs.iter().any(|m| m.is_empty() || m.len() > 32 || m.chars().any(char::is_control)) {
+        return Err("inventory.macs: at most 16 entries, each <=32 chars".into());
+    }
+    Ok(())
+}
+
+/// Device auth v2 payload: ms-device-auth-v2\0 ‖ nonce(32B) ‖ u16be(len(device_id)) ‖ device_id
+/// ‖ u16be(len(room_id)) ‖ room_id ‖ u16be(len(server_audience)) ‖ server_audience.
+pub fn device_auth_v2_payload(
+    nonce: &[u8],
+    device_id: &str,
+    room_id: &str,
+    server_audience: &str,
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(64 + device_id.len() + room_id.len() + server_audience.len());
+    msg.extend_from_slice(b"ms-device-auth-v2\0");
+    msg.extend_from_slice(nonce);
+    for part in [device_id, room_id, server_audience] {
+        let len = part.len().min(u16::MAX as usize) as u16;
+        msg.extend_from_slice(&len.to_be_bytes());
+        msg.extend_from_slice(&part.as_bytes()[..len as usize]);
+    }
+    msg
+}
+
+pub fn verify_signature_v2(
+    vk_b64: &str,
+    nonce_b64: &str,
+    device_id: &str,
+    room_id: &str,
+    server_audience: &str,
+    sig_b64: &str,
+) -> Result<(), DeviceAuthError> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let vk_arr = decode_vk(vk_b64).map_err(|_| DeviceAuthError::BadSecret)?;
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&vk_arr).map_err(|_| DeviceAuthError::BadSecret)?;
+    let nonce = b64.decode(nonce_b64).map_err(|_| DeviceAuthError::BadSecret)?;
+    if nonce.len() != 32 {
+        return Err(DeviceAuthError::BadSecret);
+    }
+    let sig_bytes = b64.decode(sig_b64).map_err(|_| DeviceAuthError::BadSecret)?;
+    let sig_arr: [u8; 64] = sig_bytes.as_slice().try_into().map_err(|_| DeviceAuthError::BadSecret)?;
+    let msg = device_auth_v2_payload(&nonce, device_id, room_id, server_audience);
+    vk.verify_strict(&msg, &ed25519_dalek::Signature::from_bytes(&sig_arr))
+        .map_err(|_| DeviceAuthError::BadSecret)
+}
+
 /// Pending entry (design S5.1; D-E5 memory-only, not persisted -- cleared on restart, devices re-report naturally on reconnect).
 #[derive(Debug, Clone)]
 pub struct PendingEntry {
@@ -456,6 +880,10 @@ pub struct PendingEntry {
     pub first_seen_ms: u64,
     /// Whether verification has passed (currently the only write point is after verify succeeds -> always true; the field keeps a pending semantic surface).
     pub verified: bool,
+    pub name: Option<String>,
+    pub note: Option<String>,
+    pub inventory: Option<Inventory>,
+    pub ip: Option<String>,
 }
 
 /// Manual-mode pending table: the wait queue while an unknown pubkey has passed verification but no admin approve yet.
@@ -468,7 +896,29 @@ pub struct PendingTable {
 impl PendingTable {
     /// Register/overwrite (verified is decided by the caller -- currently the only call site passes true after verify succeeds).
     pub fn insert(&self, device_id: &str, vk: &str, verified: bool) {
-        let entry = PendingEntry { vk: vk.to_string(), first_seen_ms: now_ms(), verified };
+        self.insert_full(device_id, vk, verified, None, None, None, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_full(
+        &self,
+        device_id: &str,
+        vk: &str,
+        verified: bool,
+        name: Option<&str>,
+        note: Option<&str>,
+        inventory: Option<&Inventory>,
+        ip: Option<&str>,
+    ) {
+        let entry = PendingEntry {
+            vk: vk.to_string(),
+            first_seen_ms: now_ms(),
+            verified,
+            name: name.map(str::to_string),
+            note: note.map(str::to_string),
+            inventory: inventory.cloned(),
+            ip: ip.map(str::to_string),
+        };
         let prev = self.inner.insert(device_id.to_string(), entry);
         if let Some(prev) = prev
             && prev.vk != vk
@@ -1023,5 +1473,86 @@ mod tests {
             authenticate(&reg, Some("ms-ghost"), Some("x")),
             Some(Err(DeviceAuthError::Unknown))
         );
+    }
+}
+
+#[cfg(test)]
+mod m2_tests {
+    use super::*;
+    use ed25519_dalek::Signer;
+
+    #[test]
+    fn v2_payload_domain_and_length_prefix_are_frozen() {
+        let nonce = [7u8; 32];
+        let p = device_auth_v2_payload(&nonce, "ms-car1", "room-1", "srv:9800");
+        assert!(p.starts_with(b"ms-device-auth-v2\0"));
+        let mut off = b"ms-device-auth-v2\0".len() + 32;
+        for part in ["ms-car1", "room-1", "srv:9800"] {
+            let len = u16::from_be_bytes([p[off], p[off + 1]]) as usize;
+            assert_eq!(&p[off + 2..off + 2 + len], part.as_bytes());
+            off += 2 + len;
+        }
+        assert_eq!(off, p.len());
+    }
+
+    #[test]
+    fn v2_signature_verifies_and_rejects_cross_audience() {
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let vk = base64::engine::general_purpose::STANDARD.encode(signing.verifying_key().to_bytes());
+        let nonce = [5u8; 32];
+        let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce);
+        let msg = device_auth_v2_payload(&nonce, "ms-car1", "room-1", "srv-a");
+        let sig = base64::engine::general_purpose::STANDARD.encode(signing.sign(&msg).to_bytes());
+        assert!(verify_signature_v2(&vk, &nonce_b64, "ms-car1", "room-1", "srv-a", &sig).is_ok());
+        assert!(verify_signature_v2(&vk, &nonce_b64, "ms-car1", "room-1", "srv-b", &sig).is_err());
+        assert!(verify_signature_v2(&vk, &nonce_b64, "ms-car2", "room-1", "srv-a", &sig).is_err());
+    }
+
+    #[test]
+    fn metadata_validation_tombstone_restore_reset_key() {
+        let reg = DeviceRegistry::empty();
+        let vk = base64::engine::general_purpose::STANDARD.encode([3u8; 32]);
+        reg.enroll_auto("ms-d1", &vk, None).unwrap();
+        assert!(reg.update_metadata("ms-d1", Some(Some("")), None, None, None).is_err());
+        assert!(reg.update_metadata("ms-d1", Some(Some("bad\nname")), None, None, None).is_err());
+        let mut labels = BTreeMap::new();
+        labels.insert("Zone".into(), "x".into());
+        assert!(reg.update_metadata("ms-d1", None, None, Some(&labels), None).is_err());
+        labels.clear();
+        labels.insert("zone".into(), "rack-a".into());
+        reg.update_metadata("ms-d1", Some(Some("car-1")), Some(Some("front")), Some(&labels), None)
+            .unwrap();
+        let v = reg.list_views();
+        assert_eq!(v[0].name.as_deref(), Some("car-1"));
+        assert_eq!(v[0].name_source.as_deref(), Some("manual"));
+        // self-report must not overwrite manual name
+        reg.apply_reported("ms-d1", Some("other"), None, None, Some("10.0.0.5")).unwrap();
+        assert_eq!(reg.list_views()[0].name.as_deref(), Some("car-1"));
+        // revoked tombstone rejects auth and enroll, restore clears it
+        reg.revoke("ms-d1").unwrap();
+        assert_eq!(reg.verify_pubkey("ms-d1", "x", "r", "s"), Err(DeviceAuthError::Unknown));
+        assert_eq!(reg.enroll_auto("ms-d1", &vk, None), Err(DeviceRegError::Revoked));
+        reg.restore("ms-d1").unwrap();
+        assert_eq!(reg.status_of("ms-d1"), "approved");
+        // reset-key clears key -> awaiting, same id
+        reg.reset_key("ms-d1").unwrap();
+        assert_eq!(reg.status_of("ms-d1"), "awaiting");
+        assert!(reg.entry_of("ms-d1").is_none());
+        assert_eq!(reg.enroll_auto("ms-d1", &vk, None), Ok(()));
+        assert_eq!(reg.status_of("ms-d1"), "approved");
+    }
+
+    #[test]
+    fn schema_version_reject_and_secure_save() {
+        assert!(DeviceRegistry::from_yaml("schema_version: 2\ndevices: {}\n").is_err());
+        let reg = DeviceRegistry::empty();
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[4u8; 32]);
+        let vk = base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().to_bytes());
+        reg.enroll_auto("ms-d2", &vk, None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.yaml");
+        reg.save(&path).unwrap();
+        let loaded = DeviceRegistry::load(&path).unwrap();
+        assert_eq!(loaded.list_views().len(), 1);
     }
 }

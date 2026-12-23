@@ -68,6 +68,10 @@ pub struct ServerConfig {
     #[serde(default)]
     pub jwt_signing_keys: Vec<JwtSigningKey>,
 
+    /// Stable server audience included in device auth v2 signatures (defaults to listen host:port).
+    #[serde(default)]
+    pub server_audience: Option<String>,
+
     /// Rate limit (requests per second per connection).
     #[serde(default = "default_rate_limit")]
     pub rate_limit: u32,
@@ -196,6 +200,7 @@ impl Default for ServerConfig {
             admin_jwt_secret: None,
             auth: AuthConfig::default(),
             jwt_signing_keys: Vec::new(),
+            server_audience: None,
             rate_limit: default_rate_limit(),
             ws_max_message_size: default_ws_max_message_size(),
             consumer_limit_per_stream: default_consumer_limit_per_stream(),

@@ -194,6 +194,11 @@ fn protocol_roundtrip_room_join() {
         protocol: None,
         client_version: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     };
     let json = serde_json::to_string(&msg).unwrap();
     let parsed: SignalingMessage = serde_json::from_str(&json).unwrap();

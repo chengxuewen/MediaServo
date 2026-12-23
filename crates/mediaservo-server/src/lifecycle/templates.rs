@@ -173,6 +173,9 @@ admin_jwt_secret: "__JWT__"
 #   cert_path: "/etc/certs/server.crt"
 #   key_path: "/etc/certs/server.key"
 
+# Device auth v2 stable audience (defaults to listen host:port; change only with fleet plan):
+# server_audience: "mediaservo"
+
 # Registry relative paths resolve relative to this file's directory (main.rs resolve_path).
 # Management plane: /api/admin/devices* /api/admin/accounts* hot effect (C33); manual edits + restart forbidden.
 devices_file: "devices.yaml"

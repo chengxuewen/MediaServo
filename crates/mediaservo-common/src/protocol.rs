@@ -72,6 +72,19 @@ pub struct PeerPresence {
     pub device_id: Option<String>,
 }
 
+/// Read-only device inventory carried additively in RoomJoin (display/filter only; never auth input).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DeviceInventory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macs: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SignalingMessage {
@@ -92,6 +105,16 @@ pub enum SignalingMessage {
         /// absent = the legacy secret/PSK path, byte-identical; old servers ignore unknown fields = no degradation.
         #[serde(skip_serializing_if = "Option::is_none")]
         device_pubkey: Option<String>,
+        /// M2 additive self-reported display metadata (never used for auth/registration routing).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inventory: Option<DeviceInventory>,
+        /// M2 one-time enrollment token (`prefix.secret`) for first-time public-key enrollment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enroll_token: Option<String>,
         /// S0 protocol negotiation (additive): absent = v1 (wire byte-identical before 2026-09-14;
         /// old server / old host are mutually unaware - no upgrade ordering constraint). Server joins the session with min(claim, max).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -497,7 +520,17 @@ pub enum SignalingMessage {
 
     /// device-enroll §2 (server -> host): signature challenge. nonce = base64 32B random (OsRng);
     /// at most once per connection, and only for RoomJoins carrying device_pubkey (never for the secret shape / PSK path).
-    DeviceAuthChallenge { nonce: String },
+    DeviceAuthChallenge {
+        nonce: String,
+        #[serde(default)]
+        auth_version: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        server_audience: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        challenge_id: Option<String>,
+    },
 
     /// device-enroll §2 (host -> server): challenge response.
     /// Byte contract: sig = base64( Ed25519::sign( nonce_raw(32B) ‖ device_id ‖ room_id ) );
@@ -933,6 +966,10 @@ mod tests {
             protocol: None,
             client_version: None,
             resume: None,
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"room_join""#));
@@ -955,6 +992,10 @@ mod tests {
             protocol: None,
             client_version: None,
             resume: None,
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"room_join""#));
@@ -996,6 +1037,10 @@ mod tests {
             protocol: None,
             client_version: None,
             resume: None,
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""device_pubkey":"A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=""#));
@@ -1027,6 +1072,10 @@ mod tests {
             protocol: None,
             client_version: None,
             resume: None,
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(!json.contains("device_pubkey"));
@@ -1048,6 +1097,10 @@ mod tests {
             (
                 SignalingMessage::DeviceAuthChallenge {
                     nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                    auth_version: 2,
+                    server_audience: "mediaservo".into(),
+                    expires_at_ms: None,
+                    challenge_id: None,
                 },
                 r#""type":"device_auth_challenge""#,
             ),

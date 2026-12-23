@@ -37,6 +37,8 @@ fn gw_cfg(remote: SocketAddr) -> GatewayConfig {
             base_delay: Duration::from_millis(30),
             max_delay: Duration::from_millis(200),
         },
+        device_name: None,
+        device_note: None,
     }
 }
 
@@ -88,6 +90,11 @@ async fn child_join(port: u16, room: &str, protocol: u32) -> WsClient {
                 peer_role: PeerRole::Host,
                 stream_id: None,
                 resume: None,
+            
+                device_name: None,
+                device_note: None,
+                inventory: None,
+                enroll_token: None,
             },
         )))
         .await

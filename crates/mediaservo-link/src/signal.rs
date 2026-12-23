@@ -104,6 +104,12 @@ pub struct SignalClient {
     /// Some = the next connect's RoomJoin carries resume (only v3 is accepted by the server);
     /// take-and-burn (never reused after consume or failure - replay protection is the server-side burn).
     resume_ticket: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// M2: one-time enrollment token sent in RoomJoin (never logged).
+    enroll_token: Option<String>,
+    /// M2 self-reported display metadata (additive RoomJoin fields).
+    device_name: Option<String>,
+    device_note: Option<String>,
+    inventory: Option<mediaservo_common::protocol::DeviceInventory>,
 }
 
 /// Device credential (identity.json format + RoomJoin wire carrier, G4/D-H13).
@@ -177,6 +183,28 @@ impl DeviceIdentity {
         msg.extend_from_slice(room_id.as_bytes());
         base64::engine::general_purpose::STANDARD.encode(self.signing.sign(&msg).to_bytes())
     }
+
+    /// M2 v2 domain-separated signature: ms-device-auth-v2\0 || nonce32 ||
+    /// u16be(len(device_id)) || device_id || u16be(len(room_id)) || room_id ||
+    /// u16be(len(server_audience)) || server_audience.
+    pub fn sign_device_auth_v2(
+        &self,
+        nonce_raw: &[u8],
+        room_id: &str,
+        server_audience: &str,
+    ) -> String {
+        let mut msg = Vec::with_capacity(
+            64 + nonce_raw.len() + self.device_id.len() + room_id.len() + server_audience.len(),
+        );
+        msg.extend_from_slice(b"ms-device-auth-v2\0");
+        msg.extend_from_slice(nonce_raw);
+        for part in [self.device_id.as_str(), room_id, server_audience] {
+            let len = part.len().min(u16::MAX as usize) as u16;
+            msg.extend_from_slice(&len.to_be_bytes());
+            msg.extend_from_slice(&part.as_bytes()[..len as usize]);
+        }
+        base64::engine::general_purpose::STANDARD.encode(self.signing.sign(&msg).to_bytes())
+    }
 }
 
 impl std::fmt::Debug for DeviceIdentity {
@@ -202,7 +230,29 @@ impl SignalClient {
             identity: None,
             jwt: None,
             resume_ticket: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            enroll_token: None,
+            device_name: None,
+            device_note: None,
+            inventory: None,
         }
+    }
+
+    /// Attach the one-time enrollment token for M2 first-time enrollment.
+    pub fn with_enroll_token(mut self, token: Option<String>) -> Self {
+        self.enroll_token = token;
+        self
+    }
+    /// Attach self-reported display metadata (additive; never auth input).
+    pub fn with_device_meta(
+        mut self,
+        device_name: Option<String>,
+        device_note: Option<String>,
+        inventory: Option<mediaservo_common::protocol::DeviceInventory>,
+    ) -> Self {
+        self.device_name = device_name;
+        self.device_note = device_note;
+        self.inventory = inventory;
+        self
     }
 
     /// Local gateway mode (D2): WS to host-agent, no PSK challenge (the gateway local side is
@@ -218,6 +268,10 @@ impl SignalClient {
             identity: None,
             jwt: None,
             resume_ticket: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            enroll_token: None,
+            device_name: None,
+            device_note: None,
+            inventory: None,
         }
     }
 
@@ -365,6 +419,11 @@ impl SignalClient {
             client_version: None,
             // a2: with a one-shot ticket, declare resume (server side: negotiated>=3 + full re-auth + nonce check).
             resume: self.take_resume_ticket(),
+        
+            device_name: self.device_name.clone(),
+            device_note: self.device_note.clone(),
+            inventory: self.inventory.clone(),
+            enroll_token: self.enroll_token.clone(),
         };
         let (join_json, unwrap) = match &self.gateway_src {
             Some(src) => (
@@ -460,7 +519,7 @@ impl SignalClient {
         let mut msg = first;
         loop {
             msg = match msg {
-                SignalingMessage::DeviceAuthChallenge { nonce } => {
+                SignalingMessage::DeviceAuthChallenge { nonce, auth_version, server_audience, .. } => {
                     let nonce_raw = base64::engine::general_purpose::STANDARD
                         .decode(&nonce)
                         .map_err(|e| LinkError::Signal(format!("challenge nonce base64: {e}")))?;
@@ -470,9 +529,14 @@ impl SignalClient {
                             nonce_raw.len()
                         )));
                     }
+                    let sig = if auth_version >= 2 {
+                        identity.sign_device_auth_v2(&nonce_raw, &self.room_id, &server_audience)
+                    } else {
+                        identity.sign_device_auth(&nonce_raw, &self.room_id)
+                    };
                     let resp = SignalingMessage::DeviceAuthResponse {
                         room_id: self.room_id.clone(),
-                        sig: identity.sign_device_auth(&nonce_raw, &self.room_id),
+                        sig,
                     };
                     let json = match &self.gateway_src {
                         Some(src) => {

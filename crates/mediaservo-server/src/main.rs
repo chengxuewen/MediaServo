@@ -295,6 +295,26 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     };
     // unified-device-admin: a single Arc instance shared by signaling (access auth) and admin (management write-back).
     let device_registry = std::sync::Arc::new(device_registry);
+    // M2 enrollment token registry (missing file = empty; corrupt = fail-fast like accounts/devices).
+    let enrollment_path = resolve_path("enrollment.yaml");
+    let enrollment_registry = match mediaservo_server::enrollment::EnrollmentRegistry::load(&enrollment_path) {
+        Ok(reg) => {
+            tracing::info!("Enrollment registry loaded from {enrollment_path}: {} tokens", reg.len());
+            reg
+        }
+        Err(e) => {
+            if std::path::Path::new(&enrollment_path).exists() {
+                return Err(format!("enrollment registry {enrollment_path} is corrupt: {e} — refusing to start").into());
+            }
+            tracing::info!("Enrollment registry {enrollment_path}: absent — empty registry");
+            mediaservo_server::enrollment::EnrollmentRegistry::empty()
+        }
+    };
+    let enrollment_registry = std::sync::Arc::new(enrollment_registry);
+    let server_audience = config
+        .server_audience
+        .clone()
+        .unwrap_or_else(|| format!("{}:{}", config.listen.host, config.listen.port));
 
     // -- P4-3 managed-room config (rooms.yaml; O20/RM12-C) -------------------------------------------
     // Corrupt (exists but unparsable / bad kind label) -> REFUSE to start
@@ -429,6 +449,9 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                     config.demand,
                 ));
                 srv.auth = Some(std::sync::Arc::clone(&auth_runtime));
+                srv.enrollment = Some(std::sync::Arc::clone(&enrollment_registry));
+                srv.enrollment_path = std::sync::Arc::from(enrollment_path.as_str());
+                srv.server_audience = server_audience.clone();
                 srv.device_registry = std::sync::Arc::clone(&device_registry);
                 srv.allow_dev_enroll =
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(allow_dev_enroll));
@@ -457,6 +480,9 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     let signaling_server = {
         let mut srv = signaling::SignalingServer::new(config.ws_max_message_size, jwt_auth);
         srv.auth = Some(std::sync::Arc::clone(&auth_runtime));
+        srv.enrollment = Some(std::sync::Arc::clone(&enrollment_registry));
+        srv.enrollment_path = std::sync::Arc::from(enrollment_path.as_str());
+        srv.server_audience = server_audience.clone();
         srv.device_registry = std::sync::Arc::clone(&device_registry);
         // SB-2 (J3=C): rooms.yaml per-room floor overlay (then re-bake seeded rooms)
         srv.floor_room_store = Some(std::sync::Arc::clone(&room_config));

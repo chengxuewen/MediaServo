@@ -94,7 +94,7 @@ impl RateLimiter {
         let acctk = format!("acct:{}", account.to_ascii_lowercase());
         let mut inner = self.lock();
         // per-IP token bucket: 10 attempts burst, slow refill (Argon2 cost ~hundreds of ms)
-        if let Some(limited) = take_bucket(&mut inner, &ipk, now, 10.0, 0.1) {
+        if let Some(limited) = take_bucket(&mut inner, &ipk, now, 10.0, 0.01) {
             return Err(limited);
         }
         for key in [&acctk] {

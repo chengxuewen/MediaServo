@@ -16,6 +16,7 @@ pub mod config;
 pub mod config_loader;
 pub mod demand;
 pub mod devices;
+pub mod enrollment;
 pub mod evidence;
 pub mod floor;
 pub mod health;

@@ -60,6 +60,9 @@ pub struct GatewayConfig {
     /// (not approved = EnrollPending → "awaiting admin approval" log + the existing backoff); None = PSK path.
     /// host-agent assembles it from identity.json + etc/link/signing.pem.
     pub device: Option<mediaservo_link::DeviceIdentity>,
+    /// M2 self-reported display metadata (identity.json; additive on RoomJoin).
+    pub device_name: Option<String>,
+    pub device_note: Option<String>,
     /// Vehicle room (the room the agent joins once).
     pub room: String,
     /// Remote connection retry config (reused for reconnect after disconnect).
@@ -73,6 +76,8 @@ impl Default for GatewayConfig {
             remote_url: "ws://127.0.0.1:9800/ws".into(),
             psk: "mediaservo-dev".into(),
             device: None,
+            device_name: None,
+            device_note: None,
             // I1 review (D3 TODO closed): the vehicle room is configured via host.yaml [signaling] room —
             // translate renders it into agent --room; this is the CLI default (host-agent builtin).
             room: "vehicle".into(),
@@ -1055,6 +1060,11 @@ async fn remote_loop(
     if let Some(ident) = config.device.clone() {
         client = client.with_device_identity(ident);
     }
+    client = client.with_device_meta(
+        config.device_name.clone(),
+        config.device_note.clone(),
+        None,
+    );
     // H6 (timing fix): the upstream "down→recovered" reconnect flag — the notification is emitted only after a successful reconnect.
     // Notifying at the moment of disconnection makes streamers restart every 1-2s during the server-outage window → the oxmgr
     // crash-loop circuit breaker (3 times/5min) trips → never recovers. Notifying after a successful reconnect = server ready, one shot hits.

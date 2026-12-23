@@ -97,11 +97,16 @@ async fn device_join(ws: &mut Ws, protocol: u32, resume: Option<String>) -> Sign
             protocol: Some(protocol),
             client_version: None,
             resume,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         },
     )
     .await;
     match recv(ws).await {
-        SignalingMessage::DeviceAuthChallenge { nonce } => {
+        SignalingMessage::DeviceAuthChallenge { nonce, .. } => {
             send(
                 ws,
                 &SignalingMessage::DeviceAuthResponse {
@@ -231,6 +236,11 @@ async fn legacy_host_not_armed() {
             protocol: Some(3),
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         },
     )
     .await;

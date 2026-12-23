@@ -125,6 +125,11 @@ async fn negotiate_with_prefs(pref_order: Vec<&str>, tag: &str) -> (String, Resu
         peer_role: PeerRole::Host,
         stream_id: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     })
     .unwrap();
     ws_tx.send(WsMsg::Text(join)).await.unwrap();

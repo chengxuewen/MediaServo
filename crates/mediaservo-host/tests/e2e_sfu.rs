@@ -161,6 +161,11 @@ where
         peer_role: role,
         stream_id: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     })
     .unwrap();
     ws.send(WsMsg::Text(join)).await.unwrap();

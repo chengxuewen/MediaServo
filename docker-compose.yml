@@ -84,8 +84,16 @@ services:
     # `docker compose stop` shuts down gracefully (~1s, exit 0).
 
 volumes:
+  # M2/P1: fixed explicit volume names so recreating the project/compose file
+  # cannot silently create new empty volumes (old anonymous/project-scoped data
+  # must be migrated explicitly; rollback keeps the old named volumes).
   data:
+    name: "${MEDIASERVO_BRAND:-mediaservo}-data"
   recordings:
+    name: "${MEDIASERVO_BRAND:-mediaservo}-recordings"
   logs:
+    name: "${MEDIASERVO_BRAND:-mediaservo}-logs"
   diag:
+    name: "${MEDIASERVO_BRAND:-mediaservo}-diag"
   diag-capture:
+    name: "${MEDIASERVO_BRAND:-mediaservo}-diag-capture"

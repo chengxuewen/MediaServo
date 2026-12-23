@@ -127,6 +127,13 @@ pub struct SignalingServer {
     pub auth: Option<Arc<crate::session::AuthRuntime>>,
     /// Per-session disconnect broadcasters (jti -> watch sender).
     pub session_disconnects: Arc<dashmap::DashMap<String, watch::Sender<bool>>>,
+    /// Per-peer disconnect broadcasters (peer_id -> watch sender) for device revocation.
+    pub peer_disconnects: Arc<dashmap::DashMap<String, watch::Sender<bool>>>,
+    /// M2 enrollment token registry (shared with admin management).
+    pub enrollment: Option<Arc<crate::enrollment::EnrollmentRegistry>>,
+    pub enrollment_path: Arc<str>,
+    /// Stable server audience used in device auth v2 signatures.
+    pub server_audience: String,
 }
 
 impl SignalingServer {
@@ -285,6 +292,10 @@ impl SignalingServer {
             on_demand: Arc::new(crate::on_demand::OnDemandHub::default()),
             auth: None,
             session_disconnects: Arc::new(dashmap::DashMap::new()),
+            peer_disconnects: Arc::new(dashmap::DashMap::new()),
+            enrollment: None,
+            enrollment_path: Arc::from(""),
+            server_audience: "mediaservo".into(),
         }
     }
 
@@ -334,6 +345,10 @@ impl SignalingServer {
             on_demand: Arc::new(crate::on_demand::OnDemandHub::default()),
             auth: None,
             session_disconnects: Arc::new(dashmap::DashMap::new()),
+            peer_disconnects: Arc::new(dashmap::DashMap::new()),
+            enrollment: None,
+            enrollment_path: Arc::from(""),
+            server_audience: "mediaservo".into(),
         }
     }
 
@@ -383,6 +398,21 @@ impl SignalingServer {
     pub fn terminate_session(&self, jti: &str) {
         if let Some(tx) = self.session_disconnects.get(jti) {
             let _ = tx.send(true);
+        }
+    }
+
+    /// Terminate all WebSocket connections bound to a device (revoke/reset-key).
+    pub fn terminate_device(&self, device_id: &str) {
+        let peers: Vec<String> = self
+            .device_bindings
+            .iter()
+            .filter(|e| e.value() == device_id)
+            .map(|e| e.key().clone())
+            .collect();
+        for peer in peers {
+            if let Some(tx) = self.peer_disconnects.get(&peer) {
+                let _ = tx.send(true);
+            }
         }
     }
 
@@ -695,6 +725,11 @@ struct PendingAuth {
     /// Some = unknown device (verification uses its reported vk; after passing, the policy gate applies); None = a registered public-key form (the registered vk wins).
     offered_vk: Option<String>,
     deadline: tokio::time::Instant,
+    server_audience: String,
+    device_name: Option<String>,
+    device_note: Option<String>,
+    inventory: Option<mediaservo_common::protocol::DeviceInventory>,
+    enroll_token: Option<String>,
 }
 
 /// design S5.2: "5s timeout without an answer = disconnect WARN".
@@ -912,6 +947,18 @@ async fn handle_socket(
 
     let mut peer_id = uuid::Uuid::new_v4().to_string();
     tracing::info!("New connection: peer={}", peer_id);
+    let (peer_disc_tx, mut peer_disc_rx) = watch::channel(false);
+    server.peer_disconnects.insert(peer_id.clone(), peer_disc_tx.clone());
+    struct PeerDisconnectGuard {
+        server: SignalingServer,
+        peer_id: String,
+    }
+    impl Drop for PeerDisconnectGuard {
+        fn drop(&mut self) {
+            self.server.peer_disconnects.remove(&self.peer_id);
+        }
+    }
+    let _peer_disconnect_guard = PeerDisconnectGuard { server: server.clone(), peer_id: peer_id.clone() };
 
     // PSK auth -- shared state (psk-admin-management: main.rs injects the config/env merge; admin rotation hot-updates)
     let psk = server.psk_state.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1252,14 +1299,28 @@ async fn handle_socket(
                         _ => pa.offered_vk.clone(),
                     };
                     let verified = match &check_vk {
-                        Some(vk) => devices::verify_signature(
-                            vk,
-                            &pa.nonce_b64,
-                            &pa.device_id,
-                            &pa.room_id,
-                            &sig,
-                        )
-                        .is_ok(),
+                        Some(vk) => {
+                            let v2_ok = devices::verify_signature_v2(
+                                vk,
+                                &pa.nonce_b64,
+                                &pa.device_id,
+                                &pa.room_id,
+                                &pa.server_audience,
+                                &sig,
+                            )
+                            .is_ok();
+                            // Transitional M2 compatibility: old hosts sign v1; M3 removes v1.
+                            let v1_ok = !v2_ok
+                                && devices::verify_signature(
+                                    vk,
+                                    &pa.nonce_b64,
+                                    &pa.device_id,
+                                    &pa.room_id,
+                                    &sig,
+                                )
+                                .is_ok();
+                            v2_ok || v1_ok
+                        }
                         None => false,
                     };
                     if !verified {
@@ -1299,6 +1360,90 @@ async fn handle_socket(
                         peer_id,
                         pa.device_id
                     );
+                    if let Some(token) = pa.enroll_token.as_deref() {
+                        let enroll_vk = pa.offered_vk.clone().or_else(|| check_vk.clone()).unwrap_or_default();
+                        let Some(enr) = server.enrollment.clone() else {
+                            let error = SignalingMessage::Error { code: 4010, message: devices::DeviceAuthError::BadSecret.message().into() };
+                            let _ = ws_sender.lock().await.send(Message::Text(send_msg(&error).unwrap())).await;
+                            return;
+                        };
+                        let commit = enr.consume_with(token, &pa.device_id, || {
+                            server.device_registry.enroll_auto(&pa.device_id, &enroll_vk, None)
+                        });
+                        match commit {
+                            Ok(()) => {
+                                if !server.enrollment_path.is_empty()
+                                    && let Err(e) = enr.save(server.enrollment_path.as_ref())
+                                {
+                                    tracing::error!("enrollment token save failed: {e}");
+                                }
+                                if !server.devices_path.is_empty()
+                                    && let Err(e) = server.device_registry.save(server.devices_path.as_ref())
+                                {
+                                    tracing::error!("device registry save failed: {e}");
+                                }
+                                let inv = pa.inventory.as_ref().map(|inv| devices::Inventory {
+                                    serial: inv.serial.clone(),
+                                    model: inv.model.clone(),
+                                    os: inv.os.clone(),
+                                    macs: inv.macs.clone(),
+                                });
+                                let _ = server.device_registry.apply_reported(
+                                    &pa.device_id,
+                                    pa.device_name.as_deref(),
+                                    pa.device_note.as_deref(),
+                                    inv.as_ref(),
+                                    None,
+                                );
+                                let _ = server.device_registry.save(server.devices_path.as_ref());
+                                audit::log_event(AuditEvent::EnrollmentTokenUsed {
+                                    prefix: token.split('.').next().unwrap_or("").to_string(),
+                                    device_id: pa.device_id.clone(),
+                                });
+                                server.pending_devices.remove(&pa.device_id);
+                                break (
+                                    pa.room_id.clone(),
+                                    pa.peer_role.clone(),
+                                    Some(pa.device_id.clone()),
+                                    SessionIdentity::Device(pa.device_id.clone()),
+                                );
+                            }
+                            Err(Ok(e)) => {
+                                tracing::warn!("enrollment token rejected for {}: {e:?}", pa.device_id);
+                                audit::log_event(AuditEvent::AuthFailure {
+                                    peer_id: peer_id.clone(),
+                                    reason: format!("enrollment token rejected: {:?}", e),
+                                });
+                                let error = SignalingMessage::Error { code: 4010, message: devices::DeviceAuthError::BadSecret.message().into() };
+                                let _ = ws_sender.lock().await.send(Message::Text(send_msg(&error).unwrap())).await;
+                                return;
+                            }
+                            Err(Err(e)) => {
+                                tracing::warn!("enrollment commit rejected for {}: {e:?}", pa.device_id);
+                                let error = SignalingMessage::Error { code: 4010, message: devices::DeviceAuthError::BadSecret.message().into() };
+                                let _ = ws_sender.lock().await.send(Message::Text(send_msg(&error).unwrap())).await;
+                                return;
+                            }
+                        }
+                    }
+                    if matches!(registered, Some(devices::Entry::PublicKey { .. })) && pa.enroll_token.is_none() {
+                        let inv = pa.inventory.as_ref().map(|inv| devices::Inventory {
+                            serial: inv.serial.clone(),
+                            model: inv.model.clone(),
+                            os: inv.os.clone(),
+                            macs: inv.macs.clone(),
+                        });
+                        let _ = server.device_registry.apply_reported(
+                            &pa.device_id,
+                            pa.device_name.as_deref(),
+                            pa.device_note.as_deref(),
+                            inv.as_ref(),
+                            None,
+                        );
+                        if !server.devices_path.is_empty() {
+                            let _ = server.device_registry.save(server.devices_path.as_ref());
+                        }
+                    }
                     // unknown device (offered_vk present) -> the policy gate (S5.2); registered -> straight into the join funnel (D-E8).
                     if let Some(vk) = pa.offered_vk.as_deref() {
                         if server.allow_dev_enroll.load(Ordering::Relaxed) {
@@ -1375,7 +1520,21 @@ async fn handle_socket(
                         } else {
                             // manual mode: verification passed -> pending{vk, verified=true} + DeviceAuthPending -> disconnect.
                             // the device keeps its existing retry backoff and waits for approval (batch-3 host wiring: this frame = the backoff signal).
-                            server.pending_devices.insert(&pa.device_id, vk, true);
+                            let inv = pa.inventory.as_ref().map(|inv| devices::Inventory {
+                                serial: inv.serial.clone(),
+                                model: inv.model.clone(),
+                                os: inv.os.clone(),
+                                macs: inv.macs.clone(),
+                            });
+                            server.pending_devices.insert_full(
+                                &pa.device_id,
+                                vk,
+                                true,
+                                pa.device_name.as_deref(),
+                                pa.device_note.as_deref(),
+                                inv.as_ref(),
+                                None,
+                            );
                             tracing::info!(
                                 "Peer {} device {} verify passed, awaiting admin approval (pending, not enrolled)",
                                 peer_id,
@@ -1408,6 +1567,10 @@ async fn handle_socket(
                     device_pubkey,
                     protocol,
                     resume,
+                    device_name,
+                    device_note,
+                    inventory,
+                    enroll_token,
                     ..
                 }) = serde_json::from_str(&text_str)
                 {
@@ -1501,6 +1664,10 @@ async fn handle_socket(
                                     base64::engine::general_purpose::STANDARD.encode(nonce);
                                 let challenge = SignalingMessage::DeviceAuthChallenge {
                                     nonce: nonce_b64.clone(),
+                                    auth_version: 2,
+                                    server_audience: server.server_audience.clone(),
+                                    expires_at_ms: Some((now_ms() as u64).saturating_add(DEVICE_AUTH_TIMEOUT.as_millis() as u64)),
+                                    challenge_id: Some(crate::session::random_b64(9)),
                                 };
                                 if ws_sender
                                     .lock()
@@ -1526,6 +1693,11 @@ async fn handle_socket(
                                         device_pubkey
                                     },
                                     deadline: tokio::time::Instant::now() + DEVICE_AUTH_TIMEOUT,
+                                    server_audience: server.server_audience.clone(),
+                                    device_name,
+                                    device_note,
+                                    inventory,
+                                    enroll_token,
                                 });
                                 continue;
                             }
@@ -2023,6 +2195,10 @@ async fn handle_socket(
                 _ = hb_rx.recv() => break,
                 _ = wait_session_disconnect(session_disc_rx.clone()) => {
                     tracing::info!("Session revoked, disconnecting peer {}", relay_peer_id);
+                    break;
+                }
+                _ = peer_disc_rx.changed() => {
+                    tracing::info!("Device revoked, disconnecting peer {}", relay_peer_id);
                     break;
                 }
                 r = receiver.next() => match r {

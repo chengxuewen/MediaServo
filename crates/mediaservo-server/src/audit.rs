@@ -178,6 +178,13 @@ pub enum AuditEvent {
     DiagnosticsDownload { actor: String, jti: String, item: String, artifact_kind: String },
     /// Phase S: diagnostics download denial audit (role denial / invalid ticket with identity).
     DiagnosticsDenied { actor: String, jti: String, item: String, reason: String },
+    /// M2 enrollment token lifecycle (plaintext token never recorded).
+    EnrollmentTokenIssued { prefix: String, actor: String },
+    EnrollmentTokenUsed { prefix: String, device_id: String },
+    EnrollmentTokenRevoked { prefix: String, actor: String },
+    DeviceUpdated { device_id: String, actor: String },
+    DeviceRestored { device_id: String, actor: String },
+    DeviceKeyReset { device_id: String, actor: String },
 }
 
 /// Emit an audit event as a structured `tracing` info-level log.
@@ -215,6 +222,24 @@ pub fn log_event(event: AuditEvent) {
         }
         AuditEvent::DiagnosticsDenied { actor, jti, item, reason } => {
             tracing::warn!(audit.event = "diagnostics_denied", actor = %actor, jti = %jti, item = %item, reason = %reason, "diagnostics download denied");
+        }
+        AuditEvent::EnrollmentTokenIssued { prefix, actor } => {
+            tracing::info!(audit.event = "enrollment_token_issued", prefix = %prefix, actor = %actor, "Enrollment token issued");
+        }
+        AuditEvent::EnrollmentTokenUsed { prefix, device_id } => {
+            tracing::info!(audit.event = "enrollment_token_used", prefix = %prefix, device_id = %device_id, "Enrollment token used");
+        }
+        AuditEvent::EnrollmentTokenRevoked { prefix, actor } => {
+            tracing::warn!(audit.event = "enrollment_token_revoked", prefix = %prefix, actor = %actor, "Enrollment token revoked");
+        }
+        AuditEvent::DeviceUpdated { device_id, actor } => {
+            tracing::info!(audit.event = "device_updated", device_id = %device_id, actor = %actor, "Device metadata updated");
+        }
+        AuditEvent::DeviceRestored { device_id, actor } => {
+            tracing::warn!(audit.event = "device_restored", device_id = %device_id, actor = %actor, "Device restored from tombstone");
+        }
+        AuditEvent::DeviceKeyReset { device_id, actor } => {
+            tracing::warn!(audit.event = "device_key_reset", device_id = %device_id, actor = %actor, "Device key reset (awaiting re-enroll)");
         }
         AuditEvent::DiagCaptureWindow { action, detail } => {
             tracing::warn!(audit.event = "diag_capture_window", action = %action, detail = %detail, "diag capture window event");

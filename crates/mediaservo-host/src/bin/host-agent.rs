@@ -195,6 +195,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Some(ident)) => {
                 tracing::info!(device_id = %ident.device_id, pubkey = %ident.pubkey_b64, "device identity loaded (public key fingerprint admission)");
                 cfg.device = Some(ident);
+                if let Ok(Some(meta)) = mediaservo_host::identity::load_identity_meta(dir) {
+                    cfg.device_name = meta.device_name;
+                    cfg.device_note = meta.device_note;
+                }
             }
             Ok(None) => {
                 tracing::warn!(path = %dir.join(mediaservo_host::identity::IDENTITY_FILE).display(), "device identity missing -- the remote connection uses PSK auth")

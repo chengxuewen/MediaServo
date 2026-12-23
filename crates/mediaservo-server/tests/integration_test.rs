@@ -62,6 +62,11 @@ async fn integration_signaling_pipeline() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -98,6 +103,11 @@ async fn integration_signaling_pipeline() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -339,6 +349,11 @@ async fn e2e_video_frame_relay() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -381,6 +396,11 @@ async fn e2e_video_frame_relay() {
             protocol: None,
             client_version: None,
             resume: None,
+        
+            device_name: None,
+            device_note: None,
+            inventory: None,
+            enroll_token: None,
         })
         .unwrap();
         ws.send(WsMsg::Text(join)).await.unwrap();
@@ -510,6 +530,11 @@ fn device_join(device_id: Option<&str>, device_secret: Option<&str>) -> Signalin
         protocol: None,
         client_version: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     }
 }
 
@@ -749,6 +774,11 @@ fn device_join_room(room: &str, device_id: &str, secret: &str) -> SignalingMessa
         protocol: None,
         client_version: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     }
 }
 
@@ -763,6 +793,11 @@ fn legacy_join(room: &str, role: PeerRole) -> SignalingMessage {
         protocol: None,
         client_version: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     }
 }
 
@@ -792,6 +827,11 @@ async fn raw_account_join(
         protocol: Some(4),
         client_version: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     };
     use futures_util::SinkExt;
     ws.send(WsMsg::Text(serde_json::to_string(&join).unwrap())).await.unwrap();
@@ -899,6 +939,11 @@ async fn account_join(
         protocol: None,
         client_version: None,
         resume: None,
+    
+        device_name: None,
+        device_note: None,
+        inventory: None,
+        enroll_token: None,
     };
     ws.send(WsMsg::Text(serde_json::to_string(&join).unwrap())).await.unwrap();
     let resp = ws.next().await.unwrap().unwrap();

@@ -120,6 +120,9 @@ async fn start_gateway_and_applier(
             base_delay: Duration::from_millis(50),
             max_delay: Duration::from_millis(500),
         },
+
+        device_name: None,
+        device_note: None,
     };
     let (port, handle) = run_gateway(cfg).await.expect("run_gateway");
     spawn_applier(handle.clone(), dir, version, outcome);

@@ -514,6 +514,11 @@ async fn spawn_pubkey_server(final_msg: SignalingMessage) -> std::net::SocketAdd
         let nonce_raw = sig_nonce();
         let ch = SignalingMessage::DeviceAuthChallenge {
             nonce: base64::engine::general_purpose::STANDARD.encode(&nonce_raw),
+        
+            auth_version: 1,
+            server_audience: String::new(),
+            expires_at_ms: None,
+            challenge_id: None,
         };
         ws.send(Message::Text(serde_json::to_string(&ch).unwrap())).await.unwrap();
         // verify with the server's own discipline (verify_strict, §3) + same-anchor sig comparison

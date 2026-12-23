@@ -138,6 +138,9 @@ async fn status_report_reaches_mock_server_with_expected_content() {
             base_delay: Duration::from_millis(50),
             max_delay: Duration::from_millis(500),
         },
+
+        device_name: None,
+        device_note: None,
     };
     let (_port, handle) = run_gateway(cfg).await.unwrap();
     spawn_status_reporter(

@@ -644,13 +644,11 @@ async fn devices_revoked_removed_from_list() {
         .await
         .unwrap();
     let body = json_of(res).await;
-    let ids: Vec<&str> = body["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d["device_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, vec!["ms-b"], "after revocation the list should have dropped the device");
+    let devices = body["devices"].as_array().unwrap();
+    let ids: Vec<&str> = devices.iter().map(|d| d["device_id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["ms-a", "ms-b"], "revoked tombstone remains listed");
+    let a = devices.iter().find(|d| d["device_id"] == "ms-a").unwrap();
+    assert_eq!(a["status"], "revoked", "revoked device carries tombstone status");
 }
 
 #[tokio::test]

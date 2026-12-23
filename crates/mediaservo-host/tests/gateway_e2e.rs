@@ -52,6 +52,8 @@ fn cfg(remote: SocketAddr) -> GatewayConfig {
             base_delay: Duration::from_millis(50),
             max_delay: Duration::from_millis(500),
         },
+        device_name: None,
+        device_note: None,
     }
 }
 
@@ -128,6 +130,11 @@ async fn join<S: WsIo>(ws: &mut WebSocketStream<S>, room: &str) -> String {
                 peer_role: PeerRole::Host,
                 stream_id: None,
                 resume: None,
+            
+                device_name: None,
+                device_note: None,
+                inventory: None,
+                enroll_token: None,
             },
         )))
         .await
@@ -1010,6 +1017,11 @@ async fn remote_join_carries_device_credentials() {
         ws.send(Message::Text(
             serde_json::to_string(&SignalingMessage::DeviceAuthChallenge {
                 nonce: base64::engine::general_purpose::STANDARD.encode(&nonce_raw),
+            
+                auth_version: 1,
+                server_audience: String::new(),
+                expires_at_ms: None,
+                challenge_id: None,
             })
             .unwrap(),
         ))
