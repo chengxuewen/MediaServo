@@ -2,6 +2,16 @@
 
 > Single source of truth: this document. The four sdk-cxx volumes keep only pointers; code examples and
 > threshold numbers come from the viewer-auth-matrix headless matrix measurements (2026-09-29).
+> **Target state (2026-12-21, parent `docs/plans/auth-unification/PLAN.md` v3.0 AU-D1/AU-D10/AU-D11/AU-D13 + F1–F18; not implemented yet)**:
+> the shared **PSK** credential is retired in M3/0.2.0; devices enroll with a one-time enrollment token
+> (`prefix.secret`, hashed at rest; flow precheck→challenge→verify→atomic commit; `enroll --token-file|stdin`,
+> never argv) and authenticate with per-device Ed25519 keys using v2 domain-separated length-prefixed
+> challenge signatures (with `server_audience`); lost key uses local `identity rotate-key` + reset-key;
+> `ALLOW_DEV_ENROLL` is removed in M3; API keys exchange for a short-lived Bearer JWT (`typ=sdk`, default
+> TTL 3600s, per-request latest role/record-version check; deletion/downgrade immediate and drops active
+> WS/SFU); browser users use the BFF HttpOnly Cookie session (`__Host-ms_session` Strict + separate OIDC
+> transaction cookie Lax, CSRF in memory, no localStorage/`?token=`) not this SDK guide; `--token` argv is
+> migration-only with warning/redaction. The tables below describe the CURRENT implementation until M3.
 
 ## 1. Selection Table (10-second decision)
 

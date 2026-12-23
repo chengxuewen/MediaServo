@@ -1,6 +1,6 @@
 # Security Architecture
 
-> Status: current implementation notes + planned hardening (updated 2026-12-16) | Consolidates: D116 (STRIDE-Lite) + D-SEC-01 (mTLS+TLS+audit) + D117 (E-Stop) + D130 (AuthProvider, design-state) + D298 (platform OIDC)
+> Status: current implementation notes + planned hardening (updated 2026-12-21; auth target state from auth-unification v3.0 AU-D1–AU-D17 + F1–F18, user-confirmed 2026-12-18/21, parent repo `docs/plans/auth-unification/PLAN.md` + `design.md`) | Consolidates: D116 (STRIDE-Lite) + D-SEC-01 (mTLS+TLS+audit) + D117 (E-Stop) + D130 (AuthProvider retired/deleted, design-state historical) + D298 (platform OIDC)
 
 ## Threat Model (STRIDE-Lite, D116)
 
@@ -22,9 +22,66 @@ Client → /api/auth/login (accounts.yaml) or /api/auth/exchange (API key) → H
 Platform mode: external OIDC provider contract (D298; design-state)
 ```
 
-The implemented server does not use an embedded database or the `AuthProvider` trait; those are design-state abstractions (`modules/05-auth-permissions.md`).
+The implemented server does not use an embedded database; the `AuthProvider` trait does not exist in code and the abstraction is deleted in the target state (internal OIDC provider port only; PEP stays in MediaServo) — see `modules/05-auth-permissions.md`.
 
-## JWT Token Lifecycle (current implementation)
+### Target state (auth-unification v3.0 AU-D1–AU-D17 + F1–F18; not implemented yet)
+
+- **Two planes**: control plane (local accounts/API keys/OIDC user sessions) and device plane
+  (per-device Ed25519 public-key identity; shared PSK retired in M3, no compatibility window).
+- **Browser (F2/F3/F14/F16)**: BFF local session `__Host-ms_session` HttpOnly+Secure+
+  SameSite=Strict+Path=/+no Domain (HTTP dev uses `ms_session_dev` + explicit dev flag);
+  OIDC transaction cookie `__Host-ms_oidc_tx` HttpOnly+Secure+**SameSite=Lax**+short TTL+
+  single-use; CSRF token issued by login/`GET /api/auth/session`, JS memory only,
+  `X-CSRF-Token` + Origin/Fetch-Metadata; no JWT in localStorage/sessionStorage/URL; WS uses
+  same-origin Cookie+Origin or `POST /api/auth/ws-ticket` (30s single-use session-bound),
+  never `?token=` (M1–M5 legacy compat only explicit off-by-default flag); no browser Admin
+  Token card; CSP/HSTS.
+- **Local session (F3/F16)**: TTLs configurable `auth.session_ttl_secs` default 3600s /
+  `auth.oidc.session_ttl_secs` default 900s; `auth_version` + API-key existence+latest role/
+  record-version check; logout jti blacklist + bounded session/connection registry (`jti`,
+  principal, OIDC `(iss,sub,sid)`, WS/SFU mappings); logout/password/role/account/key changes
+  immediately delete sessions and drop WS/SFU; JWT `jwt_signing_keys` kid overlap ≥ max TTL+
+  600s; `typ=sess|sdk|admin_once` + `iss/aud` constants; no refresh token (A13).
+- **OIDC (F6/F10/F18)**: `auth.mode = local | oidc` mutually exclusive (`oidc` disables local
+  password login; only specially flagged break-glass account may use emergency entry; API
+  keys remain); `openidconnect` + `argon2` crates (no `axum-oidc`); `etc/oidc.yaml` sole
+  authoritative path; ID token identity (aud contains client_id & extra aud trusted, azp if
+  present, at_hash if present) / JWT access token only (opaque/introspection rejected; iss/
+  expected audience/exp); RP-initiated (server-held/rebuildable id_token_hint) + back-channel
+  logout (spec fields, jti replay persisted if present) terminate matching sessions/WS;
+  single active provider; `AuthProvider` deleted (internal provider port).
+- **Device (F6/F7/F8/F17)**: v2 domain-separated + length-prefixed signature including
+  `u16be(len(server_audience))+server_audience`; challenge message `{auth_version:2, nonce,
+  server_audience, expires/challenge_id}`; enrollment `prefix.secret` (≥128-bit, hashed at
+  rest; precheck -> challenge -> verify -> lock recheck+atomic consume+commit; failures do not
+  burn token; `--token-file|stdin` not argv; queue/challenge caps; plaintext HTTP rejected);
+  revocation/reset immediately disconnects **server-side** WS/SFU/signaling sessions; local
+  FrameBus/link IPC tokens D238 unchanged, bounded TTL/rotation + residual risk documented;
+  lost-key reset = admin reset-key + `identity rotate-key` (keeps device_id) + enroll (enroll
+  does not modify local files).
+- **Storage/audit (F4/F15)**: single active instance enforced by OS-level exclusive lock
+  (second instance/offline writer refused; CLI local channel/offline lock + unique-writer
+  persisted jti ledger); serialized atomic YAML writes + per-file `schema_version: 1`;
+  0600/0700 + `O_NOFOLLOW`/openat, over-permissive permissions refuse startup; reconcile with
+  snapshot/precheck; encrypted backups with independent rotatable key + restore lock/precheck
+  + RPO/RTO drill; audit append-only hash chain across rotation + keyed external checkpoint
+  (key outside data dir) + tail-truncation detection + failure classification (security
+  critical fail-closed, operational degrade counted+alerted).
+- **Rate limiting/reverse proxy/threat model/supply chain (F18)**: default numeric matrix
+  (login/exchange/enrollment/back-channel/capabilities/ws-ticket/break-glass/WS; IPv6 `/64`;
+  bucket cap+LRU; exponential backoff auto-unlock; 429+Retry-After; configurable); trusted
+  proxy allowlist + Forwarded/Origin allowlist + Caddy path tests; threat model entry
+  deliverable for M1/M2/M4 with sign-off; supply-chain gates (cargo deny/SBOM/CVE/license/
+  NOTICE/pnpm lock/Keycloak dev creds non-prod) seeded tests into milestone exits; three
+  blocking CI jobs with repo/workflow ownership + written waiver; explicit ABI SOVERSION
+  source; config path and info schemas.
+- **ABI/errors (0.2.0, F12/F13)**: `PskAuthFailed 4003` retired; migration code **4014**
+  frozen into CoreError/client error/TS/error docs/C ABI `mediaservo_err_t`; current facts
+  missing role=4013 / unknown role=4011; single-source `MEDIASERVO_ABI_SOVERSION=1` read by
+  CMake + all four C binding `build.rs`, SONAME/symlink/file checked; binding terminal matrix
+  C/C++/Python/Node (+deck unchanged declaration); release tags `sdk-v*`/product release tag.
+
+## JWT Token Lifecycle (current implementation; target changes in §Target state / AU-D3)
 
 | Stage | Description | Config |
 |-------|-------------|--------|
@@ -35,7 +92,7 @@ The implemented server does not use an embedded database or the `AuthProvider` t
 | Revocation | **Not implemented for issued JWTs**; revoking an API key blocks future exchanges, while issued JWTs expire naturally | — |
 | Rotation | JWT secret is changed in `server.yaml` + restart; no `kid`/dual-key coexistence is implemented yet | Manual |
 | Password storage | `accounts.yaml` stores `sha256(username:password)` (unsalted SHA-256 — security debt; argon2 is planned, not implemented) | — |
-| Secret constraint | `jwt_secret` and `admin_jwt_secret` must be equal for account auth to take effect; otherwise account auth silently falls back to PSK | — |
+| Secret constraint | `jwt_secret` and `admin_jwt_secret` must be equal for account auth to take effect (current code fails fast on mismatch; older docs said PSK fallback; target merges into `jwt_signing_keys`) | — |
 
 ## mTLS (planned Phase 2)
 
@@ -55,11 +112,11 @@ Key rotation policy:
 
 | Key type | Rotation period | Coexistence window | Trigger |
 |----------|-----------------|--------------------|---------|
-| WS PSK | On demand | None (existing connections keep the PSK they connected with; no dual-key window) | Admin `POST /api/admin/psk` hot rotation (writes `server.yaml`) |
-| JWT signing key | Manual | None implemented (kid coexistence planned) | Edit `server.yaml` + restart |
+| WS PSK (current implementation; retired M3 per AU-D1/F6 — historical only) | On demand | None (existing connections keep the PSK they connected with; no dual-key window) | Admin `POST /api/admin/psk` hot rotation (writes `server.yaml`) |
+| JWT signing key (target `jwt_signing_keys` with kid) | Manual/runbook | Target: old+new key overlap ≥ max token TTL+600s | Edit `server.yaml` + restart |
 | TLS private key | 90 days recommended | 0 (instant switch) | Manual/ACME; see module 19 |
 | HMAC control-command key | 30 days recommended | Planned 1h replay window | Manual |
-| Device admission | Per-device pubkey (no shared secret) | n/a | Device pubkey enrollment / revocation |
+| Device admission (target: per-device Ed25519 + enrollment token; current code also supports Entry::Secret/PSK until M3) | Bounded TTL/rotation for local link tokens; reset-key/rotate-key | n/a | Device pubkey enrollment / revocation / rotate-key |
 ## Audit Event Schema
 
 ```json
@@ -77,7 +134,7 @@ Key rotation policy:
 - Current: audit logs → stdout/stderr (captured in oxmgr `run/logs/*.log`)
 - Future: queryable audit store (no SQLite database exists currently)
 
-## WebSocket PSK Rotation
+## WebSocket PSK Rotation (current implementation; PSK retired in M3 per AU-D1)
 
 Current implementation:
 
@@ -151,6 +208,7 @@ Only `/api/auth/login` and `/api/auth/exchange` are rate-limited: a tower-govern
 | Other `/api/*` | Not rate-limited | — |
 
 > Security debt: a global bucket lets one client exhaust login capacity for everyone; per-IP limiting and admin-API throttling are backlog items.
+> Target (auth-unification): per-IP login/exchange, enrollment issuance/redemption, back-channel logout, `/api/auth/capabilities`, and a dedicated break-glass bucket — see PLAN §8 / design.md (lands in M1/M4, not yet implemented).
 
 ## Phase Dependencies (backlog)
 

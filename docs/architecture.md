@@ -122,7 +122,7 @@ Why two applications rather than one: the Host must run on platforms without a d
 
 > 📄 See [modules/05-auth-permissions.md](modules/05-auth-permissions.md) for details
 
-Authentication is dual-mode by design: standalone Local mode is implemented with file-based `accounts.yaml` storage, HS256 JWTs and API-key exchange, and the Server roles `viewer`/`operator`/`admin`/`dispatcher`; platform mode delegates identity to an external OIDC provider (D298 supersedes the retired D57 gRPC/LDAP design; design-state contract in `modules/05-auth-permissions.md`). The permission model below covers feature flags, quota limits (stream count/bitrate/resolution/duration), and license control (trial/standard/enterprise); it is a design-state contract, not the implemented admin API surface.
+Authentication is split into two planes (target state, **auth-unification AU-D1–AU-D17**, parent repo `docs/plans/auth-unification/PLAN.md` + `design.md`): the **control plane** (local accounts / API keys / OIDC user sessions) and the **device plane** (per-device Ed25519 public-key identity; shared PSK is retired in M3). `auth.mode = local | oidc` is mutually exclusive; OIDC delegates identity to an external provider (D298 supersedes D57; BFF holds provider tokens, browser uses an HttpOnly `__Host-` cookie session + CSRF). MediaServo stays the PEP (4 roles `viewer`/`operator`/`admin`/`dispatcher` + device scope). Current implementation still uses file-based `accounts.yaml`, HS256 JWTs and API-key exchange until M1; the permission model below covers feature flags, quota limits (stream count/bitrate/resolution/duration), and license control (trial/standard/enterprise); it is a design-state contract, not the implemented admin API surface.
 
 ### 3.1 The Auth Provider Modes
 
@@ -133,7 +133,6 @@ Authentication is dual-mode by design: standalone Local mode is implemented with
                     │    AuthProvider (trait)  │
                     │    ┌───────────────────┐ │
                     │    │ authenticate()    │ │
-                    │    │ authorize()       │ │
                     │    │ getPermissions()  │ │
                     │    └───────┬───────────┘ │
                     │            │             │
@@ -149,21 +148,21 @@ Authentication is dual-mode by design: standalone Local mode is implemented with
 #[async_trait]
 trait AuthProvider: Send + Sync {
     async fn authenticate(&self, credential: &Credential) -> Result<User, AuthError>;
-    async fn authorize(&self, user_id: &str, permission: &Permission) -> Result<bool, AuthError>;
     async fn get_permissions(&self, user_id: &str) -> Result<HashSet<Permission>, AuthError>;
 }
 ```
 
-The `AuthProvider` trait is the design-state interface; the implemented server uses `accounts.yaml` + HS256 JWT and the admin/discovery routes documented in `modules/28-security-architecture.md`.
+Target state (AU-D6/F10/F24): the `AuthProvider` abstraction is deleted — policy enforcement stays in MediaServo (PEP), and OIDC is an internal provider port (code exchange, ID-token verify, access-token claims extraction, logout); the provider only supplies identity/claims. The implemented server uses `accounts.yaml` + HS256 JWT and the admin/discovery routes documented in `modules/28-security-architecture.md` until the auth-unification milestones land.
 
 ### 3.2 The Two Modes
 
 | | Local (standalone) | Platform mode (design-state) |
 |---|---|---|
-| **User storage** | `accounts.yaml` (file-based, atomic write-back) | Delegated to an external OIDC provider (D298) |
-| **Authentication** | HS256 JWT (`/api/auth/login`, API-key `/api/auth/exchange`) + device pubkey enrollment | OIDC / JWKS claims translation (D298) |
-| **Permissions** | Server roles `viewer`/`operator`/`admin`/`dispatcher` + ACLs | OIDC claims mapping to the same roles/ACLs |
-| **Config** | `auth.mode: "local"` (config design surface) | `auth.mode: "aude"` (legacy placeholder name; design-state only) |
+| **User storage** | `accounts.yaml` (file-based, Argon2id + `auth_version`; target) | Delegated to an external OIDC provider (D298) |
+| **Authentication** | Local session / Bearer JWT (`/api/auth/login`, API-key `/api/auth/exchange`) | OIDC login → backend exchange/validation → MediaServo local BFF session cookie (provider tokens stay server-side) |
+| **Permissions** | Server roles `viewer`/`operator`/`admin`/`dispatcher` + ACLs | OIDC claims mapping to the same roles + device scope (fail-closed) |
+| **Config** | `auth.mode: "local"` | `auth.mode: "oidc"` (single active provider; `etc/oidc.yaml` sole path; local password login disabled except specially flagged break-glass account) |
+| **Device plane** | Ed25519 per-device public-key identity + one-time enrollment token (no shared PSK) | Same — device plane is independent of control-plane mode |
 | **Scenario** | Standalone deployment | The Docker platform module |
 
 ### 3.3 The Permission Model

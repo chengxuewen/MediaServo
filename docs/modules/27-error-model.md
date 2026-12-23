@@ -57,9 +57,10 @@ The historical layer ranges below are design guidance; the **wire code table** i
 | 4001 | Room join failed | signaling.rs (join error) |
 | 4002 | Room full | signaling.rs (CoreError::RoomFull) |
 | 4003 | PSK authentication failed / authentication required | signaling.rs (WS connect) |
-| 4010 | Device authentication failure (bad device secret / auth envelope) | signaling.rs (device auth) |
+| 4010 | Device authentication failure (bad device signature / auth envelope) | signaling.rs (device auth) |
+| 4011 | JWT role unknown / role-less mapping failure (unknown role; terminal) | signaling.rs (WS role gate) |
 | 4012 | Control DataProducer denied (role/dialect gate; terminal authorization) | signaling.rs (CreateDataProducer) |
-| 4013 | JWT invalid or expired (terminal) | signaling.rs (WS JWT check) |
+| 4013 | JWT invalid or expired / missing role (terminal) | signaling.rs (WS JWT check) |
 | 4031 | RoomJoin authorization denied (account Host-role join, viewer/non-control Remote slot, vehicle allowlist) | signaling.rs (RoomJoin) |
 | 4032 | Floor command requires dialect 4 + account session and a `talk` room | signaling.rs / admin.rs (floor gates) |
 | 4033 | Queue clear requires a dispatch account | signaling.rs (queue clear) |
@@ -71,6 +72,7 @@ Notes:
 
 - `4101` is **ProtocolVersionUnsupported** on the wire, not CameraNotFound. `CameraNotFound` is not emitted today; reserve a free non-colliding code when discovery errors are implemented. `4102`/`4103` in older design tables are likewise unassigned placeholders.
 - `4099` is **not present** in current code; migrating `5000` → `4099` and `4003` → `5003` remains a separate signaling-protocol compatibility task (browsers route by the message `type` field, PIT-06).
+- **Target (auth-unification v3.0 AU-D13 + F12, M3/0.2.0)**: `PskAuthFailed 4003` is retired with PSK removal; migration error code **4014** is frozen now into `CoreError`, `mediaservo-client` error classification, front-end TS mapping, this error table, and C ABI `mediaservo_err_t` mapping (do not reuse 4014 for anything else). Current behavior facts: missing role = 4013; unknown role = 4011; both fail-closed + audit. Until M3 the current 4003 behavior above stays authoritative.
 
 ## HTTP Status Mapping
 

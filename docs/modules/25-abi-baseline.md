@@ -1,6 +1,7 @@
 # 25 - SDK 产物 ABI 兼容基线（方案与实施计划）
 
 > 状态：**已裁决定稿 + 三轮审核修订**（2026-10-15 裁决 #1-#8 见 §8，#9-#11 见 §11.2；第三轮 abi-doc25-v3 两席复核 + 八项用户裁决 **#12-#19** 与勘误批已应用——行尾标 rev3；正文转英仍挂 T15）
+> 2026-12-21 补充（parent `docs/plans/auth-unification/PLAN.md` v3.0 AU-D13/F13，未实施）：新增单一来源 `MEDIASERVO_ABI_SOVERSION`，由 CMake 与四个 C 绑定 `build.rs`（client/field/link/deck）共读；0.2.0 破坏性切换时取 `SOVERSION=1`（包仍 0.2.0），装出文件名/symlink/ELF `DT_SONAME` 必须一致，release-pin/ABI 门按独立变量适配；绑定终态矩阵含 C/C++/Python/Node 与 `deck` 声明不变。
 > 触发事故：TPHMI `tp_tst_mediaservoBackend` 链接失败（2026-10-15），根因见 §1。
 > 本文 = 策略（长期有效）+ 实施任务表（一次性）。任务完成后 §5-T* 打勾留档，策略部分常驻。
 
