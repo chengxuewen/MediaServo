@@ -77,6 +77,35 @@ services:
     # 30s interval, 60s start period). The image's stop signal is SIGINT, so
     # `docker compose stop` shuts down gracefully (~1s, exit 0).
 
+  # Dev-only Keycloak for platform OIDC (M4); never started unless --profile oidc-dev.
+  keycloak:
+    profiles: ["oidc-dev"]
+    image: quay.io/keycloak/keycloak:26.0.7@sha256:4388e2379b7e870a447adbe7b80bd61f5fbf04e925832b19669fda4957f05a81
+    command: ["start-dev", "--import-realm"]
+    ports:
+      - "127.0.0.1:${OIDC_DEV_PORT:-8080}:8080"
+    environment:
+      # Dev realm bootstrap admin (console only); user passwords live in the dev realm fixture.
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${OIDC_DEV_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${OIDC_DEV_ADMIN_PASSWORD:?set OIDC_DEV_ADMIN_PASSWORD for the oidc-dev profile}
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "false"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./docker/keycloak/realm-msrtc.json:/opt/keycloak/data/import/realm-msrtc.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 && printf \"GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
 volumes:
   # M2/P1: fixed explicit volume names so recreating the project/compose file
   # cannot silently create new empty volumes (old anonymous/project-scoped data

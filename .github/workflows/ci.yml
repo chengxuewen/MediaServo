@@ -59,6 +59,17 @@ jobs:
       - name: PSK zero-surface gate (M3)
         run: bash scripts/gate-no-psk-surface.sh
 
+  oidc-dev-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build server binary
+        run: cargo build -p mediaservo-server --no-default-features
+      - name: OIDC dev e2e (Keycloak compose profile oidc-dev)
+        run: bash scripts/e2e-oidc-dev.sh
+
   check:
     strategy:
       matrix:

@@ -3508,7 +3508,6 @@ fn status_report_denial(
     Some(SignalingMessage::Error { code: 4031, message: detail })
 }
 
-#[cfg(feature = "sfu-mediasoup")]
 fn now_ms() -> i64 {
     mediaservo_common::time::monotonic_us() / 1000
 }

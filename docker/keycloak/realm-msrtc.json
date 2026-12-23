@@ -1,0 +1,158 @@
+{
+  "realm": "msrtc",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": false,
+  "duplicateEmailsAllowed": true,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+  "roles": {
+    "realm": [
+      {
+        "name": "default-roles-msrtc",
+        "description": "Keycloak default built-in role (must be ignored by the server ignore-list)",
+        "composite": false,
+        "clientRole": false
+      }
+    ]
+  },
+  "defaultRole": {
+    "name": "default-roles-msrtc",
+    "composite": false,
+    "clientRole": false
+  },
+  "clients": [
+    {
+      "clientId": "mediaservo-backend",
+      "name": "MediaServo backend (confidential, auth code + PKCE)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "mediaservo-oidc-dev-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1:9801/api/auth/oidc/callback"
+      ],
+      "webOrigins": [
+        "http://127.0.0.1:9801"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://127.0.0.1:9801/admin/login"
+      },
+      "protocolMappers": [
+        {
+          "name": "ms_roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "ms_roles",
+            "claim.name": "ms_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "ms_device_scope",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "ms_device_scope",
+            "claim.name": "ms_device_scope",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "mediaservo-device",
+      "name": "MediaServo device service account (dev fixture)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "mediaservo-oidc-dev-device-secret",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
+    }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {
+        "ms_roles": ["ms-admin"]
+      },
+      "credentials": [
+        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
+      ]
+    },
+    {
+      "username": "operator",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {
+        "ms_roles": ["ms-operator"],
+        "ms_device_scope": ["v1"]
+      },
+      "credentials": [
+        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
+      ]
+    },
+    {
+      "username": "viewer",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {
+        "ms_roles": ["ms-viewer"],
+        "ms_device_scope": ["v1"]
+      },
+      "credentials": [
+        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
+      ]
+    },
+    {
+      "username": "dispatcher",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {
+        "ms_roles": ["ms-dispatcher"]
+      },
+      "credentials": [
+        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
+      ]
+    },
+    {
+      "username": "noroles",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {},
+      "credentials": [
+        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
+      ]
+    },
+    {
+      "username": "service-account-mediaservo-device",
+      "enabled": true,
+      "serviceAccountClientId": "mediaservo-device",
+      "attributes": {
+        "ms_roles": ["ms-viewer"]
+      }
+    }
+  ]
+}
