@@ -5,6 +5,19 @@ teams); for development process details, consult git log directly. Newest versio
 
 ## Unreleased
 
+### Breaking
+- [server] [host] [client] [bindings] PSK/shared-secret auth is retired (0.2.0):
+  first WS frame must be a credentialled `RoomJoin`; legacy PSK/old secret
+  clients get error **4014** and disconnect; `MEDIASERVO_PSK`, `/api/admin/psk`,
+  `SimplePskAuth`/`PskAuthenticator`, `--psk`, `list_rooms_psk` and binding PSK
+  fields are removed. SDK/binding configs now take exactly one of `jwt` or
+  `identity_dir`; `mediaservo-server admin migrate-devices` stages legacy
+  `secret_hash` rows as `awaiting` and prints pre-bound enrollment tokens.
+  `MEDIASERVO_ABI_SOVERSION=1`, product version 0.2.0 (no compat window).
+- [server] Cockpit accounts are Argon2id PHC with lazy legacy-hash migration;
+  browser sessions use HttpOnly/SameSite=Strict session cookies + CSRF +
+  Origin/Fetch-Metadata; local `?token=` is off by default.
+
 ### Added
 - [host] [server] **local-mcap live Foxglove MCP tools**: `list_live_channels` and
   `read_live` read bounded live data from allowlisted loopback Foxglove bridge
@@ -18,6 +31,21 @@ teams); for development process details, consult git log directly. Newest versio
   multi-endpoint, server profile opt-in/dynamic channels) plus
   `docs/modules/34-site-deployment.md` / `35-container-ops-manual.md` /
   `docs/reference/diag-channels.md` remote-debug guidance.
+
+- [server] Platform OIDC core (M4): `etc/oidc.yaml` schema/claims mapping
+  (`ms_roles`/ignore list, `device_scope` fail-closed), discovery + bounded
+  JWKS cache, ID/access token verification, PKCE login/callback, RP-initiated
+  and back-channel logout with persistent jti replay ledger, `/api/auth/capabilities`,
+  local OIDC sessions, and deploy templates/examples (`etc/oidc.yaml.example`,
+  `docker-compose.yml` dev profile `oidc-dev` with Keycloak realm fixture +
+  `scripts/e2e-oidc-dev.sh`, CI job `oidc-dev-e2e`). OIDC mode disables local
+  password login while preserving API-key exchange.
+- [server] Break-glass emergency access (AU-D17): dedicated `break_glass: true`
+  admin accounts, CLI `admin break-glass {create,password,credential,token,revoke}`,
+  one-time browser credential (hashed, <=15m), one-time CLI token / env token,
+  independent route+rate limit, mandatory reason, audit events and
+  webhook/syslog/SMTP alerts with retries; runbook
+  `docs/reference/break-glass-runbook.md`.
 
 ## v0.2.0-rc.1 (2026-12-23) — Stable topic + MSF1 v1 wire contract
 

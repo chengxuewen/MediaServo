@@ -2,8 +2,10 @@
 //!
 //! Dedicated local `break_glass: true` admin accounts only; ordinary local admins
 //! never use this path. Two carriers:
+//!
 //! - pre-provisioned one-time browser credential (hashed at rest, single use, TTL <= 15m);
 //! - short-lived one-time CLI token (TYP_ADMIN_ONCE JWT) or env token with explicit expiry.
+//!
 //! Every successful use requires a reason, writes audit and sends out-of-band alerts
 //! (webhook / syslog / SMTP) with retries + failure recording.
 
@@ -64,6 +66,7 @@ impl FileLock {
         let lock_path = state_path.with_extension("json.lock");
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&lock_path)
