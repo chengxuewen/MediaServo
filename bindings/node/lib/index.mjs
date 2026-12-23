@@ -11,7 +11,7 @@ const binding = require('../mediaservo.node');
  * Push stream configuration.
  * @typedef {Object} PushConfig
  * @property {string} url - Signaling WS URL (e.g. ws://host:9800/ws)
- * @property {string} psk - PSK authentication key
+ * @property {string} [jwt] - account JWT (exactly one of jwt/identity_dir)
  * @property {string} room - Room ID
  * @property {number} [width] - Video width (default 1280)
  * @property {number} [height] - Video height (default 720)
@@ -37,7 +37,7 @@ export class PushSession {
  * Signaling configuration. role: "Host"|"Pusher"|"Client"|"Puller" (default Host).
  * @typedef {Object} SignalConfig
  * @property {string} url
- * @property {string} psk
+ * @property {string} identity_dir
  * @property {string} room
  * @property {string} [role]
  */

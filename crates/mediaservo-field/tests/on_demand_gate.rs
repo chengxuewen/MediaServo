@@ -28,7 +28,7 @@ async fn consume_producer(
 async fn publish_mode_default_before_publish() {
     let _g = TEST_LOCK.lock().await;
     let _ = init_tracing();
-    let cfg = PushConfig::new(ws_url(), psk(), unique_room("gate-default"));
+    let cfg = direct_cfg(ws_url(), unique_room("gate-default"));
     let (mut session, _events) = PushSession::connect(cfg).await.expect("connect");
     assert_eq!(session.publish_mode(), PublishMode::Always);
     assert_eq!(session.publishing_state(), PublishingState::Streaming);

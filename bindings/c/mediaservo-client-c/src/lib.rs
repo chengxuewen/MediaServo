@@ -339,55 +339,6 @@ pub extern "C" fn mediaservo_client_exchange(
     })
 }
 
-/// PSK room discovery (`GET {http_base}/api/rooms` + `Authorization: Psk <psk>`,
-/// blocking; the psk-discover path — the Legacy full view, the discovery surface for cross-room pulls). Non-2xx →
-/// ERR_UNAUTHORIZED (details in last_error); out_json has the same shape as list_rooms.
-#[unsafe(no_mangle)]
-pub extern "C" fn mediaservo_client_list_rooms_psk(
-    http_base: *const c_char,
-    psk: *const c_char,
-    out_json: *mut c_char,
-    cap: usize,
-    needed: *mut usize,
-) -> c_int {
-    const NAME: &str = "mediaservo_client_list_rooms_psk";
-    ffi_global(NAME, || {
-        let (base, psk) = match (cstr(http_base), cstr(psk)) {
-            (Ok(Some(b)), Ok(Some(p))) if !b.is_empty() && !p.is_empty() => (b, p),
-            _ => {
-                return fail_global(
-                    "mediaservo_client_list_rooms_psk: null/invalid http_base or psk",
-                    MEDIASERVO_CLIENT_ERR_INVALID_ARG,
-                );
-            }
-        };
-        if out_json.is_null() || cap == 0 {
-            return fail_global(
-                "mediaservo_client_list_rooms_psk: null out_json or cap 0",
-                MEDIASERVO_CLIENT_ERR_INVALID_ARG,
-            );
-        }
-        match runtime().block_on(mediaservo_client::list_rooms_psk(base, psk)) {
-            Ok(rooms) => {
-                let json = match serde_json::to_string(&rooms) {
-                    Ok(j) => j,
-                    Err(e) => {
-                        return fail_global(
-                            format!("mediaservo_client_list_rooms_psk: serialize: {e}"),
-                            MEDIASERVO_CLIENT_ERR_MALFORMED,
-                        );
-                    }
-                };
-                copy_out_needed(NAME, &json, out_json, cap, needed)
-            }
-            Err(e) => {
-                set_last_error(format!("mediaservo_client_list_rooms_psk: {e}"));
-                error_code(&e)
-            }
-        }
-    })
-}
-
 /// Room discovery (`GET {http_base}/api/rooms`, blocking; a **pre-session free function** — depends on no handle, F-T-8).
 /// out_json = the JSON array `[{"room_id":..,"kind":..}]` (the server wire
 /// passed through verbatim; this layer does not parse the content). Overflow contract (the corrected form of the producer_ids cap blind spot): when cap is insufficient,
@@ -584,7 +535,6 @@ pub extern "C" fn mediaservo_client_session_create(
         let client_cfg = ClientConfig {
             signaling_url: parts.signaling_url.to_string(),
             room_id: parts.room.to_string(),
-            psk: parts.psk.map(str::to_string),
             jwt: parts.jwt.map(str::to_string),
             role: parts.role,
             // W4b: the emergency-stop key file channel (G13 = keys never travel as plaintext argv/env). An invalid path does **not block session setup**
@@ -602,10 +552,9 @@ pub extern "C" fn mediaservo_client_session_create(
         // viewer-auth-matrix T4/F6: derive the identity label from **local config** before connecting (zero network).
         // Semantics match the server's ordering: Device (public key present) > jwt > psk; in the jwt form the sub is unknowable
         // (the SDK does not decode tokens), so it is labeled "jwt:<n> chars". None of the three = "(no credential)".
-        let identity_label = match (parts.identity_dir, parts.jwt, parts.psk) {
-            (Some(dir), _, _) => format!("Device({})", device_id_of_dir(dir)),
-            (_, Some(_), _) => "jwt".to_string(),
-            (_, _, Some(_)) => "legacy-psk".to_string(),
+        let identity_label = match (parts.identity_dir, parts.jwt) {
+            (Some(dir), _) => format!("Device({})", device_id_of_dir(dir)),
+            (None, Some(_)) => "jwt".to_string(),
             _ => "(no credential)".to_string(),
         };
         match runtime().block_on(RoomSession::connect(&client_cfg)) {

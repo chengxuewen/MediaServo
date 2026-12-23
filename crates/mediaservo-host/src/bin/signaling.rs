@@ -26,7 +26,7 @@ pub type WsReceiver = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
 /// WebSocket signaling client that connects to the mediaservo-server /ws endpoint.
 pub struct SignalingClient {
     server_url: String,
-    psk: String,
+    identity: mediaservo_link::DeviceIdentity,
     room_id: String,
 }
 
@@ -35,12 +35,12 @@ impl SignalingClient {
     ///
     /// # Arguments
     /// * `server_url` — base server URL (e.g., `ws://192.168.1.1:9800`)
-    /// * `psk` — pre-shared key for authentication
+    /// * `identity` — Ed25519 device identity (v2 challenge signing)
     /// * `room_id` — room identifier to join
-    pub fn new(server_url: &str, psk: &str, room_id: &str) -> Self {
+    pub fn new(server_url: &str, identity: mediaservo_link::DeviceIdentity, room_id: &str) -> Self {
         Self {
             server_url: server_url.trim_end_matches('/').to_string(),
-            psk: psk.to_string(),
+            identity,
             room_id: room_id.to_string(),
         }
     }
@@ -59,48 +59,16 @@ impl SignalingClient {
 
         let (mut sender, mut receiver) = ws_stream.split();
 
-        // Phase 1: PSK authentication — send raw token as first message
-        sender
-            .send(Message::Text(self.psk.clone()))
-            .await
-            .map_err(|e| CoreError::WebSocketDisconnect(format!("send auth: {}", e)))?;
-
-        match receiver.next().await {
-            Some(Ok(Message::Text(text))) => {
-                let msg: SignalingMessage = serde_json::from_str(&text)
-                    .map_err(|e| CoreError::ConfigParse(format!("parse auth response: {}", e)))?;
-                match msg {
-                    SignalingMessage::Error { code, .. } if code == 0 => {
-                        tracing::info!("Signaling PSK auth accepted");
-                    }
-                    SignalingMessage::Error { code, message } => {
-                        return Err(CoreError::Unknown(format!("auth denied [{code}]: {message}")));
-                    }
-                    _ => return Err(CoreError::PskAuthFailed),
-                }
-            }
-            Some(Ok(Message::Close(_))) | None => {
-                return Err(CoreError::WebSocketDisconnect("connection closed during auth".into()));
-            }
-            Some(Err(e)) => {
-                return Err(CoreError::WebSocketDisconnect(format!("auth read error: {}", e)));
-            }
-            _ => return Err(CoreError::PskAuthFailed),
-        }
-
-        // Phase 2: Join room
+        // Device identity v2: send RoomJoin first, answer the challenge, await RoomJoined.
         let join_msg = SignalingMessage::RoomJoin {
-            device_id: None,
-            device_secret: None,
-            device_pubkey: None,
+            device_id: Some(self.identity.device_id.clone()),
+            device_pubkey: Some(self.identity.pubkey_b64.clone()),
             room_id: self.room_id.clone(),
             peer_role: PeerRole::Host,
             stream_id: None,
-            // legacy HMAC pair self-consistency: keep v1 silent (no dialect declared).
-            protocol: None,
+            protocol: Some(mediaservo_common::protocol::SIGNALING_PROTOCOL_VERSION),
             client_version: None,
             resume: None,
-        
             device_name: None,
             device_note: None,
             inventory: None,
@@ -108,41 +76,58 @@ impl SignalingClient {
         };
         let join_json = serde_json::to_string(&join_msg)
             .map_err(|e| CoreError::ConfigParse(format!("serialize RoomJoin: {}", e)))?;
-
         sender
             .send(Message::Text(join_json))
             .await
             .map_err(|e| CoreError::WebSocketDisconnect(format!("send RoomJoin: {}", e)))?;
-
-        match receiver.next().await {
-            Some(Ok(Message::Text(text))) => {
-                let msg: SignalingMessage = serde_json::from_str(&text).map_err(|e| {
-                    CoreError::ConfigParse(format!("parse RoomJoined response: {}", e))
-                })?;
-                match msg {
-                    SignalingMessage::RoomJoined { .. } => {
-                        tracing::info!("Joined room '{}'", self.room_id);
-                    }
-                    SignalingMessage::Error { code, message } => {
+        let mut sent_response = false;
+        loop {
+            let text = match receiver.next().await {
+                Some(Ok(Message::Text(t))) => t,
+                Some(Ok(Message::Close(_))) | None => {
+                    return Err(CoreError::WebSocketDisconnect("closed during device auth/join".into()));
+                }
+                Some(Err(e)) => {
+                    return Err(CoreError::WebSocketDisconnect(format!("auth/join read error: {e}")));
+                }
+                _ => continue,
+            };
+            let msg: SignalingMessage = serde_json::from_str(&text)
+                .map_err(|e| CoreError::ConfigParse(format!("parse join response: {e}")))?;
+            match msg {
+                SignalingMessage::DeviceAuthChallenge { nonce, auth_version, server_audience, .. } => {
+                    if sent_response || auth_version < 2 {
                         return Err(CoreError::Unknown(format!(
-                            "room join failed [{code}]: {message}"
+                            "unsupported device auth challenge (v{auth_version})"
                         )));
                     }
-                    _ => {
-                        return Err(CoreError::Unknown("unexpected response to RoomJoin".into()));
-                    }
+                    use base64::Engine as _;
+                    let nonce_raw = base64::engine::general_purpose::STANDARD
+                        .decode(&nonce)
+                        .map_err(|e| CoreError::ConfigParse(format!("challenge nonce: {e}")))?;
+                    let sig = self.identity.sign_device_auth_v2(&nonce_raw, &self.room_id, &server_audience);
+                    let resp = SignalingMessage::DeviceAuthResponse { room_id: self.room_id.clone(), sig };
+                    let json = serde_json::to_string(&resp)
+                        .map_err(|e| CoreError::ConfigParse(format!("serialize auth response: {e}")))?;
+                    sender
+                        .send(Message::Text(json))
+                        .await
+                        .map_err(|e| CoreError::WebSocketDisconnect(format!("send DeviceAuthResponse: {e}")))?;
+                    sent_response = true;
                 }
-            }
-            Some(Ok(Message::Close(_))) | None => {
-                return Err(CoreError::WebSocketDisconnect(
-                    "connection closed during room join".into(),
-                ));
-            }
-            Some(Err(e)) => {
-                return Err(CoreError::WebSocketDisconnect(format!("RoomJoin read error: {}", e)));
-            }
-            _ => {
-                return Err(CoreError::WebSocketDisconnect("no response to RoomJoin".into()));
+                SignalingMessage::RoomJoined { .. } => {
+                    tracing::info!("Joined room '{}'", self.room_id);
+                    break;
+                }
+                SignalingMessage::DeviceAuthPending { device_id } => {
+                    return Err(CoreError::Unknown(format!(
+                        "device {device_id} awaiting admin approval (not enrolled)"
+                    )));
+                }
+                SignalingMessage::Error { code, message } => {
+                    return Err(CoreError::Unknown(format!("room join failed [{code}]: {message}")));
+                }
+                _ => return Err(CoreError::Unknown("unexpected response to RoomJoin".into())),
             }
         }
 

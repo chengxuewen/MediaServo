@@ -67,8 +67,10 @@ pub struct mediaservo_push_config_t {
     pub struct_size: usize,
     /// Signaling WS address (e.g. "ws://host:9800/ws").
     pub url: *const c_char,
-    /// PSK authentication key.
-    pub psk: *const c_char,
+    /// Account JWT (exactly one of jwt / identity_dir required).
+    pub jwt: *const c_char,
+    /// Device identity instance dir (identity.json + etc/link/signing.pem).
+    pub identity_dir: *const c_char,
     /// Room ID.
     pub room: *const c_char,
     /// Video width (default 1280).
@@ -92,7 +94,8 @@ impl Default for mediaservo_push_config_t {
         Self {
             struct_size: MEDIASERVO_PUSH_CONFIG_MIN_SIZE,
             url: ptr::null(),
-            psk: ptr::null(),
+            jwt: ptr::null(),
+            identity_dir: ptr::null(),
             room: ptr::null(),
             width: 1280,
             height: 720,
@@ -143,7 +146,7 @@ fn new_runtime() -> tokio::runtime::Runtime {
 
 /// Connect signaling and create the push session (blocking).
 ///
-/// `cfg` must not be null; `url/psk/room` are required; `cfg.struct_size` must be
+/// `cfg` must not be null; `url/room` and exactly one of `jwt`/`identity_dir` are required; `cfg.struct_size` must be
 /// `>= sizeof(mediaservo_push_config_t)` (callers compiled against an older header get an explicit error).
 /// On success `*out` points to the new handle (the caller owns `mediaservo_field_push_close`).
 #[unsafe(no_mangle)]
@@ -165,21 +168,13 @@ pub extern "C" fn mediaservo_field_push_connect(
             ));
             return MEDIASERVO_FIELD_ERR_INVALID_ARG;
         }
-        let (url, psk, room) = match (
-            cstr(cfg_ref.url),
-            cstr(cfg_ref.psk),
-            cstr(cfg_ref.room),
-        ) {
-            (Ok(Some(u)), Ok(Some(p)), Ok(Some(r))) => (u, p, r),
-            (Ok(None), _, _) => {
+        let (url, room) = match (cstr(cfg_ref.url), cstr(cfg_ref.room)) {
+            (Ok(Some(u)), Ok(Some(r))) if !u.is_empty() && !r.is_empty() => (u, r),
+            (Ok(None), _) => {
                 set_last_error("mediaservo_field_push_connect: url required");
                 return MEDIASERVO_FIELD_ERR_INVALID_ARG;
             }
-            (_, Ok(None), _) => {
-                set_last_error("mediaservo_field_push_connect: psk required");
-                return MEDIASERVO_FIELD_ERR_INVALID_ARG;
-            }
-            (_, _, Ok(None)) => {
+            (_, Ok(None)) => {
                 set_last_error("mediaservo_field_push_connect: room required");
                 return MEDIASERVO_FIELD_ERR_INVALID_ARG;
             }
@@ -188,8 +183,16 @@ pub extern "C" fn mediaservo_field_push_connect(
                 return MEDIASERVO_FIELD_ERR_INVALID_ARG;
             }
         };
+        let jwt = cstr(cfg_ref.jwt).ok().flatten().filter(|s| !s.is_empty());
+        let identity_dir = cstr(cfg_ref.identity_dir).ok().flatten().filter(|s| !s.is_empty());
+        if jwt.is_some() == identity_dir.is_some() {
+            set_last_error("mediaservo_field_push_connect: exactly one of jwt/identity_dir required");
+            return MEDIASERVO_FIELD_ERR_INVALID_ARG;
+        }
 
-        let mut push_cfg = PushConfig::new(url, psk, room);
+        let mut push_cfg = PushConfig::new(url, room);
+        push_cfg.jwt = jwt.map(str::to_string);
+        push_cfg.identity_dir = identity_dir.map(std::path::PathBuf::from);
         if cfg_ref.width > 0 {
             push_cfg.width = cfg_ref.width;
         }

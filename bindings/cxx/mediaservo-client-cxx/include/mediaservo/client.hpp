@@ -151,15 +151,14 @@ inline Result<std::string> list_rooms(const std::string& http_base, const std::s
     });
 }
 
-/// Session configuration (mirrors mediaservo_client_config_t). Exactly one of jwt/psk non-empty (validated at connect).
+/// Session configuration (mirrors mediaservo_client_config_t). Exactly one of jwt/identity_dir non-empty (validated at connect).
 struct Config {
     std::string signaling_url; // "ws://host:9800/ws"
     std::string room;          // Room ID
-    std::string jwt;           // the login() output (pick one of jwt/psk)
+    std::string jwt;           // the login() output (pick one of jwt/identity_dir)
     std::string hmac_key_file; // emergency-stop key file (0600; empty = do not sign; semantics in client.h)
-    std::string psk;           // PSK passed directly (pick one of jwt/psk)
-    /// Device identity instance directory (viewer-auth-matrix T1; identity.json+signing.pem in the
-    /// same layout as msrtc-host init). Empty = disabled; composes with jwt/psk (server device auth takes priority).
+    /// Device identity instance directory (identity.json+signing.pem in the
+    /// same layout as msrtc-host init). Exactly one of jwt/identity_dir required.
     std::string identity_dir;
     /// "Client" (default)/"Viewer"/"Remote"; empty string = "Client".
     std::string role;
@@ -179,7 +178,6 @@ public:
         c.signaling_url = cfg.signaling_url.empty() ? nullptr : cfg.signaling_url.c_str();
         c.room = cfg.room.empty() ? nullptr : cfg.room.c_str();
         c.jwt = cfg.jwt.empty() ? nullptr : cfg.jwt.c_str();
-        c.psk = cfg.psk.empty() ? nullptr : cfg.psk.c_str();
         c.role = cfg.role.empty() ? nullptr : cfg.role.c_str();
         c.hmac_key_file = cfg.hmac_key_file.empty() ? nullptr : cfg.hmac_key_file.c_str();
         c.identity_dir = cfg.identity_dir.empty() ? nullptr : cfg.identity_dir.c_str();
@@ -346,12 +344,6 @@ private:
 };
 
 /// Single video consumer (move-only RAII; the destructor closes automatically; default construction = closed).
-/// PSK room discovery (psk-discover: the Legacy full view, the discovery surface for cross-room pulls).
-inline Result<std::string> list_rooms_psk(const std::string& http_base, const std::string& psk) {
-    return detail::needed_read(nullptr, [&](char* b, size_t c, size_t* n) {
-        return mediaservo_client_list_rooms_psk(http_base.c_str(), psk.c_str(), b, c, n);
-    });
-}
 
 /// The effective identity label (the T4/F6 mirror; zero network, a static value derived locally at create). Readable even on a closed session.
 inline Result<std::string> identity_label(const Session& s) {

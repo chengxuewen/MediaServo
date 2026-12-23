@@ -32,8 +32,11 @@ fn ws_url() -> String {
     std::env::var("SFU_E2E_WS_URL").unwrap_or_else(|_| "ws://127.0.0.1:9800/ws".to_string())
 }
 
-fn psk() -> String {
-    std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| "mediaservo-dev".to_string())
+fn jwt() -> Option<String> {
+    std::env::var("SFU_E2E_JWT").ok().filter(|s| !s.is_empty())
+}
+fn identity_dir() -> Option<std::path::PathBuf> {
+    std::env::var("SFU_E2E_IDENTITY_DIR").ok().filter(|s| !s.is_empty()).map(Into::into)
 }
 
 fn test_config() -> PushConfig {
@@ -43,7 +46,9 @@ fn test_config() -> PushConfig {
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     );
-    let mut cfg = PushConfig::new(ws_url(), psk(), room);
+    let mut cfg = PushConfig::new(ws_url(), room);
+    cfg.jwt = jwt();
+    cfg.identity_dir = identity_dir();
     cfg.role = PeerRole::Host;
     cfg
 }
@@ -186,11 +191,14 @@ async fn field_pull_session_consumes_video() {
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     );
-    let push_cfg = PushConfig::new(ws_url(), psk(), room.clone());
+    let mut push_cfg = PushConfig::new(ws_url(), room.clone());
+    push_cfg.jwt = jwt();
+    push_cfg.identity_dir = identity_dir();
     #[allow(deprecated)] // auto_subscribe is not wired yet (single-subscription only)
     let pull_cfg = PullConfig {
         url: ws_url(),
-        psk: psk(),
+        jwt: jwt(),
+        identity_dir: identity_dir(),
         room,
         role: PeerRole::Consumer,
         auto_subscribe: true,

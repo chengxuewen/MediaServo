@@ -71,14 +71,7 @@ fn spawn_applier(handle: GatewayHandle, dir: PathBuf, version: Arc<AtomicU64>, o
 async fn mock_handshake(listener: &TcpListener) -> WebSocketStream<TcpStream> {
     let (stream, _) = listener.accept().await.expect("mock accept");
     let mut ws = tokio_tungstenite::accept_async(stream).await.expect("mock ws handshake");
-    let psk = ws.next().await.unwrap().unwrap();
-    assert!(matches!(psk, Message::Text(_)), "first message should be PSK text");
-    ws.send(Message::Text(
-        serde_json::to_string(&SignalingMessage::Error { code: 0, message: String::new() })
-            .unwrap(),
-    ))
-    .await
-    .unwrap();
+
     let join = ws.next().await.unwrap().unwrap();
     match serde_json::from_str::<SignalingMessage>(join.to_text().unwrap()).expect("parse RoomJoin")
     {
@@ -112,7 +105,6 @@ async fn start_gateway_and_applier(
     let cfg = GatewayConfig {
         local_port: 0,
         remote_url: format!("ws://{addr}/ws"),
-        psk: "test-psk".into(),
         device: None,
         room: VEHICLE_ROOM.into(),
         retry: RetryConfig {

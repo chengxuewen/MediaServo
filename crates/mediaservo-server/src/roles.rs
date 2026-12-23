@@ -124,8 +124,6 @@ pub enum SessionIdentity {
     Device(String),
     /// Cockpit account (JWT role claim valid).
     Account(AccountIdentity),
-    /// PSK/no management identity -- not constrained by the matrix.
-    Legacy,
 }
 
 impl SessionIdentity {
@@ -138,7 +136,6 @@ impl SessionIdentity {
         match self {
             Self::Account(a) => format!("{}[{}]", a.username, a.role.as_str()),
             Self::Device(d) => format!("device:{d}"),
-            Self::Legacy => "legacy-psk".into(),
         }
     }
 
@@ -164,7 +161,6 @@ impl SessionIdentity {
                     a.role.as_str()
                 )),
             },
-            Self::Legacy => None,
         }
     }
 
@@ -172,7 +168,7 @@ impl SessionIdentity {
     pub fn host_join_denied(&self) -> Option<&'static str> {
         match self {
             Self::Account(_) => Some("cockpit accounts cannot join as host role"),
-            Self::Device(_) | Self::Legacy => None,
+            Self::Device(_) => None,
         }
     }
 
@@ -182,7 +178,7 @@ impl SessionIdentity {
     pub fn can_control(&self) -> bool {
         match self {
             Self::Account(a) => a.role.can_control(),
-            Self::Device(_) | Self::Legacy => true,
+            Self::Device(_) => true,
         }
     }
 
@@ -202,7 +198,7 @@ impl SessionIdentity {
                     ))
                 }
             }
-            Self::Device(_) | Self::Legacy => Ok(()),
+            Self::Device(_) => Ok(()),
         }
     }
 
@@ -220,7 +216,7 @@ impl SessionIdentity {
                     a.role.as_str()
                 )),
             },
-            Self::Device(_) | Self::Legacy => Ok(()),
+            Self::Device(_) => Ok(()),
         }
     }
 
@@ -242,7 +238,6 @@ impl SessionIdentity {
                 a.role.as_str()
             )),
             Self::Device(d) => Err(format!("device {d} cannot send emergency (receiver side)")),
-            Self::Legacy => Ok(()), // dev PSK path
         }
     }
 
@@ -364,7 +359,6 @@ mod tests {
             veh_a.join_vehicle_room(Some("ms-car-b")).is_some(),
             "vehicle A cannot join vehicle B's room (tenant isolation)"
         );
-        assert_eq!(SessionIdentity::Legacy.join_vehicle_room(Some("ms-car-b")), None);
     }
 
     #[test]
@@ -372,7 +366,6 @@ mod tests {
         assert!(account(CockpitRole::Viewer, vec![]).host_join_denied().is_some());
         assert!(account(CockpitRole::Admin, vec![]).host_join_denied().is_some());
         assert_eq!(SessionIdentity::Device("d".into()).host_join_denied(), None);
-        assert_eq!(SessionIdentity::Legacy.host_join_denied(), None);
     }
 
     #[test]
@@ -386,17 +379,15 @@ mod tests {
             SessionIdentity::Device("d".into()).can_control(),
             "device is the control receiver"
         );
-        assert!(SessionIdentity::Legacy.can_control(), "legacy is not constrained by the matrix");
     }
 
     #[test]
-    fn produce_gate_device_and_legacy_allowed_account_denied() {
+    fn produce_gate_device_allowed_account_denied() {
         assert_eq!(
             SessionIdentity::Device("d".into()).can_produce("vehicle_x"),
             Ok(()),
             "vehicle-side produce auto-allowed"
         );
-        assert_eq!(SessionIdentity::Legacy.can_produce("vehicle_x"), Ok(()), "dev path allowed");
         assert!(
             account(CockpitRole::Viewer, vec![]).can_produce("vehicle_x").is_err(),
             "accounts denied produce (video room)"
@@ -424,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn consume_gate_account_allowlist_device_legacy_allow() {
+    fn consume_gate_account_allowlist_device_allow() {
         let op_car1 = account(CockpitRole::Operator, allowed(&["ms-car1"]));
         assert_eq!(op_car1.can_consume(Some("ms-car1")), Ok(()));
         assert!(
@@ -433,7 +424,6 @@ mod tests {
         );
         assert_eq!(op_car1.can_consume(None), Ok(()), "ownerless producer allowed (compat)");
         assert_eq!(SessionIdentity::Device("d".into()).can_consume(Some("ms-car2")), Ok(()));
-        assert_eq!(SessionIdentity::Legacy.can_consume(Some("ms-car2")), Ok(()));
     }
 
     #[test]
@@ -459,7 +449,6 @@ mod tests {
             SessionIdentity::Device("d".into()).can_emergency(Some("ms-car-d")).is_err(),
             "vehicle side is the receiver"
         );
-        assert_eq!(SessionIdentity::Legacy.can_emergency(Some("ms-car1")), Ok(()), "dev path");
     }
 
     #[test]
@@ -469,12 +458,10 @@ mod tests {
         assert!(!account(CockpitRole::Dispatcher, vec![]).can_config());
         assert!(!account(CockpitRole::Viewer, vec![]).can_config());
         assert!(!SessionIdentity::Device("d".into()).can_config());
-        assert!(!SessionIdentity::Legacy.can_config());
     }
 
     #[test]
     fn who_labels_identity() {
-        assert_eq!(SessionIdentity::Legacy.who(), "legacy-psk");
         assert_eq!(SessionIdentity::Device("ms-x".into()).who(), "device:ms-x");
         assert_eq!(account(CockpitRole::Operator, vec![]).who(), "u[operator]");
     }

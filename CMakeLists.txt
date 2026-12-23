@@ -11,6 +11,9 @@ cmake_minimum_required(VERSION 3.25)
 include(cmake/MediaServoVersion.cmake)
 mediaservo_read_workspace_version("${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
   MEDIASERVO_WORKSPACE_VERSION MEDIASERVO_PROJECT_VERSION)
+# ABI SOVERSION single source (M3/0.2.0): read by CMake and all four C binding build.rs.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/MEDIASERVO_ABI_SOVERSION" MEDIASERVO_ABI_SOVERSION)
+string(STRIP "${MEDIASERVO_ABI_SOVERSION}" MEDIASERVO_ABI_SOVERSION)
 
 # CXX identity required BEFORE the PolyOrch embed (PlatformSupport contract; both
 # sibling consumers bled on this first — measured, not folklore).

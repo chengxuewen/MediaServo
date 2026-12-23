@@ -33,7 +33,7 @@ pub fn is_retryable_connect_error(err: &LinkError) -> bool {
                 || m.contains("parse")
                 || m.contains("unexpected")
                 || m.contains("invalid")
-                || m.contains("requires --psk")
+                || m.contains("requires --identity-dir") || m.contains("device identity")
                 || m.contains("missing")
             {
                 return false;

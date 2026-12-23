@@ -5,7 +5,6 @@
 # room: unset = system hostname at runtime (fleet-safe), then "vehicle".
 # signaling:
 #   server_url: "ws://<server>:9800/ws"  # MediaServo server address
-#   psk: "mediaservo-dev"                # must match the server's psk
 #   room: "my-car1"                      # vehicle room; see note above
 #   local_port: 17980                    # local gateway port
 

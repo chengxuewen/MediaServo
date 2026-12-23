@@ -5,7 +5,7 @@
 //! - `error` — Unified error codes (1xxx–9xxx)
 //! - `metrics` — Prometheus metrics helpers
 //! - `protocol` — Signaling message types (WebSocket JSON)
-//! - `auth` — PSK HMAC-SHA256 authentication trait
+//! - `auth` — JWT claims/helpers (device identity is Ed25519 v2)
 //! - `logging` — JSON structured logging with trace_id propagation
 //! - `backup` — Atomic state backup/restore
 
@@ -43,7 +43,7 @@ mod deploy_help_tests {
     fn env_usage_text_resolves_all_placeholders() {
         let t = env_usage_text();
         assert!(!t.contains("${"), "unresolved placeholder left: {t}");
-        assert!(t.contains("ALLOW_DEV_ENROLL") && t.contains("MEDIASERVO_PSK"));
+        assert!(t.contains("MEDIASERVO_ALLOW_DEV_CREDENTIALS"));
         assert!(t.contains("20000"));
     }
 }

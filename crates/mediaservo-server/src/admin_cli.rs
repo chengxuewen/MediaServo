@@ -1,4 +1,4 @@
-//! Local admin CLI: `admin bootstrap` and `admin token issue` (M1; AU-D4/F1/F4).
+//! Local admin CLI: `admin bootstrap`, `admin token issue`, `admin migrate-devices` (M1/M3).
 //!
 //! Offline operation takes the same instance lock as the daemon. The legacy
 //! 365-day setup token printed at startup is removed; bootstrap only works on
@@ -67,11 +67,12 @@ pub fn dispatch(args: &mut dyn Iterator<Item = String>) -> i32 {
     }
     let mut args = rest.into_iter();
     let Some(sub) = args.next() else {
-        eprintln!("usage: admin bootstrap [--username <name>] | admin token issue --subject <admin> --ttl <secs>");
+        eprintln!("usage: admin bootstrap [--username <name>] | admin token issue --subject <admin> --ttl <secs> | admin migrate-devices [--dry-run]");
         return 2;
     };
     match sub.as_str() {
         "bootstrap" => cmd_bootstrap(&dir, &mut args),
+        "migrate-devices" => cmd_migrate_devices(&dir, &mut args),
         "token" => {
             let Some(action) = args.next() else {
                 eprintln!("usage: admin token issue --subject <admin> --ttl <secs>");
@@ -159,6 +160,133 @@ fn cmd_bootstrap(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
         role: "admin".into(),
     });
     println!("bootstrapped first admin account '{username}' in {}", accounts_path.display());
+    0
+}
+
+fn cmd_migrate_devices(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
+    let mut dry_run = false;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown migrate-devices argument: {other}");
+                return 2;
+            }
+        }
+    }
+    let (config_path, cfg) = match load_config_at(dir) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let etc = config_path.parent().unwrap_or(Path::new("."));
+    let devices_path = match cfg.devices_file.as_deref() {
+        Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
+        Some(p) => etc.join(p),
+        None => etc.join("devices.yaml"),
+    };
+    let enrollment_path = etc.join("enrollment.yaml");
+    let _lock = match instance_lock::acquire(&instance_lock::lock_path_for_config(&config_path)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let raw = match std::fs::read_to_string(&devices_path) {
+        Ok(s) => s,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                println!("no devices.yaml at {} (nothing to migrate)", devices_path.display());
+                return 0;
+            }
+            eprintln!("read {}: {e}", devices_path.display());
+            return 1;
+        }
+    };
+    let mut doc: serde_yaml::Value = match serde_yaml::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("parse {}: {e}", devices_path.display());
+            return 1;
+        }
+    };
+    let legacy_ids: Vec<String> = doc
+        .get("devices")
+        .and_then(|d| d.as_mapping())
+        .map(|m| {
+            m.iter()
+                .filter(|(_, v)| v.get("secret_hash").is_some())
+                .filter_map(|(k, _)| k.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if legacy_ids.is_empty() {
+        println!("no legacy secret_hash devices in {} (idempotent no-op)", devices_path.display());
+        return 0;
+    }
+    println!("legacy secret_hash devices to migrate: {}", legacy_ids.len());
+    for id in &legacy_ids {
+        println!("  - {id}");
+    }
+    if dry_run {
+        println!("dry-run: no files written; re-run without --dry-run to stage awaiting entries and issue pre-bound enrollment tokens");
+        return 0;
+    }
+    let registry = match crate::enrollment::EnrollmentRegistry::load(&enrollment_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("enrollment registry: {e}");
+            return 1;
+        }
+    };
+    let mut issued = Vec::new();
+    for id in &legacy_ids {
+        match registry.issue(
+            1,
+            crate::enrollment::PREBOUND_TTL_SECS,
+            Some(id),
+            Some("migrate-devices"),
+        ) {
+            Ok(v) => issued.extend(v),
+            Err(e) => {
+                eprintln!("issue token for {id}: {e:?}");
+                return 1;
+            }
+        }
+    }
+    if let Err(e) = registry.save(&enrollment_path) {
+        eprintln!("save {}: {e}", enrollment_path.display());
+        return 1;
+    }
+    // Rewrite devices.yaml: drop secret_hash, mark awaiting (no key until re-enroll).
+    if let Some(devices) = doc.get_mut("devices").and_then(|d| d.as_mapping_mut()) {
+        for id in &legacy_ids {
+            if let Some(entry) = devices.get_mut(serde_yaml::Value::String(id.clone())) {
+                if let Some(map) = entry.as_mapping_mut() {
+                    map.remove(serde_yaml::Value::String("secret_hash".into()));
+                    map.insert(serde_yaml::Value::String("status".into()), serde_yaml::Value::String("awaiting".into()));
+                }
+            }
+        }
+    }
+    let out = match serde_yaml::to_string(&doc) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("serialize devices: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = crate::secure_fs::secure_write(&devices_path, out.as_bytes()) {
+        eprintln!("write {}: {e}", devices_path.display());
+        return 1;
+    }
+    println!("devices.yaml updated: legacy entries now status=awaiting (old shared secrets no longer accepted)");
+    println!("one-time pre-bound enrollment tokens (shown once; TTL 7d):");
+    println!("{}", crate::enrollment::EnrollmentRegistry::issued_csv(&issued));
+    println!("next: install 0.2.0 on each host, run `mediaservo-host enroll --token-file <file>` (do not pass tokens on argv); then verify in admin Devices");
     0
 }
 

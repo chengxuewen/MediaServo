@@ -96,7 +96,7 @@ pub(crate) fn build_request(host: &str, port: u16, path: &str, body: &[u8]) -> V
     req
 }
 
-/// Same, but the Authorization value is given by the caller (`Psk <secret>` = the PSK discovery path, psk-discover).
+/// Same, but the Authorization value is given by the caller (account bearer token).y path, psk-discover).
 pub(crate) fn build_get_request_authed(host: &str, port: u16, path: &str, auth: &str) -> Vec<u8> {
     format!(
         "GET {path} HTTP/1.1\r\n\
@@ -290,12 +290,6 @@ async fn request_raw(
     parse_response(&raw).map(|(code, body)| (code, body.to_vec()))
 }
 
-/// PSK discovery (psk-discover; the `Authorization: Psk <secret>` branch of the server's /api/rooms).
-/// The Legacy-view full list (aligned with the PSK join gate's capability -- the discovery surface for cross-room pulls).
-/// 401 (wrong PSK/unconfigured) -> `InvalidCredentials` terminal.
-pub async fn list_rooms_psk(http_base: &str, psk: &str) -> Result<Vec<RoomInfo>, ClientError> {
-    list_rooms_authed(http_base, &format!("Psk {psk}"), "psk discover").await
-}
 
 async fn list_rooms_authed(
     http_base: &str,
@@ -403,11 +397,6 @@ mod tests {
         assert!(req.contains("Connection: close\r\n"));
         assert!(!req.contains("Content-Length"));
         assert!(req.ends_with("\r\n\r\n"));
-        // the psk-discover variant (scheme=Psk)
-        let psk_req =
-            String::from_utf8(build_get_request_authed("h", 9800, "/api/rooms", "Psk sekrit"))
-                .unwrap();
-        assert!(psk_req.contains("Authorization: Psk sekrit\r\n"));
     }
 
     #[test]

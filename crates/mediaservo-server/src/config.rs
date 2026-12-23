@@ -64,14 +64,12 @@ listen:
   host: "127.0.0.1"
   port: 9800
 room_capacity: 50
-psk: "secret-key"
 rate_limit: 200
 "#;
         let config: ServerConfig =
             crate::config_loader::load_static_server_config(yaml).expect("valid yaml");
         assert_eq!(config.listen.host, "127.0.0.1");
         assert_eq!(config.room_capacity, 50);
-        assert_eq!(config.psk, Some("secret-key".into()));
         assert_eq!(config.rate_limit, 200);
     }
 }

@@ -93,7 +93,8 @@ class Stream; // frame-stream handle, defined after Bus
 /// Signaling configuration (mirrors mediaservo_link_signal_config_t).
 struct SignalConfig {
     std::string url;
-    std::string psk;
+    std::string jwt;
+    std::string identity_dir;
     std::string room;
     /// MEDIASERVO_LINK_ROLE_* spelling (Role::Host → "Host", Role::Remote → "Client" via
     /// role_name()); empty string = Host.
@@ -195,7 +196,8 @@ private:
 inline Result<SignalSession> SignalSession::connect(const SignalConfig &cfg) {
     mediaservo_link_signal_config_t c = MEDIASERVO_LINK_SIGNAL_CONFIG_DEFAULT;
     c.url = cfg.url.empty() ? nullptr : cfg.url.c_str();
-    c.psk = cfg.psk.empty() ? nullptr : cfg.psk.c_str();
+    c.jwt = cfg.jwt.empty() ? nullptr : cfg.jwt.c_str();
+    c.identity_dir = cfg.identity_dir.empty() ? nullptr : cfg.identity_dir.c_str();
     c.room = cfg.room.empty() ? nullptr : cfg.room.c_str();
     c.role = cfg.role.empty() ? nullptr : cfg.role.c_str();
 

@@ -199,7 +199,7 @@ function(mediaservo_setup_bindings)
     # recorded as a supplier-surface note.
     polyorch_rust_install(
         TARGETS mediaservo-field-c mediaservo-link-c mediaservo-deck-c mediaservo-client-c
-        SOVERSION ${PROJECT_VERSION_MAJOR}
+        SOVERSION ${MEDIASERVO_ABI_SOVERSION}
         VERSION ${PROJECT_VERSION}
         STALE_GLOB "libmediaservo_*.so.[0-9]*"
         COMPONENT native

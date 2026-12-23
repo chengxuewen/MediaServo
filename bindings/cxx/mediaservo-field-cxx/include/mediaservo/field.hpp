@@ -62,7 +62,8 @@ inline Result<std::string> version() {
 /// Push configuration (mirrors mediaservo_push_config_t; field defaults match the C DEFAULT).
 struct PushConfig {
     std::string url;
-    std::string psk;
+    std::string jwt;
+    std::string identity_dir;
     std::string room;
     uint32_t width = 1280;
     uint32_t height = 720;
@@ -78,7 +79,8 @@ public:
     static Result<PushSession> connect(const PushConfig& cfg) {
         mediaservo_push_config_t c = MEDIASERVO_PUSH_CONFIG_DEFAULT;
         c.url = detail::c_str_or_null(cfg.url);
-        c.psk = detail::c_str_or_null(cfg.psk);
+        c.jwt = detail::c_str_or_null(cfg.jwt);
+        c.identity_dir = detail::c_str_or_null(cfg.identity_dir);
         c.room = detail::c_str_or_null(cfg.room);
         c.width = cfg.width;
         c.height = cfg.height;

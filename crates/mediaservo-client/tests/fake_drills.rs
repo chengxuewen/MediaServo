@@ -32,7 +32,6 @@ use mediaservo_common::protocol::{
 };
 
 const ROOM: &str = "veh-fake";
-const PSK: &str = "mock-psk";
 const FAKE_FP: &str = "01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F:20";
 
 type MockWs = WebSocketStream<tokio::net::TcpStream>;
@@ -88,8 +87,7 @@ async fn pair_fake() -> Harness {
     let cfg = ClientConfig {
         signaling_url: format!("ws://{addr}/ws"),
         room_id: ROOM.into(),
-        psk: Some(PSK.into()),
-        jwt: None,
+        jwt: Some("mock-jwt".into()),
         role: PeerRole::Consumer,
         hmac_key: None,
         identity_dir: None,
@@ -98,16 +96,14 @@ async fn pair_fake() -> Harness {
     let (push_tx, mut push_rx) = mpsc::unbounded_channel::<SignalingMessage>();
     tokio::spawn(async move {
         let (sock, _) = listener.accept().await.unwrap();
-        let mut ws: MockWs = tokio_tungstenite::accept_async(sock).await.unwrap();
+        let mut ws: MockWs = tokio_tungstenite::accept_hdr_async(sock, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                    resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+                }
+                Ok(resp)
+            }).await.unwrap();
 
-        // -- handshake (same shape as sfu_surface)
-        let frame = ws.next().await.unwrap().unwrap();
-        assert_eq!(
-            frame.to_text().unwrap(),
-            PSK,
-            "the direct shape's first frame = the PSK plaintext"
-        );
-        send_msg(&mut ws, &SignalingMessage::Error { code: 0, message: "auth_ok".into() }).await;
+        // -- handshake (same shape as sfu_surface: JWT subprotocol, first frame RoomJoin)
         match read_msg(&mut ws).await {
             SignalingMessage::RoomJoin { room_id, peer_role, .. } => {
                 assert_eq!(room_id, ROOM);
@@ -645,8 +641,7 @@ async fn pair_fake_scripted(plan: Vec<JoinPlan>) -> ScriptedHarness {
     let cfg = ClientConfig {
         signaling_url: format!("ws://{addr}/ws"),
         room_id: ROOM.into(),
-        psk: Some(PSK.into()),
-        jwt: None,
+        jwt: Some("mock-jwt".into()),
         role: PeerRole::Consumer,
         hmac_key: None,
         identity_dir: None,
@@ -661,23 +656,17 @@ async fn pair_fake_scripted(plan: Vec<JoinPlan>) -> ScriptedHarness {
         let mut join_seq: usize = 0;
         loop {
             let Ok((sock, _)) = listener.accept().await else { break };
-            let mut ws: MockWs = match tokio_tungstenite::accept_async(sock).await {
+            let mut ws: MockWs = match tokio_tungstenite::accept_hdr_async(sock, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                    resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+                }
+                Ok(resp)
+            }).await {
                 Ok(ws) => ws,
                 Err(_) => continue,
             };
 
-            // -- handshake --
-            let frame = match ws.next().await {
-                Some(Ok(m)) => m,
-                _ => break,
-            };
-            if frame.to_text().unwrap_or("") != PSK {
-                break;
-            }
-            send_msg(&mut ws, &SignalingMessage::Error { code: 0, message: "auth_ok".into() })
-                .await;
-
-            // ── RoomJoin ──
+            // ── RoomJoin (0.2.0 JWT subprotocol: no PSK frame/ack) ──
             let join = read_msg(&mut ws).await;
             let _ = obs_tx.send(join.clone()); // the handshake-phase join is also observed (first connect/rejects land here)
             match join {

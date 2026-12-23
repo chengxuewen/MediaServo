@@ -85,7 +85,8 @@ class PushConfig:
     """Push configuration (mirrors mediaservo_push_config_t; defaults match the C DEFAULT)."""
 
     url: str
-    psk: str
+    jwt: str
+    identity_dir: str
     room: str
     width: int = 1280
     height: int = 720
@@ -106,7 +107,8 @@ class PushSession(_ffi._Closable):
         c = _ffi.mediaservo_push_config_t()
         c.struct_size = ctypes.sizeof(_ffi.mediaservo_push_config_t)  # R3: auto-fill
         c.url = cstr(cfg.url)
-        c.psk = cstr(cfg.psk)
+        c.jwt = cstr(cfg.jwt)
+        c.identity_dir = cstr(cfg.identity_dir)
         c.room = cstr(cfg.room)
         c.width = cfg.width
         c.height = cfg.height

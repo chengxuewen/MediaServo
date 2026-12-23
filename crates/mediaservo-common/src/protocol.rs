@@ -94,15 +94,12 @@ pub enum SignalingMessage {
         peer_role: PeerRole,
         #[serde(skip_serializing_if = "Option::is_none")]
         stream_id: Option<String>,
-        /// G4 device credential (additive, D-H11): when present the server uses device authentication (verified since G2);
-        /// absent = PSK auth path. Old servers ignore unknown fields and old clients omit them - both directions compatible.
+        /// Device identity (M2/M3): device_id with device_pubkey is the only device
+        /// credential; legacy device_secret was removed in 0.2.0.
         #[serde(skip_serializing_if = "Option::is_none")]
         device_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        device_secret: Option<String>,
-        /// device-enroll public-key admission (additive, D-E3 coexists with secret for one cycle): base64 32B Ed25519
-        /// verifying key, present or absent together with device_id; when present it triggers the server signature challenge chain (design §5.2).
-        /// absent = the legacy secret/PSK path, byte-identical; old servers ignore unknown fields = no degradation.
+        /// base64 32B Ed25519 verifying key; when present with device_id the server
+        /// runs the DeviceAuthChallenge signature chain (design §5.2).
         #[serde(skip_serializing_if = "Option::is_none")]
         device_pubkey: Option<String>,
         /// M2 additive self-reported display metadata (never used for auth/registration routing).
@@ -961,7 +958,6 @@ mod tests {
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: None,
-            device_secret: None,
             device_pubkey: None,
             protocol: None,
             client_version: None,
@@ -987,7 +983,6 @@ mod tests {
             peer_role: PeerRole::Consumer,
             stream_id: Some("stream-42".into()),
             device_id: Some("ms-001122334455".into()),
-            device_secret: Some("s3cr3t".into()),
             device_pubkey: None,
             protocol: None,
             client_version: None,
@@ -1002,7 +997,6 @@ mod tests {
         assert!(json.contains(r#""peer_role":"consumer""#));
         assert!(json.contains(r#""stream_id":"stream-42""#));
         assert!(json.contains(r#""device_id":"ms-001122334455""#));
-        assert!(json.contains(r#""device_secret":"s3cr3t""#));
 
         let parsed: SignalingMessage = serde_json::from_str(&json).unwrap();
         match parsed {
@@ -1011,14 +1005,12 @@ mod tests {
                 peer_role,
                 stream_id,
                 device_id,
-                device_secret,
                 ..
             } => {
                 assert_eq!(room_id, "room-1");
                 assert_eq!(peer_role, PeerRole::Consumer);
                 assert_eq!(stream_id.as_deref(), Some("stream-42"));
                 assert_eq!(device_id.as_deref(), Some("ms-001122334455"));
-                assert_eq!(device_secret.as_deref(), Some("s3cr3t"));
             }
             _ => panic!("expected RoomJoin"),
         }
@@ -1031,7 +1023,6 @@ mod tests {
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: Some("ms-0a1b2c3d4e5f".into()),
-            device_secret: None,
             // A real vk derived from seed=bytes(0..32), the same value as the devices.rs sig_vector test (cross-crate anchor)
             device_pubkey: Some("A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=".into()),
             protocol: None,
@@ -1044,7 +1035,7 @@ mod tests {
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""device_pubkey":"A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=""#));
-        // The pubkey shape and secret are mutually exclusive: secret None does not go on the wire
+        // The removed legacy credential is not serialized.
         assert!(!json.contains("device_secret"));
 
         match serde_json::from_str::<SignalingMessage>(&json).unwrap() {
@@ -1067,7 +1058,6 @@ mod tests {
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: Some("ms-0a1b2c3d4e5f".into()),
-            device_secret: Some("s3cr3t".into()),
             device_pubkey: None,
             protocol: None,
             client_version: None,
@@ -1080,13 +1070,11 @@ mod tests {
         let json = serde_json::to_string(&msg).unwrap();
         assert!(!json.contains("device_pubkey"));
 
-        // additive pin 2: an old wire (JSON missing the key) still parses = a new server is compatible with an old host (upgrade server first, then host)
+        // An old host wire carrying the retired device_secret still parses (the field
+        // is ignored), but carries no pubkey -> server rejects with 4010/4014 migration path.
         let old_wire = r#"{"type":"room_join","room_id":"room-1","peer_role":"host","device_id":"ms-0a1b2c3d4e5f","device_secret":"s3cr3t"}"#;
         match serde_json::from_str::<SignalingMessage>(old_wire).unwrap() {
-            SignalingMessage::RoomJoin { device_pubkey, device_secret, .. } => {
-                assert_eq!(device_pubkey, None);
-                assert_eq!(device_secret.as_deref(), Some("s3cr3t"));
-            }
+            SignalingMessage::RoomJoin { device_pubkey, .. } => assert_eq!(device_pubkey, None),
             _ => panic!("expected RoomJoin"),
         }
     }

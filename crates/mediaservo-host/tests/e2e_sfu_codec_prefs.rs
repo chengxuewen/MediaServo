@@ -117,7 +117,6 @@ async fn negotiate_with_prefs(pref_order: Vec<&str>, tag: &str) -> (String, Resu
 
     let join = serde_json::to_string(&SignalingMessage::RoomJoin {
         device_id: None,
-        device_secret: None,
         device_pubkey: None,
         protocol: None,
         client_version: None,

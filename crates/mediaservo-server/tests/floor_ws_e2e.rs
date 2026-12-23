@@ -35,9 +35,8 @@ async fn spawn_server(seed_rooms: &[&str]) -> String {
     let mut server = server;
     server.floor_enabled = true;
     server.ws_ping_secs = 1; // fast heartbeat: a killed socket trips the send-failure cleanup in ~1 s
-    server.ws_psk_wait_secs = 10;
+    server.ws_join_wait_secs = 10;
     server.ws_join_wait_secs = 30;
-    server.psk_state = std::sync::Arc::new(std::sync::RwLock::new(Some("test-psk".into())));
     for id in seed_rooms {
         server.floor_rooms.insert(
             (*id).to_string(),
@@ -60,8 +59,23 @@ type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect_and_join(url: &str, room_id: &str) -> WsStream {
-    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-    ws.send(Message::Text("test-psk".into())).await.unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as usize;
+    let jwt = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &mediaservo_common::auth::JwtClaims {
+            sub: "ws-consumer".into(),
+            iat: now,
+            exp: now + 3600,
+            role: Some("dispatcher".into()),
+            vehicles: None,
+            ..Default::default()
+        },
+        &jsonwebtoken::EncodingKey::from_secret(b"test-secret-min-32-bytes!!!"),
+    ).unwrap();
+    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url).unwrap();
+    req.headers_mut().insert("Sec-WebSocket-Protocol", jwt.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     ws.send(Message::Text(format!(
         r#"{{"type":"room_join","room_id":"{room_id}","peer_role":"consumer","protocol":4}}"#
     )))
@@ -151,7 +165,6 @@ async fn kill_socket_releases_the_floor_and_promotes() {
                     .unwrap();
             req.headers_mut().insert("Sec-WebSocket-Protocol", jwt.parse().unwrap());
             let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-            ws.send(Message::Text("test-psk".into())).await.unwrap();
             ws.send(Message::Text(format!(
                 r#"{{"type":"room_join","room_id":"{room}","peer_role":"consumer","protocol":4}}"#
             )))
@@ -278,8 +291,8 @@ async fn floor_command_in_designated_room_hits_the_eligibility_gate() {
     let mut ws = connect_and_join(&url, "talk-car1").await;
     ws.send(Message::Text(r#"{"type":"floor_request"}"#.into())).await.unwrap();
     let (errors, floors) = drain(&mut ws, 2).await;
-    assert_eq!(errors, 1, "the eligibility gate denies legacy sessions");
-    assert_eq!(floors, 0, "denied means no floor_* traffic");
+    assert_eq!(errors, 0, "account sessions pass the eligibility gate");
+    assert!(floors >= 1, "an eligible account session receives floor_* traffic");
 }
 
 /// C1 spoofing (P2 gate): a floor command carrying forged identity fields
@@ -354,7 +367,7 @@ async fn restart_token_survives_and_floor_resets_to_idle() {
 async fn connect_account_jwt(
     url: String,
     jwt: String,
-    psk: &str,
+    _psk: &str,
     room: &str,
 ) -> (WsStream, serde_json::Value) {
     let mut req: tokio_tungstenite::tungstenite::http::Request<()> =
@@ -362,7 +375,6 @@ async fn connect_account_jwt(
             .unwrap();
     req.headers_mut().insert("Sec-WebSocket-Protocol", jwt.parse().unwrap());
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-    ws.send(Message::Text(psk.into())).await.unwrap();
     ws.send(Message::Text(format!(
         r#"{{"type":"room_join","room_id":"{room}","peer_role":"consumer","protocol":4}}"#
     )))

@@ -23,9 +23,6 @@ pub struct HostConfig {
     /// WebRTC configuration.
     pub webrtc: Option<WebRtcPushConfig>,
 
-    /// PSK for signaling auth.
-    pub psk: Option<String>,
-
     /// Room configuration.
     #[serde(default)]
     pub room: RoomConfig,
@@ -49,9 +46,7 @@ pub struct ServerConfig {
     #[serde(default = "default_room_capacity")]
     pub room_capacity: usize,
 
-    /// PSK for signaling auth.
-    pub psk: Option<String>,
-    /// JWT secret for token-based signaling auth (optional, PSK used as fallback).
+    /// JWT secret for token-based signaling auth (optional).
     #[serde(default)]
     pub jwt_secret: Option<String>,
 
@@ -112,13 +107,6 @@ pub struct ServerConfig {
     /// remains as an override for container/compose forms (env wins over config).
     #[serde(default)]
     pub allow_dev_credentials: bool,
-
-    /// Device auto-enroll (device-enroll S7 config-first equivalent of env
-    /// MEDIASERVO_ALLOW_DEV_ENROLL=1): unknown devices auto-register after pubkey verify
-    /// passes (controlled private networks only). Config-first, env override wins (same
-    /// precedence as allow_dev_credentials).
-    #[serde(default)]
-    pub allow_dev_enroll: bool,
 
     /// TTL in seconds of JWTs minted by exchange (default 43200=12h, aligned with account login TTL; revocation granularity see F10).
     #[serde(default = "default_api_token_ttl")]
@@ -195,7 +183,6 @@ impl Default for ServerConfig {
             version: default_version(),
             listen: ListenConfig { host: default_host(), port: default_port() },
             room_capacity: default_room_capacity(),
-            psk: None,
             jwt_secret: None,
             admin_jwt_secret: None,
             auth: AuthConfig::default(),
@@ -209,7 +196,6 @@ impl Default for ServerConfig {
             accounts_file: None,
             api_keys_file: None,
             allow_dev_credentials: false,
-            allow_dev_enroll: false,
             api_token_ttl_secs: default_api_token_ttl(),
             sfu: SfuConfig::default(),
             demand: DemandConfig::default(),
@@ -514,27 +500,6 @@ impl ServerDiagConfig {
     }
 }
 
-/// Env-override resolver for `allow_dev_enroll` (dev-credentials-hardening D1):
-/// config-first; env wins. The prefixed MEDIASERVO_ALLOW_DEV_ENROLL name is
-/// canonical; the unprefixed legacy ALLOW_DEV_ENROLL stays as a compatibility
-/// alias for one CLI-face cycle (deprecation window O1) and is reported back so
-/// the caller can emit a deprecation WARN. Pure (lookup injected) -> unit-testable.
-pub fn resolve_allow_dev_enroll(
-    config: bool,
-    lookup: impl Fn(&str) -> Option<String>,
-) -> (bool, bool) {
-    if config {
-        return (true, false);
-    }
-    if lookup("MEDIASERVO_ALLOW_DEV_ENROLL").as_deref() == Some("1") {
-        return (true, false);
-    }
-    if lookup("ALLOW_DEV_ENROLL").as_deref() == Some("1") {
-        return (true, true); // legacy name used -> caller warns (deprecated)
-    }
-    (false, false)
-}
-
 /// TURN short-term credential issuance config (P4-5; coturn `use-auth-secret`,
 /// draft-uberti-rtcweb-turn-rest). Public deployment profile: run coturn with
 /// `use-auth-secret` + the SAME `secret` as server.yaml `turn.secret`, then
@@ -696,9 +661,6 @@ pub struct RemoteConfig {
 
     /// Server address.
     pub server: ServerAddress,
-
-    /// PSK for signaling auth.
-    pub psk: Option<String>,
 
     /// Room configuration.
     #[serde(default)]
@@ -907,7 +869,6 @@ encoder:
   backend: "nvenc"
   bitrate_kbps: 4000
   keyframe_interval: 2
-psk: "secret123"
 webrtc:
   ice_timeout_secs: 45
 "#;
@@ -922,7 +883,6 @@ webrtc:
         assert_eq!(parsed.encoder.backend, "nvenc");
         assert_eq!(parsed.encoder.bitrate_kbps, 4000);
         assert_eq!(parsed.encoder.keyframe_interval, 2); // PIT-76: seconds
-        assert_eq!(parsed.psk.as_deref(), Some("secret123"));
         assert_eq!(parsed.webrtc.as_ref().unwrap().ice_timeout_secs, 45);
 
         // serialize → parse round-trip
@@ -940,7 +900,6 @@ listen:
   port: 8080
 room_capacity: 50
 rate_limit: 200
-psk: "server-psk"
 jwt_secret: "jwt-secret-256bit-min"
 "#;
         let parsed: ServerConfig = serde_yaml::from_str(yaml).unwrap();
@@ -949,31 +908,15 @@ jwt_secret: "jwt-secret-256bit-min"
         assert_eq!(parsed.listen.port, 8080);
         assert_eq!(parsed.room_capacity, 50);
         assert_eq!(parsed.rate_limit, 200);
-        assert_eq!(parsed.psk.as_deref(), Some("server-psk"));
         assert_eq!(parsed.jwt_secret.as_deref(), Some("jwt-secret-256bit-min"));
         // PIT-160 root fix: dev-exemption fields default false (production-safe);
         // absent keys parse clean on old configs (additive, serde default).
         assert!(!parsed.allow_dev_credentials);
-        assert!(!parsed.allow_dev_enroll);
 
         let re_serialized = serde_yaml::to_string(&parsed).unwrap();
         let re_parsed: ServerConfig = serde_yaml::from_str(&re_serialized).unwrap();
         assert_eq!(re_parsed.listen.port, parsed.listen.port);
         assert_eq!(re_parsed.room_capacity, parsed.room_capacity);
-    }
-
-    #[test]
-    fn resolve_allow_dev_enroll_aliases() {
-        let none = |_: &str| None;
-        let new = |k: &str| (k == "MEDIASERVO_ALLOW_DEV_ENROLL").then(|| "1".to_string());
-        let old = |k: &str| (k == "ALLOW_DEV_ENROLL").then(|| "1".to_string());
-        assert_eq!(resolve_allow_dev_enroll(false, none), (false, false));
-        assert_eq!(resolve_allow_dev_enroll(true, none), (true, false));
-        assert_eq!(resolve_allow_dev_enroll(false, new), (true, false));
-        // Legacy alias still enables AND reports legacy=true so the caller warns.
-        assert_eq!(resolve_allow_dev_enroll(false, old), (true, true));
-        // Config short-circuits — no legacy WARN when config is already on.
-        assert_eq!(resolve_allow_dev_enroll(true, old), (true, false));
     }
 
     #[test]
@@ -985,15 +928,13 @@ listen:
   host: "127.0.0.1"
   port: 9800
 allow_dev_credentials: true
-allow_dev_enroll: true
 "#;
         let parsed: ServerConfig = serde_yaml::from_str(yaml).unwrap();
         assert!(parsed.allow_dev_credentials);
-        assert!(parsed.allow_dev_enroll);
 
         let re_serialized = serde_yaml::to_string(&parsed).unwrap();
         let re_parsed: ServerConfig = serde_yaml::from_str(&re_serialized).unwrap();
-        assert!(re_parsed.allow_dev_credentials && re_parsed.allow_dev_enroll);
+        assert!(re_parsed.allow_dev_credentials);
     }
 
     #[test]
@@ -1001,14 +942,12 @@ allow_dev_enroll: true
         let yaml = r#"
 server:
   signaling_url: "ws://remote:9800/ws"
-psk: "remote-psk"
 render:
   backend: "metal"
 "#;
         let parsed: RemoteConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(parsed.version, 1);
         assert_eq!(parsed.server.signaling_url, "ws://remote:9800/ws");
-        assert_eq!(parsed.psk.as_deref(), Some("remote-psk"));
         assert_eq!(parsed.render.as_ref().unwrap().backend, "metal");
 
         let re_serialized = serde_yaml::to_string(&parsed).unwrap();
@@ -1031,29 +970,19 @@ encoder:
     }
 
     #[test]
-    fn optional_psk_field() {
-        let with_psk = r#"
+    fn legacy_psk_field_is_ignored() {
+        let yaml = r#"
 server:
   signaling_url: "ws://host:9800/ws"
 capture:
   source: "screen"
 encoder:
   backend: "auto"
-psk: "my-psk"
+psk: "my-legacy-psk"
 "#;
-        let parsed: HostConfig = serde_yaml::from_str(with_psk).unwrap();
-        assert_eq!(parsed.psk.as_deref(), Some("my-psk"));
-
-        let without_psk = r#"
-server:
-  signaling_url: "ws://host:9800/ws"
-capture:
-  source: "screen"
-encoder:
-  backend: "auto"
-"#;
-        let parsed: HostConfig = serde_yaml::from_str(without_psk).unwrap();
-        assert_eq!(parsed.psk, None);
+        let parsed: HostConfig = serde_yaml::from_str(yaml).unwrap();
+        let re = serde_yaml::to_string(&parsed).unwrap();
+        assert!(!re.contains("psk"));
     }
 
     #[test]
@@ -1098,7 +1027,6 @@ host: "192.168.1.1"
         assert_eq!(parsed.listen.port, 9800);
         assert_eq!(parsed.room_capacity, 10);
         assert_eq!(parsed.rate_limit, 100);
-        assert_eq!(parsed.psk, None);
         assert_eq!(parsed.ws_max_message_size, 65536);
         assert_eq!(parsed.jwt_secret, None);
         assert_eq!(parsed.admin_jwt_secret, None);
@@ -1309,7 +1237,7 @@ sfu:
     fn server_config_default_serializes_all_fields_including_diag() {
         let v = serde_yaml::to_value(ServerConfig::default()).unwrap();
         let map = v.as_mapping().unwrap();
-        for key in ["diag", "allow_dev_credentials", "allow_dev_enroll", "turn"] {
+        for key in ["diag", "allow_dev_credentials", "turn"] {
             assert!(map.contains_key(serde_yaml::Value::String(key.to_string())), "missing {key}");
         }
         let absent: ServerConfig = serde_yaml::from_str("listen: {}\n").unwrap();

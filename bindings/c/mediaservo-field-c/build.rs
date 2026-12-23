@@ -2,10 +2,19 @@
 //! soname = libmediaservo_<sdk>.so.<MAJOR>. Linux only (macOS uses default dylib naming).
 
 fn main() {
-    let major = std::env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".to_string());
+    // Single source: repository-root MEDIASERVO_ABI_SOVERSION (read by CMake too).
+    let abi = {
+        let p = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
+            .join("../../MEDIASERVO_ABI_SOVERSION");
+        std::fs::read_to_string(&p)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "1".to_string())
+    };
     #[cfg(target_os = "linux")]
     {
-        println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libmediaservo_field.so.{major}");
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libmediaservo_field.so.{abi}");
         // doc25 §5 T2+T1 — per-so export whitelist + vendored C++/GCC runtime (node build.rs:18 / deck-c R10 precedent).
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
         // doc25 T1: conda's -static-libstdc++ is a silent NO-OP; cc-crate -lstdc++ binds the DSO and

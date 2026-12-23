@@ -100,7 +100,6 @@ fn server_safe_snapshot(raw: &str) -> Result<String, String> {
     put("ws_max_message_size", serde_yaml::Value::from(cfg.ws_max_message_size));
     put("consumer_limit_per_stream", serde_yaml::Value::from(cfg.consumer_limit_per_stream));
     put("allow_dev_credentials", serde_yaml::Value::from(cfg.allow_dev_credentials));
-    put("allow_dev_enroll", serde_yaml::Value::from(cfg.allow_dev_enroll));
     put("api_token_ttl_secs", serde_yaml::Value::from(cfg.api_token_ttl_secs));
     put("sfu", serde_yaml::to_value(&cfg.sfu).map_err(|e| e.to_string())?);
     put("web", serde_yaml::to_value(&cfg.web).map_err(|e| e.to_string())?);

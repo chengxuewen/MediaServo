@@ -29,7 +29,6 @@ fn gw_cfg(remote: SocketAddr) -> GatewayConfig {
     GatewayConfig {
         local_port: 0,
         remote_url: format!("ws://{remote}/ws"),
-        psk: "test-psk".into(),
         device: None,
         room: VEHICLE_ROOM.into(),
         retry: RetryConfig {
@@ -82,7 +81,6 @@ async fn child_join(port: u16, room: &str, protocol: u32) -> WsClient {
             "child",
             SignalingMessage::RoomJoin {
                 device_id: None,
-                device_secret: None,
                 device_pubkey: None,
                 protocol: Some(protocol),
                 client_version: None,
@@ -621,7 +619,8 @@ async fn old_server_negotiated4_fallback_always_streaming() {
             }
         }
     });
-    let cfg = PushConfig::new(format!("ws://{addr}/ws"), "mediaservo-dev", "old-room");
+    let mut cfg = PushConfig::new(format!("ws://{addr}/ws"), "old-room");
+    cfg.jwt = Some("test-jwt".into());
     let (mut session, _events) = PushSession::connect(cfg).await.expect("connect to v4 stub");
     session.set_publish_mode(PublishMode::OnDemand).expect("set mode");
     assert_eq!(session.publish_mode(), PublishMode::Always, "negotiated<5 falls back to always");

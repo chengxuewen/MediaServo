@@ -3432,7 +3432,7 @@ fn doctor_json_build(
     let mut compare_report: Option<ug::CompareReport> = None;
     let mut units: Vec<ug::UnitInfo> = Vec::new();
     let mut wait_report: Option<ug::WaitReadyReport> = None;
-    let mut secrets: Vec<String> = Vec::new();
+    let secrets: Vec<String> = Vec::new();
 
     let oxmgr_ok = Command::new(oxmgr_path()).arg("--version").output().is_ok();
     checks.push(ug::Check {
@@ -3444,9 +3444,6 @@ fn doctor_json_build(
     let cfg_res = std::fs::read_to_string(&cfg_path);
     let cfg = match &cfg_res {
         Ok(c) => {
-            if let Ok(Some(psk)) = mediaservo_host::translate::signaling_psk(c) {
-                secrets.push(psk);
-            }
             Some(c.clone())
         }
         Err(_) => None,
@@ -3557,11 +3554,6 @@ fn doctor_json_build(
                     detail: format!("old dir: {e}"),
                 });
             }
-        }
-        if let Ok(old_cfg) = std::fs::read_to_string(old_dir.join("etc/host.yaml"))
-            && let Ok(Some(psk)) = mediaservo_host::translate::signaling_psk(&old_cfg)
-        {
-            secrets.push(psk);
         }
     }
     if let Ok(mine) = &new_sum {
@@ -6661,7 +6653,7 @@ fn cmd_enroll(args: &mut dyn Iterator<Item = String>) -> i32 {
     let result = rt.block_on(async move {
         let mut retry = mediaservo_link::RetryConfig::default();
         retry.max_retries = 1;
-        let client = mediaservo_link::SignalClient::new(&url, "", &room, mediaservo_common::protocol::PeerRole::Host)
+        let client = mediaservo_link::SignalClient::new(&url, &room, mediaservo_common::protocol::PeerRole::Host)
             .with_device_identity(ident)
             .with_enroll_token(Some(token))
             .with_device_meta(

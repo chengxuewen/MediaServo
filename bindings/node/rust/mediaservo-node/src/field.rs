@@ -10,7 +10,8 @@ use napi_derive::napi;
 #[napi(object)]
 pub struct JsPushConfig {
     pub url: String,
-    pub psk: String,
+    pub jwt: Option<String>,
+    pub identity_dir: Option<String>,
     pub room: String,
     #[napi(ts_type = "number")]
     pub width: Option<u32>,
@@ -44,7 +45,16 @@ impl JsPushSession {
     /// Connect signaling and create the session (async).
     #[napi(factory)]
     pub async fn connect(cfg: JsPushConfig) -> Result<Self> {
-        let mut push_cfg = PushConfig::new(&cfg.url, &cfg.psk, &cfg.room);
+        let jwt = cfg.jwt.filter(|s| !s.is_empty());
+        let identity_dir = cfg.identity_dir.filter(|s| !s.is_empty());
+        if jwt.is_some() == identity_dir.is_some() {
+            return Err(napi::Error::from_reason(
+                "exactly one of jwt/identity_dir is required (legacy psk removed in 0.2.0)",
+            ));
+        }
+        let mut push_cfg = PushConfig::new(&cfg.url, &cfg.room);
+        push_cfg.jwt = jwt;
+        push_cfg.identity_dir = identity_dir.map(std::path::PathBuf::from);
         if let Some(w) = cfg.width {
             push_cfg.width = w;
         }

@@ -13,7 +13,7 @@ use axum::routing::get;
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt}; // the handle_socket WS pump consumes it unconditionally (the stub posture needs it too --
 // it was once wrongly gated behind the sfu cfg = the root cause of the --no-default-features lib compile break)
-use mediaservo_common::auth::{JwtAuth, SimplePskAuth};
+use mediaservo_common::auth::JwtAuth;
 use mediaservo_common::error::CoreError;
 use mediaservo_common::floor::{FloorEvent, FloorSignal};
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
@@ -52,8 +52,6 @@ pub struct SignalingServer {
     /// a1: `miss` consecutive intervals without a pong -> judged dead (detection budget = interval x (miss+1), about 10-15s --
     /// not a "second-level" promise; RST/TCP errors are immediate). env MEDIASERVO_WS_PONG_MISS.
     pub ws_pong_miss: u32,
-    /// a1 companion: the bare-wait cap after connecting but before PSK auth (default 10s; hardening of the previously bare await).
-    pub ws_psk_wait_secs: u64,
     /// SB-2 (J3=C two-tier floor config): global limits = design defaults +
     /// MEDIASERVO_FLOOR_{MAX_PEERS,QUEUE_MAX,HOLD_SECS} env (parsed once);
     /// `floor_room_store` adds the rooms.yaml per-room overlay (attached by main).
@@ -82,21 +80,16 @@ pub struct SignalingServer {
     pub ws_resume_hold_secs: u64,
     /// Pending messages cache — stores SDP offer + ICE candidates per room for late-joiner replay.
     pub pending_messages: Arc<dashmap::DashMap<String, Vec<String>>>,
-    /// JWT authenticator (optional; PSK used as fallback).
+    /// JWT authenticator (optional).
     pub jwt_auth: Option<JwtAuth>,
     /// Derived fingerprint of jwt_secret for diagnostic credential telemetry.
     pub jwt_key_fingerprint: Option<String>,
-    /// PSK shared state (psk-admin-management): injected at main.rs startup (config first + env fallback);
-    /// admin API rotation hot-updates through this lock. None = not configured -- keeps the existing "skip PSK verification" semantics.
-    pub psk_state: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     /// Vehicle status report registry (E3: the latest StatusReport per room; read by the phase-H admin API).
     pub status_registry: Arc<StatusRegistry>,
-    /// G2 device registry (loaded from devices.yaml at startup, read-only; empty = the PSK path).
+    /// G2 device registry (loaded from devices.yaml at startup, read-only).
     pub device_registry: Arc<DeviceRegistry>,
     /// device-enroll: the manual-mode pending-approval table (in memory, not persisted, D-E5; shares the same Arc with admin pending/approve).
     pub pending_devices: Arc<PendingTable>,
-    /// device-enroll S7: the ALLOW_DEV_ENROLL gate (main.rs reads the env at startup and injects it, mirroring the psk_state shared-state pattern).
-    pub allow_dev_enroll: Arc<AtomicBool>,
     /// device-enroll: the enroll_auto persistence path (injected from the same source as AdminState.devices_path in main.rs).
     pub devices_path: Arc<str>,
     /// G2 connection-level identity binding (D-H11): peer_id -> device_id (established on successful device auth, cleared on disconnect).
@@ -261,7 +254,6 @@ impl SignalingServer {
             ws_max_message_size,
             ws_ping_secs: hb_env("MEDIASERVO_WS_PING_SECS", 5),
             ws_pong_miss: (hb_env("MEDIASERVO_WS_PONG_MISS", 2) as u32).max(1),
-            ws_psk_wait_secs: hb_env("MEDIASERVO_WS_PSK_WAIT_SECS", 10),
             floor_global: crate::floor::policy::GlobalFloorConfig::from_env(),
             floor_room_store: None,
             roster: std::sync::Arc::new(dashmap::DashMap::new()),
@@ -273,11 +265,9 @@ impl SignalingServer {
             pending_messages: Arc::new(dashmap::DashMap::new()),
             jwt_auth,
             jwt_key_fingerprint: None,
-            psk_state: std::sync::Arc::new(std::sync::RwLock::new(None)),
             status_registry: Arc::new(StatusRegistry::default()),
             device_registry: Arc::new(DeviceRegistry::empty()),
             pending_devices: Arc::new(PendingTable::default()),
-            allow_dev_enroll: Arc::new(AtomicBool::new(false)),
             devices_path: Arc::from(""),
             device_bindings: Arc::new(dashmap::DashMap::new()),
             room_owners: Arc::new(dashmap::DashMap::new()),
@@ -314,7 +304,6 @@ impl SignalingServer {
             ws_max_message_size,
             ws_ping_secs: hb_env("MEDIASERVO_WS_PING_SECS", 5),
             ws_pong_miss: (hb_env("MEDIASERVO_WS_PONG_MISS", 2) as u32).max(1),
-            ws_psk_wait_secs: hb_env("MEDIASERVO_WS_PSK_WAIT_SECS", 10),
             floor_global: crate::floor::policy::GlobalFloorConfig::from_env(),
             floor_room_store: None,
             roster: std::sync::Arc::new(dashmap::DashMap::new()),
@@ -326,11 +315,9 @@ impl SignalingServer {
             pending_messages: Arc::new(dashmap::DashMap::new()),
             jwt_auth,
             jwt_key_fingerprint: None,
-            psk_state: std::sync::Arc::new(std::sync::RwLock::new(None)),
             status_registry: Arc::new(StatusRegistry::default()),
             device_registry: Arc::new(DeviceRegistry::empty()),
             pending_devices: Arc::new(PendingTable::default()),
-            allow_dev_enroll: Arc::new(AtomicBool::new(false)),
             devices_path: Arc::from(""),
             device_bindings: Arc::new(dashmap::DashMap::new()),
             room_owners: Arc::new(dashmap::DashMap::new()),
@@ -682,7 +669,6 @@ fn identity_key(id: &SessionIdentity) -> String {
     match id {
         SessionIdentity::Device(d) => d.clone(),
         SessionIdentity::Account(a) => a.username.clone(),
-        SessionIdentity::Legacy => "legacy".into(),
     }
 }
 
@@ -793,9 +779,6 @@ fn roster_entry_for(
             device_id: Some(id.clone()),
             sender: None,
         },
-        SessionIdentity::Legacy => {
-            RosterEntry { observer, username: None, role: None, device_id: None, sender: None }
-        }
     }
 }
 
@@ -960,12 +943,6 @@ async fn handle_socket(
     }
     let _peer_disconnect_guard = PeerDisconnectGuard { server: server.clone(), peer_id: peer_id.clone() };
 
-    // PSK auth -- shared state (psk-admin-management: main.rs injects the config/env merge; admin rotation hot-updates)
-    let psk = server.psk_state.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let psk_auth = psk.as_ref().map(|k| SimplePskAuth::new(k.as_bytes()));
-    let mut authenticated = psk_auth.is_none();
-    tracing::info!("Auth: psk_set={}, authenticated={}", psk.is_some(), authenticated);
-
     // G3 session identity: the parsed result of the JWT role claim (overwritten to Device after a successful RoomJoin device auth).
     let mut account_identity: Option<AccountIdentity> = None;
 
@@ -978,14 +955,11 @@ async fn handle_socket(
             account_identity.as_ref().map(|a| a.username.as_str()).unwrap_or("user"),
             &uuid::Uuid::new_v4().to_string()[..8]
         );
-        authenticated = true;
         tracing::info!("WS pre-authenticated session: user={}", peer_id);
     }
 
-    // ── JWT auth (verified whenever a token is presented; PSK is fallback) ──
-    if account_identity.is_none()
-        && (!authenticated || jwt_token.is_some())
-        && let Some(token) = jwt_token.as_deref()
+    // ── JWT auth (verified whenever a token is presented) ──
+    if account_identity.is_none() && let Some(token) = jwt_token.as_deref()
     {
         if let Some(runtime) = &server.auth {
             match runtime.keys.verify_strict(token, &[crate::session::TYP_SESSION, crate::session::TYP_SDK]) {
@@ -1017,7 +991,6 @@ async fn handle_socket(
                     });
                     session_jti = Some(jti);
                     peer_id = format!("{}-{}", claims.sub, &uuid::Uuid::new_v4().to_string()[..8]);
-                    authenticated = true;
                     audit::log_event(AuditEvent::AuthSuccess { peer_id: peer_id.clone(), device_id: None });
                 }
                 Err(e) => {
@@ -1063,7 +1036,6 @@ async fn handle_socket(
                     vehicles: claims.vehicles.clone().unwrap_or_default(),
                 });
                 peer_id = format!("{}-{}", claims.sub, &uuid::Uuid::new_v4().to_string()[..8]);
-                authenticated = true;
                 tracing::info!(
                     "JWT account authenticated: user={} role={}",
                     claims.sub,
@@ -1100,73 +1072,7 @@ async fn handle_socket(
         }
     }
 
-    // ── PSK auth (fallback) ───────────────────────────────────────────
-    if !authenticated {
-        tracing::info!("Auth: waiting for PSK...");
-        // a1 companion: pre-auth bare-wait hardening (timeout = disconnect, preventing bare resource squatting -- the live site was previously an unbounded await).
-        let psk_frame = match tokio::time::timeout(
-            std::time::Duration::from_secs(server.ws_psk_wait_secs),
-            receiver.next(),
-        )
-        .await
-        {
-            Ok(m) => m,
-            Err(_) => {
-                tracing::warn!(
-                    "a1: pre-auth PSK wait timed out ({}s) -> disconnect",
-                    server.ws_psk_wait_secs
-                );
-                return;
-            }
-        };
-        match psk_frame {
-            Some(Ok(Message::Text(text))) => {
-                if let Some(ref a) = psk_auth
-                    && (a.sign(peer_id.as_bytes()) == a.sign(text.as_bytes())
-                        || text == psk.as_deref().unwrap_or(""))
-                {
-                    authenticated = true;
-                    crate::cred::emit_psk(&text, psk.as_deref(), "success", None);
-                    tracing::info!("Peer {} authenticated via PSK", peer_id);
-                    audit::log_event(AuditEvent::AuthSuccess {
-                        peer_id: peer_id.clone(),
-                        device_id: None,
-                    });
-                }
-                if !authenticated {
-                    crate::cred::emit_psk(&text, psk.as_deref(), "failure", Some("psk_mismatch"));
-                    let error = SignalingMessage::Error {
-                        code: 4003,
-                        message: "PSK authentication failed".into(),
-                    };
-                    let _ =
-                        ws_sender.lock().await.send(Message::Text(send_msg(&error).unwrap())).await;
-                    audit::log_event(AuditEvent::AuthFailure {
-                        peer_id: peer_id.clone(),
-                        reason: "PSK authentication failed".into(),
-                    });
-                    return;
-                }
-            }
-            _ => {
-                let error = SignalingMessage::Error {
-                    code: 4003,
-                    message: "Authentication required".into(),
-                };
-                let _ = ws_sender.lock().await.send(Message::Text(send_msg(&error).unwrap())).await;
-                audit::log_event(AuditEvent::AuthFailure {
-                    peer_id: peer_id.clone(),
-                    reason: "Authentication required".into(),
-                });
-                return;
-            }
-        }
-    }
-
-    // Always send auth ack (or skip if no auth required)
-    let ack = SignalingMessage::Error { code: 0, message: "authenticated".into() };
-    let _ = ws_sender.lock().await.send(Message::Text(send_msg(&ack).unwrap())).await;
-    tracing::info!("Auth ack sent, entering RoomJoin phase");
+    tracing::info!("Auth phase complete, entering RoomJoin phase");
 
     // Bind the account session to this WS peer so logout/role-change can terminate it immediately.
     let mut session_disc_rx: Option<watch::Receiver<bool>> = None;
@@ -1299,28 +1205,15 @@ async fn handle_socket(
                         _ => pa.offered_vk.clone(),
                     };
                     let verified = match &check_vk {
-                        Some(vk) => {
-                            let v2_ok = devices::verify_signature_v2(
-                                vk,
-                                &pa.nonce_b64,
-                                &pa.device_id,
-                                &pa.room_id,
-                                &pa.server_audience,
-                                &sig,
-                            )
-                            .is_ok();
-                            // Transitional M2 compatibility: old hosts sign v1; M3 removes v1.
-                            let v1_ok = !v2_ok
-                                && devices::verify_signature(
-                                    vk,
-                                    &pa.nonce_b64,
-                                    &pa.device_id,
-                                    &pa.room_id,
-                                    &sig,
-                                )
-                                .is_ok();
-                            v2_ok || v1_ok
-                        }
+                        Some(vk) => devices::verify_signature_v2(
+                            vk,
+                            &pa.nonce_b64,
+                            &pa.device_id,
+                            &pa.room_id,
+                            &pa.server_audience,
+                            &sig,
+                        )
+                        .is_ok(),
                         None => false,
                     };
                     if !verified {
@@ -1444,112 +1337,37 @@ async fn handle_socket(
                             let _ = server.device_registry.save(server.devices_path.as_ref());
                         }
                     }
-                    // unknown device (offered_vk present) -> the policy gate (S5.2); registered -> straight into the join funnel (D-E8).
+                    // Unknown device (offered_vk present): manual approval queue (ALLOW_DEV_ENROLL retired in M3/0.2.0).
                     if let Some(vk) = pa.offered_vk.as_deref() {
-                        if server.allow_dev_enroll.load(Ordering::Relaxed) {
-                            match server.device_registry.enroll_auto(&pa.device_id, vk, None) {
-                                Ok(()) => {
-                                    if let Err(e) =
-                                        server.device_registry.save(server.devices_path.as_ref())
-                                    {
-                                        // recorded in memory (usable by this connection); the disk write-back failure = the device re-reports and
-                                        // self-heals after a restart -- no backlash disconnect (aligned with reset-secret's no-rollback-logging semantics, C15).
-                                        tracing::error!(
-                                            "device {} auto-enroll write failed, memory/disk diverge: {e}",
-                                            pa.device_id
-                                        );
-                                    }
-                                    // mode-switch residue: clear any stale pending.
-                                    server.pending_devices.remove(&pa.device_id);
-                                    tracing::info!(
-                                        "Peer {} auto-enrolled device {} (ALLOW_DEV_ENROLL=1)",
-                                        peer_id,
-                                        pa.device_id
-                                    );
-                                }
-                                Err(devices::DeviceRegError::Duplicate) => {
-                                    // race: already admitted while the challenge was in flight (admin approve / another connection won).
-                                    // same key -> let it through; different key -> key-change rejection (verification used the reported vk,
-                                    // while the registered one corresponds to a different private key).
-                                    let same_vk = matches!(
-                                        server.device_registry.entry_of(&pa.device_id),
-                                        Some(devices::Entry::PublicKey { vk: reg, .. })
-                                            if reg == vk
-                                    );
-                                    if !same_vk {
-                                        tracing::warn!(
-                                            "Peer {} device {} enroll race: registered vk differs from reported — rejected",
-                                            peer_id,
-                                            pa.device_id
-                                        );
-                                        let error = SignalingMessage::Error {
-                                            code: 4010,
-                                            message: devices::DeviceAuthError::BadSecret
-                                                .message()
-                                                .into(),
-                                        };
-                                        let _ = ws_sender
-                                            .lock()
-                                            .await
-                                            .send(Message::Text(send_msg(&error).unwrap()))
-                                            .await;
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        "Peer {} auto-enroll rejected device={}: {:?}",
-                                        peer_id,
-                                        pa.device_id,
-                                        e
-                                    );
-                                    let error = SignalingMessage::Error {
-                                        code: 4010,
-                                        message: devices::DeviceAuthError::BadSecret
-                                            .message()
-                                            .into(),
-                                    };
-                                    let _ = ws_sender
-                                        .lock()
-                                        .await
-                                        .send(Message::Text(send_msg(&error).unwrap()))
-                                        .await;
-                                    return;
-                                }
-                            }
-                        } else {
-                            // manual mode: verification passed -> pending{vk, verified=true} + DeviceAuthPending -> disconnect.
-                            // the device keeps its existing retry backoff and waits for approval (batch-3 host wiring: this frame = the backoff signal).
-                            let inv = pa.inventory.as_ref().map(|inv| devices::Inventory {
-                                serial: inv.serial.clone(),
-                                model: inv.model.clone(),
-                                os: inv.os.clone(),
-                                macs: inv.macs.clone(),
-                            });
-                            server.pending_devices.insert_full(
-                                &pa.device_id,
-                                vk,
-                                true,
-                                pa.device_name.as_deref(),
-                                pa.device_note.as_deref(),
-                                inv.as_ref(),
-                                None,
-                            );
-                            tracing::info!(
-                                "Peer {} device {} verify passed, awaiting admin approval (pending, not enrolled)",
-                                peer_id,
-                                pa.device_id
-                            );
-                            let pending = SignalingMessage::DeviceAuthPending {
-                                device_id: pa.device_id.clone(),
-                            };
-                            let _ = ws_sender
-                                .lock()
-                                .await
-                                .send(Message::Text(send_msg(&pending).unwrap()))
-                                .await;
-                            return;
-                        }
+                        let inv = pa.inventory.as_ref().map(|inv| devices::Inventory {
+                            serial: inv.serial.clone(),
+                            model: inv.model.clone(),
+                            os: inv.os.clone(),
+                            macs: inv.macs.clone(),
+                        });
+                        server.pending_devices.insert_full(
+                            &pa.device_id,
+                            vk,
+                            true,
+                            pa.device_name.as_deref(),
+                            pa.device_note.as_deref(),
+                            inv.as_ref(),
+                            None,
+                        );
+                        tracing::info!(
+                            "Peer {} device {} verify passed, awaiting admin approval (pending, not enrolled)",
+                            peer_id,
+                            pa.device_id
+                        );
+                        let pending = SignalingMessage::DeviceAuthPending {
+                            device_id: pa.device_id.clone(),
+                        };
+                        let _ = ws_sender
+                            .lock()
+                            .await
+                            .send(Message::Text(send_msg(&pending).unwrap()))
+                            .await;
+                        return;
                     }
                     // let it into the join funnel (side effects reuse the original path's function body; deferred flushed before the relay loop).
                     break (
@@ -1559,11 +1377,35 @@ async fn handle_socket(
                         SessionIdentity::Device(pa.device_id.clone()),
                     );
                 }
-                if let Ok(SignalingMessage::RoomJoin {
+                let parsed_frame = match serde_json::from_str::<SignalingMessage>(&text_str) {
+                    Ok(m) => m,
+                    Err(_) => {
+                        // M3/0.2.0: the legacy PSK handshake sent the shared secret as a
+                        // bare text frame. Reply with frozen migration code 4014 and close.
+                        tracing::warn!(
+                            "Peer {} sent non-JSON text frame before RoomJoin -> 4014 (legacy PSK retired)",
+                            peer_id
+                        );
+                        audit::log_event(AuditEvent::AuthFailure {
+                            peer_id: peer_id.clone(),
+                            reason: "legacy PSK text frame rejected (4014)".into(),
+                        });
+                        let error = SignalingMessage::Error {
+                            code: 4014,
+                            message: "PSK authentication retired; migrate to device identity or JWT".into(),
+                        };
+                        let _ = ws_sender
+                            .lock()
+                            .await
+                            .send(Message::Text(send_msg(&error).unwrap()))
+                            .await;
+                        return;
+                    }
+                };
+                if let SignalingMessage::RoomJoin {
                     room_id,
                     peer_role,
                     device_id,
-                    device_secret,
                     device_pubkey,
                     protocol,
                     resume,
@@ -1572,7 +1414,7 @@ async fn handle_socket(
                     inventory,
                     enroll_token,
                     ..
-                }) = serde_json::from_str(&text_str)
+                } = parsed_frame
                 {
                     // S0: record the claim; a too-old dialect -> 4101 (terminal family) disconnect -- below min is an
                     // explicit reject, not a silent downgrade (silence = an old endpoint with new expectations connects and its behavior drifts).
@@ -1596,24 +1438,6 @@ async fn handle_socket(
                     }
                     // -- device-enroll S5.2: pubkey form -> always send the challenge first (verify possession per connection, D-E8) --
                     if device_pubkey.is_some() {
-                        if device_secret.is_some() {
-                            // both forms present = protocol ambiguity -> a parameter-class rejection (4000).
-                            tracing::warn!(
-                                "Peer {} RoomJoin carries both device_secret and device_pubkey (device={:?}) — rejected",
-                                peer_id,
-                                device_id
-                            );
-                            let error = SignalingMessage::Error {
-                                code: 4000,
-                                message: "device credentials: exactly one of device_secret / device_pubkey".into(),
-                            };
-                            let _ = ws_sender
-                                .lock()
-                                .await
-                                .send(Message::Text(send_msg(&error).unwrap()))
-                                .await;
-                            return;
-                        }
                         let Some(did) = device_id.clone() else {
                             tracing::warn!(
                                 "Peer {} RoomJoin device_pubkey without device_id — rejected",
@@ -1631,29 +1455,6 @@ async fn handle_socket(
                             return;
                         };
                         match server.device_registry.entry_of(&did) {
-                            // a legacy secret-form device connecting in pubkey form = migration not closed out (design S8):
-                            // reject without a challenge (saves an RTT); the wire stays uniform 4010, actionable handling goes to the log only.
-                            Some(devices::Entry::Secret(_)) => {
-                                tracing::warn!(
-                                    "Peer {peer_id} device {did} registered as secret-form, pubkey join rejected — migration: delete device in web, re-enroll with pubkey form (ALLOW_DEV_ENROLL auto-pass / manual one-time approve, design §8)"
-                                );
-                                audit::log_event(AuditEvent::AuthFailure {
-                                    peer_id: peer_id.clone(),
-                                    reason: format!(
-                                        "pubkey join on secret-form device {did} (migrate via web re-enroll)"
-                                    ),
-                                });
-                                let error = SignalingMessage::Error {
-                                    code: 4010,
-                                    message: devices::DeviceAuthError::BadSecret.message().into(),
-                                };
-                                let _ = ws_sender
-                                    .lock()
-                                    .await
-                                    .send(Message::Text(send_msg(&error).unwrap()))
-                                    .await;
-                                return;
-                            }
                             entry => {
                                 let mut nonce = [0u8; 32];
                                 {
@@ -1703,63 +1504,31 @@ async fn handle_socket(
                             }
                         }
                     }
-                    // -- G2 device auth (D-H11; a single 4010 error-code family guards against device enumeration) --
-                    // both missing = the PSK path (keep the original flow); half present/failed = Error 4010 then disconnect.
-                    match devices::authenticate(
-                        &server.device_registry,
-                        device_id.as_deref(),
-                        device_secret.as_deref(),
-                    ) {
-                        None => {
-                            // G3: no device credential -> the PSK path; identity = account (JWT) or legacy.
-                            let identity = account_identity
-                                .map(SessionIdentity::Account)
-                                .unwrap_or(SessionIdentity::Legacy);
-                            break (room_id, peer_role, None, identity);
-                        }
-                        Some(Err(auth_err)) => {
-                            // review #1: the wire message is unified (anti-enumeration), but logs/audit keep the internal distinction
-                            // (Unknown vs BadSecret -- ops can tell them apart, clients cannot probe it).
-                            tracing::warn!(
-                                "Peer {} device auth failed: {:?} (wire: {})",
-                                peer_id,
-                                auth_err,
-                                auth_err.message()
-                            );
-                            audit::log_event(AuditEvent::AuthFailure {
-                                peer_id: peer_id.clone(),
-                                reason: format!(
-                                    "device auth failed (device={:?}): {:?}",
-                                    device_id, auth_err
-                                ),
-                            });
-                            let error = SignalingMessage::Error {
-                                code: 4010,
-                                message: auth_err.message().into(),
-                            };
-                            let _ = ws_sender
-                                .lock()
-                                .await
-                                .send(Message::Text(send_msg(&error).unwrap()))
-                                .await;
-                            return;
-                        }
-                        Some(Ok(())) => {
-                            // auth passed: record the audit; connection-level identity binds after join succeeds.
-                            let device = device_id.unwrap_or_default();
-                            audit::log_event(AuditEvent::AuthSuccess {
-                                peer_id: peer_id.clone(),
-                                device_id: Some(device.clone()),
-                            });
-                            tracing::info!("Peer {} device-authenticated as {}", peer_id, device);
-                            break (
-                                room_id,
-                                peer_role,
-                                Some(device.clone()),
-                                SessionIdentity::Device(device),
-                            );
-                        }
+                    // Account JWT (or WS ticket) already carries an account identity.
+                    if let Some(account) = account_identity.clone() {
+                        break (room_id, peer_role, None, SessionIdentity::Account(account));
                     }
+                    // M3/0.2.0: no PSK fallback, no device_secret form. A RoomJoin with no
+                    // account session and no device_pubkey is a retired credential -> 4014.
+                    tracing::warn!(
+                        "Peer {} RoomJoin without account session or device_pubkey -> 4014 (device={:?})",
+                        peer_id,
+                        device_id
+                    );
+                    audit::log_event(AuditEvent::AuthFailure {
+                        peer_id: peer_id.clone(),
+                        reason: "RoomJoin without account JWT or device_pubkey (legacy credential retired)".into(),
+                    });
+                    let error = SignalingMessage::Error {
+                        code: 4014,
+                        message: "legacy authentication retired; migrate to device identity or JWT".into(),
+                    };
+                    let _ = ws_sender
+                        .lock()
+                        .await
+                        .send(Message::Text(send_msg(&error).unwrap()))
+                        .await;
+                    return;
                 }
             }
             Message::Close(_) => return,
@@ -4862,7 +4631,7 @@ mod tests {
         }
     }
 
-    /// I3 review: the StatusReport gate -- Device sessions or the Host role pass; accounts/Legacy non-Host are refused + audited.
+    /// I3 review: the StatusReport gate -- Device sessions pass; accounts are refused + audited.
     #[test]
     fn status_report_gate_allows_device_and_host_only() {
         use crate::roles::{AccountIdentity, CockpitRole, SessionIdentity};
@@ -4872,17 +4641,15 @@ mod tests {
             role: CockpitRole::Viewer,
             vehicles: vec![],
         });
-        // allowed: device sessions (vehicle side, any role); legacy + the Host role (a PSK vehicle)
+        // allowed: device sessions (vehicle side, any role)
         assert_eq!(status_report_denial_reason(&device, &PeerRole::Host), None);
         assert_eq!(status_report_denial_reason(&device, &PeerRole::Remote), None);
-        assert_eq!(status_report_denial_reason(&SessionIdentity::Legacy, &PeerRole::Host), None);
-        // refused: accounts (cockpits; the Host role is already blocked by the RoomJoin gate -- unreachable); legacy non-Host
+        // refused: accounts (cockpits; the Host role is already blocked by the RoomJoin gate -- unreachable)
         assert!(
             status_report_denial_reason(&account, &PeerRole::Remote).is_some(),
             "accounts are barred from reporting vehicle status (prevents forgery)"
         );
         assert!(status_report_denial_reason(&account, &PeerRole::Consumer).is_some());
-        assert!(status_report_denial_reason(&SessionIdentity::Legacy, &PeerRole::Remote).is_some());
     }
 
     /// I3 review: the refusal path must return 4031 + audit AuthorizationDenied(status_report).
@@ -4940,7 +4707,11 @@ mod tests {
             &server,
             &tx,
             "browser-session-1",
-            &SessionIdentity::Legacy,
+            &SessionIdentity::Account(crate::roles::AccountIdentity {
+                username: "browser".into(),
+                role: crate::roles::CockpitRole::Viewer,
+                vehicles: vec![],
+            }),
             1,
         )
         .await;

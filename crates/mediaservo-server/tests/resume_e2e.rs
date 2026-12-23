@@ -23,9 +23,14 @@ fn signing_key() -> SigningKey {
 }
 
 fn sign(nonce_b64: &str, device_id: &str, room_id: &str) -> String {
-    let mut msg = base64::engine::general_purpose::STANDARD.decode(nonce_b64).unwrap();
-    msg.extend_from_slice(device_id.as_bytes());
-    msg.extend_from_slice(room_id.as_bytes());
+    let nonce = base64::engine::general_purpose::STANDARD.decode(nonce_b64).unwrap();
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"ms-device-auth-v2\0");
+    msg.extend_from_slice(&nonce);
+    for part in [device_id, room_id, "mediaservo"] {
+        msg.extend_from_slice(&(part.len() as u16).to_be_bytes());
+        msg.extend_from_slice(part.as_bytes());
+    }
     base64::engine::general_purpose::STANDARD.encode(signing_key().sign(&msg).to_bytes())
 }
 
@@ -46,8 +51,10 @@ async fn spawn_server(allow_enroll: bool, hold_secs: u64) -> (String, SignalingS
     let mut server = server;
     server.ws_ping_secs = 0; // this suite's raw JSON read loop must not eat control frames (the heartbeat lives in heartbeat_e2e)
     server.ws_resume_hold_secs = hold_secs;
-    server.allow_dev_enroll = Arc::new(AtomicBool::new(allow_enroll));
-    server.device_registry = Arc::new(DeviceRegistry::empty());
+    let vk = base64::engine::general_purpose::STANDARD.encode(signing_key().verifying_key().to_bytes());
+    server.device_registry = Arc::new(
+        DeviceRegistry::from_yaml(&format!("devices:\n  {DEV}:\n    public_key: \"ed25519:{vk}\"\n")).unwrap(),
+    );
     server.devices_path =
         Arc::from(format!("/tmp/ms-resume-{}.yaml", uuid::Uuid::new_v4()).as_str());
     let app = signaling_router(server.clone());
@@ -58,11 +65,7 @@ async fn spawn_server(allow_enroll: bool, hold_secs: u64) -> (String, SignalingS
 }
 
 async fn connect(url: &str) -> Ws {
-    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-    match recv(&mut ws).await {
-        SignalingMessage::Error { code: 0, .. } => {}
-        other => panic!("expected auth ack, got {other:?}"),
-    }
+    let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     ws
 }
 
@@ -89,7 +92,6 @@ async fn device_join(ws: &mut Ws, protocol: u32, resume: Option<String>) -> Sign
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: Some(DEV.into()),
-            device_secret: None,
             device_pubkey: Some(
                 base64::engine::general_purpose::STANDARD
                     .encode(signing_key().verifying_key().to_bytes()),
@@ -231,7 +233,6 @@ async fn legacy_host_not_armed() {
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: None,
-            device_secret: None,
             device_pubkey: None,
             protocol: Some(3),
             client_version: None,
@@ -245,7 +246,7 @@ async fn legacy_host_not_armed() {
     )
     .await;
     match recv(&mut ws).await {
-        SignalingMessage::RoomJoined { protocol: Some(3), session_nonce: None, .. } => {}
-        other => panic!("a Legacy vehicle should not be issued a re-attach ticket: {other:?}"),
+        SignalingMessage::Error { code, .. } => assert_eq!(code, 4014),
+        other => panic!("a credential-less legacy vehicle must be rejected with 4014, got {other:?}"),
     }
 }

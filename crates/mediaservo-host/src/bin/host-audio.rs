@@ -1,6 +1,6 @@
 //! host-audio: audio conference process (Task H2 real implementation).
 //!
-//! Usage: `host-audio --room audio-<vehicle> [--gateway ws://127.0.0.1:17980/ws | --server ws://host:9800/ws --psk <psk>] [--duration <secs>]`
+//! Usage: `host-audio --room audio-<vehicle> [--gateway ws://127.0.0.1:17980/ws | --server ws://host:9800/ws --identity-dir <dir>] [--duration <secs>]`
 //!
 //! Flow (D-H12: one audio room per vehicle; each participant publishes 1 opus track + subscribes to all others):
 //! 1. Signaling connect (default via local gateway host-agent; `--server` connects to the server directly)
@@ -36,13 +36,13 @@ use mediaservo_webrtc::{
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STATS_INTERVAL: Duration = Duration::from_secs(5);
 
-const USAGE: &str = "Usage: host-audio --room audio-<vehicle> [--gateway <ws> | --server <ws> --psk <psk>] [--duration <secs>] [--tone <hz>]";
+const USAGE: &str = "Usage: host-audio --room audio-<vehicle> [--gateway <ws> | --server <ws> --identity-dir <dir>] [--duration <secs>] [--tone <hz>]";
 
 struct Args {
     room: String,
     gateway: Option<String>,
     server: Option<String>,
-    psk: Option<String>,
+    identity_dir: Option<std::path::PathBuf>,
     duration_secs: Option<u64>,
     tone_hz: u16,
     /// FrameBus token for the log channel (2026-12-11); None = tee stays
@@ -57,7 +57,7 @@ fn parse_args() -> Result<Args, String> {
     let mut room = None;
     let mut gateway = None;
     let mut server = None;
-    let mut psk = None;
+    let mut identity_dir = None;
     let mut duration_secs = None;
     let mut tone_hz = 440u16;
     let mut token = None;
@@ -67,7 +67,7 @@ fn parse_args() -> Result<Args, String> {
             "--room" => room = args.next(),
             "--gateway" => gateway = args.next(),
             "--server" => server = args.next(),
-            "--psk" => psk = args.next(),
+            "--identity-dir" => identity_dir = args.next().map(std::path::PathBuf::from),
             "--token" => token = args.next().map(std::path::PathBuf::from),
             "--config" => config = args.next().map(std::path::PathBuf::from),
             "--duration" => {
@@ -86,7 +86,7 @@ fn parse_args() -> Result<Args, String> {
             "--room must be of form audio-<vehicle> (H2 audio room convention), got {room}"
         ));
     }
-    Ok(Args { room, gateway, server, psk, duration_secs, tone_hz, token, config })
+    Ok(Args { room, gateway, server, identity_dir, duration_secs, tone_hz, token, config })
 }
 
 /// Await one signaling event of the given kind (skipping unrelated broadcasts/acks).
@@ -448,8 +448,11 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let client = match (&args.gateway, &args.server) {
         (Some(gw), _) => SignalClient::new_gateway(gw, "audio", &args.room, PeerRole::Consumer),
         (_, Some(srv)) => {
-            let psk = args.psk.clone().ok_or("direct mode requires --psk")?;
-            SignalClient::new(srv, &psk, &args.room, PeerRole::Consumer)
+            let dir = args.identity_dir.clone().ok_or("direct mode requires --identity-dir")?;
+            let ident = mediaservo_link::DeviceIdentity::load_from_instance_dir(&dir)
+                .map_err(|e| format!("device identity: {e}"))?
+                .ok_or_else(|| format!("identity.json missing in {}", dir.display()))?;
+            SignalClient::new(srv, &args.room, PeerRole::Consumer).with_device_identity(ident)
         }
         _ => {
             // default: local gateway (D2 vehicle architecture)

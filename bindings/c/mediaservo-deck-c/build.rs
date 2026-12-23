@@ -7,10 +7,19 @@
 //! are defined in the cdylib's own object files and are unaffected).
 
 fn main() {
-    let major = std::env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".to_string());
+    // Single source: repository-root MEDIASERVO_ABI_SOVERSION (read by CMake too).
+    let abi = {
+        let p = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
+            .join("../../MEDIASERVO_ABI_SOVERSION");
+        std::fs::read_to_string(&p)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "1".to_string())
+    };
     #[cfg(target_os = "linux")]
     {
-        println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libmediaservo_deck.so.{major}");
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libmediaservo_deck.so.{abi}");
         println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-libs,ALL");
         // doc25 §5 T2+T1 — explicit export whitelist + vendored runtime alongside existing --exclude-libs,ALL (R10).
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());

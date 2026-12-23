@@ -166,12 +166,23 @@ async fn main() -> anyhow::Result<()> {
 
     // Phase 4: Connect to signaling and create WebRTC transport
     let signaling_url = config.server.signaling_url.clone();
-    let psk = config.psk.clone().unwrap_or_else(|| "mediaservo-dev".to_string());
     let room_id = config.room.id.clone();
+    // 0.2.0: device identity only (legacy PSK removed). Instance root = <config>/etc/.. or config parent parent.
+    let instance_dir = std::path::Path::new(&config_path)
+        .parent()
+        .and_then(|p| p.parent())
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let identity = mediaservo_host::identity::load_device_identity(&instance_dir)
+        .map_err(|e| anyhow::anyhow!("device identity: {e}"))?
+        .ok_or_else(|| anyhow::anyhow!(
+            "device identity missing in {}: run `mediaservo-host identity set`/enroll (0.2.0 requires device identity)",
+            instance_dir.display()
+        ))?;
 
     const MAX_RETRIES: u32 = 5;
     let mut last_err = None;
-    let client = SignalingClient::new(&signaling_url, &psk, &room_id);
+    let client = SignalingClient::new(&signaling_url, identity, &room_id);
     let (mut ws_sender, mut ws_receiver) = {
         let mut delay = std::time::Duration::from_secs(1);
         let mut result = None;
@@ -868,7 +879,6 @@ encoder:
   keyframe_interval: 2
 room:
   id: "default-room"
-psk: "mediaservo-dev"
 "#
     .to_string()
 }

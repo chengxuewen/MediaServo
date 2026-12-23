@@ -100,7 +100,8 @@ class mediaservo_push_config_t(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_size_t),
         ("url", ctypes.c_char_p),
-        ("psk", ctypes.c_char_p),
+        ("jwt", ctypes.c_char_p),
+        ("identity_dir", ctypes.c_char_p),
         ("room", ctypes.c_char_p),
         ("width", ctypes.c_uint32),        # default 1280
         ("height", ctypes.c_uint32),       # default 720
@@ -115,7 +116,8 @@ class mediaservo_link_signal_config_t(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_size_t),
         ("url", ctypes.c_char_p),
-        ("psk", ctypes.c_char_p),
+        ("jwt", ctypes.c_char_p),
+        ("identity_dir", ctypes.c_char_p),
         ("room", ctypes.c_char_p),
         ("role", ctypes.c_char_p),  # "Host"/"Pusher"→Host, "Client"/"Puller"→Remote; NULL=Host
     ]

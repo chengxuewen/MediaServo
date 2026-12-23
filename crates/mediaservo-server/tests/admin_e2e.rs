@@ -40,7 +40,6 @@ async fn make_state() -> AdminState {
         consumer_limit_per_stream: 50,
         accounts: Arc::new(AccountRegistry::empty()),
         accounts_path: "/tmp/mediaservo-e2e-test-accounts.yaml".into(),
-        psk_state: std::sync::Arc::new(std::sync::RwLock::new(None)),
         room_config: std::sync::Arc::new(
             mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!(
                 "/tmp/ms-rooms-{}.yaml",
@@ -75,7 +74,6 @@ async fn make_state() -> AdminState {
         consumer_limit_per_stream: 50,
         accounts: Arc::new(AccountRegistry::empty()),
         accounts_path: "/tmp/mediaservo-e2e-test-accounts.yaml".into(),
-        psk_state: std::sync::Arc::new(std::sync::RwLock::new(None)),
         room_config: std::sync::Arc::new(
             mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!(
                 "/tmp/ms-rooms-{}.yaml",

@@ -1,9 +1,8 @@
 //! MediaServo E2E integration tests.
 //!
 //! Exercises all crate boundaries: config parsing, metrics, protocol serialization,
-//! PSK auth, room management, and a live axum health endpoint.
+//! room management, and a live axum health endpoint.
 
-use mediaservo_common::auth::{AuthResult, PskAuthenticator, SimplePskAuth};
 use mediaservo_common::config::{HostConfig, RemoteConfig, ServerConfig};
 use mediaservo_common::metrics::CoreMetrics;
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
@@ -52,7 +51,6 @@ encoder:
   keyframe_interval: 120
 webrtc:
   ice_timeout_secs: 45
-psk: "my-pre-shared-key"
 "#;
     let config: HostConfig = serde_yaml::from_str(yaml).expect("valid yaml");
     assert_eq!(config.server.ice_servers.len(), 2);
@@ -63,7 +61,6 @@ psk: "my-pre-shared-key"
     assert_eq!(config.encoder.keyframe_interval, 120);
     let webrtc_cfg = config.webrtc.expect("should have webrtc section");
     assert_eq!(webrtc_cfg.ice_timeout_secs, 45);
-    assert_eq!(config.psk.as_deref(), Some("my-pre-shared-key"));
 }
 
 #[test]
@@ -78,7 +75,6 @@ listen:
     assert_eq!(config.listen.port, 9800);
     assert_eq!(config.room_capacity, 10); // default
     assert_eq!(config.rate_limit, 100); // default
-    assert!(config.psk.is_none());
 }
 
 #[test]
@@ -89,12 +85,10 @@ listen:
   host: "127.0.0.1"
   port: 9800
 room_capacity: 50
-psk: "s3cret"
 rate_limit: 200
 "#;
     let config: ServerConfig = serde_yaml::from_str(yaml).expect("valid yaml");
     assert_eq!(config.room_capacity, 50);
-    assert_eq!(config.psk.as_deref(), Some("s3cret"));
     assert_eq!(config.rate_limit, 200);
 }
 
@@ -107,7 +101,6 @@ server:
 "#;
     let config: RemoteConfig = serde_yaml::from_str(yaml).expect("valid yaml");
     assert_eq!(config.server.signaling_url, "ws://server:9800/ws");
-    assert!(config.psk.is_none());
     assert!(config.render.is_none());
 }
 
@@ -117,7 +110,6 @@ fn parse_remote_config_with_render() {
 version: 1
 server:
   signaling_url: "ws://server:9800/ws"
-psk: "key123"
 render:
   backend: "metal"
 "#;
@@ -189,7 +181,6 @@ fn protocol_roundtrip_room_join() {
         peer_role: PeerRole::Host,
         stream_id: None,
         device_id: None,
-        device_secret: None,
         device_pubkey: None,
         protocol: None,
         client_version: None,
@@ -288,13 +279,13 @@ fn protocol_roundtrip_ice_candidate() {
 
 #[test]
 fn protocol_roundtrip_error() {
-    let msg = SignalingMessage::Error { code: 4003, message: "PSK authentication failed".into() };
+    let msg = SignalingMessage::Error { code: 4014, message: "PSK authentication retired".into() };
     let json = serde_json::to_string(&msg).unwrap();
     let parsed: SignalingMessage = serde_json::from_str(&json).unwrap();
     match parsed {
         SignalingMessage::Error { code, message } => {
-            assert_eq!(code, 4003);
-            assert_eq!(message, "PSK authentication failed");
+            assert_eq!(code, 4014);
+            assert_eq!(message, "PSK authentication retired");
         }
         _ => panic!("expected Error"),
     }
@@ -306,38 +297,6 @@ fn protocol_deserialize_unknown_type_is_error() {
     let result: Result<SignalingMessage, _> =
         serde_json::from_str(r#"{"type":"unknown","room_id":"r"}"#);
     assert!(result.is_err());
-}
-
-// ── Auth flow ─────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn auth_sign_then_verify_success() {
-    let auth = SimplePskAuth::new("super-secret-key");
-    let challenge = b"random-challenge-bytes-12345";
-    let signature = auth.sign(challenge);
-
-    let result = auth.verify_challenge(challenge, &signature).await.unwrap();
-    assert_eq!(result, AuthResult::Success);
-}
-
-#[tokio::test]
-async fn auth_verify_denied_wrong_key() {
-    let correct = SimplePskAuth::new("correct-key");
-    let attacker = SimplePskAuth::new("wrong-key");
-
-    let challenge = b"server-challenge";
-    let forged_sig = attacker.sign(challenge);
-
-    let result = correct.verify_challenge(challenge, &forged_sig).await.unwrap();
-    assert_eq!(result, AuthResult::Denied);
-}
-
-#[tokio::test]
-async fn auth_different_challenge_denied() {
-    let auth = SimplePskAuth::new("shared-key");
-    let sig = auth.sign(b"challenge-1");
-    let result = auth.verify_challenge(b"challenge-2", &sig).await.unwrap();
-    assert_eq!(result, AuthResult::Denied);
 }
 
 // ── RoomManager ───────────────────────────────────────────────────────────────

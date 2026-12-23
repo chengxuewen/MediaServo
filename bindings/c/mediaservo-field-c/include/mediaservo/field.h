@@ -6,7 +6,7 @@
  *
  * Usage:
  *   mediaservo_push_config_t cfg = MEDIASERVO_PUSH_CONFIG_DEFAULT;
- *   cfg.url = "ws://host:9800/ws"; cfg.psk = "..."; cfg.room = "...";
+ *   cfg.url = "ws://host:9800/ws"; cfg.identity_dir = "/opt/mediaservo"; cfg.room = "...";
  *   mediaservo_field_push_t* s = NULL;
  *   if (mediaservo_field_push_connect(&cfg, &s) != MEDIASERVO_OK) { read mediaservo_field_last_error }
  *   char track[64];
@@ -49,7 +49,8 @@ extern "C" {
 typedef struct mediaservo_push_config_t {
     size_t struct_size;           /* sizeof(mediaservo_push_config_t) */
         const char* url;              /* signaling WS address, e.g. "ws://host:9800/ws" */
-        const char* psk;              /* PSK authentication key */
+        const char* jwt;              /* account JWT (exactly one of jwt / identity_dir) */
+        const char* identity_dir;     /* device identity instance dir (identity.json + etc/link/signing.pem) */
         const char* room;             /* Room ID */
         uint32_t width;               /* video width (default 1280) */
         uint32_t height;              /* video height (default 720) */
@@ -58,7 +59,7 @@ typedef struct mediaservo_push_config_t {
         uint64_t keyframe_interval;   /* NOT WIRED: currently ignored by the SDK; kept for ABI compatibility, removal in the next MAJOR */
 } mediaservo_push_config_t;
 
-#define MEDIASERVO_PUSH_CONFIG_DEFAULT { sizeof(mediaservo_push_config_t), NULL, NULL, NULL, 1280, 720, 30, 2000, 2 }
+#define MEDIASERVO_PUSH_CONFIG_DEFAULT { sizeof(mediaservo_push_config_t), NULL, NULL, NULL, NULL, 1280, 720, 30, 2000, 2 }
 
 /* ── opaque handle ── */
 typedef struct mediaservo_field_push_t mediaservo_field_push_t;

@@ -20,7 +20,6 @@
 //! let cfg = ClientConfig {
 //!     signaling_url: "ws://10.0.0.2:9800/ws".into(),
 //!     room_id: "vehicle_1".into(),
-//!     psk: None,
 //!     jwt: Some(token.jwt),
 //!     role: PeerRole::Consumer,
 //!     hmac_key: None,
@@ -51,7 +50,7 @@ pub mod sfu;
 pub mod signal;
 pub mod supervisor;
 
-pub use auth::{LoginOutcome, RoomInfo, exchange, list_rooms, list_rooms_psk, login};
+pub use auth::{LoginOutcome, RoomInfo, exchange, list_rooms, login};
 pub use config::ClientConfig;
 pub use consumer::Consumer;
 pub use control::ControlChannel;

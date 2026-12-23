@@ -145,8 +145,6 @@ consumer_limit_per_stream: 50
 # ws_max_message_size: 65536
 
 # -- Auth credentials (init bootstrap, file 0600; this file holds secrets, keep it out of VCS) --
-# PSK: config first + env MEDIASERVO_PSK fallback (C35); rotation via POST /api/admin/psk hot effect (C33).
-psk: "__PSK__"
 # jwt and admin_jwt sharing a value = account token verification pairing (the main.rs fail-fast gate).
 jwt_secret: "__JWT__"
 admin_jwt_secret: "__JWT__"
@@ -209,7 +207,6 @@ accounts_file: "accounts.yaml"
 
 # Dev-only exemptions (config-first; env override wins; DEV TREES ONLY).
 # allow_dev_credentials: true
-# allow_dev_enroll: true
 
 # TURN short-term credentials (coturn use-auth-secret); empty secret = disabled.
 # turn:
@@ -894,8 +891,8 @@ fn push_logs(out: &mut String, name: &str, log_dir: &str) {
     ));
 }
 
-pub fn render_server_yaml(psk: &str, jwt: &str) -> String {
-    SERVER_YAML_TEMPLATE.replace("__PSK__", psk).replace("__JWT__", jwt)
+pub fn render_server_yaml(jwt: &str) -> String {
+    SERVER_YAML_TEMPLATE.replace("__JWT__", jwt)
 }
 
 /// Render the web Caddyfile. `weaknet_backend` = the panel upstream host:port literal (init passes
@@ -1009,7 +1006,7 @@ mod tests {
 
     #[test]
     fn parses_listen_port_from_template() {
-        let yaml = render_server_yaml("p", "j");
+        let yaml = render_server_yaml("j");
         assert_eq!(parse_listen_port(&yaml), Some(9800));
         let edited = yaml.replace("port: 9800", "port: 9802");
         assert_eq!(parse_listen_port(&edited), Some(9802));
@@ -1656,7 +1653,7 @@ diag:
     fn new_template_roundtrip() {
         // The template (with the new comment block) parses OK and all new keys are None + round-trip equal
         use mediaservo_common::config::ServerConfig;
-        let yaml = render_server_yaml("p", "j");
+        let yaml = render_server_yaml("j");
         let cfg: ServerConfig = mediaservo_server::config_loader::load_static_server_config(&yaml)
             .expect("template must parse");
         assert_eq!(cfg.web.port, None);
@@ -1717,7 +1714,6 @@ diag:
         );
         assert!(template_has_key("diag"), "new install template must explicitly enable diag");
         assert!(template_has_key("allow_dev_credentials"));
-        assert!(template_has_key("allow_dev_enroll"));
         assert!(template_has_key("turn"));
     }
 
@@ -1728,7 +1724,7 @@ diag:
             mediaservo_server::config_loader::load_static_server_config(seed)
                 .expect("config/server.docker.yaml must parse");
         assert_eq!(cfg.diag, Some(mediaservo_common::config::ServerDiagConfig::default()));
-        let tpl = render_server_yaml("p", "j");
+        let tpl = render_server_yaml("j");
         let tcfg: mediaservo_common::config::ServerConfig =
             mediaservo_server::config_loader::load_static_server_config(&tpl)
                 .expect("template parses");
@@ -1801,7 +1797,6 @@ diag:
         assert!(SERVER_YAML_TEMPLATE.contains("0=off"));
         assert!(SERVER_YAML_TEMPLATE.contains("0..=3600"));
         let rendered = SERVER_YAML_TEMPLATE
-            .replace("__PSK__", "test-psk-0123456789")
             .replace("__JWT__", "test-jwt-secret");
         let cfg = mediaservo_server::config_loader::load_static_server_config(&rendered)
             .expect("server template parses");
@@ -1816,7 +1811,6 @@ diag:
         assert!(SERVER_YAML_TEMPLATE.contains("include_cred: false"));
         assert!(SERVER_YAML_TEMPLATE.contains("include_room_replay: false"));
         let rendered = SERVER_YAML_TEMPLATE
-            .replace("__PSK__", "test-psk-0123456789")
             .replace("__JWT__", "test-jwt-secret");
         let cfg = mediaservo_server::config_loader::load_static_server_config(&rendered)
             .expect("server template parses");

@@ -50,8 +50,6 @@ pub struct AdminState {
     pub api_token_ttl_secs: u64,
     /// Hardened auth runtime (key set, sessions, CSRF/WS tickets, rate limits, config flags).
     pub auth: Arc<crate::session::AuthRuntime>,
-    /// PSK shared state (psk-admin-management): same Arc as signaling; rotation hot-updates through this.
-    pub psk_state: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     /// Managed-room config store (P4-3, O20/RM12-C): rooms.yaml CRUD + the resolve-authority sync.
     pub room_config: std::sync::Arc<crate::room_config::RoomConfigStore>,
     /// TURN short-term credential config (P4-5, ADJ-3=A: the auth_middleware
@@ -186,7 +184,6 @@ pub fn admin_router(state: AdminState) -> Router {
         // POST/DELETE denied by the existing auth_middleware, same discipline as devices).
         .route("/api/admin/apikeys", get(list_api_keys).post(register_api_key))
         .route("/api/admin/apikeys/:key_id", delete(revoke_api_key))
-        .route("/api/admin/psk", get(get_psk).post(rotate_psk))
         // T9 evidence retention (K5/K14/7.3): declare (dispatch+admin), list /
         // download (GET), withdraw (admin-only via middleware). Raw audio body
         // -- own 3 MB limit over the 2 MB clip cap.
@@ -689,9 +686,6 @@ fn validate_device_id(id: &str) -> Result<(), (StatusCode, Json<ErrorResponse>)>
 #[derive(Debug, Deserialize)]
 pub struct RegisterDeviceRequest {
     pub device_id: String,
-    /// Optional: admin-supplied secret (option A -- configure host first then register; the secret is never lost); default server-generated.
-    #[serde(default)]
-    pub secret: Option<String>,
 }
 
 /// GET /api/admin/devices -- unified device listing (status/name/note/labels/inventory; no hashes).
@@ -954,9 +948,7 @@ fn map_device_reg_error(e: DeviceRegError) -> (StatusCode, Json<ErrorResponse>) 
         DeviceRegError::Unknown => {
             (StatusCode::NOT_FOUND, Json(ErrorResponse { error: "device not found".into() }))
         }
-        DeviceRegError::InvalidSecret(m)
-        | DeviceRegError::InvalidPublicKey(m)
-        | DeviceRegError::InvalidMetadata(m) => {
+        DeviceRegError::InvalidPublicKey(m) | DeviceRegError::InvalidMetadata(m) => {
             (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: m }))
         }
         DeviceRegError::Revoked => (
@@ -966,62 +958,17 @@ fn map_device_reg_error(e: DeviceRegError) -> (StatusCode, Json<ErrorResponse>) 
     }
 }
 
-/// POST /api/admin/devices -- register a device, returns the secret (plaintext shown exactly once).
+/// POST /api/admin/devices -- retired shared-secret registration (0.2.0 migration).
 async fn register_device(
-    State(state): State<AdminState>,
-    Extension(claims): Extension<JwtClaims>,
-    axum::Json(req): axum::Json<RegisterDeviceRequest>,
+    State(_state): State<AdminState>,
+    Extension(_claims): Extension<JwtClaims>,
+    axum::Json(_req): axum::Json<RegisterDeviceRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ErrorResponse>)> {
-    validate_device_id(&req.device_id)?;
-    let (secret_hash, secret) = state
-        .device_registry
-        .register_with_secret(&req.device_id, req.secret.as_deref())
-        .map_err(|e| match e {
-            DeviceRegError::Duplicate => (
-                StatusCode::CONFLICT,
-                Json(ErrorResponse {
-                    error: format!("device {} already registered", req.device_id),
-                }),
-            ),
-            DeviceRegError::Unknown => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse { error: "device registry internal error".into() }),
-            ),
-            DeviceRegError::InvalidSecret(msg) => {
-                (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
-            }
-            DeviceRegError::InvalidPublicKey(msg) => {
-                (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
-            }
-            DeviceRegError::Revoked => (
-                StatusCode::CONFLICT,
-                Json(ErrorResponse { error: "device is revoked (tombstone); restore first".into() }),
-            ),
-            DeviceRegError::InvalidMetadata(msg) => {
-                (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
-            }
-        })?;
-    if let Err(e) = state.device_registry.save(&state.devices_path) {
-        // Disk write failure -> roll back memory (single source of truth = disk; memory-unchanged semantics preserved)
-        tracing::error!("device {} register: write failed, rolling back: {e}", req.device_id);
-        let _ = state.device_registry.revoke(&req.device_id);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse { error: format!("device registry write failed: {e}") }),
-        ));
-    }
-    crate::audit::log_event(crate::audit::AuditEvent::DeviceRegistered {
-        device_id: req.device_id.clone(),
-        actor: claims.sub.clone(),
-    });
-    Ok((
-        StatusCode::CREATED,
-        Json(serde_json::json!({
-            "device_id": req.device_id,
-            "secret": secret,
-            "secret_hash": secret_hash,
-            "note": "secret plaintext shown this once only",
-        })),
+    Err((
+        StatusCode::GONE,
+        Json(ErrorResponse {
+            error: "shared-secret device registration retired in 0.2.0 (4014); issue a pre-bound enrollment token via POST /api/admin/enrollment-tokens and run `mediaservo-host enroll`".into(),
+        }),
     ))
 }
 
@@ -1057,41 +1004,13 @@ async fn revoke_device(
     Ok(Json(serde_json::json!({ "revoked": device_id })))
 }
 
-/// POST /api/admin/devices/{device_id}/reset-secret -- reset the key (old key invalidated immediately).
+/// POST /api/admin/devices/:device_id/reset-secret -- deprecated alias of reset-key (old secret form retired).
 async fn reset_device_secret(
-    State(state): State<AdminState>,
-    Extension(claims): Extension<JwtClaims>,
-    Path(device_id): Path<String>,
+    state: State<AdminState>,
+    claims: Extension<JwtClaims>,
+    path: Path<String>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ErrorResponse>)> {
-    let (_, secret) = state.device_registry.reset_secret(&device_id).map_err(|_| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(ErrorResponse { error: format!("device {device_id} not registered") }),
-        )
-    })?;
-    if let Err(e) = state.device_registry.save(&state.devices_path) {
-        // No rollback (old hash not snapshotted) -- memory new / disk old: the error message notes the divergence,
-        // any later save (register/revoke) fixes it; a restart reverts to the old value (C15 already logged).
-        tracing::error!("device {device_id} reset-secret: write failed, memory/disk diverge: {e}");
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                error: format!("device registry write failed (registry may diverge): {e}"),
-            }),
-        ));
-    }
-    crate::audit::log_event(crate::audit::AuditEvent::DeviceSecretReset {
-        device_id: device_id.clone(),
-        actor: claims.sub,
-    });
-    Ok((
-        StatusCode::CREATED,
-        Json(serde_json::json!({
-            "device_id": device_id,
-            "secret": secret,
-            "note": "secret plaintext shown this once only",
-        })),
-    ))
+    reset_device_key(state, claims, path).await
 }
 
 // -- device-enroll S5.4: pending queue (manual mode) ------------------------------------------
@@ -1524,154 +1443,6 @@ fn map_account_reg_error(e: crate::accounts::AccountRegError) -> (StatusCode, Js
             Json(ErrorResponse { error: "cannot delete or demote the last admin".into() }),
         ),
     }
-}
-
-// -- PSK management helpers (psk-admin-management) --------------------------------------------
-
-/// psk mask (for hint display): first 2 chars + `..`; empty -> empty; <=2 chars -> as-is (no leak).
-pub fn mask_psk(psk: &str) -> String {
-    if psk.is_empty() {
-        return String::new();
-    }
-    let chars: Vec<char> = psk.chars().collect();
-    if chars.len() <= 2 {
-        return psk.to_string();
-    }
-    format!("{}··", chars[..2].iter().collect::<String>())
-}
-
-/// Text-level write-back of the top-level `psk: "<value>"` in server.yaml (comments/indent/other fields preserved).
-/// psk line not found -> append a top-level psk line (YAML top-level semantics -- config psk sits at the top level, a sibling of listen).
-/// Failure: error cleanup (no temp residue) and return Err (C15 logging is the caller's job).
-fn write_back_psk(path: &std::path::Path, psk: &str) -> Result<(), String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("server config {}: read failed: {e}", path.display()))?;
-    let (new_text, replaced_count) = {
-        // Only replace a zero-indent top-level psk line (comments/indent/other fields preserved); indented lines (# psk: inside comments) untouched
-        let mut count = 0usize;
-        let replaced = text
-            .lines()
-            .map(|line| {
-                if line.starts_with("psk:") && !line.starts_with(char::is_whitespace) {
-                    count += 1;
-                    // Preserve the inline comment (`"..."   # comment` shape -- take the trailing # after the value's closing quote)
-                    let base = format!("psk: {psk:?}");
-                    return match line.rfind('"') {
-                        Some(q) => {
-                            let tail = &line[q + 1..];
-                            match tail.split_once('#').map(|x| x.1) {
-                                Some(c) if !c.trim().is_empty() => format!("{base}  #{c}"),
-                                _ => base,
-                            }
-                        }
-                        None => base, // unquoted value (non-standard shape) -- replace the whole thing
-                    };
-                }
-                line.to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        (replaced, count)
-    };
-    let final_text = if replaced_count > 0 { new_text } else { format!("{text}\npsk: {psk:?}\n") };
-    let tmp = path.with_extension("yaml.tmp");
-    let res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(final_text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-    match res {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(format!("server config {}: write failed: {e}", path.display()))
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RotatePskRequest {
-    /// Optional: specify the new psk (8-128, no whitespace); default server random 32B hex.
-    #[serde(default)]
-    pub password: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PskResponse {
-    /// psk plaintext -- **this once only** (C33 discipline; the frontend shows it and drops it).
-    psk: String,
-    hint: String,
-}
-
-fn validate_psk_value(v: &str) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
-    if v.is_empty()
-        || v.len() < 8
-        || v.len() > 128
-        || v.contains('"')
-        || v.chars().any(|c| c.is_whitespace())
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error: "invalid psk: 8-128 chars, no whitespace".into() }),
-        ));
-    }
-    Ok(())
-}
-
-/// GET /api/admin/psk -- one-time view (admin-only; dispatcher blocked by the role gate).
-async fn get_psk(
-    State(state): State<AdminState>,
-    Extension(claims): Extension<JwtClaims>,
-) -> Result<Json<PskResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let psk = state.psk_state.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let psk = psk.ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(ErrorResponse {
-                error: "psk not configured (no server.yaml psk / MEDIASERVO_PSK)".into(),
-            }),
-        )
-    })?;
-    crate::audit::log_event(crate::audit::AuditEvent::PskViewed { actor: claims.sub });
-    let hint = mask_psk(&psk);
-    Ok(Json(PskResponse { psk, hint }))
-}
-
-/// POST /api/admin/psk -- rotate (admin-only): hot effect + write back to server.yaml + audit.
-async fn rotate_psk(
-    State(state): State<AdminState>,
-    Extension(claims): Extension<JwtClaims>,
-    axum::Json(req): axum::Json<RotatePskRequest>,
-) -> Result<Json<PskResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let new_psk = match req.password {
-        Some(p) => {
-            validate_psk_value(&p)?;
-            p
-        }
-        None => {
-            // Random 32B hex (uuid v4 simple, 36 chars < 128 -- legal range; same path as devices new_secret)
-            uuid::Uuid::new_v4().to_string().replace('-', "")
-        }
-    };
-    // Write back the file (disk first, effect second -- a failed write does not switch memory)
-    if let Err(e) = write_back_psk(std::path::Path::new(&state.config_path), &new_psk) {
-        tracing::error!(
-            "psk rotate: write-back to {} failed (memory not updated): {e}",
-            state.config_path
-        );
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse { error: format!("server config write failed: {e}") }),
-        ));
-    }
-    *state.psk_state.write().unwrap_or_else(|e| e.into_inner()) = Some(new_psk.clone());
-    crate::audit::log_event(crate::audit::AuditEvent::PskRotated { actor: claims.sub.clone() });
-    tracing::warn!("PSK rotated (actor={}) -- all hosts must sync the new psk", claims.sub);
-    let hint = mask_psk(&new_psk);
-    Ok(Json(PskResponse { psk: new_psk, hint }))
 }
 
 // ── Auth helper ─────────────────────────────────────────────────────────────
@@ -2442,8 +2213,6 @@ struct ServerConfigResponse {
     rate_limit: u32,
     room_capacity: usize,
     consumer_limit_per_stream: usize,
-    /// psk mask (first 2 chars + ..) -- irreversible; visible to dispatcher read-only.
-    psk_hint: String,
 }
 
 async fn server_config(State(state): State<AdminState>) -> Json<ServerConfigResponse> {
@@ -2453,13 +2222,6 @@ async fn server_config(State(state): State<AdminState>) -> Json<ServerConfigResp
         rate_limit: state.rate_limit,
         room_capacity: state.room_capacity,
         consumer_limit_per_stream: state.consumer_limit_per_stream,
-        psk_hint: state
-            .psk_state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_deref()
-            .map(mask_psk)
-            .unwrap_or_default(),
     })
 }
 
@@ -2667,7 +2429,6 @@ pub(crate) mod tests {
             consumer_limit_per_stream: 50,
             accounts: Arc::new(AccountRegistry::empty()),
             accounts_path: "/tmp/mediaservo-test-accounts.yaml".into(),
-            psk_state: std::sync::Arc::new(std::sync::RwLock::new(None)),
             config_path: "/tmp/mediaservo-test-server.yaml".into(),
             device_registry: Arc::new(DeviceRegistry::empty()),
             devices_path: "/tmp/mediaservo-test-devices.yaml".into(),
@@ -2699,7 +2460,6 @@ pub(crate) mod tests {
             consumer_limit_per_stream: 50,
             accounts: Arc::new(AccountRegistry::empty()),
             accounts_path: "/tmp/mediaservo-test-accounts.yaml".into(),
-            psk_state: std::sync::Arc::new(std::sync::RwLock::new(None)),
             config_path: "/tmp/mediaservo-test-server.yaml".into(),
             device_registry: Arc::new(DeviceRegistry::empty()),
             devices_path: "/tmp/mediaservo-test-devices.yaml".into(),
@@ -4198,73 +3958,7 @@ mod g3_tests {
         );
     }
 
-    // -- psk-admin-management T2: helper functions -------------------------------------------
 
-    #[test]
-    fn mask_psk_bounds() {
-        assert_eq!(mask_psk(""), "");
-        assert_eq!(mask_psk("a"), "a");
-        assert_eq!(mask_psk("ab"), "ab");
-        assert_eq!(mask_psk("abc"), "ab··");
-        assert_eq!(mask_psk("secret-12345678"), "se··");
-        assert!(
-            !mask_psk("secret-12345678").contains("cret"),
-            "mask must not leak the middle part"
-        );
-    }
-
-    #[test]
-    fn write_back_psk_replaces_top_level_preserving_comments_and_indent() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("ms-server-psk-{}.yaml", uuid::Uuid::new_v4()));
-        // With inline comment and indented fields (mimicking the server.docker.yaml shape)
-        std::fs::write(&path,
-            "listen:\n  host: \"0.0.0.0\"\n  port: 9800\npsk: \"old-secret\"   # PIT-49\njwt_secret: \"x\"\n").unwrap();
-        write_back_psk(&path, "new-secret-123").unwrap();
-        let out = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            out.contains("psk: \"new-secret-123\"  # PIT-49"),
-            "replacement preserves the inline comment: {out}"
-        );
-        assert!(out.contains("jwt_secret:"), "other fields preserved: {out}");
-        assert!(!out.contains("old-secret"), "old value cleared: {out}");
-        assert!(!path.with_extension("yaml.tmp").exists(), "temp must be cleaned up");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn write_back_psk_appends_when_missing() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("ms-server-psk-noval-{}.yaml", uuid::Uuid::new_v4()));
-        std::fs::write(&path, "listen:\n  host: \"0.0.0.0\"\n").unwrap();
-        write_back_psk(&path, "fresh-secret-9").unwrap();
-        let out = std::fs::read_to_string(&path).unwrap();
-        assert!(out.contains("psk: \"fresh-secret-9\""), "appended when no psk line: {out}");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn write_back_psk_does_not_touch_indented_comment_psk() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("ms-server-psk-comment-{}.yaml", uuid::Uuid::new_v4()));
-        std::fs::write(
-            &path,
-            "listen:\n  host: \"x\"\n# psk: \"commented\" -- a non-config line inside a comment\n",
-        )
-        .unwrap();
-        write_back_psk(&path, "real-secret-77").unwrap();
-        let out = std::fs::read_to_string(&path).unwrap();
-        // Comment line untouched + top-level append
-        assert!(out.contains("# psk: \"commented\""), "commented psk line not replaced: {out}");
-        assert!(out.contains("psk: \"real-secret-77\""), "real psk appended: {out}");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn write_back_psk_unwritable_path_errors() {
-        let path = std::path::Path::new("/nonexistent-dir-xyz/psk.yaml");
-        assert!(write_back_psk(path, "secret-1").is_err());
-    }
 }
 
 // -- accountless-client-auth T1: API-key management plane + exchange end-to-end pin -------------

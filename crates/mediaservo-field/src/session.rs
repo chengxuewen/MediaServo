@@ -131,14 +131,41 @@ fn spawn_event_bridge(
         }
     })
 }
+/// Build the signaling client: gateway mode uses LocalEnvelope; direct mode requires
+/// exactly one of `jwt` / `identity_dir` (legacy psk removed in 0.2.0).
+fn build_client(
+    url: &str,
+    room: &str,
+    role: mediaservo_common::protocol::PeerRole,
+    gateway_src: Option<&str>,
+    jwt: Option<&str>,
+    identity_dir: Option<&std::path::Path>,
+) -> Result<SignalClient, FieldError> {
+    if let Some(src) = gateway_src {
+        return Ok(SignalClient::new_gateway(url, src, room, role));
+    }
+    if jwt.is_some() == identity_dir.is_some() {
+        return Err(FieldError::InvalidState(
+            "exactly one of jwt or identity_dir is required (legacy psk removed in 0.2.0)".into(),
+        ));
+    }
+    let mut client = SignalClient::new(url, room, role);
+    if let Some(token) = jwt {
+        client = client.with_jwt(token.to_string());
+    }
+    if let Some(dir) = identity_dir {
+        let ident = mediaservo_link::DeviceIdentity::load_from_instance_dir(dir)
+            .map_err(FieldError::InvalidState)?
+            .ok_or_else(|| FieldError::InvalidState(format!("identity.json missing in {}", dir.display())))?;
+        client = client.with_device_identity(ident);
+    }
+    Ok(client)
+}
+
 impl PushSession {
     /// Connect signaling and join the room; media (transport/produce) is established on the first `publish_video`.
     pub async fn connect(cfg: PushConfig) -> Result<(Self, SessionEvents), FieldError> {
-        // D2: gateway_src = Some → local gateway mode (envelope wire, no PSK); None → direct to server
-        let client = match &cfg.gateway_src {
-            Some(src) => SignalClient::new_gateway(&cfg.url, src, &cfg.room, cfg.role.clone()),
-            None => SignalClient::new(&cfg.url, &cfg.psk, &cfg.room, cfg.role.clone()),
-        };
+        let client = build_client(&cfg.url, &cfg.room, cfg.role.clone(), cfg.gateway_src.as_deref(), cfg.jwt.as_deref(), cfg.identity_dir.as_deref())?;
         let signal = client.connect().await.map_err(FieldError::Link)?;
         tracing::info!(room = %cfg.room, "PushSession connected to room");
 
@@ -533,7 +560,7 @@ pub struct PullFrame {
 impl PullSession {
     /// Connect signaling and join the room (consume/decode chain).
     pub async fn connect(cfg: PullConfig) -> Result<(Self, SessionEvents), FieldError> {
-        let client = SignalClient::new(&cfg.url, &cfg.psk, &cfg.room, cfg.role.clone());
+        let client = build_client(&cfg.url, &cfg.room, cfg.role.clone(), None, cfg.jwt.as_deref(), cfg.identity_dir.as_deref())?;
         let signal = client.connect().await.map_err(FieldError::Link)?;
         tracing::info!(room = %cfg.room, "PullSession connected to room");
 

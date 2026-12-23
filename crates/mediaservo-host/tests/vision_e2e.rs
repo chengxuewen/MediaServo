@@ -145,7 +145,9 @@ struct MockCockpit {
 
 impl MockCockpit {
     async fn connect(url: &str, psk: &str, room: &str) -> Result<Self, String> {
-        let signal = SignalClient::new(url, psk, room, PeerRole::Remote)
+        let _ = psk;
+        let signal = SignalClient::new(url, room, PeerRole::Remote)
+            .with_jwt("test-jwt")
             .connect()
             .await
             .map_err(|e| format!("mock signaling connect failed: {e}"))?;

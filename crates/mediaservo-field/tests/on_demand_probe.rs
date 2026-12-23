@@ -29,8 +29,17 @@ fn ws_url() -> String {
     std::env::var("SFU_E2E_WS_URL").expect("SFU_E2E_WS_URL is required (run via e2e-on-demand-env.sh)")
 }
 
-fn psk() -> String {
-    std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| "mediaservo-dev".to_string())
+fn jwt() -> Option<String> {
+    std::env::var("SFU_E2E_JWT").ok().filter(|s| !s.is_empty())
+}
+fn identity_dir() -> Option<std::path::PathBuf> {
+    std::env::var("SFU_E2E_IDENTITY_DIR").ok().filter(|s| !s.is_empty()).map(Into::into)
+}
+fn push_cfg_for(room: String) -> PushConfig {
+    let mut cfg = PushConfig::new(ws_url(), room);
+    cfg.jwt = jwt();
+    cfg.identity_dir = identity_dir();
+    cfg
 }
 
 fn unique_room(prefix: &str) -> String {
@@ -150,7 +159,7 @@ fn assert_non_black(i420: &[u8], width: u32, height: u32) {
 async fn probe_active_positive_control() {
     init_tracing();
     let room = unique_room("probe-active");
-    let push_cfg = PushConfig::new(ws_url(), psk(), room);
+    let push_cfg = push_cfg_for(room);
     let (mut push, mut push_events) =
         PushSession::connect(push_cfg.clone()).await.expect("push connect");
     let opts = PublishOptions::default();
@@ -197,7 +206,7 @@ async fn probe_idle_zero_rtp_keeps_pc_and_producer() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(30);
     let room = unique_room("probe-idle");
-    let push_cfg = PushConfig::new(ws_url(), psk(), room);
+    let push_cfg = push_cfg_for(room);
     let (mut push, mut push_events) =
         PushSession::connect(push_cfg.clone()).await.expect("push connect");
     let opts = PublishOptions::default();
@@ -252,7 +261,7 @@ async fn probe_idle_zero_rtp_keeps_pc_and_producer() {
 async fn probe_request_key_frame_produces_idr() {
     init_tracing();
     let room = unique_room("probe-idr");
-    let push_cfg = PushConfig::new(ws_url(), psk(), room);
+    let push_cfg = push_cfg_for(room);
     let (mut push, mut push_events) =
         PushSession::connect(push_cfg.clone()).await.expect("push connect");
     let opts = PublishOptions::default();
@@ -294,11 +303,12 @@ async fn probe_request_key_frame_produces_idr() {
 async fn probe_pull_session_receives_decoded_frame() {
     init_tracing();
     let room = unique_room("probe-pull");
-    let push_cfg = PushConfig::new(ws_url(), psk(), room.clone());
+    let push_cfg = push_cfg_for(room.clone());
     #[allow(deprecated)]
     let pull_cfg = PullConfig {
         url: ws_url(),
-        psk: psk(),
+        jwt: jwt(),
+        identity_dir: identity_dir(),
         room,
         role: PeerRole::Consumer,
         auto_subscribe: true,

@@ -204,7 +204,7 @@ impl RoomSession {
         self.hmac_key.is_some()
     }
 
-    /// Signaling connect + room join (PSK or JWT, see [`ClientConfig`]; link carries the whole handshake).
+    /// Signaling connect + room join (JWT or device identity, exactly one; see [`ClientConfig`]).
     /// engine = the real webrtc-sys passthrough (the convenience wrapper of [`Self::connect_with_engine`]).
     pub async fn connect(cfg: &ClientConfig) -> Result<Self, ClientError> {
         Self::connect_with_engine(cfg, Arc::new(SysEngine::new())).await
@@ -218,12 +218,12 @@ impl RoomSession {
         cfg: &ClientConfig,
         engine: Arc<dyn Engine>,
     ) -> Result<Self, ClientError> {
-        let client = SignalClient::new(
-            &cfg.signaling_url,
-            cfg.psk.as_deref().unwrap_or(""),
-            &cfg.room_id,
-            cfg.role.clone(),
-        );
+        if cfg.jwt.is_some() == cfg.identity_dir.is_some() {
+            return Err(ClientError::InvalidState(
+                "exactly one of jwt or identity_dir is required (legacy psk removed in 0.2.0)".into(),
+            ));
+        }
+        let client = SignalClient::new(&cfg.signaling_url, &cfg.room_id, cfg.role.clone());
         let client = if let Some(jwt) = &cfg.jwt { client.with_jwt(jwt.clone()) } else { client };
         // T3: the device public-key identity (stackable with jwt -- server-side device authentication builds room membership first).
         // Load semantics documented at ClientConfig::identity_dir; the Err text is presented directly (a local config problem, retrying won't help).

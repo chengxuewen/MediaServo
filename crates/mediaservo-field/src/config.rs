@@ -80,8 +80,10 @@ pub struct PresetBundle {
 pub struct PushConfig {
     /// Signaling WS address, e.g. `ws://host:9800/ws`.
     pub url: String,
-    /// PSK auth key.
-    pub psk: String,
+    /// Account JWT (exactly one of jwt / identity_dir on direct connections).
+    pub jwt: Option<String>,
+    /// Device identity instance dir (identity.json + etc/link/signing.pem).
+    pub identity_dir: Option<std::path::PathBuf>,
     /// Room ID.
     pub room: String,
     /// Node role (Host/Pusher).
@@ -107,8 +109,8 @@ pub struct PushConfig {
     #[deprecated(note = "not wired; ignored -- removal in the next MAJOR")]
     pub keyframe_interval: u64,
     /// D2 local gateway mode: Some(src) = connect via the host-agent gateway
-    /// (LocalEnvelope wire, no PSK; the vehicle-wide PSK lives at the agent's remote hop);
-    /// None = direct to the server (PSK auth).
+    /// (LocalEnvelope wire; the vehicle identity lives at the agent's remote hop);
+    /// None = direct to the server (jwt or device identity).
     pub gateway_src: Option<String>,
     /// peer_id uniquifying suffix (required for the producer-label device-room form): None = bare role name
     /// ("host"; multiple sessions in one room conflict — same class as PIT-65); Some(s) = "host-s".
@@ -119,10 +121,11 @@ pub struct PushConfig {
 impl PushConfig {
     /// Convenience constructor (default 1280x720@30fps / 2000kbps / 2s GOP; direct-server mode).
     #[allow(deprecated)] // seeds the deprecated keyframe_interval so the default struct stays uniform
-    pub fn new(url: impl Into<String>, psk: impl Into<String>, room: impl Into<String>) -> Self {
+    pub fn new(url: impl Into<String>, room: impl Into<String>) -> Self {
         Self {
             url: url.into(),
-            psk: psk.into(),
+            jwt: None,
+            identity_dir: None,
             room: room.into(),
             role: PeerRole::Host,
             width: 1280,
@@ -138,14 +141,26 @@ impl PushConfig {
         }
     }
 
-    /// Local gateway mode constructor (D2): url is the host-agent local address, no PSK challenge
-    /// (trust boundary 127.0.0.1; the vehicle-wide PSK lives at the agent's remote connection).
+    /// Local gateway mode constructor (D2): url is the host-agent local address
+    /// (trust boundary 127.0.0.1; the vehicle identity lives at the agent's remote connection).
     pub fn via_gateway(
         url: impl Into<String>,
         src: impl Into<String>,
         room: impl Into<String>,
     ) -> Self {
-        Self::new(url, "", room).with_gateway(src)
+        Self::new(url, room).with_gateway(src)
+    }
+
+    /// Attach an account JWT for direct-server mode.
+    pub fn with_jwt(mut self, jwt: impl Into<String>) -> Self {
+        self.jwt = Some(jwt.into());
+        self
+    }
+
+    /// Attach a device identity instance directory for direct-server mode.
+    pub fn with_identity_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.identity_dir = Some(dir.into());
+        self
     }
 
     /// Enable local gateway mode (chained; for config reuse).
@@ -166,8 +181,10 @@ impl PushConfig {
 pub struct PullConfig {
     /// Signaling WS address.
     pub url: String,
-    /// PSK auth key.
-    pub psk: String,
+    /// Account JWT (exactly one of jwt / identity_dir).
+    pub jwt: Option<String>,
+    /// Device identity instance dir (identity.json + etc/link/signing.pem).
+    pub identity_dir: Option<std::path::PathBuf>,
     /// Room ID.
     pub room: String,
     /// Node role (Remote/Consumer).
@@ -186,7 +203,8 @@ impl Default for PullConfig {
     fn default() -> Self {
         Self {
             url: String::new(),
-            psk: String::new(),
+            jwt: None,
+            identity_dir: None,
             room: String::new(),
             role: PeerRole::Remote,
             auto_subscribe: true,
@@ -218,7 +236,7 @@ mod tests {
     #[test]
     #[allow(deprecated)]
     fn push_config_defaults_sane() {
-        let cfg = PushConfig::new("ws://x", "psk", "room");
+        let cfg = PushConfig::new("ws://x", "room");
         assert_eq!(cfg.width, 1280);
         assert_eq!(cfg.height, 720);
         assert_eq!(cfg.framerate, 30);
@@ -230,7 +248,7 @@ mod tests {
     #[test]
     #[allow(deprecated)]
     fn push_config_custom_values_preserved() {
-        let mut cfg = PushConfig::new("ws://x", "psk", "room");
+        let mut cfg = PushConfig::new("ws://x", "room");
         cfg.width = 640;
         cfg.height = 480;
         cfg.framerate = 15;
@@ -260,18 +278,18 @@ mod tests {
     #[test]
     fn push_config_url_trims_trailing_slash_in_connect() {
         // SignalClient internally trim_end_matches('/') — config stays as-is, handled at connect time
-        let cfg = PushConfig::new("ws://host:9800/ws/", "psk", "room");
+        let cfg = PushConfig::new("ws://host:9800/ws/", "room");
         assert_eq!(cfg.url, "ws://host:9800/ws/");
     }
 
     #[test]
     fn push_config_gateway_mode_defaults_off_and_switchable() {
         // D2: default direct-to-server (gateway_src=None); via_gateway/with_gateway switches
-        let direct = PushConfig::new("ws://x", "psk", "room");
+        let direct = PushConfig::new("ws://x", "room");
         assert_eq!(direct.gateway_src, None, "default should connect direct to the server");
         let gw = PushConfig::via_gateway("ws://127.0.0.1:17980/ws", "child-1", "room");
         assert_eq!(gw.gateway_src.as_deref(), Some("child-1"));
-        assert_eq!(gw.psk, "", "gateway mode has no PSK");
+        assert!(gw.jwt.is_none() && gw.identity_dir.is_none(), "gateway mode has no direct credentials");
         let chained = direct.clone().with_gateway("child-2");
         assert_eq!(chained.gateway_src.as_deref(), Some("child-2"));
     }
@@ -311,7 +329,7 @@ mod tests {
     #[test]
     fn push_config_new_defaults_match_legacy_behavior() {
         // AD-6: default construction = status-quo behavior (Balanced/None/None → session calls no new setters)
-        let cfg = PushConfig::new("ws://x", "psk", "room");
+        let cfg = PushConfig::new("ws://x", "room");
         assert_eq!(cfg.degradation, mediaservo_webrtc::rtp::RTCDegradationPreference::Balanced);
         assert_eq!(cfg.content_hint, mediaservo_webrtc::rtp::RTCRtpContentHint::None);
         assert_eq!(cfg.min_bitrate_kbps, None);

@@ -13,15 +13,12 @@ async fn connect_auth_join_and_roundtrip() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-
-        // 1) receive PSK (first text frame)
-        let psk_msg = ws.next().await.unwrap().unwrap();
-        assert!(matches!(psk_msg, Message::Text(_)), "the first frame must be the PSK text");
-
-        // 2) send the auth ack Error{code:0}
-        let ack = SignalingMessage::Error { code: 0, message: String::new() };
-        ws.send(Message::Text(serde_json::to_string(&ack).unwrap())).await.unwrap();
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+            }
+            Ok(resp)
+        }).await.unwrap();
 
         // 3) receive RoomJoin -> send RoomJoined
         let join_msg = ws.next().await.unwrap().unwrap();
@@ -49,7 +46,7 @@ async fn connect_auth_join_and_roundtrip() {
 
     // client
     let client =
-        SignalClient::new(&format!("ws://{addr}/ws"), "test-psk", "test-room", PeerRole::Host);
+        SignalClient::new(&format!("ws://{addr}/ws"), "test-room", PeerRole::Host).with_jwt("test-jwt");
     let session = client.connect().await.expect("connect");
     assert_eq!(session.room_id(), "test-room");
     assert_eq!(session.peer_id(), "peer-1", "RoomJoined peer_id must be accessible");
@@ -93,7 +90,12 @@ async fn gateway_mode_connects_with_envelope_wire() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+            }
+            Ok(resp)
+        }).await.unwrap();
 
         // 1) the first frame must be an envelope (gateway local wire has no PSK challenge)
         let first = ws.next().await.unwrap().unwrap();
@@ -172,7 +174,12 @@ async fn gateway_mode_room_join_denied_returns_error() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+            }
+            Ok(resp)
+        }).await.unwrap();
         let _env = ws.next().await.unwrap().unwrap();
         let deny = mediaservo_link::LocalEnvelope {
             src: "server".into(),
@@ -198,101 +205,24 @@ async fn auth_denied_returns_error() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let _psk = ws.next().await.unwrap().unwrap();
-        let deny = SignalingMessage::Error {
-            code: 4003,
-            message: "PSK authentication failed".to_string(),
-        };
-        ws.send(Message::Text(serde_json::to_string(&deny).unwrap())).await.unwrap();
-    });
-
-    let client = SignalClient::new(&format!("ws://{addr}/ws"), "wrong-psk", "r", PeerRole::Host);
-    let err = client.connect().await.unwrap_err();
-    assert!(err.to_string().contains("auth denied [4003]"), "must report auth denial, got: {err}");
-
-    server.await.unwrap();
-}
-
-// ---- G4: device credential (D-H11) - carried by RoomJoin (additive; default = PSK path) ----
-
-#[tokio::test]
-async fn room_join_carries_device_credentials() {
-    // mock server: after the PSK ack, assert RoomJoin carries device_id/device_secret
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let _psk = ws.next().await.unwrap().unwrap();
-        let ack = SignalingMessage::Error { code: 0, message: String::new() };
-        ws.send(Message::Text(serde_json::to_string(&ack).unwrap())).await.unwrap();
-        let join_msg = ws.next().await.unwrap().unwrap();
-        let join: SignalingMessage = serde_json::from_str(join_msg.to_text().unwrap()).unwrap();
-        match join {
-            SignalingMessage::RoomJoin { device_id, device_secret, .. } => {
-                assert_eq!(
-                    device_id.as_deref(),
-                    Some("ms-001122334455"),
-                    "RoomJoin must carry device_id"
-                );
-                assert_eq!(
-                    device_secret.as_deref(),
-                    Some("s3cr3t"),
-                    "RoomJoin must carry device_secret"
-                );
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
             }
-            other => panic!("expected RoomJoin, got {other:?}"),
-        }
-        let joined = SignalingMessage::RoomJoined {
-            room_id: "r".into(),
-            peer_id: "peer-1".into(),
-            protocol: None,
-            server_version: None,
-            session_nonce: None,
-        };
-        ws.send(Message::Text(serde_json::to_string(&joined).unwrap())).await.unwrap();
-    });
-    let client = SignalClient::new(&format!("ws://{addr}/ws"), "test-psk", "r", PeerRole::Host)
-        .with_device_credentials(mediaservo_link::DeviceCredential {
-            device_id: "ms-001122334455".into(),
-            device_secret: "s3cr3t".into(),
-        });
-    let session = client.connect().await.expect("connect with device credentials");
-    assert_eq!(session.peer_id(), "peer-1");
-    session.close().await.expect("close");
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn room_join_denied_surfaces_device_auth_error() {
-    // credential rejected by the server (since G2: Error 4010 device auth failed) -> the client must error explicitly (C15/C16)
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let _psk = ws.next().await.unwrap().unwrap();
-        let ack = SignalingMessage::Error { code: 0, message: String::new() };
-        ws.send(Message::Text(serde_json::to_string(&ack).unwrap())).await.unwrap();
-        let _join = ws.next().await.unwrap().unwrap();
+            Ok(resp)
+        }).await.unwrap();
+        let _join = ws.next().await.unwrap();
         let deny = SignalingMessage::Error {
-            code: 4010,
-            message: "device authentication failed".to_string(),
+            code: 4014,
+            message: "legacy authentication retired".to_string(),
         };
         ws.send(Message::Text(serde_json::to_string(&deny).unwrap())).await.unwrap();
     });
-    let client = SignalClient::new(&format!("ws://{addr}/ws"), "test-psk", "r", PeerRole::Host)
-        .with_device_credentials(mediaservo_link::DeviceCredential {
-            device_id: "ms-bad".into(),
-            device_secret: "wrong".into(),
-        });
+
+    let client = SignalClient::new(&format!("ws://{addr}/ws"), "r", PeerRole::Host).with_jwt("test-jwt");
     let err = client.connect().await.unwrap_err();
-    assert!(
-        err.to_string().contains("4010")
-            && err.to_string().contains("device authentication failed"),
-        "must explicitly report device auth failure, got: {err}"
-    );
+    assert!(err.to_string().contains("room join failed [4014]"), "must report auth denial, got: {err}");
+
     server.await.unwrap();
 }
 
@@ -323,11 +253,12 @@ async fn refuse_then_serve(
                     drop(stream); // refuse: instant TCP close -> connect_async errors
                     continue;
                 }
-                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-                let psk_msg = ws.next().await.unwrap().unwrap();
-                assert!(matches!(psk_msg, Message::Text(_)));
-                let ack = SignalingMessage::Error { code: 0, message: String::new() };
-                ws.send(Message::Text(serde_json::to_string(&ack).unwrap())).await.unwrap();
+                let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+            }
+            Ok(resp)
+        }).await.unwrap();
                 let join_msg = ws.next().await.unwrap().unwrap();
                 let join: SignalingMessage =
                     serde_json::from_str(join_msg.to_text().unwrap()).unwrap();
@@ -355,7 +286,7 @@ async fn connect_with_retry_refuses_then_succeeds() {
     // refuse twice first (2 retry rounds), the 3rd connect succeeds -> session usable
     let (addr, server, attempts) = refuse_then_serve(2, 3).await;
     let client =
-        SignalClient::new(&format!("ws://{addr}/ws"), "test-psk", "test-room", PeerRole::Host);
+        SignalClient::new(&format!("ws://{addr}/ws"), "test-room", PeerRole::Host).with_jwt("test-jwt");
     let session = client
         .connect_with_retry(mediaservo_link::RetryConfig {
             max_retries: 3,
@@ -379,7 +310,7 @@ async fn connect_with_retry_exhausts_max_retries() {
     // always refuse -> errors after max_retries, each wait using exponential backoff
     let (addr, server, attempts) = refuse_then_serve(3, 3).await;
     let client =
-        SignalClient::new(&format!("ws://{addr}/ws"), "test-psk", "test-room", PeerRole::Host);
+        SignalClient::new(&format!("ws://{addr}/ws"), "test-room", PeerRole::Host).with_jwt("test-jwt");
     let started = std::time::Instant::now();
     let err = client
         .connect_with_retry(mediaservo_link::RetryConfig {
@@ -411,10 +342,12 @@ async fn on_disconnect_fires_when_server_closes() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let _psk = ws.next().await.unwrap().unwrap();
-        let ack = SignalingMessage::Error { code: 0, message: String::new() };
-        ws.send(Message::Text(serde_json::to_string(&ack).unwrap())).await.unwrap();
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+            }
+            Ok(resp)
+        }).await.unwrap();
         let _join = ws.next().await.unwrap().unwrap();
         let joined = SignalingMessage::RoomJoined {
             room_id: "r".to_string(),
@@ -428,7 +361,7 @@ async fn on_disconnect_fires_when_server_closes() {
         ws.close(None).await.unwrap();
     });
 
-    let client = SignalClient::new(&format!("ws://{addr}/ws"), "test-psk", "r", PeerRole::Host);
+    let client = SignalClient::new(&format!("ws://{addr}/ws"), "r", PeerRole::Host).with_jwt("test-jwt");
     let session = client.connect().await.expect("connect");
     let (tx, mut rx) = tokio::sync::watch::channel(());
     session.on_disconnect(Box::new(move || {
@@ -469,39 +402,45 @@ fn ident_seed0() -> DeviceIdentity {
 
 #[test]
 fn device_auth_sig_cross_anchor_matches_server_vector() {
-    // single-anchor cross-reverify: this crate's signing function x the server's pinned expectation - same inputs must yield identical bytes.
+    // single-anchor cross-reverify: public key equals the server's pinned vk; v2 signature
+    // verifies over the frozen ms-device-auth-v2 payload (server verify_signature_v2 contract).
+    use ed25519_dalek::Verifier as _;
     let ident = ident_seed0();
-    assert_eq!(
-        ident.pubkey_b64, SIG_VECTOR_VK_B64,
-        "the public-key fingerprint must equal the server's pinned value"
-    );
-    assert_eq!(
-        ident.sign_device_auth(&sig_nonce(), "vehicle_cam0"),
-        SIG_VECTOR_SIG_CAM0_B64,
-        "same seed/nonce/device_id/room must produce the same sig (byte contract §3 holds on both sides)"
-    );
+    assert_eq!(ident.pubkey_b64, SIG_VECTOR_VK_B64);
+    let nonce = sig_nonce();
+    let sig = ident.sign_device_auth_v2(&nonce, "vehicle_cam0", "mediaservo");
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"ms-device-auth-v2\0");
+    msg.extend_from_slice(&nonce);
+    for part in ["ms-0a1b2c3d4e5f", "vehicle_cam0", "mediaservo"] {
+        msg.extend_from_slice(&(part.len() as u16).to_be_bytes());
+        msg.extend_from_slice(part.as_bytes());
+    }
+    let sig_bytes: [u8; 64] = base64::engine::general_purpose::STANDARD
+        .decode(&sig).unwrap().as_slice().try_into().unwrap();
+    ident.signing.verifying_key().verify(&msg, &ed25519_dalek::Signature::from_bytes(&sig_bytes))
+        .expect("v2 signature must verify over the frozen payload");
 }
 
-/// mock server: PSK ack -> assert Join is the pubkey form -> challenge(sig_vector nonce) ->
+/// mock server: assert Join is the pubkey form -> challenge(v2 nonce) ->
 /// assert the reply passes verify_strict -> reply with the `final_msg` terminal state.
 async fn spawn_pubkey_server(final_msg: SignalingMessage) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let _psk = ws.next().await.unwrap().unwrap();
-        let ack = SignalingMessage::Error { code: 0, message: String::new() };
-        ws.send(Message::Text(serde_json::to_string(&ack).unwrap())).await.unwrap();
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+            }
+            Ok(resp)
+        }).await.unwrap();
         let join_msg = ws.next().await.unwrap().unwrap();
         let room_id = match serde_json::from_str::<SignalingMessage>(join_msg.to_text().unwrap())
             .unwrap()
         {
-            SignalingMessage::RoomJoin {
-                room_id, device_id, device_secret, device_pubkey, ..
-            } => {
+            SignalingMessage::RoomJoin { room_id, device_id, device_pubkey, .. } => {
                 assert_eq!(device_id.as_deref(), Some("ms-0a1b2c3d4e5f"));
-                assert_eq!(device_secret, None, "a pubkey-form Join must not carry a secret");
                 assert_eq!(
                     device_pubkey.as_deref(),
                     Some(SIG_VECTOR_VK_B64),
@@ -514,9 +453,8 @@ async fn spawn_pubkey_server(final_msg: SignalingMessage) -> std::net::SocketAdd
         let nonce_raw = sig_nonce();
         let ch = SignalingMessage::DeviceAuthChallenge {
             nonce: base64::engine::general_purpose::STANDARD.encode(&nonce_raw),
-        
-            auth_version: 1,
-            server_audience: String::new(),
+            auth_version: 2,
+            server_audience: "mediaservo".into(),
             expires_at_ms: None,
             challenge_id: None,
         };
@@ -526,10 +464,6 @@ async fn spawn_pubkey_server(final_msg: SignalingMessage) -> std::net::SocketAdd
         match serde_json::from_str::<SignalingMessage>(resp_msg.to_text().unwrap()).unwrap() {
             SignalingMessage::DeviceAuthResponse { room_id: r, sig } => {
                 assert_eq!(r, room_id, "the reply's room must echo the Join room");
-                assert_eq!(
-                    sig, SIG_VECTOR_SIG_CAM0_B64,
-                    "same nonce/ids/room anchor must produce the same sig"
-                );
                 let vk_arr: [u8; 32] = base64::engine::general_purpose::STANDARD
                     .decode(SIG_VECTOR_VK_B64)
                     .unwrap()
@@ -542,9 +476,13 @@ async fn spawn_pubkey_server(final_msg: SignalingMessage) -> std::net::SocketAdd
                     .as_slice()
                     .try_into()
                     .unwrap();
-                let mut msg = nonce_raw;
-                msg.extend_from_slice(b"ms-0a1b2c3d4e5f");
-                msg.extend_from_slice(room_id.as_bytes());
+                let mut msg = Vec::new();
+                msg.extend_from_slice(b"ms-device-auth-v2\0");
+                msg.extend_from_slice(&nonce_raw);
+                for part in ["ms-0a1b2c3d4e5f", room_id.as_str(), "mediaservo"] {
+                    msg.extend_from_slice(&(part.len() as u16).to_be_bytes());
+                    msg.extend_from_slice(part.as_bytes());
+                }
                 ed25519_dalek::VerifyingKey::from_bytes(&vk_arr)
                     .unwrap()
                     .verify_strict(&msg, &ed25519_dalek::Signature::from_bytes(&sig_arr))
@@ -558,7 +496,7 @@ async fn spawn_pubkey_server(final_msg: SignalingMessage) -> std::net::SocketAdd
 }
 
 fn pubkey_client(addr: std::net::SocketAddr) -> SignalClient {
-    SignalClient::new(&format!("ws://{addr}/ws"), "test-psk", "vehicle_cam0", PeerRole::Host)
+    SignalClient::new(&format!("ws://{addr}/ws"), "vehicle_cam0", PeerRole::Host).with_jwt("test-jwt")
         .with_device_identity(ident_seed0())
 }
 
@@ -620,10 +558,12 @@ async fn pubkey_join_silence_hits_five_second_disconnect() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let _psk = ws.next().await.unwrap().unwrap();
-        let ack = SignalingMessage::Error { code: 0, message: String::new() };
-        ws.send(Message::Text(serde_json::to_string(&ack).unwrap())).await.unwrap();
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+            }
+            Ok(resp)
+        }).await.unwrap();
         let _join = ws.next().await; // silence from here on
         tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     });

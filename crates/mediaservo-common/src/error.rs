@@ -49,9 +49,9 @@ pub enum CoreError {
     #[error("[4002] Room full")]
     RoomFull,
 
-    /// PSK authentication failed
-    #[error("[4003] PSK authentication failed")]
-    PskAuthFailed,
+    /// Legacy PSK authentication retired (migration code 4014, frozen).
+    #[error("[4014] PSK authentication retired; use device identity or JWT")]
+    PskRetired,
 
     // --- 5xxx: Decode / Render ---
     /// Decoder init failed
@@ -114,7 +114,7 @@ impl CoreError {
             CoreError::CaptureDisconnected => "3002",
             CoreError::RelayTrackBind(_) => "4001",
             CoreError::RoomFull => "4002",
-            CoreError::PskAuthFailed => "4003",
+            CoreError::PskRetired => "4014",
             CoreError::DecoderInit(_) => "5001",
             CoreError::ControlHmacFailed => "6001",
             CoreError::OutOfMemory => "9001",
@@ -141,7 +141,7 @@ mod tests {
         assert!(!CoreError::EncoderInit("hw".into()).is_retryable());
         assert!(!CoreError::CaptureSourceNotFound("dev".into()).is_retryable());
         assert!(!CoreError::RelayTrackBind("bind".into()).is_retryable());
-        assert!(!CoreError::PskAuthFailed.is_retryable());
+        assert!(!CoreError::PskRetired.is_retryable());
         assert!(!CoreError::DecoderInit("dec".into()).is_retryable());
         assert!(!CoreError::ControlHmacFailed.is_retryable());
         assert!(!CoreError::OutOfMemory.is_retryable());
@@ -166,7 +166,7 @@ mod tests {
         assert!(!CoreError::CaptureDisconnected.is_fatal());
         assert!(!CoreError::RoomFull.is_fatal());
         assert!(!CoreError::RelayTrackBind("bind".into()).is_fatal());
-        assert!(!CoreError::PskAuthFailed.is_fatal());
+        assert!(!CoreError::PskRetired.is_fatal());
         assert!(!CoreError::ControlHmacFailed.is_fatal());
         assert!(!CoreError::Unknown("?".into()).is_fatal());
         assert!(!CoreError::PeerConnectionFailure("pc".into()).is_fatal());

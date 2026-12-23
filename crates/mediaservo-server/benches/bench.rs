@@ -51,7 +51,6 @@ fn main() {
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: None,
-            device_secret: None,
             device_pubkey: None,
             protocol: None,
             client_version: None,

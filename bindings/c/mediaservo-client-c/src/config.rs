@@ -42,32 +42,25 @@ pub struct mediaservo_client_config_t {
     pub signaling_url: *const std::os::raw::c_char,
     pub room: *const std::os::raw::c_char,
     pub jwt: *const std::os::raw::c_char,
-    pub psk: *const std::os::raw::c_char,
     pub role: *const std::os::raw::c_char,
     /// Emergency-stop HMAC key file path (W4b; G13 semantics = keys never travel as plaintext argv/env).
     /// The file must be 0600 and non-empty; NULL/empty = estop is not signed (no key on the vehicle = migration-allow form;
     /// key present = refusing to sign is the correct ruling). Payload = the raw key bytes (trailing newline trimmed).
     pub hmac_key_file: *const std::os::raw::c_char,
-    /// Device identity instance directory (viewer-auth-matrix T1, accountless T3 layout: identity.json +
-    /// etc/link/signing.pem). **Trailing additive**: MIN_SIZE = the old shape (this field is outside the covered region),
-    /// so old callers still pass the struct_size check; reads must bound-check against `cfg.struct_size` (see
-    /// [`identity_dir_of`] — an old binary passing the small struct means the field is absent, not garbage to dereference).
-    /// NULL/empty = disabled. Composable with jwt/psk (server device auth takes priority, D-E3); a safety rule = all three credentials
-    /// together → INVALID_ARG.
+    /// Device identity instance directory (identity.json + etc/link/signing.pem).
+    /// 0.2.0: exactly one of `jwt` / `identity_dir` is required (legacy psk removed).
     pub identity_dir: *const std::os::raw::c_char,
 }
 
 /// Full size for new callers (including the identity_dir field). MIN_SIZE keeps the old-shape value —
 /// check_struct_size(actual < MIN) rejects; [MIN, FULL) = old shape (identity_dir absent).
 pub const MEDIASERVO_CLIENT_CONFIG_FULL_SIZE: usize = size_of::<mediaservo_client_config_t>();
-pub const MEDIASERVO_CLIENT_CONFIG_MIN_SIZE: usize =
-    MEDIASERVO_CLIENT_CONFIG_FULL_SIZE - size_of::<*const std::os::raw::c_char>();
+/// 0.2.0 breaking ABI: the struct shape changed (psk removed, jwt/identity_dir required), so
+/// the minimum accepted struct_size equals the full current size.
+pub const MEDIASERVO_CLIENT_CONFIG_MIN_SIZE: usize = MEDIASERVO_CLIENT_CONFIG_FULL_SIZE;
 
-/// Safe read of the additive field: the field exists only when the caller's struct_size ≥ FULL (None = absent).
+/// Read the identity_dir field (present in the 0.2.0 struct).
 pub(crate) fn identity_dir_of(cfg: &mediaservo_client_config_t) -> Option<&str> {
-    if cfg.struct_size < MEDIASERVO_CLIENT_CONFIG_FULL_SIZE {
-        return None;
-    }
     match crate::errors::cstr(cfg.identity_dir) {
         Ok(Some(s)) if !s.is_empty() => Some(s),
         _ => None,
@@ -81,7 +74,6 @@ impl Default for mediaservo_client_config_t {
             signaling_url: ptr::null(),
             room: ptr::null(),
             jwt: ptr::null(),
-            psk: ptr::null(),
             role: ptr::null(),
             hmac_key_file: ptr::null(),
             identity_dir: ptr::null(),
@@ -95,7 +87,6 @@ pub(crate) struct SessionCfg<'a> {
     pub signaling_url: &'a str,
     pub room: &'a str,
     pub jwt: Option<&'a str>,
-    pub psk: Option<&'a str>,
     pub role: PeerRole,
     pub hmac_key_file: Option<&'a str>,
     pub identity_dir: Option<&'a str>,
@@ -125,56 +116,45 @@ pub(crate) fn validate_session_cfg(
         return Err(MEDIASERVO_CLIENT_ERR_INVALID_ARG);
     };
     let jwt = opt_nonempty(cfg.jwt);
-    let psk = opt_nonempty(cfg.psk);
-    // The additive field is read with a struct_size bound check (old callers have no such field → None, not garbage).
+    // identity_dir is read after the struct_size check (0.2.0 shape).
     let identity_dir = identity_dir_of(cfg);
-    // Safety rule (T1 contract): all three credentials at once = INVALID_ARG. jwt/psk still exactly-one (unchanged);
-    // identity_dir composes with either (server device auth takes priority, D-E3).
-    if identity_dir.is_some() && jwt.is_some() && psk.is_some() {
-        set_last_error(
-            "mediaservo_client_session_create: identity_dir with both jwt and psk (pick two at most)",
-        );
-        return Err(MEDIASERVO_CLIENT_ERR_INVALID_ARG);
-    }
     let clean = |s: &str| !s.starts_with('\u{0}');
-    match (jwt, psk) {
+    match (jwt, identity_dir) {
         (Some(j), None) if clean(j) => {
             let role = session_role(cfg)?;
             Ok(SessionCfg {
                 signaling_url: url,
                 room,
                 jwt: Some(j),
-                psk: None,
                 role,
                 hmac_key_file: session_hmac_key_file(cfg),
-                identity_dir,
+                identity_dir: None,
             })
         }
-        (None, Some(p)) if clean(p) => {
+        (None, Some(dir)) => {
             let role = session_role(cfg)?;
             Ok(SessionCfg {
                 signaling_url: url,
                 room,
                 jwt: None,
-                psk: Some(p),
                 role,
                 hmac_key_file: session_hmac_key_file(cfg),
-                identity_dir,
+                identity_dir: Some(dir),
             })
         }
-        (Some(j), Some(p)) if clean(j) && clean(p) => {
+        (Some(j), Some(_)) if clean(j) => {
             set_last_error(
-                "mediaservo_client_session_create: exactly one of jwt/psk required (both given)",
+                "mediaservo_client_session_create: exactly one of jwt/identity_dir required (both given)",
             );
             Err(MEDIASERVO_CLIENT_ERR_INVALID_ARG)
         }
-        (Some(_), _) | (_, Some(_)) => {
-            set_last_error("mediaservo_client_session_create: invalid UTF-8 in jwt/psk");
+        (Some(_), _) => {
+            set_last_error("mediaservo_client_session_create: invalid UTF-8 in jwt/identity_dir");
             Err(MEDIASERVO_CLIENT_ERR_INVALID_ARG)
         }
         (None, None) => {
             set_last_error(
-                "mediaservo_client_session_create: exactly one of jwt/psk required (neither)",
+                "mediaservo_client_session_create: exactly one of jwt/identity_dir required (neither)",
             );
             Err(MEDIASERVO_CLIENT_ERR_INVALID_ARG)
         }
@@ -218,20 +198,19 @@ mod tests {
 
     #[test]
     fn session_cfg_requires_exactly_one_credential() {
-        let mk = |jwt: *const std::os::raw::c_char, psk: *const std::os::raw::c_char| {
+        let mk = |jwt: *const std::os::raw::c_char, id: *const std::os::raw::c_char| {
             mediaservo_client_config_t {
                 struct_size: MEDIASERVO_CLIENT_CONFIG_MIN_SIZE,
                 signaling_url: c"ws://h:9800/ws".as_ptr(),
                 room: c"r".as_ptr(),
                 jwt,
-                psk,
                 role: ptr::null(),
                 hmac_key_file: ptr::null(),
-                identity_dir: ptr::null(),
+                identity_dir: id,
             }
         };
         // Both credentials → reject
-        let both = mk(c"j".as_ptr(), c"p".as_ptr());
+        let both = mk(c"j".as_ptr(), c"/tmp/inst".as_ptr());
         assert_eq!(validate_session_cfg(&both).unwrap_err(), MEDIASERVO_CLIENT_ERR_INVALID_ARG);
         // No credentials → reject
         let none = mk(ptr::null(), ptr::null());
@@ -240,7 +219,13 @@ mod tests {
         let jwt = mk(c"j".as_ptr(), ptr::null());
         let parts = validate_session_cfg(&jwt).expect("valid");
         assert_eq!(parts.jwt, Some("j"));
+        assert_eq!(parts.identity_dir, None);
         assert_eq!(parts.role, PeerRole::Consumer); // NULL role = "Client" default
+        // identity_dir only → pass
+        let id = mk(ptr::null(), c"/tmp/inst".as_ptr());
+        let parts = validate_session_cfg(&id).expect("valid");
+        assert_eq!(parts.jwt, None);
+        assert_eq!(parts.identity_dir, Some("/tmp/inst"));
     }
 
     #[test]
@@ -250,7 +235,6 @@ mod tests {
             signaling_url: c"ws://h:9800/ws".as_ptr(),
             room: c"r".as_ptr(),
             jwt: c"j".as_ptr(),
-            psk: ptr::null(),
             role: c"Bogus".as_ptr(),
             hmac_key_file: ptr::null(),
             identity_dir: ptr::null(),
@@ -280,7 +264,6 @@ mod tests {
             signaling_url: c"ws://h:9800/ws".as_ptr(),
             room: c"r".as_ptr(),
             jwt: c"j".as_ptr(),
-            psk: ptr::null(),
             role: ptr::null(),
             hmac_key_file: c"/tmp/k".as_ptr(),
             identity_dir: ptr::null(),
@@ -288,14 +271,13 @@ mod tests {
         assert_eq!(validate_session_cfg(&cfg).unwrap().hmac_key_file, Some("/tmp/k"));
     }
 
-    // -- viewer-auth-matrix T1: identity_dir additive field discrimination --
+    // -- 0.2.0: identity_dir is a first-class credential (exactly one with jwt) --
     fn base_cfg() -> mediaservo_client_config_t {
         mediaservo_client_config_t {
             struct_size: MEDIASERVO_CLIENT_CONFIG_FULL_SIZE,
             signaling_url: c"ws://h:9800/ws".as_ptr(),
             room: c"r".as_ptr(),
             jwt: c"j".as_ptr(),
-            psk: ptr::null(),
             role: ptr::null(),
             hmac_key_file: ptr::null(),
             identity_dir: ptr::null(),
@@ -303,32 +285,27 @@ mod tests {
     }
 
     #[test]
-    fn identity_dir_absent_on_legacy_struct_size() {
-        // An old caller (MIN_SIZE) passing the small struct: the field slot does not exist → None (not garbage to dereference).
-        let mut cfg = base_cfg();
-        cfg.struct_size = MEDIASERVO_CLIENT_CONFIG_MIN_SIZE;
-        cfg.identity_dir = c"/evil".as_ptr(); // memory outside the slot — must be ignored
-        let parts = validate_session_cfg(&cfg).expect("legacy shape still valid");
-        assert_eq!(parts.identity_dir, None);
-    }
-
-    #[test]
-    fn identity_dir_passed_through_when_present() {
+    fn identity_dir_present_with_jwt_rejected_and_absent_falls_back_to_jwt() {
         let mut cfg = base_cfg();
         cfg.identity_dir = c"/tmp/inst".as_ptr();
+        assert_eq!(validate_session_cfg(&cfg).unwrap_err(), MEDIASERVO_CLIENT_ERR_INVALID_ARG);
+        // Empty string = absent; jwt remains the sole credential.
+        cfg.identity_dir = c"".as_ptr();
         let parts = validate_session_cfg(&cfg).expect("valid");
+        assert_eq!(parts.jwt, Some("j"));
+        assert_eq!(parts.identity_dir, None);
+        // identity_dir alone is valid.
+        cfg.jwt = ptr::null();
+        cfg.identity_dir = c"/tmp/inst".as_ptr();
+        let parts = validate_session_cfg(&cfg).expect("valid");
+        assert_eq!(parts.jwt, None);
         assert_eq!(parts.identity_dir, Some("/tmp/inst"));
-        // Empty string = disabled
-        cfg.identity_dir = c"".as_ptr(); // empty string = disabled (filtered by identity_dir_of)
-        let parts = validate_session_cfg(&cfg).expect("valid");
-        assert_eq!(parts.identity_dir, None);
     }
 
     #[test]
-    fn identity_dir_with_both_credentials_rejected() {
+    fn old_struct_size_rejected_in_0_2_0() {
         let mut cfg = base_cfg();
-        cfg.identity_dir = c"/tmp/inst".as_ptr();
-        cfg.psk = c"p".as_ptr();
+        cfg.struct_size = MEDIASERVO_CLIENT_CONFIG_MIN_SIZE - 1;
         assert_eq!(validate_session_cfg(&cfg).unwrap_err(), MEDIASERVO_CLIENT_ERR_INVALID_ARG);
     }
 }

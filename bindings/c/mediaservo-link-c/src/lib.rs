@@ -157,8 +157,10 @@ pub struct mediaservo_link_signal_config_t {
     pub struct_size: usize,
     /// Signaling WS address (e.g. "ws://host:9800/ws").
     pub url: *const c_char,
-    /// PSK authentication key.
-    pub psk: *const c_char,
+    /// Account JWT (exactly one of jwt / identity_dir required).
+    pub jwt: *const c_char,
+    /// Device identity instance dir (identity.json + etc/link/signing.pem).
+    pub identity_dir: *const c_char,
     /// Room ID.
     pub room: *const c_char,
     /// Role: `"Host"`/`"Pusher"` → Host, `"Client"`/`"Puller"` → Remote; NULL/empty = Host.
@@ -174,7 +176,8 @@ impl Default for mediaservo_link_signal_config_t {
         Self {
             struct_size: MEDIASERVO_LINK_SIGNAL_CONFIG_MIN_SIZE,
             url: ptr::null(),
-            psk: ptr::null(),
+            jwt: ptr::null(),
+            identity_dir: ptr::null(),
             room: ptr::null(),
             role: ptr::null(),
         }
@@ -275,7 +278,7 @@ fn signal_pump(handle: *mut mediaservo_link_signal_t) {
 
 /// Connect signaling and create the session (blocking).
 ///
-/// `cfg` must not be null; `url/psk/room` are required; `role` may be NULL (default Host);
+/// `cfg` must not be null; `url/room` and exactly one of `jwt`/`identity_dir` are required; `role` may be NULL (default Host);
 /// `cfg.struct_size` must be `>= sizeof(mediaservo_link_signal_config_t)` (R3).
 /// On success `*out` points to the new handle (the caller owns `mediaservo_link_signal_close`).
 #[unsafe(no_mangle)]
@@ -297,21 +300,13 @@ pub extern "C" fn mediaservo_link_signal_connect(
             ));
             return MEDIASERVO_LINK_ERR_INVALID_ARG;
         }
-        let (url, psk, room) = match (
-            cstr(cfg_ref.url),
-            cstr(cfg_ref.psk),
-            cstr(cfg_ref.room),
-        ) {
-            (Ok(Some(u)), Ok(Some(p)), Ok(Some(r))) => (u, p, r),
-            (Ok(None), _, _) => {
+        let (url, room) = match (cstr(cfg_ref.url), cstr(cfg_ref.room)) {
+            (Ok(Some(u)), Ok(Some(r))) if !u.is_empty() && !r.is_empty() => (u, r),
+            (Ok(None), _) | (Ok(Some(_)), _) if cstr(cfg_ref.url).ok().flatten().map_or(true, |s| s.is_empty()) => {
                 set_last_error("mediaservo_link_signal_connect: url required");
                 return MEDIASERVO_LINK_ERR_INVALID_ARG;
             }
-            (_, Ok(None), _) => {
-                set_last_error("mediaservo_link_signal_connect: psk required");
-                return MEDIASERVO_LINK_ERR_INVALID_ARG;
-            }
-            (_, _, Ok(None)) => {
+            (_, Ok(None)) => {
                 set_last_error("mediaservo_link_signal_connect: room required");
                 return MEDIASERVO_LINK_ERR_INVALID_ARG;
             }
@@ -320,6 +315,12 @@ pub extern "C" fn mediaservo_link_signal_connect(
                 return MEDIASERVO_LINK_ERR_INVALID_ARG;
             }
         };
+        let jwt = cstr(cfg_ref.jwt).ok().flatten().filter(|s| !s.is_empty());
+        let identity_dir = cstr(cfg_ref.identity_dir).ok().flatten().filter(|s| !s.is_empty());
+        if jwt.is_some() == identity_dir.is_some() {
+            set_last_error("mediaservo_link_signal_connect: exactly one of jwt/identity_dir required");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        }
         let role = match cstr(cfg_ref.role) {
             Ok(Some(r)) => match parse_role(r) {
                 Ok(role) => role,
@@ -338,7 +339,23 @@ pub extern "C" fn mediaservo_link_signal_connect(
         };
 
         let rt = new_runtime();
-        let client = SignalClient::new(url, psk, room, role);
+        let mut client = SignalClient::new(url, room, role);
+        if let Some(token) = jwt {
+            client = client.with_jwt(token);
+        }
+        if let Some(dir) = identity_dir {
+            match mediaservo_link::DeviceIdentity::load_from_instance_dir(std::path::Path::new(dir)) {
+                Ok(Some(ident)) => client = client.with_device_identity(ident),
+                Ok(None) => {
+                    set_last_error("mediaservo_link_signal_connect: identity.json missing in identity_dir");
+                    return MEDIASERVO_LINK_ERR_INVALID_ARG;
+                }
+                Err(e) => {
+                    set_last_error(format!("mediaservo_link_signal_connect: device identity: {e}"));
+                    return MEDIASERVO_LINK_ERR_INVALID_ARG;
+                }
+            }
+        }
         match rt.block_on(client.connect()) {
             Ok(session) => {
                 // Subscribe immediately: buffer events between connect→on_event (the broadcast keeps only post-subscription messages).
@@ -1554,13 +1571,14 @@ mod tests {
         let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Invalid role string → rejected before connecting (no network touch)
         let url = c"ws://127.0.0.1:1/ws";
-        let psk = c"psk";
+        let jwt = c"token";
         let room = c"room";
         let role = c"Bogus";
         let cfg = mediaservo_link_signal_config_t {
             struct_size: MEDIASERVO_LINK_SIGNAL_CONFIG_MIN_SIZE,
             url: url.as_ptr(),
-            psk: psk.as_ptr(),
+            jwt: jwt.as_ptr(),
+            identity_dir: ptr::null(),
             room: room.as_ptr(),
             role: role.as_ptr(),
         };

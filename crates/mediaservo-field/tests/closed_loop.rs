@@ -24,7 +24,7 @@ async fn session_connect_requires_cfg() {
     // connect now requires PushConfig/PullConfig (the signaling connection must know the server/room)
     use mediaservo_field::{PullConfig, PushConfig};
 
-    let push_cfg = PushConfig::new("ws://127.0.0.1:9800/ws", "psk", "room");
+    let push_cfg = PushConfig::new("ws://127.0.0.1:9800/ws", "room");
     assert_eq!(push_cfg.width, 1280);
     assert_eq!(push_cfg.framerate, 30);
 

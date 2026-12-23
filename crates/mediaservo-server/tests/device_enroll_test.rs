@@ -33,11 +33,16 @@ fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&std::array::from_fn::<u8, 32, _>(|i| i as u8))
 }
 
-/// S3 byte contract: sig = sign(nonce_raw(32B) || device_id || room_id).
+/// 0.2.0 v2 byte contract: ms-device-auth-v2\0 ‖ nonce32 ‖ len-prefixed id/room/audience.
 fn sign(nonce_b64: &str, device_id: &str, room_id: &str) -> String {
-    let mut msg = base64::engine::general_purpose::STANDARD.decode(nonce_b64).unwrap();
-    msg.extend_from_slice(device_id.as_bytes());
-    msg.extend_from_slice(room_id.as_bytes());
+    let nonce = base64::engine::general_purpose::STANDARD.decode(nonce_b64).unwrap();
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"ms-device-auth-v2\0");
+    msg.extend_from_slice(&nonce);
+    for part in [device_id, room_id, "mediaservo"] {
+        msg.extend_from_slice(&(part.len() as u16).to_be_bytes());
+        msg.extend_from_slice(part.as_bytes());
+    }
     b64enc(&signing_key().sign(&msg).to_bytes())
 }
 
@@ -63,7 +68,6 @@ async fn spawn_server(reg: Arc<DeviceRegistry>, allow_enroll: bool) -> (String, 
     let mut srv = new_signaling().await;
     let devices_path = format!("/tmp/ms-enroll-{}.yaml", uuid::Uuid::new_v4());
     srv.device_registry = reg;
-    srv.allow_dev_enroll = Arc::new(AtomicBool::new(allow_enroll));
     srv.devices_path = Arc::from(devices_path.as_str());
     let app = signaling_router(srv.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -77,13 +81,7 @@ async fn spawn_server(reg: Arc<DeviceRegistry>, allow_enroll: bool) -> (String, 
 // ── WS helpers ──────────────────────────────────────────────────────────────
 
 async fn connect(url: &str) -> Ws {
-    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-    // psk unconfigured -> the connection gets an auth ack right away (Error code=0 "authenticated"), same as the old path.
-    let ack = recv(&mut ws).await;
-    assert!(
-        matches!(&ack, SignalingMessage::Error { code: 0, .. }),
-        "expected auth ack, got {ack:?}"
-    );
+    let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     ws
 }
 
@@ -113,7 +111,6 @@ async fn join_pubkey(ws: &mut Ws, device: Option<&str>, secret: Option<&str>) {
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: device.map(str::to_string),
-            device_secret: secret.map(str::to_string),
             device_pubkey: Some(VK.into()),
             protocol: None,
             client_version: None,
@@ -158,7 +155,7 @@ async fn get_challenge(ws: &mut Ws) -> String {
 
 /// S5.2 auto on: an unknown pubkey passing verification -> admitted (memory + disk) + Joined passes right after.
 #[tokio::test]
-async fn auto_enroll_unknown_pubkey_join_passes_and_persists() {
+async fn allow_dev_enroll_retired_unknown_goes_pending() {
     let reg = Arc::new(DeviceRegistry::empty());
     let (url, srv) = spawn_server(Arc::clone(&reg), true).await;
     let mut ws = connect(&url).await;
@@ -172,15 +169,14 @@ async fn auto_enroll_unknown_pubkey_join_passes_and_persists() {
         },
     )
     .await;
-    let ack = recv(&mut ws).await;
-    assert!(matches!(ack, SignalingMessage::RoomJoined { .. }), "{ack:?}");
-    assert!(
-        matches!(reg.entry_of(DEV), Some(Entry::PublicKey { vk, .. }) if vk == VK),
-        "auto admission should be the public_key form: {:?}",
-        reg.entry_of(DEV)
-    );
-    let saved = std::fs::read_to_string(srv.devices_path.as_ref()).unwrap();
-    assert!(saved.contains("ed25519:"), "{saved}");
+    // M3: ALLOW_DEV_ENROLL retired; unknown devices always go through manual pending.
+    match recv(&mut ws).await {
+        SignalingMessage::DeviceAuthPending { device_id } => assert_eq!(device_id, DEV),
+        other => panic!("expected DeviceAuthPending, got {other:?}"),
+    }
+    expect_closed(&mut ws).await;
+    assert_eq!(srv.pending_devices.len(), 1);
+    assert!(reg.entry_of(DEV).is_none());
 }
 
 /// S5.2 default (manual) mode: an unknown pubkey passing verification -> pending{verified} + DeviceAuthPending + disconnect; not admitted.
@@ -266,22 +262,11 @@ async fn challenge_timeout_disconnects() {
     );
 }
 
-/// S5.2 "a registered secret-form device connecting in pubkey form -> refused, no challenge issued" (the S8 migration handling goes to the log).
-#[tokio::test]
-async fn secret_form_device_rejects_pubkey_join_without_challenge() {
-    let reg = Arc::new(DeviceRegistry::empty());
-    reg.register_with_secret(DEV, Some("abcdefgh")).unwrap();
-    let (url, srv) = spawn_server(Arc::clone(&reg), true).await;
-    let mut ws = connect(&url).await;
-    join_pubkey(&mut ws, Some(DEV), None).await;
-    // the first frame is 4010 -- not a DeviceAuthChallenge (saves an RTT, branch 2).
-    match recv(&mut ws).await {
-        SignalingMessage::Error { code, .. } => assert_eq!(code, 4010),
-        other => panic!("expected immediate Error 4010 (no challenge), got {other:?}"),
-    }
-    expect_closed(&mut ws).await;
-    assert!(srv.pending_devices.is_empty(), "a secret-form refusal must not enter pending");
-    assert!(matches!(srv.device_registry.entry_of(DEV), Some(Entry::Secret(_))));
+#[test]
+fn legacy_secret_hash_registry_fails_fast_with_guidance() {
+    let yaml = format!("devices:\n  {DEV}:\n    secret_hash: \"sha256:{}\"\n", "a".repeat(64));
+    let err = DeviceRegistry::from_yaml(&yaml).unwrap_err();
+    assert!(err.contains("retired") && err.contains("public-key"), "{err}");
 }
 
 /// Registered public-key form: every connection verifies as usual (D-E8); a different-key signature -> 4010 (a key change is refused, S5.2 branch 1).
@@ -311,9 +296,14 @@ async fn registered_pubkey_passes_and_other_key_rejected() {
     join_pubkey(&mut ws2, Some(DEV), None).await;
     let nonce2 = get_challenge(&mut ws2).await;
     let rogue = SigningKey::from_bytes(&std::array::from_fn::<u8, 32, _>(|i| 0xF0 ^ i as u8));
-    let mut msg = base64::engine::general_purpose::STANDARD.decode(&nonce2).unwrap();
-    msg.extend_from_slice(DEV.as_bytes());
-    msg.extend_from_slice(ROOM.as_bytes());
+    let nonce_raw = base64::engine::general_purpose::STANDARD.decode(&nonce2).unwrap();
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"ms-device-auth-v2\0");
+    msg.extend_from_slice(&nonce_raw);
+    for part in [DEV, ROOM, "mediaservo"] {
+        msg.extend_from_slice(&(part.len() as u16).to_be_bytes());
+        msg.extend_from_slice(part.as_bytes());
+    }
     let bad_sig = b64enc(&rogue.sign(&msg).to_bytes());
     send(&mut ws2, &SignalingMessage::DeviceAuthResponse { room_id: ROOM.into(), sig: bad_sig })
         .await;
@@ -330,17 +320,6 @@ async fn credential_shape_violations_rejected_4000() {
     let reg = Arc::new(DeviceRegistry::empty());
     let (url, _srv) = spawn_server(Arc::clone(&reg), true).await;
 
-    // both forms present
-    let mut ws = connect(&url).await;
-    join_pubkey(&mut ws, Some(DEV), Some("legacy-secret")).await;
-    match recv(&mut ws).await {
-        SignalingMessage::Error { code, .. } => {
-            assert_eq!(code, 4000, "both forms present must get 4000")
-        }
-        other => panic!("expected Error 4000, got {other:?}"),
-    }
-    expect_closed(&mut ws).await;
-
     // pubkey without device_id
     let mut ws2 = connect(&url).await;
     send(
@@ -350,7 +329,6 @@ async fn credential_shape_violations_rejected_4000() {
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: None,
-            device_secret: None,
             device_pubkey: Some(VK.into()),
             protocol: None,
             client_version: None,
@@ -370,14 +348,11 @@ async fn credential_shape_violations_rejected_4000() {
     expect_closed(&mut ws2).await;
 }
 
-/// Regression-isolation pin (D-E3): the secret-form path is byte-identical -- correct/wrong secrets get no challenge frame in between.
+/// M3: a pubkey-less RoomJoin (old secret form / retired PSK) is rejected with 4014.
 #[tokio::test]
-async fn secret_legacy_path_regression() {
+async fn legacy_pubkey_less_join_rejected_with_4014() {
     let reg = Arc::new(DeviceRegistry::empty());
-    reg.register_with_secret(DEV, Some("abcdefgh")).unwrap();
     let (url, _srv) = spawn_server(Arc::clone(&reg), true).await;
-
-    // correct secret -> RoomJoined directly (no DeviceAuthChallenge).
     let mut ws = connect(&url).await;
     send(
         &mut ws,
@@ -386,12 +361,10 @@ async fn secret_legacy_path_regression() {
             peer_role: PeerRole::Host,
             stream_id: None,
             device_id: Some(DEV.into()),
-            device_secret: Some("abcdefgh".into()),
             device_pubkey: None,
             protocol: None,
             client_version: None,
             resume: None,
-        
             device_name: None,
             device_note: None,
             inventory: None,
@@ -399,44 +372,21 @@ async fn secret_legacy_path_regression() {
         },
     )
     .await;
-    assert!(matches!(recv(&mut ws).await, SignalingMessage::RoomJoined { .. }));
-
-    // wrong secret -> the uniform 4010 (the old semantics as-is: a single family message against enumeration).
-    let mut ws2 = connect(&url).await;
-    send(
-        &mut ws2,
-        &SignalingMessage::RoomJoin {
-            room_id: ROOM.into(),
-            peer_role: PeerRole::Host,
-            stream_id: None,
-            device_id: Some(DEV.into()),
-            device_secret: Some("wrong-secret".into()),
-            device_pubkey: None,
-            protocol: None,
-            client_version: None,
-            resume: None,
-        
-            device_name: None,
-            device_note: None,
-            inventory: None,
-            enroll_token: None,
-        },
-    )
-    .await;
-    match recv(&mut ws2).await {
+    match recv(&mut ws).await {
         SignalingMessage::Error { code, message } => {
-            assert_eq!(code, 4010);
-            assert!(message.contains("invalid device credentials"), "{message}");
+            assert_eq!(code, 4014);
+            assert!(message.contains("retired"), "{message}");
         }
-        other => panic!("expected Error 4010, got {other:?}"),
+        other => panic!("expected Error 4014, got {other:?}"),
     }
-    expect_closed(&mut ws2).await;
+    expect_closed(&mut ws).await;
 }
 
 /// S5.3 deferred-queue flush: a StatusReport inside the challenge window must not enter the pipeline before auth; after passing it is flushed in order.
 #[tokio::test]
 async fn deferred_messages_flushed_after_auth() {
-    let reg = Arc::new(DeviceRegistry::empty());
+    let yaml = format!("devices:\n  {DEV}:\n    public_key: \"ed25519:{VK}\"\n");
+    let reg = Arc::new(DeviceRegistry::from_yaml(&yaml).unwrap());
     let (url, srv) = spawn_server(Arc::clone(&reg), true).await;
     let mut ws = connect(&url).await;
     join_pubkey(&mut ws, Some(DEV), None).await;
@@ -522,7 +472,6 @@ async fn make_admin_state(devices_path: String) -> AdminState {
         consumer_limit_per_stream: 50,
         accounts: Arc::new(AccountRegistry::empty()),
         accounts_path: format!("/tmp/ms-enroll-acc-{}.yaml", uuid::Uuid::new_v4()),
-        psk_state: Arc::new(std::sync::RwLock::new(None)),
         room_config: std::sync::Arc::new(
             mediaservo_server::room_config::RoomConfigStore::empty_with_path(format!(
                 "/tmp/ms-rooms-{}.yaml",
@@ -683,11 +632,15 @@ async fn approve_full_chain_hot_effective() {
 
     // 4) hot effect: the newly registered vk immediately passes one sig_vector challenge verification (the next connection passes).
     let nonce_b64 = b64enc(&(0x40u8..0x60).collect::<Vec<u8>>());
-    let mut msg = (0x40u8..0x60).collect::<Vec<u8>>();
-    msg.extend_from_slice(DEV.as_bytes());
-    msg.extend_from_slice(ROOM.as_bytes());
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"ms-device-auth-v2\0");
+    msg.extend_from_slice(&(0x40u8..0x60).collect::<Vec<u8>>());
+    for part in [DEV, ROOM, "mediaservo"] {
+        msg.extend_from_slice(&(part.len() as u16).to_be_bytes());
+        msg.extend_from_slice(part.as_bytes());
+    }
     let sig = b64enc(&signing_key().sign(&msg).to_bytes());
-    assert_eq!(state.device_registry.verify_pubkey(DEV, &nonce_b64, ROOM, &sig), Ok(()));
+    assert_eq!(state.device_registry.verify_pubkey_v2(DEV, &nonce_b64, ROOM, "mediaservo", &sig), Ok(()));
 }
 
 /// Race surface: on approve the device_id is already registered -> 409 and pending is restored (the device re-report window is not swallowed).
@@ -695,7 +648,7 @@ async fn approve_full_chain_hot_effective() {
 async fn approve_conflict_409_restores_pending() {
     let devices_path = format!("/tmp/ms-enroll-conf-{}.yaml", uuid::Uuid::new_v4());
     let state = make_admin_state(devices_path).await;
-    state.device_registry.register_with_secret(DEV, Some("abcdefgh")).unwrap();
+    state.device_registry.enroll_auto(DEV, VK, None).unwrap();
     state.signaling.pending_devices.insert(DEV, VK, true);
     let app = admin_router(state.clone());
     let tk = admin_token(&state);
@@ -713,6 +666,6 @@ async fn approve_conflict_409_restores_pending() {
         state.signaling.pending_devices.get(DEV).is_some(),
         "after 409 pending must be restored"
     );
-    // the registered entry untouched (still the secret form).
-    assert!(matches!(state.device_registry.entry_of(DEV), Some(Entry::Secret(_))));
+    // the registered entry untouched (still the public-key form).
+    assert!(matches!(state.device_registry.entry_of(DEV), Some(Entry::PublicKey { .. })));
 }

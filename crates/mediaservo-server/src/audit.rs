@@ -147,10 +147,6 @@ pub enum AuditEvent {
     AccountUpdated { username: String, actor: String },
     /// Admin-plane account deletion (unified-device-admin).
     AccountDeleted { username: String, actor: String },
-    /// Admin-plane PSK one-time view (psk-admin-management).
-    PskViewed { actor: String },
-    /// Admin-plane PSK rotation (psk-admin-management).
-    PskRotated { actor: String },
     /// G3 authorization denial (C15: every denial must be logged + audited).
     /// action: room_join|consume|produce|config_push|emergency.
     AuthorizationDenied { action: String, peer_id: String, detail: String },
@@ -472,20 +468,6 @@ pub fn log_event(event: AuditEvent) {
                 username = %username,
                 actor = %actor,
                 "Account deleted by admin"
-            );
-        }
-        AuditEvent::PskViewed { actor } => {
-            tracing::info!(
-                audit.event = "psk_viewed",
-                actor = %actor,
-                "PSK viewed (one-time) by admin"
-            );
-        }
-        AuditEvent::PskRotated { actor } => {
-            tracing::warn!(
-                audit.event = "psk_rotated",
-                actor = %actor,
-                "PSK rotated by admin — all hosts must sync"
             );
         }
         AuditEvent::FloorAction { action, actor, target, room_id, detail } => {

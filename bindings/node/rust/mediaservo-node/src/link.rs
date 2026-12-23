@@ -13,7 +13,8 @@ use napi_derive::napi;
 #[napi(object)]
 pub struct JsSignalConfig {
     pub url: String,
-    pub psk: String,
+    pub jwt: Option<String>,
+    pub identity_dir: Option<String>,
     pub room: String,
     pub role: Option<String>,
 }
@@ -46,7 +47,7 @@ unsafe impl Sync for JsSignalSession {}
 
 #[napi]
 impl JsSignalSession {
-    /// Connect signaling and join the room (async, PSK authentication built in).
+    /// Connect signaling and join the room (async; exactly one of jwt/identity_dir).
     #[napi(factory)]
     pub async fn connect(cfg: JsSignalConfig) -> Result<Self> {
         let role = match cfg.role.as_deref().unwrap_or("Host") {
@@ -54,7 +55,25 @@ impl JsSignalSession {
             "Client" | "Puller" => PeerRole::Remote,
             other => return Err(napi::Error::from_reason(format!("unknown role: {other}"))),
         };
-        let client = SignalClient::new(&cfg.url, &cfg.psk, &cfg.room, role);
+        let jwt = cfg.jwt.filter(|s| !s.is_empty());
+        let identity_dir = cfg.identity_dir.filter(|s| !s.is_empty());
+        if jwt.is_some() == identity_dir.is_some() {
+            return Err(napi::Error::from_reason(
+                "exactly one of jwt/identity_dir is required (legacy psk removed in 0.2.0)",
+            ));
+        }
+        let mut client = SignalClient::new(&cfg.url, &cfg.room, role);
+        if let Some(token) = jwt {
+            client = client.with_jwt(token);
+        }
+        if let Some(dir) = identity_dir {
+            let ident = mediaservo_link::DeviceIdentity::load_from_instance_dir(
+                std::path::Path::new(&dir),
+            )
+            .map_err(|e| napi::Error::from_reason(format!("device identity: {e}")))?
+            .ok_or_else(|| napi::Error::from_reason("identity.json missing in identity_dir"))?;
+            client = client.with_device_identity(ident);
+        }
         let session = client
             .connect()
             .await

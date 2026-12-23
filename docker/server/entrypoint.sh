@@ -3,7 +3,7 @@
 #
 # Boot contract (order matters; root runs this, the daemon drops privileges):
 #   1. <tree>/bin/<brand>-server init <tree> — idempotent first-boot render
-#      (PIT-160 first-writer-wins): fresh PSK/JWT into etc/server.yaml (0600),
+#      (PIT-160 first-writer-wins): fresh JWT secrets into etc/server.yaml (0600),
 #      prod-safe empty registries, admin bootstrap from MEDIASERVO_ADMIN_PASSWORD
 #      (init step 3, folded in), etc/Caddyfile + run/oxfile.toml with the RUNTIME
 #      SFU env baked into [apps.env] (sfu_env_passthrough). The image ships NO
@@ -42,7 +42,7 @@ MS_GID="$(id -g mediaservo)"
 # ── 1. init (root writes the etc volume; idempotent — existing files skipped) ──
 "$SERVER" init "$TREE" || { echo "FATAL: init failed (see logs above) — refusing to start" >&2; exit 1; }
 # Keep the bootstrap password out of the long-lived daemon/app environment.
-unset MEDIASERVO_ADMIN_PASSWORD MEDIASERVO_PSK
+unset MEDIASERVO_ADMIN_PASSWORD
 
 # ── 2. sshd maintenance port (R19) ─────────────────────────────────────────────
 SSHD_DIR="$TREE/etc/ssh"

@@ -23,12 +23,9 @@ listen:
   port: 9800
 
 # ------------------------------------------------------------- security ----
-# REQUIRED in practice. PSK for signaling auth (header form:
-# `Authorization: Psk <value>`). Share only with devices that may join.
-psk: "mediaservo-dev"
 
 # 32+ byte secrets for JWT signing. Two DIFFERENT purposes:
-#   jwt_secret        — signaling /ws tokens (PSK fallback) + account logins
+#   jwt_secret        — signaling /ws tokens + account logins
 #   admin_jwt_secret  — admin API /api/admin/* session tokens
 # Rotating one does not invalidate the other. Generate: `openssl rand -hex 32`.
 # (Placeholder values below are dev defaults — replace before any real deploy.)
@@ -36,7 +33,7 @@ jwt_secret: "docker-admin-secret-with-32-plus-bytes!!"
 admin_jwt_secret: "docker-admin-secret-with-32-plus-bytes!!"
 
 # Registry files, resolved relative to this file's directory when not absolute.
-# Missing accounts.yaml = no account logins (PSK/device paths unaffected).
+# Missing accounts.yaml = no account logins (device identity path unaffected).
 # Missing devices.yaml = no known devices (enroll flow populates it).
 devices_file: "devices.yaml"
 accounts_file: "accounts.yaml"

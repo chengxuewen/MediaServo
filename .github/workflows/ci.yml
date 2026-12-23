@@ -355,9 +355,9 @@ jobs:
         run: cargo build -p mediaservo-server --features sfu-mediasoup
       - name: Start mediaservo-server for e2e_sfu (pure external mode)
         run: |
-          # C21: e2e_sfu is pure external mode — needs a real server process + WS signaling interaction
-          # Note: server auth uses the MEDIASERVO_PSK env (main.rs:185), matching e2e_sfu's SFU_E2E_PSK
-          MEDIASERVO_PSK="mediaservo-dev" nohup ./target/debug/mediaservo-server > /tmp/server.log 2>&1 &
+          # C21: e2e_sfu is pure external mode — needs a real server process + WS signaling interaction.
+          # 0.2.0: legacy PSK removed; host e2e_sfu harness is ignored until M6 identity-e2e provisioning lands.
+          nohup ./target/debug/mediaservo-server > /tmp/server.log 2>&1 &
           for i in $(seq 1 30); do
             if curl -s --noproxy "*" http://127.0.0.1:9800/health 2>/dev/null | grep -q healthy; then
               echo "server ready after ${i}s"; break;
@@ -369,7 +369,6 @@ jobs:
         run: |
           # First real Linux run — CI coverage prevents a C14 illusion from recurring (PIT-71/72)
           SFU_E2E_WS_URL="ws://127.0.0.1:9800/ws" \
-          SFU_E2E_PSK="mediaservo-dev" \
           cargo test -p mediaservo-host --test e2e_sfu
 
   test-weaknet:
@@ -398,7 +397,7 @@ jobs:
           cargo test -p mediaservo-host --test e2e_sfu --no-run
       - name: Start server under impairment
         run: |
-          MEDIASERVO_PSK="mediaservo-dev" nohup ./target/debug/mediaservo-server > /tmp/server-weaknet.log 2>&1 &
+          nohup ./target/debug/mediaservo-server > /tmp/server-weaknet.log 2>&1 &
           for i in $(seq 1 60); do
             curl -s --noproxy "*" http://127.0.0.1:9800/health 2>/dev/null | grep -q healthy && { echo "ready +${i}s"; break; }
             sleep 1
@@ -409,7 +408,6 @@ jobs:
           # netem hits the whole lo interface: signaling/ICE/RTCP/RTP all take delay+loss — passing = the in-stack recovery mechanisms are alive
           # (comparison conventions live in the parent repo's weaknet-harness: per-side impairment on real hardware is done via profile --stream / direction rules)
           SFU_E2E_WS_URL="ws://127.0.0.1:9800/ws" \
-          SFU_E2E_PSK="mediaservo-dev" \
           timeout 300 cargo test -p mediaservo-host --test e2e_sfu
       - name: Injection truth (netem dropped counter > 0)
         if: always()

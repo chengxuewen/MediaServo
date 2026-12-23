@@ -12,8 +12,6 @@ pub struct ClientConfig {
     pub signaling_url: String,
     /// The server room ID.
     pub room_id: String,
-    /// Optional PSK passed straight through (omit when the server has none; empty != guessing a default).
-    pub psk: Option<String>,
     /// Optional account JWT (the login output; the v1 WS passthrough only injects by hand via link).
     pub jwt: Option<String>,
     /// The join role (the cockpit side = Remote or Consumer).
@@ -35,7 +33,6 @@ impl std::fmt::Debug for ClientConfig {
         f.debug_struct("ClientConfig")
             .field("signaling_url", &self.signaling_url)
             .field("room_id", &self.room_id)
-            .field("psk", &self.psk.as_ref().map(|_| "[redacted]"))
             .field("jwt", &self.jwt.as_ref().map(|_| "[redacted]"))
             .field("role", &self.role)
             .finish()

@@ -6,7 +6,7 @@
  *
  * Usage (signaling):
  *   mediaservo_link_signal_config_t cfg = MEDIASERVO_LINK_SIGNAL_CONFIG_DEFAULT;
- *   cfg.url = "ws://host:9800/ws"; cfg.psk = "..."; cfg.room = "...";
+ *   cfg.url = "ws://host:9800/ws"; cfg.identity_dir = "/opt/mediaservo"; cfg.room = "...";
  *   mediaservo_link_signal_t* s = NULL;
  *   if (mediaservo_link_signal_connect(&cfg, &s) != MEDIASERVO_OK) { read mediaservo_link_last_error }
  *   mediaservo_link_signal_on_event(s, on_event, NULL);   -- register any time; re-registration replaces
@@ -65,13 +65,14 @@ extern "C" {
 typedef struct mediaservo_link_signal_config_t {
     size_t struct_size; /* sizeof(mediaservo_link_signal_config_t) */
     const char *url;    /* signaling WS address, e.g. "ws://host:9800/ws" */
-    const char *psk;    /* PSK authentication key */
+    const char *jwt;    /* account JWT (exactly one of jwt / identity_dir) */
+    const char *identity_dir; /* device identity instance dir (identity.json + etc/link/signing.pem) */
     const char *room;   /* Room ID */
     const char *role;   /* "Host"/"Pusher"→Host, "Client"/"Puller"→Remote; NULL=Host */
 } mediaservo_link_signal_config_t;
 
 #define MEDIASERVO_LINK_SIGNAL_CONFIG_DEFAULT                                                      \
-    {sizeof(mediaservo_link_signal_config_t), NULL, NULL, NULL, NULL}
+    {sizeof(mediaservo_link_signal_config_t), NULL, NULL, NULL, NULL, NULL}
 
 /* Accepted role spellings (two aliases per role; NULL/empty = Host). Use these instead of literals:
  * a typo in a bare string only shows up at runtime, a typo in a macro name fails to compile. */

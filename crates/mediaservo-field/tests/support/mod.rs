@@ -56,8 +56,18 @@ pub fn receiver_decoded_counts(pull: &PullSession) -> Option<(u32, u32)> {
 pub fn ws_url() -> String {
     std::env::var("SFU_E2E_WS_URL").expect("SFU_E2E_WS_URL required (run via e2e-on-demand-env.sh)")
 }
-pub fn psk() -> String {
-    std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| "mediaservo-dev".into())
+/// 0.2.0: direct connections require exactly one of JWT / device identity dir.
+pub fn jwt() -> Option<String> {
+    std::env::var("SFU_E2E_JWT").ok().filter(|s| !s.is_empty())
+}
+pub fn identity_dir() -> Option<std::path::PathBuf> {
+    std::env::var("SFU_E2E_IDENTITY_DIR").ok().filter(|s| !s.is_empty()).map(Into::into)
+}
+pub fn direct_cfg(url: String, room: String) -> PushConfig {
+    let mut cfg = PushConfig::new(url, room);
+    cfg.jwt = jwt();
+    cfg.identity_dir = identity_dir();
+    cfg
 }
 pub fn unique_room(prefix: &str) -> String {
     format!(
@@ -103,7 +113,7 @@ pub struct PushHarness {
 }
 
 pub async fn push_on_demand(prefix: &str) -> PushHarness {
-    let cfg = PushConfig::new(ws_url(), psk(), unique_room(prefix));
+    let cfg = direct_cfg(ws_url(), unique_room(prefix));
     let (mut session, mut events) = PushSession::connect(cfg.clone()).await.expect("connect");
     session.set_publish_mode(PublishMode::OnDemand).expect("set mode");
     let opts = PublishOptions::default();
@@ -117,7 +127,7 @@ pub async fn push_on_demand(prefix: &str) -> PushHarness {
 }
 
 pub async fn push_always(prefix: &str) -> PushHarness {
-    let cfg = PushConfig::new(ws_url(), psk(), unique_room(prefix));
+    let cfg = direct_cfg(ws_url(), unique_room(prefix));
     let (mut session, mut events) = PushSession::connect(cfg.clone()).await.expect("connect");
     let opts = PublishOptions::default();
     let track_id = tokio::time::timeout(CONNECT_TIMEOUT, session.publish_video(&cfg, &opts))
@@ -163,7 +173,8 @@ pub async fn pull_connect(room: &str) -> (PullSession, SessionEvents, PullConfig
     #[allow(deprecated)]
     let cfg = PullConfig {
         url: ws_url(),
-        psk: psk(),
+        jwt: jwt(),
+        identity_dir: identity_dir(),
         room: room.to_string(),
         role: PeerRole::Consumer,
         auto_subscribe: true,

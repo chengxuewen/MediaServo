@@ -116,8 +116,7 @@ typedef struct mediaservo_client_config_t {
     size_t struct_size;      /* sizeof(mediaservo_client_config_t) */
     const char* signaling_url; /* "ws://host:9800/ws" */
     const char* room;          /* Room ID */
-    const char* jwt;           /* account JWT (the mediaservo_client_login output); pick one of jwt/psk (exactly one non-empty) */
-    const char* psk;           /* PSK passed directly (closed networks without accounts); pick one of jwt/psk */
+    const char* jwt;           /* account JWT (the mediaservo_client_login output); exactly one of jwt/identity_dir */
     const char* role;          /* "Client"/"Viewer"→consumer role, "Remote"→cockpit peer role; NULL=Client.
                                 *   Note: Client/Viewer are locally identical (PeerRole::Consumer) —
                                 *   control-permission differences are adjudicated by the server account's can_control gate, not by the local role. */
@@ -127,13 +126,13 @@ typedef struct mediaservo_client_config_t {
                                 *   session setup — the estop call site reports INVALID_ARG. G13: keys never travel via argv/env. */
     /* Device identity instance directory (viewer-auth-matrix T1; identity.json + etc/link/signing.pem
      * in the same layout as msrtc-host init). Trailing additive: old callers (smaller struct_size) = the field
-     * is absent; the library bound-checks by struct_size and does not read this slot. NULL/empty = disabled. Composes with jwt/psk
-     * (server device auth takes priority); all three at once = INVALID_ARG. Missing files in the directory error at connect. */
+     * is a required credential in 0.2.0: exactly one of jwt/identity_dir (legacy psk removed).
+     * Missing files in the directory error at connect. */
     const char* identity_dir;
 } mediaservo_client_config_t;
 
 #define MEDIASERVO_CLIENT_CONFIG_DEFAULT \
-    { sizeof(mediaservo_client_config_t), NULL, NULL, NULL, NULL, NULL, NULL, NULL }
+    { sizeof(mediaservo_client_config_t), NULL, NULL, NULL, NULL, NULL, NULL }
 
 /* ── opaque handle ── */
 typedef struct mediaservo_client_session_t mediaservo_client_session_t;
@@ -178,22 +177,21 @@ mediaservo_err_t mediaservo_client_exchange(const char* http_base, const char* k
  * An invalid token / wrong role (non-2xx) → ERR_UNAUTHORIZED; details in mediaservo_client_last_error. */
 mediaservo_err_t mediaservo_client_list_rooms(const char* http_base, const char* jwt, char* out_json, size_t cap, size_t* needed);
 
-/* PSK room discovery (psk-discover: Authorization: Psk <psk> → the Legacy full view,
+/* removed in 0.2.0: PSK room discovery (the server always returns 401 for Psk).
  * the discovery surface for cross-room pulls). out_json has the same shape as list_rooms; 401 → ERR_UNAUTHORIZED. */
-mediaservo_err_t mediaservo_client_list_rooms_psk(const char* http_base, const char* psk, char* out_json, size_t cap, size_t* needed);
 
 /* Error code → static text (table source = the ClientError Display templates; unknown code → "unknown error code").
  * Copy semantics = truncate without erroring (same shape as last_error). */
 mediaservo_err_t mediaservo_client_strerror(int code, char* buf, size_t cap);
 
-/* Connect signaling and join the room (blocking). Exactly one of jwt/psk non-empty; on success *out points to the new handle (the caller closes). */
+/* Connect signaling and join the room (blocking). Exactly one of jwt/identity_dir non-empty; on success *out points to the new handle (the caller closes). */
 mediaservo_err_t mediaservo_client_session_create(const mediaservo_client_config_t* cfg, mediaservo_client_session_t** out);
 
 /* The negotiated dialect version (S0; an old server = 1). */
 mediaservo_err_t mediaservo_client_session_negotiated(const mediaservo_client_session_t* s, uint32_t* out_protocol);
 
 /* The effective identity label (viewer-auth-matrix T4/F6; a static value derived locally at create, zero network).
- * Forms like "Device(ms-...)" / "jwt" / "legacy-psk" / "(no credential)"; same needed overflow
+ * Forms like "Device(ms-...)" / "jwt" / "(no credential)"; same needed overflow
  * contract as list_rooms. Readable even on a closed session (a static snapshot). */
 mediaservo_err_t mediaservo_client_session_identity(const mediaservo_client_session_t* s, char* out, size_t cap, size_t* needed);
 

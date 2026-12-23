@@ -1,10 +1,10 @@
 //! host-agent: signaling gateway (Task D1, D-H6) -- each host process connects to the local port over WS,
 //! the agent aggregates them onto a single WS to the server (one session per vehicle). Protocol semantics: [`mediaservo_host::gateway`].
 //!
-//! Usage: `host-agent [--port <local port>] [--remote <ws url>] [--psk <psk>] [--room <vehicle room>]`
-//! Defaults: port 17980; remote/psk come from `SFU_E2E_WS_URL`/`SFU_E2E_PSK` (default
-//! `ws://127.0.0.1:9800/ws` / `mediaservo-dev`, aligned with the streamer/e2e convention); room defaults to
-//! `vehicle` (wired in through the host.yaml config since D3).
+//! Usage: `host-agent [--port <local port>] [--remote <ws url>] [--room <vehicle room>]`
+//! Defaults: port 17980; remote comes from `SFU_E2E_WS_URL` (default `ws://127.0.0.1:9800/ws`);
+//! room defaults to `vehicle` (wired in through the host.yaml config since D3).
+//! Authentication is device identity only (0.2.0: legacy PSK removed).
 //!
 //! E1-E3 monitoring (topology/data-flow/signaling + status reporting) is driven by [`spawn_status_reporter`]
 //! as a single loop (since E3 it replaces the standalone E1/E2 loops; behavior and logs unchanged).
@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-const USAGE: &str = "Usage: host-agent [--port <local port>] [--remote <ws url>] [--psk <psk>] [--room <room>] [--config <host.yaml>] [--token <token file>]";
+const USAGE: &str = "Usage: host-agent [--port <local port>] [--remote <ws url>] [--room <room>] [--config <host.yaml>] [--token <token file>]";
 fn parse_args() -> Result<(GatewayConfig, Option<String>, Option<String>), String> {
     let mut cfg = GatewayConfig::default();
     let mut config_path: Option<String> = None;
@@ -47,7 +47,6 @@ fn parse_args() -> Result<(GatewayConfig, Option<String>, Option<String>), Strin
                     .map_err(|e| format!("--port invalid: {e}"))?
             }
             "--remote" => cfg.remote_url = args.next().ok_or("--remote missing value")?,
-            "--psk" => cfg.psk = args.next().ok_or("--psk missing value")?,
             "--room" => cfg.room = args.next().ok_or("--room missing value")?,
             "--config" => config_path = Some(args.next().ok_or("--config missing value")?),
             "--token" => token_path = Some(args.next().ok_or("--token missing value")?),
@@ -57,9 +56,6 @@ fn parse_args() -> Result<(GatewayConfig, Option<String>, Option<String>), Strin
     // Environment variable defaults (aligned with the field/e2e_sfu external-server convention)
     if cfg.remote_url == "ws://127.0.0.1:9800/ws" {
         cfg.remote_url = std::env::var("SFU_E2E_WS_URL").unwrap_or_else(|_| cfg.remote_url.clone());
-    }
-    if cfg.psk == "mediaservo-dev" {
-        cfg.psk = std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| cfg.psk.clone());
     }
     Ok((cfg, config_path, token_path))
 }
@@ -201,15 +197,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Ok(None) => {
-                tracing::warn!(path = %dir.join(mediaservo_host::identity::IDENTITY_FILE).display(), "device identity missing -- the remote connection uses PSK auth")
+                tracing::warn!(path = %dir.join(mediaservo_host::identity::IDENTITY_FILE).display(), "device identity missing -- remote connection will be rejected (4014); enroll the device first")
             }
             Err(e) => tracing::warn!(
-                "{e} -- device identity unavailable, the remote connection uses PSK auth"
+                "{e} -- device identity unavailable, remote connection will be rejected (4014)"
             ),
         }
     } else {
         tracing::warn!(
-            "--config not provided (the instance directory cannot be derived) -- device identity not loaded, the remote connection uses PSK auth"
+            "--config not provided (the instance directory cannot be derived) -- device identity not loaded, remote connection will be rejected (4014)"
         );
     }
     // E1 topology monitoring: the expected state from host.yaml (empty by default -> fixed-process expectations only + a warning)

@@ -14,7 +14,7 @@ pub enum ClientError {
     /// REST discovery surface (GET /api/rooms) non-2xx -- token invalid/expired/authorization mismatch (p3 W2-B).
     #[error("REST rejected [{code}]: {message}")]
     RestRejected { code: u16, message: String },
-    /// Connection-level auth rejected (4003 PSK / 4010 device / 4011 illegal role / 4013 JWT signature failure).
+    /// Connection-level auth rejected (4010 device / 4011 illegal role / 4013 JWT signature failure).
     #[error("auth rejected [{code}]: {message}")]
     AuthRejected { code: u16, message: String },
     /// The server rejects the dialect version (4101, S0) -- no silent downgrade, terminal.
@@ -59,7 +59,7 @@ pub enum ClientError {
 impl ClientError {
     /// S6/K2: wire code reverse-lookup -- the machine-readable read-back of the `from_wire_error` classification source.
     ///
-    /// Single-source discipline: the attribution of 4012/4101/4003|4010|4011 matches [`from_wire_error`];
+    /// Single-source discipline: the attribution of 4012/4101/4010|4011 matches [`from_wire_error`];
     /// the mapping table is never duplicated; the `Signal` variant recovers via [`extract_wire_code`] from the link-embedded string.
     /// Returns `None` = the error carries no wire code (local/REST/IO domains).
     #[must_use]
@@ -88,7 +88,7 @@ impl ClientError {
 
     /// S6/K2: retry semantics as a first-class predicate (the classification source for the K1 reconnect chain).
     ///
-    /// Provenance = the D273 red-card family semantics (field-proven on the web half): the auth family (4003/4010/4011/4012)
+    /// Provenance = the D273 red-card family semantics (field-proven on the web half): the auth family (4014/4010/4011/4012)
     /// and the dialect rejection (4101) = terminal (a reconnect necessarily fails the same way; retries only mask credential problems); connection-class
     /// (IO/Signal codeless/WebRtc connect/Timeout) and server-domain >=5000 (5001 = SFU temporarily unavailable
     /// and similar transients) = retryable. REST rejections/protocol mismatches/state violations conservatively non-retryable (4xx semantics).
@@ -112,7 +112,7 @@ impl ClientError {
             // link passthrough: an embedded auth-family code = terminal; a pure connection error = retryable.
             Self::Signal(e) => !matches!(
                 extract_wire_code(&e.to_string()),
-                Some(4003 | 4010 | 4011 | 4012 | 4013 | 4101)
+                Some(4010 | 4011 | 4012 | 4013 | 4014 | 4101)
             ),
         }
     }
@@ -126,7 +126,7 @@ pub fn from_wire_error(code: u16, message: &str) -> ClientError {
     match code {
         4012 => ClientError::ControlDenied(message.to_string()),
         4101 => ClientError::ProtocolUnsupported(message.to_string()),
-        4003 | 4010 | 4011 | 4013 => {
+        4010 | 4011 | 4013 | 4014 => {
             ClientError::AuthRejected { code, message: message.to_string() }
         }
         _ => ClientError::Server { code, message: message.to_string() },
@@ -142,7 +142,7 @@ pub fn from_wire_error(code: u16, message: &str) -> ClientError {
 pub fn classify_link_error(err: LinkError) -> ClientError {
     let text = err.to_string();
     match extract_wire_code(&text) {
-        Some(code) if matches!(code, 4003 | 4010 | 4011 | 4012 | 4013 | 4101) => {
+        Some(code) if matches!(code, 4010 | 4011 | 4012 | 4013 | 4014 | 4101) => {
             from_wire_error(code, &text)
         }
         _ => ClientError::Signal(err),
@@ -173,8 +173,8 @@ mod tests {
             ClientError::ProtocolUnsupported(_)
         ));
         assert!(matches!(
-            from_wire_error(4003, "psk"),
-            ClientError::AuthRejected { code: 4003, .. }
+            from_wire_error(4014, "legacy auth retired"),
+            ClientError::AuthRejected { code: 4014, .. }
         ));
         assert!(matches!(
             from_wire_error(4013, "jwt expired"),
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn retryable_matches_d273_red_card_family() {
         for terminal in [
-            from_wire_error(4003, "psk"),
+            from_wire_error(4014, "legacy auth retired"),
             from_wire_error(4010, "device"),
             from_wire_error(4011, "role"),
             from_wire_error(4012, "control"),

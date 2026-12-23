@@ -397,9 +397,6 @@ struct SignalingSection {
     /// Remote MediaServo server WS URL (default agent builtin ws://127.0.0.1:9800/ws).
     #[serde(default)]
     server_url: Option<String>,
-    /// Signaling PSK (default agent builtin mediaservo-dev).
-    #[serde(default)]
-    psk: Option<String>,
 }
 
 /// Gateway local port ([signaling] local_port; default None → agent builtin 17980).
@@ -436,12 +433,6 @@ pub fn control_hmac_key_file(cfg: &str) -> Result<Option<String>, String> {
 pub fn signaling_server_url(cfg: &str) -> Result<Option<String>, String> {
     let cfg: HostConfig = parse_host_config(cfg)?;
     Ok(cfg.signaling.and_then(|s| s.server_url))
-}
-
-/// Signaling PSK ([signaling] psk; default None → host-agent builtin default).
-pub fn signaling_psk(cfg: &str) -> Result<Option<String>, String> {
-    let cfg: HostConfig = parse_host_config(cfg)?;
-    Ok(cfg.signaling.and_then(|s| s.psk))
 }
 
 /// Child-process gateway URL (D2): `ws://127.0.0.1:{port}/ws`, port = [signaling] local_port
@@ -982,12 +973,9 @@ fn to_oxfile_with_paths(
             if let Some(room) = signaling_room(cfg)? {
                 path_safe::push_flag(&mut cmd, "--room", &room);
             }
-            // Remote server config: [signaling] server_url/psk → --remote/--psk (default = agent builtin)
+            // Remote server config: [signaling] server_url → --remote (default = agent builtin)
             if let Some(url) = signaling_server_url(cfg)? {
                 path_safe::push_flag(&mut cmd, "--remote", &url);
-            }
-            if let Some(psk) = signaling_psk(cfg)? {
-                path_safe::push_flag(&mut cmd, "--psk", &psk);
             }
             if !config_path.as_os_str().is_empty() {
                 let token = format!("{token_dir_abs}/agent.token");
@@ -1819,12 +1807,12 @@ sources:
     // ── oxfile translation ──
 
     #[test]
-    fn oxfile_wires_remote_server_and_psk() {
+    fn oxfile_wires_remote_server_and_ignores_legacy_psk() {
         let cfg = "signaling:\n  server_url: \"ws://192.168.2.127:9800/ws\"\n  psk: \"prod-psk\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n";
         let ox = to_oxfile(cfg).unwrap();
         let agent = argv_line(&ox, &app_name("agent"));
         assert!(agent.contains("--remote ws://192.168.2.127:9800/ws"), "agent: {agent}");
-        assert!(agent.contains("--psk prod-psk"), "agent: {agent}");
+        assert!(!agent.contains("--psk"), "legacy psk must not render: {agent}");
         // unset → not generated (agent builtin default)
         let ox2 = to_oxfile(
             "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n",

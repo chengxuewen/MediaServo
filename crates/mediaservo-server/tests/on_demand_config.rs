@@ -74,7 +74,7 @@ fn demand_config_partial_section_uses_defaults() {
 
 #[test]
 fn server_template_demand_config_comments_and_render() {
-    let tpl = mediaservo_server::lifecycle::templates::render_server_yaml("test-psk", "test-jwt");
+    let tpl = mediaservo_server::lifecycle::templates::render_server_yaml("test-jwt");
     for needle in [
         "demand:",
         "grace_ms",

@@ -30,7 +30,6 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 const ROOM: &str = "veh-test";
-const PSK: &str = "mock-psk";
 /// libwebrtc rejects a malformed fingerprint -- 32 bytes of colon-separated hex (it will never complete DTLS with the mock).
 const FAKE_FP: &str = "01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F:20";
 
@@ -81,7 +80,7 @@ fn transport_created(id: &str) -> SignalingMessage {
     }
 }
 
-/// Start the mock server: after handshake (PSK -> auth_ok -> RoomJoin -> RoomJoined{protocol}) it enters the
+/// Start the mock server: after handshake (JWT subprotocol -> RoomJoin -> RoomJoined{protocol}) it enters the
 /// scripted reply loop; uplink messages are relayed through an observation channel back to the test asserts. The ws is held by a background task until the test ends.
 async fn pair(
     protocol: Option<u32>,
@@ -92,8 +91,7 @@ async fn pair(
     let cfg = ClientConfig {
         signaling_url: format!("ws://{addr}/ws"),
         room_id: ROOM.into(),
-        psk: Some(PSK.into()),
-        jwt: None,
+        jwt: Some("mock-jwt".into()),
         role: PeerRole::Consumer,
         hmac_key: None,
         identity_dir: None,
@@ -101,16 +99,14 @@ async fn pair(
     let (tx, rx) = mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let (sock, _) = listener.accept().await.unwrap();
-        let mut ws: MockWs = tokio_tungstenite::accept_async(sock).await.unwrap();
+        let mut ws: MockWs = tokio_tungstenite::accept_hdr_async(sock, |req: &tokio_tungstenite::tungstenite::handshake::server::Request, mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                    resp.headers_mut().insert("sec-websocket-protocol", p.clone());
+                }
+                Ok(resp)
+            }).await.unwrap();
 
-        // -- handshake (interleaved with RoomSession::connect: the mock must answer first or the two wait on each other)
-        let frame = ws.next().await.unwrap().unwrap();
-        assert_eq!(
-            frame.to_text().unwrap(),
-            PSK,
-            "the direct shape's first frame = the PSK plaintext"
-        );
-        send_msg(&mut ws, &SignalingMessage::Error { code: 0, message: "auth_ok".into() }).await;
+        // -- handshake (0.2.0 JWT via subprotocol: first frame is RoomJoin; no ack)
         let join = read_msg(&mut ws).await;
         match join {
             SignalingMessage::RoomJoin { room_id, peer_role, protocol: claim, .. } => {

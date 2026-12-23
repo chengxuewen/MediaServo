@@ -131,7 +131,8 @@ class SignalConfig:
     """Signaling configuration (mirrors mediaservo_link_signal_config_t)."""
 
     url: str
-    psk: str
+    jwt: str
+    identity_dir: str
     room: str
     role: str = ""  # "Host"/"Pusher" → Host, "Client"/"Puller" → Remote; empty = Host
 
@@ -186,7 +187,8 @@ class SignalSession(_ffi._Closable):
         c = _ffi.mediaservo_link_signal_config_t()
         c.struct_size = ctypes.sizeof(_ffi.mediaservo_link_signal_config_t)  # R3: auto-fill
         c.url = cstr(cfg.url)
-        c.psk = cstr(cfg.psk)
+        c.jwt = cstr(cfg.jwt)
+        c.identity_dir = cstr(cfg.identity_dir)
         c.room = cstr(cfg.room)
         c.role = cstr(cfg.role)  # empty → NULL = Host
         out = ctypes.c_void_p()

@@ -39,7 +39,6 @@ encoder:
   backend: "auto"
   bitrate_kbps: 2000
   keyframe_interval: 2
-psk: "mediaservo-dev"
 "#;
         let config: HostConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(config.version, 1);

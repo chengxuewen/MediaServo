@@ -44,7 +44,6 @@ fn cfg(remote: SocketAddr) -> GatewayConfig {
     GatewayConfig {
         local_port: 0, // ephemeral port
         remote_url: format!("ws://{remote}/ws"),
-        psk: "test-psk".into(),
         device: None,
         room: VEHICLE_ROOM.into(),
         retry: RetryConfig {
@@ -61,19 +60,12 @@ fn env(src: &str, msg: SignalingMessage) -> String {
     serde_json::to_string(&LocalEnvelope { src: src.into(), msg }).unwrap()
 }
 
-/// Full mock-server handshake: PSK -> Error{0} ack -> RoomJoin -> RoomJoined.
+/// Full mock-server handshake (0.2.0): RoomJoin -> RoomJoined.
 /// Returns (ws, requested room, role).
 async fn mock_handshake(listener: &TcpListener) -> (WsServer, String, PeerRole) {
     let (stream, _) = listener.accept().await.expect("mock accept");
     let mut ws = tokio_tungstenite::accept_async(stream).await.expect("mock ws handshake");
-    let psk = ws.next().await.unwrap().unwrap();
-    assert!(matches!(psk, Message::Text(_)), "first message should be PSK text");
-    ws.send(Message::Text(
-        serde_json::to_string(&SignalingMessage::Error { code: 0, message: String::new() })
-            .unwrap(),
-    ))
-    .await
-    .unwrap();
+
     let join = ws.next().await.unwrap().unwrap();
     let (room, role) = match serde_json::from_str::<SignalingMessage>(join.to_text().unwrap())
         .expect("mock parses RoomJoin")
@@ -122,7 +114,6 @@ async fn join<S: WsIo>(ws: &mut WebSocketStream<S>, room: &str) -> String {
             "child",
             SignalingMessage::RoomJoin {
                 device_id: None,
-                device_secret: None,
                 device_pubkey: None,
                 protocol: None,
                 client_version: None,
@@ -978,33 +969,22 @@ async fn remote_join_carries_device_credentials() {
     let seed: [u8; 32] = std::array::from_fn(|i| i as u8);
     let ident = DeviceIdentity::new("ms-gw-device", ed25519_dalek::SigningKey::from_bytes(&seed));
     let expect_pk = ident.pubkey_b64.clone();
-    // the mock remote server: after the PSK ack, assert RoomJoin carries device_pubkey (pubkey form, no secret),
+    // the mock remote server: after RoomJoin, assert it carries device_pubkey (pubkey form, no secret),
     // send a challenge -> assert the answer passes verification (the server's own verify_strict) -> RoomJoined.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("mock accept");
         let mut ws = tokio_tungstenite::accept_async(stream).await.expect("mock ws handshake");
-        let psk = ws.next().await.unwrap().unwrap();
-        assert!(matches!(psk, Message::Text(_)), "first message should be PSK text");
-        ws.send(Message::Text(
-            serde_json::to_string(&SignalingMessage::Error { code: 0, message: String::new() })
-                .unwrap(),
-        ))
-        .await
-        .unwrap();
+
         let join = ws.next().await.unwrap().unwrap();
         let nonce_raw: Vec<u8> = (0x40u8..0x60).collect();
         match serde_json::from_str::<SignalingMessage>(join.to_text().unwrap()).unwrap() {
-            SignalingMessage::RoomJoin { device_id, device_secret, device_pubkey, .. } => {
+            SignalingMessage::RoomJoin { device_id, device_pubkey, .. } => {
                 assert_eq!(
                     device_id.as_deref(),
                     Some("ms-gw-device"),
                     "the remote RoomJoin should carry device_id"
-                );
-                assert_eq!(
-                    device_secret, None,
-                    "the pubkey form carries no secret (D-E3 mutual exclusion of the two forms)"
                 );
                 assert_eq!(
                     device_pubkey.as_deref(),

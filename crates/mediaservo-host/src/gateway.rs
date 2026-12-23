@@ -54,11 +54,9 @@ pub struct GatewayConfig {
     pub local_port: u16,
     /// Remote server WS address (SignalClient direct connect).
     pub remote_url: String,
-    /// PSK (per-connection re-authentication, B1 semantics).
-    pub psk: String,
-    /// device-enroll device identity (public-key fingerprint): Some = the remote Join carries device_pubkey through the signature chain
-    /// (not approved = EnrollPending → "awaiting admin approval" log + the existing backoff); None = PSK path.
-    /// host-agent assembles it from identity.json + etc/link/signing.pem.
+    /// device-enroll device identity (public-key fingerprint): the remote Join carries device_pubkey
+    /// through the v2 signature chain (not approved = EnrollPending → awaiting-approval backoff).
+    /// host-agent assembles it from identity.json + etc/link/signing.pem; None fails with 4014.
     pub device: Option<mediaservo_link::DeviceIdentity>,
     /// M2 self-reported display metadata (identity.json; additive on RoomJoin).
     pub device_name: Option<String>,
@@ -74,7 +72,6 @@ impl Default for GatewayConfig {
         Self {
             local_port: DEFAULT_LOCAL_PORT,
             remote_url: "ws://127.0.0.1:9800/ws".into(),
-            psk: "mediaservo-dev".into(),
             device: None,
             device_name: None,
             device_note: None,
@@ -1054,9 +1051,8 @@ async fn remote_loop(
     mut remote_hi_rx: mpsc::UnboundedReceiver<SignalingMessage>,
     mut remote_lo_rx: mpsc::Receiver<SignalingMessage>,
 ) {
-    let mut client =
-        SignalClient::new(&config.remote_url, &config.psk, &config.room, PeerRole::Host);
-    // device-enroll T7: the device identity rides on Join via device_pubkey (None = PSK path)
+    let mut client = SignalClient::new(&config.remote_url, &config.room, PeerRole::Host);
+    // device-enroll T7: the device identity rides on Join via device_pubkey
     if let Some(ident) = config.device.clone() {
         client = client.with_device_identity(ident);
     }

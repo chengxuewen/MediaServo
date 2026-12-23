@@ -275,7 +275,8 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     let jwt_auth = config.jwt_secret.as_ref().map(|s| JwtAuth::new(s.as_str()));
 
     // -- G2 device registry load (devices.yaml; default path = same dir as server.yaml) ----------------
-    // Missing file/parse failure -> empty registry + warning (PSK path unaffected, does not block startup).
+    // Missing file -> empty registry; corrupt file or legacy secret_hash entry -> fail-fast
+    // with migration guidance (M3/0.2.0).
     let devices_path = config
         .devices_file
         .as_deref()
@@ -287,9 +288,13 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
             reg
         }
         Err(e) => {
-            tracing::warn!(
-                "Device registry {devices_path}: {e}; running with empty registry (PSK path only)"
-            );
+            if std::path::Path::new(&devices_path).exists() {
+                return Err(format!(
+                    "device registry {devices_path}: {e} — refusing to start (see 0.2.0 migration guide)"
+                )
+                .into());
+            }
+            tracing::info!("Device registry {devices_path}: absent — empty registry");
             mediaservo_server::devices::DeviceRegistry::empty()
         }
     };
@@ -366,25 +371,6 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     };
     let api_registry = std::sync::Arc::new(api_registry);
 
-    // device-enroll S7: allow_dev_enroll (config-first, env MEDIASERVO_ALLOW_DEV_ENROLL=1
-    // override wins; legacy ALLOW_DEV_ENROLL is a deprecated alias for one CLI-face cycle).
-    // default false = production manual pending queue; true = controlled network/dev
-    // auto-registers on verify success, zero manual steps. Env parsing: literal "1" only.
-    let (allow_dev_enroll, enroll_legacy_env) =
-        mediaservo_common::config::resolve_allow_dev_enroll(config.allow_dev_enroll, |k| {
-            std::env::var(k).ok()
-        });
-    if enroll_legacy_env {
-        tracing::warn!(
-            "ALLOW_DEV_ENROLL is deprecated and will be removed; use MEDIASERVO_ALLOW_DEV_ENROLL"
-        );
-    }
-    if allow_dev_enroll {
-        tracing::warn!(
-            "allow_dev_enroll: unknown devices auto-register after pubkey verify passes (controlled private network/dev environments only)"
-        );
-    }
-
     // -- G3 cockpit account registry load (accounts.yaml; default path = same dir as server.yaml) --
     // Missing file/parse failure -> empty registry + warning (PSK/device paths unaffected, does not block startup).
     let accounts_path = config
@@ -453,17 +439,11 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                 srv.enrollment_path = std::sync::Arc::from(enrollment_path.as_str());
                 srv.server_audience = server_audience.clone();
                 srv.device_registry = std::sync::Arc::clone(&device_registry);
-                srv.allow_dev_enroll =
-                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(allow_dev_enroll));
                 srv.devices_path = std::sync::Arc::from(devices_path.as_str());
                 // SB-2 (J3=C): rooms.yaml per-room floor overlay (then re-bake seeded rooms)
                 srv.floor_room_store = Some(std::sync::Arc::clone(&room_config));
                 srv.sync_floor_rooms_from_store();
                 srv.refresh_floor_limits();
-                // psk-admin-management: config first + env fallback (dead-config fix -- server.yaml psk formally wired into auth)
-                let merged_psk =
-                    config.psk.clone().or_else(|| std::env::var("MEDIASERVO_PSK").ok());
-                srv.psk_state = std::sync::Arc::new(std::sync::RwLock::new(merged_psk));
                 srv.jwt_key_fingerprint = config
                     .jwt_secret
                     .as_ref()
@@ -488,12 +468,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         srv.floor_room_store = Some(std::sync::Arc::clone(&room_config));
         srv.sync_floor_rooms_from_store();
         srv.refresh_floor_limits();
-        srv.allow_dev_enroll =
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(allow_dev_enroll));
         srv.devices_path = std::sync::Arc::from(devices_path.as_str());
-        // psk-admin-management: config first + env fallback (dead-config fix -- server.yaml psk formally wired into auth)
-        let merged_psk = config.psk.clone().or_else(|| std::env::var("MEDIASERVO_PSK").ok());
-        srv.psk_state = std::sync::Arc::new(std::sync::RwLock::new(merged_psk));
         srv.jwt_key_fingerprint =
             config.jwt_secret.as_ref().map(|s| mediaservo_diag::metadata::derived_fingerprint(s));
         srv
@@ -569,7 +544,6 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         consumer_limit_per_stream: config.consumer_limit_per_stream,
         accounts: std::sync::Arc::clone(&accounts),
         accounts_path: accounts_path.clone(),
-        psk_state: std::sync::Arc::clone(&signaling_server.psk_state),
         config_path: config_path.clone(),
         device_registry: std::sync::Arc::clone(&device_registry),
         devices_path: devices_path.clone(),

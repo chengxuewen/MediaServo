@@ -121,108 +121,6 @@ fn room_visible(role: &CockpitRole, allowed: &[String], owner: Option<&str>) -> 
 
 type RoomsError = (StatusCode, Json<ErrorResponse>);
 
-/// PSK discovery auth: `Authorization: Psk <secret>` (the scheme distinguishes account Bearer).
-/// Hit -> Legacy full view (all online rooms + kind derivation, aligned with join-gate capability);
-/// no PSK configured/wrong key/no credential -> None (falls back to the JWT chain) or 401 (Psk scheme present but wrong key --
-/// an explicit 401 prevents silently sliding into the JWT chain with a misleading error).
-fn psk_discover(
-    req: &axum::extract::Request,
-    state: &AdminState,
-) -> Result<Option<Json<RoomsResponse>>, RoomsError> {
-    let Some(raw) =
-        req.headers().get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok())
-    else {
-        return Ok(None);
-    };
-    let Some(secret) = raw.strip_prefix("Psk ") else { return Ok(None) };
-    let configured = state.psk_state.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let Some(configured) = configured else {
-        return Err(unauthorized_rooms("psk authentication failed"));
-    };
-    // constant-time + dummy pad (length differences are also constant-time -- same discipline as devices)
-    let a = configured.as_bytes();
-    let b = secret.as_bytes();
-    let lt = if a.len() < b.len() { a.len() } else { b.len() };
-    let mut diff = (a.len() ^ b.len()) as u8;
-    for i in 0..lt {
-        diff |= a[i] ^ b[i];
-    }
-    if diff != 0 {
-        return Err(unauthorized_rooms("psk authentication failed"));
-    }
-    // Legacy full view (room-grouping-semantics T1): build the derived set first (base x online streams) --
-    // vehicle rooms embed streams; stream rooms appear as **stream-room entries** (kind=video + parent back-reference),
-    // **no top-level control copies anymore** (dedup + ownership unified -- the wire form of the PIT-140 semantics note).
-    let mut streams_of: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
-    for r in state.signaling.room_manager.list_rooms() {
-        if r.id.starts_with("audio-") || r.id.contains('_') {
-            continue; // audio-prefix rooms and stream rooms (containing `_`) are not derivation sources
-        }
-        for sid in online_stream_ids(&state.signaling.status_registry, &r.id) {
-            streams_of.entry(r.id.clone()).or_default().push(sid);
-        }
-    }
-    let mut rooms: Vec<RoomEntry> = Vec::new();
-    let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for r in state.signaling.room_manager.list_rooms() {
-        // §4c: kind-based branching replaces the raw prefix test; the legacy wire
-        // labels (audio/video/control) stay served until P6, with the badge attached.
-        let stance = mediaservo_common::room::resolve(&r.id);
-        if stance.is_voice_conference() {
-            let deprecated = stance.deprecated.map(notice_of);
-            rooms.push(RoomEntry {
-                room_id: r.id,
-                kind: "audio",
-                parent: None,
-                streams: None,
-                deprecated,
-            });
-            continue;
-        }
-        if let Some((base, sid)) = r.id.rsplit_once('_')
-            && let Some((parent, streams)) = streams_of.get_key_value(base)
-            && streams.iter().any(|s| s == sid)
-        {
-            // Truly registered stream room (a consumer joined): kind=video + parent back-reference -- dedup + ownership.
-            rooms.push(RoomEntry {
-                room_id: r.id.clone(),
-                kind: "video",
-                parent: Some(parent.clone()),
-                streams: None,
-                // derivation evidence: base x online streams matched -- the badge attaches here, not by name guessing
-                deprecated: Some(notice_of(stream_room_notice())),
-            });
-            emitted.insert(r.id);
-            continue;
-        }
-        let streams = streams_of.remove(&r.id);
-        rooms.push(RoomEntry {
-            room_id: r.id.clone(),
-            kind: "control",
-            parent: None,
-            streams: streams.clone(),
-            deprecated: None,
-        });
-        if let Some(ss) = &streams {
-            for sid in ss {
-                let id = format!("{}_{}", r.id, sid);
-                if !emitted.contains(&id) {
-                    // Unregistered derived stream room: discovery is full (video + parent)
-                    rooms.push(RoomEntry {
-                        room_id: id,
-                        kind: "video",
-                        parent: Some(r.id.clone()),
-                        streams: None,
-                        deprecated: Some(notice_of(stream_room_notice())),
-                    });
-                }
-            }
-        }
-    }
-    Ok(Some(Json(RoomsResponse { rooms })))
-}
-
 fn unauthorized_rooms(msg: &str) -> RoomsError {
     (StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: msg.to_string() }))
 }
@@ -231,12 +129,12 @@ async fn list_rooms(
     State(state): State<AdminState>,
     req: axum::extract::Request,
 ) -> Result<Json<RoomsResponse>, RoomsError> {
-    // PSK discovery branch (psk-discover): `Authorization: Psk <secret>` -> Legacy full view list.
-    // Permission argument: PSK already passes the join gate fully (roles.rs Legacy passthrough) -- "can join but not see" was an
-    // accident, not design; opening discovery adds no capability (enumeration != entry; entry is already fully allowed), it only removes the blind spot.
-    // Constant-time comparison (same discipline as devices/psk auth); wrong PSK and missing credential share a message (anti-enumeration).
-    if let Some(psk_view) = psk_discover(&req, &state)? {
-        return Ok(psk_view);
+    // M3/0.2.0: the `Authorization: Psk` scheme was retired; always 401 (never falls through).
+    if let Some(raw) =
+        req.headers().get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && raw.starts_with("Psk ")
+    {
+        return Err(unauthorized_rooms("PSK authentication retired; use an account Bearer token"));
     }
     let claims = check_auth(&req, &state)?; // token extraction/verification reused (same issuance chain)
     // Identity gate: only JWTs with valid account roles pass. No role claim (Legacy etc.)/unknown role -> 401.
@@ -448,121 +346,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn psk_discover_no_duplicate_for_joined_stream_rooms() {
-        // 2026-09-29 live pin: a stream room joined by a consumer (a truly registered room) must not appear twice as control and
-        // derived video (the same name twice -> viewer dedup drops the video item).
+    async fn psk_scheme_is_retired_and_always_401() {
         let state = crate::admin::tests::make_state().await;
-        *state.psk_state.write().unwrap() = Some("psk".into());
-        state
-            .signaling
-            .room_manager
-            .join_room("vehicle", "c-1", &mediaservo_common::protocol::PeerRole::Host)
-            .unwrap();
-        state.signaling.set_room_owner_for_test("vehicle", "ms-car1");
-        // A stream room joined by a consumer = truly registered room
-        state
-            .signaling
-            .room_manager
-            .join_room("vehicle_gen1", "c-2", &mediaservo_common::protocol::PeerRole::Consumer)
-            .unwrap();
-        state.signaling.set_room_owner_for_test("vehicle_gen1", "ms-car1");
-        let app = rooms_router(state.clone());
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/rooms")
-                    .header("Authorization", "Psk psk")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let ids: Vec<&str> =
-            v["rooms"].as_array().unwrap().iter().map(|r| r["room_id"].as_str().unwrap()).collect();
-        let mut sorted = ids.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(ids.len(), sorted.len(), "no duplicate room names: {ids:?}");
-        assert!(ids.contains(&"vehicle_gen1"), "{ids:?}");
-    }
-
-    #[tokio::test]
-    async fn http_psk_discover_full_visibility_and_401_paths() {
-        // psk-discover: a PSK holder = Legacy omnipotent (join gate fully allowed) -> discovery equally full.
-        let state = crate::admin::tests::make_state().await;
-        *state.psk_state.write().unwrap() = Some("sekrit-psk".into());
         state
             .signaling
             .room_manager
             .join_room("vehicle_x", "c-1", &mediaservo_common::protocol::PeerRole::Host)
             .unwrap();
-        state.signaling.set_room_owner_for_test("vehicle_x", "ms-car1");
-        state
-            .signaling
-            .room_manager
-            .join_room("audio-ms-car1", "c-2", &mediaservo_common::protocol::PeerRole::Consumer)
-            .unwrap();
-        state.signaling.set_room_owner_for_test("audio-ms-car1", "ms-car1");
-
-        // Hit -> 200 full (including the three audio-prefix kinds)
-        let app = rooms_router(state.clone());
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/rooms")
-                    .header("Authorization", "Psk sekrit-psk")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let ids: Vec<&str> =
-            v["rooms"].as_array().unwrap().iter().map(|r| r["room_id"].as_str().unwrap()).collect();
-        assert!(ids.contains(&"vehicle_x"), "{ids:?}");
-        assert!(ids.contains(&"audio-ms-car1"), "{ids:?}");
-
-        // Wrong key -> 401 (no slide into the JWT chain with a misleading message)
-        let app = rooms_router(state.clone());
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/rooms")
-                    .header("Authorization", "Psk wrong")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        let b = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&b),
-            r#"{"error":"psk authentication failed"}"#,
-            "wrong-PSK message matches unknown key (anti-enumeration)"
-        );
-
-        // Server without PSK: Psk scheme still gets 401 (no silent pass)
-        let state2 = crate::admin::tests::make_state().await;
-        let app = rooms_router(state2);
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/rooms")
-                    .header("Authorization", "Psk anything")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let app = rooms_router(state);
+        for auth in ["Psk sekrit-psk", "Psk wrong", "Psk anything"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/rooms")
+                        .header("Authorization", auth)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{auth}");
+        }
     }
 
     #[tokio::test]

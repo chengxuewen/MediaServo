@@ -130,28 +130,6 @@ pub fn emit_jwt_missing(key_role: &str, key_secret: Option<&str>, reason: &str) 
     }))
 }
 
-pub fn emit_psk(
-    presented: &str,
-    configured: Option<&str>,
-    result: &str,
-    reason: Option<&str>,
-) -> bool {
-    let fp = configured.map(derived_fingerprint);
-    let v = serde_json::json!({
-        "kind": "psk",
-        "fingerprint": derived_fingerprint(presented),
-        "length": presented.len(),
-        "algorithm": "psk",
-        "key_role": "server_psk",
-        "key_fingerprint": fp,
-        "key_index": 1,
-        "result": result,
-        "failure_reason": reason,
-    });
-    crate::capture_window::capture_raw("psk", presented);
-    publish(v)
-}
-
 pub fn emit_password(
     username: &str,
     password: &str,
@@ -227,17 +205,4 @@ mod tests {
         assert_eq!(fp.as_str().unwrap(), derived_fingerprint(&token));
     }
 
-    #[test]
-    fn psk_and_password_emit_only_derived_values() {
-        let v = serde_json::json!({
-            "kind": "psk",
-            "fingerprint": derived_fingerprint("RAWPSK123"),
-            "length": 9,
-            "algorithm": "psk",
-            "key_role": "server_psk",
-            "result": "failure",
-            "failure_reason": "mismatch",
-        });
-        assert!(!v.to_string().contains("RAWPSK123"));
-    }
 }

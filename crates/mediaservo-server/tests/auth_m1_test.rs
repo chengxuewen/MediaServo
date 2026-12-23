@@ -60,7 +60,6 @@ async fn make_state() -> AdminState {
         consumer_limit_per_stream: 50,
         accounts,
         accounts_path,
-        psk_state: Arc::new(std::sync::RwLock::new(None)),
         room_config: Arc::new(mediaservo_server::room_config::RoomConfigStore::empty_with_path(tmp(
             "rooms",
         ))),

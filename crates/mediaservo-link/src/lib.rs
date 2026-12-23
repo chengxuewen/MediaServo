@@ -36,7 +36,7 @@ pub use id::{FrameTopic, NodeId};
 pub use local_auth::{ConsumerPolicy, LocalAuthPolicy, LocalAuthServer, attach_auth};
 pub use registry::{NodeInfo, Registry, TopicInfo};
 pub use signal::{
-    DeviceCredential, DeviceIdentity, LocalEnvelope, RetryConfig, SignalClient, SignalEvent,
+    DeviceIdentity, LocalEnvelope, RetryConfig, SignalClient, SignalEvent,
     SignalSender, SignalSession,
 };
 pub use token::{CapabilityToken, Claims, Ed25519SigningKey, Ed25519VerifyingKey, TokenFile};
