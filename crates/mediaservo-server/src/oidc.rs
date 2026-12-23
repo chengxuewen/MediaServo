@@ -22,6 +22,9 @@ pub mod runtime;
 pub mod tokens;
 pub mod transactions;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub const OIDC_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

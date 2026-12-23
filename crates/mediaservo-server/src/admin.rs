@@ -4183,3 +4183,388 @@ mod apikey_tests {
         assert_eq!(claims.role.as_deref(), Some("operator"));
     }
 }
+
+#[cfg(test)]
+mod oidc_handler_tests {
+    use super::*;
+    use crate::oidc::OidcConfig;
+    use crate::oidc::runtime::OidcRuntime;
+    use crate::oidc::test_support::{MockState, ec_jwks, sign_es256, sign_es256_with_typ, spawn_mock};
+    use crate::session::{AuthRuntime, TYP_SESSION};
+    use axum::body::Body;
+    use base64::Engine as _;
+    use http::{Method, Request, StatusCode};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tower::util::ServiceExt;
+
+    struct Fixture {
+        state: AdminState,
+        mock: Arc<Mutex<MockState>>,
+        base: String,
+        issuer: String,
+        _dir: tempfile::TempDir,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    fn oidc_state(mut state: AdminState, rt: Arc<OidcRuntime>) -> AdminState {
+        let mut cfg = mediaservo_common::config::ServerConfig::default();
+        cfg.admin_jwt_secret = Some("test-admin-secret-32-byte-min".into());
+        let mut auth = AuthRuntime::from_config(&cfg, None).unwrap();
+        auth.cookie_secure = true;
+        auth.legacy_compat_tokens = false;
+        auth.oidc = Some(rt);
+        state.auth = Arc::new(auth);
+        state
+    }
+
+    fn header_text<'a>(resp: &'a axum::response::Response, name: &str) -> Option<&'a str> {
+        resp.headers().get(name).and_then(|v| v.to_str().ok())
+    }
+
+    fn set_cookie_for(resp: &axum::response::Response, name: &str) -> Option<String> {
+        resp.headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|raw| {
+                let first = raw.split(';').next()?;
+                let (k, val) = first.split_once('=')?;
+                (k == name).then(|| val.to_string())
+            })
+    }
+
+    fn all_set_cookie(resp: &axum::response::Response) -> String {
+        resp.headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(" || ")
+    }
+
+    fn query_val(url: &str, key: &str) -> Option<String> {
+        let q = url.split_once('?')?.1;
+        q.split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            (k == key).then(|| v.to_string())
+        })
+    }
+
+    async fn json_body(resp: axum::response::Response) -> Value {
+        let b = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        serde_json::from_slice(&b).unwrap()
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let secret_path = dir.path().join("secret");
+        std::fs::write(&secret_path, "top-secret\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let (base, mock, handle) = spawn_mock(HashMap::new()).await;
+        let issuer = format!("{base}/realms/msrtc");
+        let discovery = json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{base}/realms/msrtc/auth"),
+            "token_endpoint": format!("{base}/realms/msrtc/token"),
+            "jwks_uri": format!("{base}/realms/msrtc/certs"),
+            "end_session_endpoint": format!("{base}/realms/msrtc/logout"),
+        });
+        {
+            let mut g = mock.lock().unwrap();
+            g.responses.insert(
+                "/realms/msrtc/.well-known/openid-configuration".into(),
+                (200, discovery.to_string()),
+            );
+            g.responses.insert("/realms/msrtc/certs".into(), (200, ec_jwks().to_string()));
+        }
+        let yaml = format!(
+            r#"
+schema_version: 1
+provider_id: "keycloak-dev"
+issuer: "{issuer}"
+client_id: "mediaservo-backend"
+client_secret_file: "{}"
+redirect_uri: "{base}/api/auth/oidc/callback"
+post_logout_redirect_uris: ["{base}/admin/login"]
+scopes: ["openid", "profile"]
+allow_insecure_loopback_http: true
+access_token:
+  format: "jwt"
+  expected_audience: "mediaservo-api"
+  allowed_algs: ["ES256"]
+claims_mapping:
+  roles:
+    - {{ claim: "ms_roles", kind: array }}
+  role_values:
+    "ms-admin": "admin"
+  device_scope:
+    claim: "ms_device_scope"
+    kind: array
+    optional: true
+    item_pattern: "^[A-Za-z0-9._:-]{{1,64}}$"
+backchannel_logout: {{ supported: true, uri: "/api/auth/backchannel-logout" }}
+"#,
+            secret_path.display()
+        );
+        let cfg = OidcConfig::from_yaml(&yaml).unwrap();
+        let rt = Arc::new(OidcRuntime::new(cfg).unwrap());
+        let state = oidc_state(super::tests::make_state().await, rt);
+        Fixture { state, mock, base, issuer, _dir: dir, handle }
+    }
+
+    async fn run_login_flow(app: &Router, mock: &Arc<Mutex<MockState>>, issuer: &str, sid: &str) -> String {
+        let now = crate::session::now_secs();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/oidc/login?return_to=%2Fdevices")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FOUND);
+        let loc = header_text(&resp, "location").unwrap().to_string();
+        let state_val = query_val(&loc, "state").unwrap();
+        let nonce = query_val(&loc, "nonce").unwrap();
+        assert!(loc.contains("code_challenge_method=S256"), "{loc}");
+        let sc = all_set_cookie(&resp);
+        assert!(sc.contains("__Host-ms_oidc_tx="), "{sc}");
+        assert!(
+            sc.contains("HttpOnly") && sc.contains("Secure") && sc.contains("SameSite=Lax") && sc.contains("Path=/"),
+            "{sc}"
+        );
+        let tx_id = set_cookie_for(&resp, "__Host-ms_oidc_tx").expect("tx cookie");
+
+        let access = sign_es256(
+            json!({
+                "iss": issuer, "sub":"u-1", "aud":"mediaservo-api",
+                "exp": now + 600, "iat": now,
+                "ms_roles":["ms-admin"], "ms_device_scope":["v1"]
+            }),
+            "k1",
+        );
+        let digest = Sha256::digest(access.as_bytes());
+        let at_hash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&digest[..16]);
+        let id = sign_es256(
+            json!({
+                "iss": issuer, "sub":"u-1", "aud":"mediaservo-backend",
+                "exp": now + 600, "iat": now, "nonce": nonce, "sid": sid, "at_hash": at_hash
+            }),
+            "k1",
+        );
+        let token_resp = json!({"access_token": access, "id_token": id, "token_type":"Bearer"});
+        mock.lock().unwrap().responses.insert(
+            "/realms/msrtc/token".into(),
+            (200, token_resp.to_string()),
+        );
+        let cb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/auth/oidc/callback?code=code-1&state={state_val}"))
+                    .header("cookie", format!("__Host-ms_oidc_tx={tx_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cb.status(), StatusCode::SEE_OTHER);
+        assert_eq!(header_text(&cb, "location"), Some("/devices"));
+        let cb_cookies = all_set_cookie(&cb);
+        assert!(cb_cookies.contains("__Host-ms_session="), "{cb_cookies}");
+        assert!(cb_cookies.contains("Max-Age=0"), "tx cookie must clear: {cb_cookies}");
+        set_cookie_for(&cb, "__Host-ms_session").expect("session cookie")
+    }
+
+    #[tokio::test]
+    async fn oidc_http_login_callback_backchannel_and_capabilities() {
+        let fx = fixture().await;
+        let app = login_router(fx.state.clone());
+        let session_token = run_login_flow(&app, &fx.mock, &fx.issuer, "sid-9").await;
+        let claims = fx.state.auth.keys.verify(&session_token, TYP_SESSION).unwrap();
+        assert_eq!(claims.sub, "u-1");
+        assert_eq!(claims.role.as_deref(), Some("admin"));
+        assert_eq!(claims.vehicles.as_deref(), Some(&["v1".to_string()][..]));
+        let jti = claims.jti.clone().unwrap();
+        let rec = fx.state.auth.sessions.get_valid(&jti).expect("session record");
+        assert_eq!(rec.oidc_sid.as_deref(), Some("sid-9"));
+        assert_eq!(rec.oidc_iss.as_deref(), Some(fx.issuer.as_str()));
+
+        // callback replay / missing cookie -> 400
+        let replay = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/oidc/callback?code=c&state=x")
+                    .header("cookie", "__Host-ms_oidc_tx=consumed-or-bogus")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+        let no_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/oidc/callback?code=c&state=x")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_cookie.status(), StatusCode::BAD_REQUEST);
+
+        // back-channel logout: 200 terminates session, replay 400, size/type gates
+        let now = crate::session::now_secs();
+        let logout_tok = sign_es256_with_typ(
+            json!({
+                "iss": fx.issuer, "aud": "mediaservo-backend",
+                "iat": now, "exp": now + 300, "jti":"lj-1", "sid":"sid-9",
+                "events":{"http://schemas.openid.net/event/backchannel-logout":{}}
+            }),
+            "k1",
+            Some("logout+jwt"),
+        );
+        let bc_req = |body: String, ct: &str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/backchannel-logout")
+                .header("content-type", ct)
+                .body(Body::from(body))
+                .unwrap()
+        };
+        let resp = app
+            .clone()
+            .oneshot(bc_req(format!("logout_token={logout_tok}"), "application/x-www-form-urlencoded"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(fx.state.auth.sessions.get_valid(&jti).is_none(), "session must be terminated");
+        let replay = app
+            .clone()
+            .oneshot(bc_req(format!("logout_token={logout_tok}"), "application/x-www-form-urlencoded"))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+        let bad_ct = app
+            .clone()
+            .oneshot(bc_req("logout_token=x".into(), "application/json"))
+            .await
+            .unwrap();
+        assert_eq!(bad_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let too_big = app
+            .clone()
+            .oneshot(bc_req("x".repeat(9000), "application/x-www-form-urlencoded"))
+            .await
+            .unwrap();
+        assert_eq!(too_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // capabilities schema
+        let cap = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/auth/capabilities").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(cap.status(), StatusCode::OK);
+        let body = json_body(cap).await;
+        assert_eq!(body["schema_version"], 1);
+        assert_eq!(body["provider_id"], "keycloak-dev");
+        assert_eq!(body["auth_mode"], "oidc");
+        assert_eq!(body["health"], "reachable");
+        assert_eq!(body["source"], "live");
+        fx.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn oidc_logout_redirect_local_login_disabled_and_apikey_exchange_kept() {
+        let fx = fixture().await;
+        let app = login_router(fx.state.clone());
+
+        // unallowlisted post_logout_redirect_uri -> 400
+        let s1 = run_login_flow(&app, &fx.mock, &fx.issuer, "sid-1").await;
+        let c1 = fx.state.auth.keys.verify(&s1, TYP_SESSION).unwrap();
+        let bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/oidc/logout?post_logout_redirect_uri=https%3A%2F%2Fevil.example%2F")
+                    .header("cookie", format!("__Host-ms_session={s1}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        assert!(fx.state.auth.sessions.get_valid(&c1.jti.clone().unwrap()).is_none());
+
+        // successful RP logout redirect with id_token_hint + state + cookie clear
+        let s2 = run_login_flow(&app, &fx.mock, &fx.issuer, "sid-2").await;
+        let c2 = fx.state.auth.keys.verify(&s2, TYP_SESSION).unwrap();
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/oidc/logout")
+                    .header("cookie", format!("__Host-ms_session={s2}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::SEE_OTHER);
+        let loc = header_text(&ok, "location").unwrap();
+        assert!(loc.starts_with(&format!("{}/realms/msrtc/logout?", fx.base)), "{loc}");
+        assert!(loc.contains("id_token_hint="), "{loc}");
+        assert!(loc.contains("state="), "{loc}");
+        assert!(all_set_cookie(&ok).contains("Max-Age=0"));
+        assert!(fx.state.auth.sessions.get_valid(&c2.jti.clone().unwrap()).is_none());
+
+        // local password login disabled in OIDC mode
+        let login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"username":"admin","password":"admin123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::FORBIDDEN);
+        let lb = json_body(login).await;
+        assert!(lb["error"].as_str().unwrap().contains("disabled in oidc mode"), "{lb}");
+
+        // API-key exchange remains available in OIDC mode
+        let secret = fx.state.api_registry.register("okey", "admin", &[], None).unwrap();
+        let ex = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/exchange")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({"key_id":"okey","secret":secret})).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ex.status(), StatusCode::OK);
+        let eb = json_body(ex).await;
+        assert!(eb["token"].as_str().is_some_and(|t| !t.is_empty()), "{eb}");
+        fx.handle.abort();
+    }
+}
