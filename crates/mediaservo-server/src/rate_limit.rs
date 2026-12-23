@@ -97,15 +97,12 @@ impl RateLimiter {
         if let Some(limited) = take_bucket(&mut inner, &ipk, now, 10.0, 0.01) {
             return Err(limited);
         }
-        for key in [&acctk] {
-            if let Some(st) = inner.logins.get(key) {
-                if let Some(until) = st.locked_until {
-                    if until > now {
-                        let retry = until.duration_since(now).as_secs().max(1);
-                        return Err(Limited { retry_after_secs: retry });
-                    }
-                }
-            }
+        if let Some(st) = inner.logins.get(&acctk)
+            && let Some(until) = st.locked_until
+            && until > now
+        {
+            let retry = until.duration_since(now).as_secs().max(1);
+            return Err(Limited { retry_after_secs: retry });
         }
         Ok(())
     }

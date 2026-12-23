@@ -445,7 +445,7 @@ async fn gateway_old_child_protocol_below5_no_v5_downstream() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streamer_on_demand_idle_zero_rtp_keeps_pc() {
-    let _ = init_tracing();
+    init_tracing();
     let mut h = push_on_demand("host-streamer-idle").await;
     let (pull, _frames) = {
         let (mut p, _e, cfg) = pull_connect(&h.cfg.room).await;
@@ -472,7 +472,7 @@ async fn streamer_on_demand_idle_zero_rtp_keeps_pc() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streamer_on_demand_pull_resumes_first_frame() {
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("host-streamer-resume").await;
     let t0 = std::time::Instant::now();
     let (mut p, _e, cfg) = pull_connect(&h.cfg.room).await;
@@ -501,7 +501,7 @@ async fn streamer_on_demand_pull_resumes_first_frame() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streamer_on_demand_grace_stops_and_rejoin_no_recreate() {
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("host-streamer-grace").await;
     let original = h.producer_id.clone();
     let (mut p1, _e, cfg) = pull_connect(&h.cfg.room).await;
@@ -528,7 +528,7 @@ async fn streamer_on_demand_grace_stops_and_rejoin_no_recreate() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streamer_always_mode_regression() {
-    let _ = init_tracing();
+    init_tracing();
     let mut h = push_always("host-streamer-always").await;
     let (stop, pump) = spawn_frame_pump(h.gate.clone(), 640, 360);
     let mut ok = false;
@@ -572,7 +572,7 @@ async fn config_push_publish_mode_restarts_and_reproduces() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn old_server_negotiated4_fallback_always_streaming() {
-    let _ = init_tracing();
+    init_tracing();
     // Minimal in-process v4 WS stub: PSK auth ack + RoomJoin -> RoomJoined protocol=4.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

@@ -142,10 +142,10 @@ impl OidcRuntime {
             .transactions
             .consume(tx_cookie_id, state, now)
             .map_err(|e| format!("oidc callback: {e}"))?;
-        if let Some(iss) = iss_param {
-            if normalize_issuer(iss)? != self.cfg.normalized_issuer() {
-                return Err("oidc callback: iss parameter mismatch (RFC 9207)".into());
-            }
+        if let Some(iss) = iss_param
+            && normalize_issuer(iss)? != self.cfg.normalized_issuer()
+        {
+            return Err("oidc callback: iss parameter mismatch (RFC 9207)".into());
         }
         let doc = self.discovery(now).await?;
         let secret = self

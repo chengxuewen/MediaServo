@@ -245,8 +245,7 @@ async fn keyframe_pending_always_and_second_consumer() {
 
 #[tokio::test]
 async fn floor_watchdog_dormant_exempt_and_rearm() {
-    let mut limits = FloorLimits::default();
-    limits.media_grace_secs = 0;
+    let limits = FloorLimits { media_grace_secs: 0, ..Default::default() };
     let mut room = FloorRoom::new("r", FloorMode::Hybrid, limits);
     let grant = FloorEvent::Request { peer: "peer1".into(), priority: 0, preempt: false };
     room.apply(grant);

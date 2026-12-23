@@ -250,7 +250,7 @@ fn restart_recovers_sealed_tmp_into_readable_mcap() {
             "{}.recovered.1.mcap",
             self_tmp.file_name().unwrap().to_string_lossy().trim_end_matches(".mcap.tmp")
         ));
-        verify_or_find_recovered(&out_dir, &self_tmp, alt)
+        verify_or_find_recovered(&out_dir, self_tmp, alt)
     };
     let msgs = read_all_messages(&recovered_path);
     assert!(!msgs.is_empty(), "recovered slice must carry readable messages: {}", recovered_path.display());

@@ -699,13 +699,15 @@ mod tests {
         let v1 = std::fs::read(&cfg_path).unwrap();
         let raw1 = file_hash(&v1);
         let static1 = mediaservo_host::config_core::static_config_hash_bytes(&v1).unwrap();
-        let mut led = mediaservo_host::config_core::Ledger::default();
-        led.running = Some(mediaservo_host::config_core::ledger::Running {
-            hash: static1.clone(),
-            at: "t".into(),
-            origin: "cli".into(),
-            actor: None,
-        });
+        let led = mediaservo_host::config_core::Ledger {
+            running: Some(mediaservo_host::config_core::ledger::Running {
+                hash: static1.clone(),
+                at: "t".into(),
+                origin: "cli".into(),
+                actor: None,
+            }),
+            ..Default::default()
+        };
         led.save(root).unwrap();
         let ledger_before = std::fs::read(mediaservo_host::config_core::Ledger::path(root)).unwrap();
         let state = ApplyState::new(Some(root));

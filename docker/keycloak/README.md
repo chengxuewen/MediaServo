@@ -13,7 +13,11 @@ these credentials or image settings to production.
 - Dev users: `admin` (ms-admin), `operator` (ms-operator, scope v1), `viewer`
   (ms-viewer, scope v1), `dispatcher` (ms-dispatcher), plus `noroles` (no `ms_roles`;
   used to prove fail-closed callback rejection). Password for the dev users:
-  `msrtc-dev-pass`.
+  `msrtc-dev-pass`. Users include email/first/last name and `requiredActions: []` so
+  Keycloak 26 does not force VERIFY_PROFILE after login.
+- Audience: client mapper `ms_api_audience` (`oidc-audience-mapper`, custom audience
+  `mediaservo-api`) adds the expected audience to access tokens; ID token aud stays
+  `mediaservo-backend`.
 - `ms_roles` is intentionally the preferred clean claim; Keycloak default built-in
   roles (`default-roles-msrtc`, `offline_access`, `uma_authorization`) are covered by
   the server config ignore-list in `scripts/e2e-oidc-dev.sh`.

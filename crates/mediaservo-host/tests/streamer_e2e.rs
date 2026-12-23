@@ -36,7 +36,6 @@ fn token(role: Role, node_id: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
 
 /// Isolated environment: the on-demand helper sets unique MEDIASERVO_FRAMEBUS_ROOT/PREFIX,
 /// so tests never delete global /tmp/iceoryx2 or /dev/shm/iox2_* residue.
-
 fn ws_url() -> String {
     std::env::var("SFU_E2E_WS_URL").unwrap_or_else(|_| {
         panic!(

@@ -34,7 +34,7 @@ async fn wait_active_streaming(h: &PushHarness, timeout: Duration) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_demand_active_idle_zero_rtp_positive_control() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let mut h = push_on_demand("e2e-zero-rtp").await;
     let (pull, _frames) = subscribe_pull(&h).await;
     let (stop, pump) = spawn_frame_pump(h.gate.clone(), 640, 360);
@@ -72,7 +72,7 @@ async fn on_demand_active_idle_zero_rtp_positive_control() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_demand_recovers_first_frame_idr_non_black() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("e2e-recover-nonblack").await;
     let t0 = std::time::Instant::now();
     let (pull, mut frames) = subscribe_pull(&h).await;
@@ -127,7 +127,7 @@ async fn on_demand_recovers_first_frame_idr_non_black() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_demand_three_cycles_no_pc_recreate() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("e2e-three-cycles").await;
     let original_pid = h.producer_id.clone();
     for cycle in 0..3 {
@@ -154,7 +154,7 @@ async fn on_demand_three_cycles_no_pc_recreate() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_demand_grace_period_and_cancel_race() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("e2e-grace-race").await;
     let (pull1, _f1) = subscribe_pull(&h).await;
     let (stop, pump) = spawn_frame_pump(h.gate.clone(), 640, 360);
@@ -175,7 +175,7 @@ async fn on_demand_grace_period_and_cancel_race() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_demand_retry_after_failed_recovers() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let hook = EnvGuard::set("ON_DEMAND_TEST_HOOK_FAIL_REQUEST_KEY_FRAME", "1");
     let h = push_on_demand("e2e-retry-failed").await;
     let (pull, _frames) = subscribe_pull(&h).await;
@@ -194,7 +194,7 @@ async fn on_demand_retry_after_failed_recovers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_demand_multiple_viewers_keep_streaming() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("e2e-multi-viewers").await;
     let (pull1, _f1) = subscribe_pull(&h).await;
     let (pull2, _f2) = subscribe_pull(&h).await;
@@ -217,7 +217,7 @@ async fn on_demand_multiple_viewers_keep_streaming() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn always_mode_continuous_rtp() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let mut h = push_always("e2e-always").await;
     let (stop, pump) = spawn_frame_pump(h.gate.clone(), 640, 360);
     let mut last = (0u64, 0u64);
@@ -241,7 +241,7 @@ async fn always_mode_continuous_rtp() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_hook_request_keyframe_failure_blocks_streaming_ack() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let _hook = EnvGuard::set("ON_DEMAND_TEST_HOOK_FAIL_REQUEST_KEY_FRAME", "1");
     let h = push_on_demand("e2e-hook-reqkf").await;
     let (pull, _frames) = subscribe_pull(&h).await;
@@ -258,7 +258,7 @@ async fn test_hook_request_keyframe_failure_blocks_streaming_ack() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_hook_idle_injected_rtp_detected() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let mut h = push_on_demand("e2e-hook-idle-inject").await;
     assert_eq!(h.gate.state(), PublishingState::Dormant);
     let sender = h.session.video_sender().expect("sender");
@@ -284,7 +284,7 @@ async fn test_hook_idle_injected_rtp_detected() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_hook_blocked_idr_no_streaming_ack() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let _hook = EnvGuard::set("ON_DEMAND_TEST_HOOK_BLOCK_IDR", "1");
     let h = push_on_demand("e2e-hook-block-idr").await;
     let (pull, _frames) = subscribe_pull(&h).await;
@@ -301,7 +301,7 @@ async fn test_hook_blocked_idr_no_streaming_ack() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_hook_dropped_first_keyframe_no_ack_until_next_idr() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let _hook = EnvGuard::set("ON_DEMAND_TEST_HOOK_DROP_FIRST_KEYFRAME", "1");
     let h = push_on_demand("e2e-hook-drop-first-kf").await;
     let (pull, _frames) = subscribe_pull(&h).await;
@@ -329,7 +329,7 @@ async fn test_hook_dropped_first_keyframe_no_ack_until_next_idr() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_hook_blocked_resume_keeps_retrying() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let _hook = EnvGuard::set("ON_DEMAND_TEST_HOOK_BLOCK_RESUME", "1");
     let h = push_on_demand("e2e-hook-block-resume").await;
     let (pull, _frames) = subscribe_pull(&h).await;

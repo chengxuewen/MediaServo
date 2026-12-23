@@ -1,7 +1,6 @@
 //! M1 auth-hardening integration tests: cookie/CSRF/session/logout/WS ticket,
 //! API-key revocation, password policy, last-admin protection, legacy query rejection.
 
-use axum::Router;
 use axum::body::Body;
 use http::{Method, Request, StatusCode};
 use mediaservo_server::accounts::AccountRegistry;

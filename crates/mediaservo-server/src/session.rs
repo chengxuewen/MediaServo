@@ -494,8 +494,10 @@ impl AuthRuntime {
     }
 
     pub fn for_test(secret: Option<&str>) -> Self {
-        let mut cfg = mediaservo_common::config::ServerConfig::default();
-        cfg.admin_jwt_secret = secret.map(str::to_string);
+        let cfg = mediaservo_common::config::ServerConfig {
+            admin_jwt_secret: secret.map(str::to_string),
+            ..Default::default()
+        };
         Self {
             keys: JwtKeySet::from_config(&cfg).unwrap_or_else(|_| {
                 JwtKeySet::with_keys_for_test("legacy-admin", "test-fallback-secret-32-bytes!!")
@@ -583,8 +585,6 @@ pub fn issue_session_token(
         aud: Some(JWT_AUD.to_string()),
         jti: Some(random_b64(18)),
         auth_version,
-    
-        ..Default::default()
     };
     let token = keys.sign(&claims)?;
     Ok((claims, token))

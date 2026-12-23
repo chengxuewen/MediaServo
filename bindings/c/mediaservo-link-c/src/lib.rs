@@ -302,7 +302,7 @@ pub extern "C" fn mediaservo_link_signal_connect(
         }
         let (url, room) = match (cstr(cfg_ref.url), cstr(cfg_ref.room)) {
             (Ok(Some(u)), Ok(Some(r))) if !u.is_empty() && !r.is_empty() => (u, r),
-            (Ok(None), _) | (Ok(Some(_)), _) if cstr(cfg_ref.url).ok().flatten().map_or(true, |s| s.is_empty()) => {
+            (Ok(None), _) | (Ok(Some(_)), _) if cstr(cfg_ref.url).ok().flatten().is_none_or(|s| s.is_empty()) => {
                 set_last_error("mediaservo_link_signal_connect: url required");
                 return MEDIASERVO_LINK_ERR_INVALID_ARG;
             }

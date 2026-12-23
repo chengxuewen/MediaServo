@@ -1073,23 +1073,16 @@ async fn e2e_sfu_data_domain() {
         })
         .unwrap();
         ws.send(WsMsg::Text(produce_data)).await.unwrap();
-        let data_producer_id =
-            match tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap()
-            {
-                resp => {
-                    match serde_json::from_str::<SignalingMessage>(resp.to_text().unwrap()).unwrap()
-                    {
-                        SignalingMessage::DataProducerCreated { data_producer_id, .. } => {
-                            data_producer_id
-                        }
-                        other => panic!("vehicle produce_data must be allowed, got: {other:?}"),
-                    }
-                }
-            };
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let data_producer_id = match serde_json::from_str::<SignalingMessage>(resp.to_text().unwrap()).unwrap()
+        {
+            SignalingMessage::DataProducerCreated { data_producer_id, .. } => data_producer_id,
+            other => panic!("vehicle produce_data must be allowed, got: {other:?}"),
+        };
         (ws, data_producer_id)
     });
     let (host_ws, data_producer_id) = host_handle.await.unwrap();

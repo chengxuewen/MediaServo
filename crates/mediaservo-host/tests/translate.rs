@@ -74,8 +74,8 @@ fn to_oxfile_in_dir_appends_config_and_token_paths() {
     let cfg = "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"s0\"\n";
     let rendered = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
     let ox = &rendered.text;
-    // absolute paths + per-source token file — now quoted (host-path-space-safety ruling 4)
     let abs = std::path::absolute(dir.path()).unwrap();
+    // absolute paths + per-source token file — now quoted (host-path-space-safety ruling 4)
     assert!(ox.contains("etc/host.yaml") && ox.contains("--config"));
     assert!(ox.contains("etc/link/cam0.token"));
     // the renderer reports the same token set structurally (ruling 3)
@@ -87,7 +87,7 @@ fn to_oxfile_in_dir_appends_config_and_token_paths() {
         "gateway immediately after --stream"
     );
     assert!(
-        ox.contains(&format!("etc/link/s0-stream.token")),
+        ox.contains("etc/link/s0-stream.token"),
         "stream token name = <stream>-stream.token (C40)"
     );
     assert!(ox.contains("--config"), "the streamer line should carry --config");
@@ -157,7 +157,6 @@ fn to_oxfile_in_dir_recorder_appends_config_and_token_paths() {
     let cfg = "sources:\n  - id: \"cam0\"\nrecord:\n  enabled: true\n";
     let rendered = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
     let ox = &rendered.text;
-    let abs = std::path::absolute(dir.path()).unwrap();
     assert!(ox.contains("host-recorder") && ox.contains("--config"));
     assert!(ox.contains("etc/host.yaml") && ox.contains("--config"));
     assert!(
@@ -310,7 +309,6 @@ fn to_oxfile_in_dir_passes_config_to_host_agent() {
     let cfg = "sources:\n  - id: \"cam0\"\n";
     let rendered = mediaservo_host::translate::to_oxfile_in_dir(cfg, dir.path()).unwrap();
     let ox = &rendered.text;
-    let abs = std::path::absolute(dir.path()).unwrap();
     assert!(
         ox.contains("host-agent") && ox.contains("--config"),
         "the agent command should carry --config, got:\n{ox}"

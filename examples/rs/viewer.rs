@@ -457,16 +457,8 @@ impl eframe::App for App {
                             ui.separator();
 
                             ui.label("Format Convert");
-                            for (label, cb) in [(
-                                "I420 → NV12 → I420",
-                                Box::new(|i: &I420Buffer| i420_nv12_roundtrip(i))
-                                    as Box<dyn Fn(&I420Buffer) -> I420Buffer>,
-                            )]
-                            .iter()
-                            {
-                                if ui.button(*label).clicked() {
-                                    self.apply_single(label, |i| cb(i));
-                                }
+                            if ui.button("I420 → NV12 → I420").clicked() {
+                                self.apply_single("I420 → NV12 → I420", i420_nv12_roundtrip);
                             }
                             ui.separator();
 

@@ -7,7 +7,7 @@ mod support;
 use std::time::Duration;
 
 use mediaservo_field::{
-    FrameSubmit, PublishMode, PublishingState, PullSession, PushConfig, PushSession, SessionEvent,
+    FrameSubmit, PublishMode, PublishingState, PullSession, PushSession, SessionEvent,
 };
 use support::*;
 
@@ -27,7 +27,7 @@ async fn consume_producer(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn publish_mode_default_before_publish() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let cfg = direct_cfg(ws_url(), unique_room("gate-default"));
     let (mut session, _events) = PushSession::connect(cfg).await.expect("connect");
     assert_eq!(session.publish_mode(), PublishMode::Always);
@@ -43,7 +43,7 @@ async fn publish_mode_default_before_publish() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn set_publish_mode_after_publish_invalid_state() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let mut h = push_always("gate-after-publish").await;
     let err = h.session.set_publish_mode(PublishMode::OnDemand).unwrap_err();
     assert!(matches!(err, mediaservo_field::FieldError::InvalidState(_)), "got {err:?}");
@@ -54,7 +54,7 @@ async fn set_publish_mode_after_publish_invalid_state() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn publish_gate_starts_dormant_on_demand() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("gate-dormant").await;
     assert_eq!(h.gate.state(), PublishingState::Dormant);
     assert!(!h.gate.is_active());
@@ -66,7 +66,7 @@ async fn publish_gate_starts_dormant_on_demand() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn publish_gate_submit_skipped_while_dormant() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("gate-submit").await;
     let frame = gradient_i420(640, 360, 0);
     let r = h.gate.submit_video_i420(&frame, 640, 360, None).await.expect("submit");
@@ -89,7 +89,7 @@ async fn publish_gate_submit_skipped_while_dormant() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn publish_gate_activation_timeout_marks_failed() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let _hook = EnvGuard::set("ON_DEMAND_TEST_HOOK_BLOCK_IDR", "1");
     let h = push_on_demand("gate-activation-timeout").await;
     let (pull, _frames) = consume_producer(&h).await;
@@ -107,7 +107,7 @@ async fn publish_gate_activation_timeout_marks_failed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_hook_missing_stats_blocks_streaming_ack() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let hook = EnvGuard::set("ON_DEMAND_TEST_HOOK_MISSING_STATS", "1");
     let h = push_on_demand("gate-missing-stats").await;
     let (pull, _frames) = consume_producer(&h).await;
@@ -131,7 +131,7 @@ async fn test_hook_missing_stats_blocks_streaming_ack() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_demand_start_video_frames_rejected() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let mut h = push_on_demand("gate-start-frames-rejected").await;
     let err = h.session.start_video_frames(&h.cfg).unwrap_err();
     assert!(
@@ -144,7 +144,7 @@ async fn on_demand_start_video_frames_rejected() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn publish_gate_failed_same_generation_retries_activation() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let hook = EnvGuard::set("ON_DEMAND_TEST_HOOK_FAIL_REQUEST_KEY_FRAME", "1");
     let h = push_on_demand("gate-failed-retry").await;
     let (pull, _frames) = consume_producer(&h).await;
@@ -170,7 +170,7 @@ async fn publish_gate_failed_same_generation_retries_activation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn publish_gate_dormant_ack_after_no_inflight_frame() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let h = push_on_demand("gate-dormant-ack").await;
     let (pull, _frames) = consume_producer(&h).await;
     let (stop, pump) = spawn_frame_pump(h.gate.clone(), 640, 360);
@@ -191,7 +191,7 @@ async fn publish_gate_dormant_ack_after_no_inflight_frame() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pull_session_auto_unique_peer_suffix() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let room = unique_room("gate-pull-peer");
     let (p1, _e1, _c1) = pull_connect(&room).await;
     let (p2, _e2, _c2) = pull_connect(&room).await;
@@ -214,7 +214,7 @@ async fn pull_session_auto_unique_peer_suffix() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn frame_metadata_and_pull_frame_timestamp() {
     let _g = TEST_LOCK.lock().await;
-    let _ = init_tracing();
+    init_tracing();
     let mut h = push_always("gate-frame-meta").await;
     h.session.start_video_frames(&h.cfg).expect("start frames");
     let (mut pull, mut pull_events, cfg) = pull_connect(&h.cfg.room).await;

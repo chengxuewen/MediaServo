@@ -17,13 +17,24 @@ ENVF="$LAB/oidc-dev.env"
 SERVER_PID=""
 
 cleanup() {
+    RC=$?
     if [ -n "$SERVER_PID" ]; then
         kill "$SERVER_PID" 2>/dev/null || true
         wait "$SERVER_PID" 2>/dev/null || true
     fi
+    if [ "$RC" != 0 ] && [ "${KEEP_OIDC_LAB:-0}" != 1 ] && [ -f "$LAB/server.log" ]; then
+        echo "-- server.log (oidc lines) --"
+        grep -i "oidc" "$LAB/server.log" | tail -15
+        echo "-- server.log (tail) --"
+        tail -8 "$LAB/server.log"
+    fi
     docker compose -p "$PROJECT" -f "$ROOT/docker-compose.yml" --env-file "$ENVF" \
         --profile oidc-dev down -v --remove-orphans >/dev/null 2>&1 || true
-    rm -rf "$LAB"
+    if [ "${KEEP_OIDC_LAB:-0}" != 1 ]; then
+        rm -rf "$LAB"
+    else
+        echo "lab kept at $LAB"
+    fi
 }
 trap cleanup EXIT
 
@@ -118,8 +129,17 @@ fi
 echo "== browser-style OIDC flow against real Keycloak =="
 python3 - "$WEB_PORT" "$OIDC_DEV_PORT" <<'PY'
 import http.client, json, re, sys, urllib.error, urllib.parse, urllib.request
-from http.cookiejar import CookieJar
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from html.parser import HTMLParser
+
+class LoopbackCookiePolicy(DefaultCookiePolicy):
+    # Keycloak marks its cookies Secure even on the dev http endpoint; browsers
+    # treat loopback as a secure context, Python's CookieJar does not.
+    def return_ok_secure(self, cookie, request):
+        host = (request.host or "").split(":")[0].strip("[]")
+        if cookie.secure and request.type == "http" and host in ("127.0.0.1", "localhost", "::1"):
+            return True
+        return super().return_ok_secure(cookie, request)
 
 WEB = int(sys.argv[1])
 KC = int(sys.argv[2])
@@ -131,7 +151,7 @@ class NoProxy(urllib.request.ProxyHandler):
         super().__init__({})
 
 def opener():
-    jar = CookieJar()
+    jar = CookieJar(policy=LoopbackCookiePolicy())
     op = urllib.request.build_opener(NoProxy(), urllib.request.HTTPCookieProcessor(jar))
     op.addheaders = [("User-Agent", "msrtc-oidc-e2e")]
     return op, jar
@@ -175,7 +195,12 @@ def login(username, password):
     try:
         resp2 = op.open(req, timeout=20)
     except urllib.error.HTTPError as e:
-        return e, jar, None
+        err_body = ""
+        try:
+            err_body = e.read().decode(errors="replace")
+        except Exception:
+            pass
+        return e, jar, err_body
     body = resp2.read().decode()
     return resp2, jar, body
 

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use jsonwebtoken::{DecodingKey, Validation};
+use jsonwebtoken::Validation;
 use serde_json::Value;
 
 use super::jwks::{JwksCache, JwkKey};
@@ -198,10 +198,6 @@ pub fn build_end_session_url(
         let sep = if end_session_endpoint.contains('?') { '&' } else { '?' };
         Ok(format!("{end_session_endpoint}{sep}{query}"))
     }
-}
-
-pub(crate) fn decoding_key_for_test(key: &JwkKey) -> Result<(DecodingKey, jsonwebtoken::Algorithm), String> {
-    key.decoding_key()
 }
 
 #[cfg(test)]

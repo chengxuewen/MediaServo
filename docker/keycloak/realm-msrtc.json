@@ -74,6 +74,19 @@
             "access.token.claim": "true",
             "userinfo.token.claim": "true"
           }
+        },
+        {
+          "name": "ms_api_audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "mediaservo-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "lightweight.claim": "false",
+            "introspection.token.claim": "false"
+          }
         }
       ]
     },
@@ -96,46 +109,90 @@
       "enabled": true,
       "emailVerified": true,
       "attributes": {
-        "ms_roles": ["ms-admin"]
+        "ms_roles": [
+          "ms-admin"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
-      ]
+        {
+          "type": "password",
+          "value": "msrtc-dev-pass",
+          "temporary": false
+        }
+      ],
+      "email": "admin@example.test",
+      "firstName": "Admin",
+      "lastName": "Dev",
+      "requiredActions": []
     },
     {
       "username": "operator",
       "enabled": true,
       "emailVerified": true,
       "attributes": {
-        "ms_roles": ["ms-operator"],
-        "ms_device_scope": ["v1"]
+        "ms_roles": [
+          "ms-operator"
+        ],
+        "ms_device_scope": [
+          "v1"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
-      ]
+        {
+          "type": "password",
+          "value": "msrtc-dev-pass",
+          "temporary": false
+        }
+      ],
+      "email": "operator@example.test",
+      "firstName": "Operator",
+      "lastName": "Dev",
+      "requiredActions": []
     },
     {
       "username": "viewer",
       "enabled": true,
       "emailVerified": true,
       "attributes": {
-        "ms_roles": ["ms-viewer"],
-        "ms_device_scope": ["v1"]
+        "ms_roles": [
+          "ms-viewer"
+        ],
+        "ms_device_scope": [
+          "v1"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
-      ]
+        {
+          "type": "password",
+          "value": "msrtc-dev-pass",
+          "temporary": false
+        }
+      ],
+      "email": "viewer@example.test",
+      "firstName": "Viewer",
+      "lastName": "Dev",
+      "requiredActions": []
     },
     {
       "username": "dispatcher",
       "enabled": true,
       "emailVerified": true,
       "attributes": {
-        "ms_roles": ["ms-dispatcher"]
+        "ms_roles": [
+          "ms-dispatcher"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
-      ]
+        {
+          "type": "password",
+          "value": "msrtc-dev-pass",
+          "temporary": false
+        }
+      ],
+      "email": "dispatcher@example.test",
+      "firstName": "Dispatcher",
+      "lastName": "Dev",
+      "requiredActions": []
     },
     {
       "username": "noroles",
@@ -143,15 +200,25 @@
       "emailVerified": true,
       "attributes": {},
       "credentials": [
-        { "type": "password", "value": "msrtc-dev-pass", "temporary": false }
-      ]
+        {
+          "type": "password",
+          "value": "msrtc-dev-pass",
+          "temporary": false
+        }
+      ],
+      "email": "noroles@example.test",
+      "firstName": "Noroles",
+      "lastName": "Dev",
+      "requiredActions": []
     },
     {
       "username": "service-account-mediaservo-device",
       "enabled": true,
       "serviceAccountClientId": "mediaservo-device",
       "attributes": {
-        "ms_roles": ["ms-viewer"]
+        "ms_roles": [
+          "ms-viewer"
+        ]
       }
     }
   ]

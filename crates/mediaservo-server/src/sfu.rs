@@ -2235,6 +2235,7 @@ mod imp {
 
         // Not `#[test]`: this mutates process-global `MEDIASERVO_SFU_ANNOUNCED_IP`, and the parallel
         // suite has many SfuManager constructions that read it. Enabling it needs a serial guard first.
+        #[allow(dead_code)]
         fn announced_ips_prefers_env_and_falls_back() {
             // env priority (the host IP scenario)
             // SAFETY: set/restored serially inside the test; no concurrent readers
@@ -2401,7 +2402,7 @@ mod imp {
                 .expect("data consumer")
                 .data_consumer_id;
 
-            let closed = sfu.remove_producers_by_ids(&[dp.clone()]);
+            let closed = sfu.remove_producers_by_ids(std::slice::from_ref(&dp));
             assert!(
                 closed.iter().any(|(_, id, kind)| id == &dp && *kind == protocol::MediaKind::Data),
                 "the dp must be reaped by id and kind=Data (the old version only iterated media = the cockpit-leak root cause)"
@@ -2454,7 +2455,7 @@ mod imp {
 
             // on_message: worker -> Rust callback (proof of message delivery)
             let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
-            consumer.on_message(move |msg: &WebRtcMessage<'_>| {
+            let _ = consumer.on_message(move |msg: &WebRtcMessage<'_>| {
                 if let WebRtcMessage::String(payload) = msg {
                     let _ = tx.send(payload.to_vec());
                 }

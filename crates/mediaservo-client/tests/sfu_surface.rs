@@ -82,6 +82,7 @@ fn transport_created(id: &str) -> SignalingMessage {
 
 /// Start the mock server: after handshake (JWT subprotocol -> RoomJoin -> RoomJoined{protocol}) it enters the
 /// scripted reply loop; uplink messages are relayed through an observation channel back to the test asserts. The ws is held by a background task until the test ends.
+#[allow(clippy::result_large_err)]
 async fn pair(
     protocol: Option<u32>,
     mode: Mode,

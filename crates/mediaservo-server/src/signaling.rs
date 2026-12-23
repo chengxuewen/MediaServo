@@ -606,18 +606,17 @@ async fn ws_handler(
                             let jti = claims.jti.clone();
                             if let Some(jti) = jti.as_deref()
                                 && let Some(rec) = runtime.sessions.get_valid(jti)
+                                && let Some(role) = CockpitRole::parse(&rec.role)
                             {
-                                if let Some(role) = CockpitRole::parse(&rec.role) {
-                                    preauth = Some(WsPreauth {
-                                        identity: AccountIdentity {
-                                            username: rec.sub.clone(),
-                                            role,
-                                            vehicles: rec.vehicles.clone().unwrap_or_default(),
-                                        },
-                                        jti: Some(jti.to_string()),
-                                    });
-                                    jwt_token = None;
-                                }
+                                preauth = Some(WsPreauth {
+                                    identity: AccountIdentity {
+                                        username: rec.sub.clone(),
+                                        role,
+                                        vehicles: rec.vehicles.clone().unwrap_or_default(),
+                                    },
+                                    jti: Some(jti.to_string()),
+                                });
+                                jwt_token = None;
                             }
                         }
                         Err(e) => {
@@ -1454,8 +1453,8 @@ async fn handle_socket(
                                 .await;
                             return;
                         };
-                        match server.device_registry.entry_of(&did) {
-                            entry => {
+                        let entry = server.device_registry.entry_of(&did);
+                        {
                                 let mut nonce = [0u8; 32];
                                 {
                                     use rand_core::RngCore as _;
@@ -1501,7 +1500,6 @@ async fn handle_socket(
                                     enroll_token,
                                 });
                                 continue;
-                            }
                         }
                     }
                     // Account JWT (or WS ticket) already carries an account identity.

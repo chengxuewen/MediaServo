@@ -44,12 +44,11 @@ pub fn default_instance_dir() -> PathBuf {
     if Path::new(".server/etc/server.yaml").exists() {
         return PathBuf::from(".server");
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(root) = exe.parent().and_then(|p| p.parent())
-            && root.join("etc/server.yaml").exists()
-        {
-            return root.to_path_buf();
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(root) = exe.parent().and_then(|p| p.parent())
+        && root.join("etc/server.yaml").exists()
+    {
+        return root.to_path_buf();
     }
     PathBuf::from(".")
 }
@@ -166,7 +165,7 @@ fn cmd_bootstrap(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
 
 fn cmd_migrate_devices(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
     let mut dry_run = false;
-    while let Some(a) = args.next() {
+    for a in &mut *args {
         match a.as_str() {
             "--dry-run" => dry_run = true,
             other => {
@@ -265,11 +264,11 @@ fn cmd_migrate_devices(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i3
     // Rewrite devices.yaml: drop the legacy hash key, mark awaiting (no key until re-enroll).
     if let Some(devices) = doc.get_mut("devices").and_then(|d| d.as_mapping_mut()) {
         for id in &legacy_ids {
-            if let Some(entry) = devices.get_mut(serde_yaml::Value::String(id.clone())) {
-                if let Some(map) = entry.as_mapping_mut() {
-                    map.remove(serde_yaml::Value::String("secret_hash".into())); // gate-no-psk-allow: D1.3 legacy migration error handling
-                    map.insert(serde_yaml::Value::String("status".into()), serde_yaml::Value::String("awaiting".into()));
-                }
+            if let Some(entry) = devices.get_mut(serde_yaml::Value::String(id.clone()))
+                && let Some(map) = entry.as_mapping_mut()
+            {
+                map.remove(serde_yaml::Value::String("secret_hash".into())); // gate-no-psk-allow: D1.3 legacy migration error handling
+                map.insert(serde_yaml::Value::String("status".into()), serde_yaml::Value::String("awaiting".into()));
             }
         }
     }

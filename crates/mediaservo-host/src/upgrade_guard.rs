@@ -1029,7 +1029,7 @@ mod tests {
         let _ = th.join();
         let _ = std::fs::remove_dir_all(&t);
         assert!(rep.ok, "{rep:?}");
-        assert!(rep.acceptance == false && rep.smoke, "short window labeled smoke: {rep:?}");
+        assert!(!rep.acceptance && rep.smoke, "short window labeled smoke: {rep:?}");
         assert_eq!(rep.seconds, 1);
     }
 

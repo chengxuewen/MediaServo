@@ -241,7 +241,7 @@ async fn probe_idle_zero_rtp_keeps_pc_and_producer() {
     let (b1, p1) = query_producer_stats(&push, &mut push_events, &producer_id).await;
     let idle_deadline = Instant::now() + Duration::from_secs(idle_secs);
     while Instant::now() < idle_deadline {
-        tokio::time::sleep(Duration::from_secs(1.min(idle_secs.max(1)))).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let pc_now = push.peer_connection().expect("PC must stay alive during idle");
         assert_eq!(pc_now.track_count(), 1, "video track must remain");
         let (b2, p2) = query_producer_stats(&push, &mut push_events, &producer_id).await;

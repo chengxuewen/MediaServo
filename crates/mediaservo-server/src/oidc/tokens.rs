@@ -191,6 +191,7 @@ pub(crate) fn verify_token_with_key(
     Ok(claims)
 }
 
+#[allow(clippy::too_many_arguments)] // internal verifier: all inputs are already validated config/token context
 async fn verify_single_async(
     cfg: &OidcConfig,
     cache: &JwksCache,

@@ -78,7 +78,7 @@ fn extract_query_token(req: &axum::http::Request<Body>) -> Option<String> {
 
 /// Authenticate a request via Cookie or Bearer (and explicit legacy query-token compat).
 /// Enforces CSRF + Origin/Fetch-Metadata on cookie mutations and live revocation checks.
-pub fn authenticate_request(
+pub(crate) fn authenticate_request(
     req: &axum::http::Request<Body>,
     state: &AdminState,
 ) -> Result<AuthPrincipal, (StatusCode, Json<ErrorResponse>)> {
@@ -115,7 +115,7 @@ pub fn authenticate_request(
             let legacy_ok = runtime.legacy_compat_tokens
                 && !used_cookie
                 && state.admin_jwt_secret.as_deref().is_some_and(|s| {
-                    JwtAuth::new(s).verify(&token).map(|c| c).is_ok()
+                    JwtAuth::new(s).verify(&token).is_ok()
                 });
             if legacy_ok {
                 JwtAuth::new(state.admin_jwt_secret.as_deref().unwrap_or(""))

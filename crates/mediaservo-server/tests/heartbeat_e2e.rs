@@ -1,13 +1,12 @@
 //! a1 heartbeat / pre-auth timeout (S0.5-B2) integration verification: an in-process server + a raw WS client.
 //! All parameters go through SignalingServer pub-field overrides (1s scale); the budget-decision matrix is pinned in the signaling.rs unit tests.
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use mediaservo_common::protocol::SignalingMessage;
 use mediaservo_server::signaling::{SignalingServer, signaling_router};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 #[path = "support/mod.rs"]
 mod support;
-use support::*;
 
 async fn spawn_server(ping_secs: u64, psk_wait: u64, join_wait: u64) -> String {
     #[cfg(feature = "sfu-mediasoup")]

@@ -233,10 +233,6 @@ pub fn admin_router(state: AdminState) -> Router {
 // -- Login (G3 account system) ---------------------------------------------------------------
 // Separate router: the login endpoint itself cannot be intercepted by the auth middleware (it is the credential issuer).
 
-/// Login rate limiting (I3 review): 2 req/s refill bucket + 5 burst -- brute-force mitigation.
-const LOGIN_RATE_PER_SEC: u64 = 2;
-const LOGIN_RATE_BURST: u32 = 5;
-
 #[derive(Debug, Deserialize)]
 pub struct LoginRequest {
     pub username: String,
@@ -369,10 +365,8 @@ async fn login(
             .into_response();
         }
     };
-    if migrated {
-        if let Err(e) = state.accounts.save(&state.accounts_path) {
-            tracing::error!("lazy argon2 migration save failed: {e}");
-        }
+    if migrated && let Err(e) = state.accounts.save(&state.accounts_path) {
+        tracing::error!("lazy argon2 migration save failed: {e}");
     }
     state.auth.rate_limiter.record_login(&req.username, true, now);
     if let Some(secret) = state.admin_jwt_secret.as_deref() {
@@ -807,7 +801,7 @@ async fn reset_device_key(
             )
             .ok()
         })
-        .map(|v| {
+        .inspect(|v| {
             if let Some(enr) = state.signaling.enrollment.as_ref() {
                 let _ = enr.save(state.signaling.enrollment_path.as_ref());
                 if let Some(t) = v.first() {
@@ -817,7 +811,6 @@ async fn reset_device_key(
                     });
                 }
             }
-            v
         });
     let (token_plain, prefix, expires_at) = match token.as_ref().and_then(|v| v.first()) {
         Some(t) => (Some(t.token.clone()), Some(t.prefix.clone()), Some(t.expires_at)),
@@ -1281,7 +1274,7 @@ async fn audit_list(
         let (page, verification) = crate::audit::persisted_query(limit, offset, q.kind.as_deref());
         let events: Vec<serde_json::Value> = page
             .into_iter()
-            .map(|mut v| {
+            .map(|v| {
                 let ts = v.get("ts").cloned().unwrap_or(serde_json::Value::Null);
                 let seq = v.get("seq").cloned().unwrap_or(serde_json::Value::Null);
                 let mut ev = v.get("event").cloned().unwrap_or(serde_json::Value::Null);
@@ -1956,6 +1949,7 @@ fn dispatcher_allowed(method: &axum::http::Method, path: &str) -> bool {
 }
 
 /// Admin API all-route auth middleware: Cookie/Bearer + CSRF/Origin + live revocation + RBAC.
+#[allow(clippy::result_large_err)] // axum middleware signature: Err must be the response value
 async fn auth_middleware(
     State(state): State<AdminState>,
     mut req: axum::extract::Request,
@@ -4218,8 +4212,10 @@ mod oidc_handler_tests {
     }
 
     fn oidc_state(mut state: AdminState, rt: Arc<OidcRuntime>) -> AdminState {
-        let mut cfg = mediaservo_common::config::ServerConfig::default();
-        cfg.admin_jwt_secret = Some("test-admin-secret-32-byte-min".into());
+        let cfg = mediaservo_common::config::ServerConfig {
+            admin_jwt_secret: Some("test-admin-secret-32-byte-min".into()),
+            ..Default::default()
+        };
         let mut auth = AuthRuntime::from_config(&cfg, None).unwrap();
         auth.cookie_secure = true;
         auth.legacy_compat_tokens = false;
@@ -4686,6 +4682,47 @@ backchannel_logout: {{ supported: true, uri: "/api/auth/backchannel-logout" }}
             .unwrap();
         assert_eq!(bg.status(), StatusCode::OK);
         assert_eq!(json_body(bg).await["break_glass"], true);
+    }
+
+    #[tokio::test]
+    async fn oidc_local_audit_is_source_of_truth_without_proxy() {
+        crate::audit::clear_recent();
+        let fx = fixture().await;
+        let app = login_router(fx.state.clone());
+        let _session = run_login_flow(&app, &fx.mock, &fx.issuer, "sid-audit").await;
+        // Forged back-channel logout: local failure audit + no session termination.
+        let bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/backchannel-logout")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from("logout_token=not-a-jwt"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        let events = crate::audit::recent();
+        let success = events.iter().find(|e| {
+            matches!(
+                e,
+                crate::audit::AuditEvent::AuthSuccess { peer_id, .. } if peer_id == "u-1"
+            )
+        });
+        let success = success.expect("OIDC callback local auth_success audit");
+        let json = serde_json::to_string(success).unwrap();
+        assert!(!json.contains("eyJ"), "audit event must not contain JWTs: {json}");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                crate::audit::AuditEvent::AuthFailure { peer_id, reason }
+                    if peer_id == "oidc-backchannel" && reason.contains("invalid logout token")
+            )),
+            "forged back-channel failure must be audited locally: {events:?}"
+        );
+        fx.handle.abort();
     }
 }
 

@@ -177,7 +177,7 @@ fn show_image(
     rgb: &[u8],
     size: [usize; 2],
 ) {
-    let rgba: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
     let img = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
     if let Some(t) = tex.as_mut() {
         t.set(img, egui::TextureOptions::LINEAR);

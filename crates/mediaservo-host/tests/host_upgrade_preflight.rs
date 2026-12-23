@@ -684,7 +684,7 @@ fn stop_disable_autostart_and_startup_pure_registration() {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with(&mediaservo_common::brand::media_brand().unit_prefix))
+        .find(|n| n.starts_with(mediaservo_common::brand::media_brand().unit_prefix))
         .expect("startup on should create the unit file");
     let log = std::fs::read_to_string(t.path().join("fakebin.log")).unwrap_or_default();
     assert!(log.contains("enable"), "startup on should enable unit: {log}");

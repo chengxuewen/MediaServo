@@ -288,10 +288,7 @@ impl DeviceRegistry {
         for id in ids {
             let entry = inner.devices.get(&id);
             let meta = inner.meta.get(&id).cloned().unwrap_or_default();
-            let public_key = match entry {
-                Some(Entry::PublicKey { vk, .. }) => Some(format!("ed25519:{vk}")),
-                None => None,
-            };
+            let public_key = entry.map(|Entry::PublicKey { vk, .. }| format!("ed25519:{vk}"));
             map.insert(
                 id,
                 DeviceEntry {
@@ -396,10 +393,6 @@ impl DeviceRegistry {
                 }
             })
             .collect()
-    }
-
-    pub fn meta_of(&self, device_id: &str) -> Option<DeviceMeta> {
-        self.lock_read().meta.get(device_id).cloned()
     }
 
     pub fn status_of(&self, device_id: &str) -> String {

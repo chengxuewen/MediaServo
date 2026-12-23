@@ -278,7 +278,7 @@ async fn subscribe_all(ws: &mut Client, advertise: &[Value]) -> BTreeMap<u64, St
         })
         .collect();
     ws.send(Message::Text(
-        serde_json::json!({"op": "subscribe", "subscriptions": subs}).to_string().into(),
+        serde_json::json!({"op": "subscribe", "subscriptions": subs}).to_string(),
     ))
     .await
     .expect("send subscribe");
@@ -487,8 +487,7 @@ async fn server_bridge_slow_client_does_not_block_recording() {
         .expect("rooms channel");
     slow.send(Message::Text(
         serde_json::json!({"op":"subscribe","subscriptions":[{"id":1,"channelId":rooms_id}]})
-            .to_string()
-            .into(),
+            .to_string(),
     ))
     .await
     .unwrap();

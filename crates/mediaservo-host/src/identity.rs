@@ -137,12 +137,10 @@ pub fn rotate_signing_key(dir: &Path, backup_old: bool) -> Result<String, String
     let link = dir.join("etc").join("link");
     std::fs::create_dir_all(&link).map_err(|e| format!("mkdir {}: {e}", link.display()))?;
     let pem_path = link.join("signing.pem");
-    if pem_path.exists() {
-        if backup_old {
-            let bak = link.join("signing.pem.bak");
-            let old = std::fs::read(&pem_path).map_err(|e| e.to_string())?;
-            write_secret_file(&bak, &old)?;
-        }
+    if pem_path.exists() && backup_old {
+        let bak = link.join("signing.pem.bak");
+        let old = std::fs::read(&pem_path).map_err(|e| e.to_string())?;
+        write_secret_file(&bak, &old)?;
     }
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     use rand_core::RngCore;

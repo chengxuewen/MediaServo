@@ -323,9 +323,7 @@ fn server_diag_bad_bridge_config_keeps_recording_and_marks_failed() {
     let root = tmp.path();
     std::fs::create_dir_all(root.join("etc")).unwrap();
     let cfg_path = root.join("etc/server.yaml");
-    let cfg = format!(
-        "listen: {{host: 127.0.0.1, port: 19876}}\nroom_capacity: 10\nrate_limit: 100\ndiag:\n  enabled: true\n  out_dir: \"run/diag\"\n  slice_duration_secs: 1\n  slice_size_bytes: 1048576\n  quota_bytes: 16777216\n  floor_bytes: 1048576\n  retention_secs: 3600\n  lock_budget_bytes: 1048576\n  foxglove_bridge:\n    enabled: true\n    bind_host: [1, 2]\n    port: 8765\n  runtime:\n    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 5\n    fsync_interval_secs: 1\n"
-    );
+    let cfg = "listen: {host: 127.0.0.1, port: 19876}\nroom_capacity: 10\nrate_limit: 100\ndiag:\n  enabled: true\n  out_dir: \"run/diag\"\n  slice_duration_secs: 1\n  slice_size_bytes: 1048576\n  quota_bytes: 16777216\n  floor_bytes: 1048576\n  retention_secs: 3600\n  lock_budget_bytes: 1048576\n  foxglove_bridge:\n    enabled: true\n    bind_host: [1, 2]\n    port: 8765\n  runtime:\n    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 5\n    fsync_interval_secs: 1\n".to_string();
     std::fs::write(&cfg_path, cfg).unwrap();
     let log_path = root.join("run/diag-bad-bridge.log");
     std::fs::create_dir_all(root.join("run")).unwrap();

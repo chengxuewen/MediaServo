@@ -293,7 +293,7 @@ impl DeviceLock {
         }
         let _ = file.set_len(0);
         let _ = file.seek(SeekFrom::Start(0));
-        let _ = write!(file, "{}\n", std::process::id());
+        let _ = writeln!(file, "{}", std::process::id());
         let _ = file.flush();
         Ok(Self { _file: file, degraded: false })
     }

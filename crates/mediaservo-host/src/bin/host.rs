@@ -1676,7 +1676,7 @@ fn cmd_stop(args: &mut impl Iterator<Item = String>) -> i32 {
     let mut disable_autostart = false;
     let mut positional: Vec<String> = Vec::new();
     let mut want_help = false;
-    while let Some(a) = args.next() {
+    for a in args.by_ref() {
         match a.as_str() {
             "-h" | "--help" => want_help = true,
             "--disable-autostart" => disable_autostart = true,
@@ -6496,7 +6496,7 @@ fn cmd_identity(args: &mut dyn Iterator<Item = String>) -> i32 {
                 return 2;
             };
             let mut backup = false;
-            while let Some(a) = args.next() {
+            for a in &mut *args {
                 match a.as_str() {
                     "--backup" => backup = true,
                     other => {
@@ -6651,8 +6651,7 @@ fn cmd_enroll(args: &mut dyn Iterator<Item = String>) -> i32 {
         }
     };
     let result = rt.block_on(async move {
-        let mut retry = mediaservo_link::RetryConfig::default();
-        retry.max_retries = 1;
+        let retry = mediaservo_link::RetryConfig { max_retries: 1, ..Default::default() };
         let client = mediaservo_link::SignalClient::new(&url, &room, mediaservo_common::protocol::PeerRole::Host)
             .with_device_identity(ident)
             .with_enroll_token(Some(token))

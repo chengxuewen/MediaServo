@@ -61,6 +61,7 @@ impl SignalMonitor {
 ///
 /// Report content: the topology + data-flow + signaling snapshots + ts + config_version (E4 association).
 /// C15: a send failure is logged as warn, never dropped silently (periodic report, self-heals next cycle).
+#[allow(clippy::too_many_arguments)] // internal reporter wiring: each input is an independent snapshot/clock source
 pub fn spawn_status_reporter(
     host_toml: String,
     started: Instant,
@@ -349,6 +350,7 @@ pub fn sanitize_apply_error(instance_dir: &Path, raw: &str) -> String {
 }
 
 /// Aggregate the three snapshots -> the StatusReport signaling message (pure function, covered by the E3 unit tests).
+#[allow(clippy::too_many_arguments)] // pure aggregator of the three snapshots + config metadata
 fn build_status_report(
     room_id: &str,
     topology: &TopologySnapshot,

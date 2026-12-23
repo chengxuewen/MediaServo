@@ -7,7 +7,6 @@ use mediaservo_common::protocol::{PeerRole, SignalingMessage};
 use mediaservo_server::devices::DeviceRegistry;
 use mediaservo_server::signaling::{SignalingServer, signaling_router};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
@@ -34,7 +33,7 @@ fn sign(nonce_b64: &str, device_id: &str, room_id: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(signing_key().sign(&msg).to_bytes())
 }
 
-async fn spawn_server(allow_enroll: bool, hold_secs: u64) -> (String, SignalingServer) {
+async fn spawn_server(_allow_enroll: bool, hold_secs: u64) -> (String, SignalingServer) {
     #[cfg(feature = "sfu-mediasoup")]
     let server = {
         let sfu = Arc::new(

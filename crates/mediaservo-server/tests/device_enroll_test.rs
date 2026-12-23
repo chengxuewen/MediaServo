@@ -12,7 +12,6 @@ use mediaservo_common::protocol::{PeerRole, SignalingMessage};
 use mediaservo_server::devices::{DeviceRegistry, Entry};
 use mediaservo_server::signaling::{SignalingServer, signaling_router};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
@@ -64,7 +63,7 @@ async fn new_signaling() -> SignalingServer {
     SignalingServer::new(65536, None)
 }
 
-async fn spawn_server(reg: Arc<DeviceRegistry>, allow_enroll: bool) -> (String, SignalingServer) {
+async fn spawn_server(reg: Arc<DeviceRegistry>, _allow_enroll: bool) -> (String, SignalingServer) {
     let mut srv = new_signaling().await;
     let devices_path = format!("/tmp/ms-enroll-{}.yaml", uuid::Uuid::new_v4());
     srv.device_registry = reg;
@@ -103,7 +102,7 @@ async fn send_raw(ws: &mut Ws, raw: &str) {
     ws.send(WsMsg::Text(raw.into())).await.unwrap();
 }
 
-async fn join_pubkey(ws: &mut Ws, device: Option<&str>, secret: Option<&str>) {
+async fn join_pubkey(ws: &mut Ws, device: Option<&str>, _secret: Option<&str>) {
     send(
         ws,
         &SignalingMessage::RoomJoin {

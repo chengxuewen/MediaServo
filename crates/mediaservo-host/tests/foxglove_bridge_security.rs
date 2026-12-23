@@ -294,7 +294,7 @@ async fn slow_unreading_client_does_not_block_slices_or_healthy_client() {
         .map(|(i, ch)| serde_json::json!({"id": i + 1, "channelId": ch["id"]}))
         .collect();
     slow.send(Message::Text(
-        serde_json::json!({"op": "subscribe", "subscriptions": subs}).to_string().into(),
+        serde_json::json!({"op": "subscribe", "subscriptions": subs}).to_string(),
     ))
     .await
     .expect("subscribe slow");
@@ -344,8 +344,7 @@ async fn slow_unreading_client_does_not_block_slices_or_healthy_client() {
                 "op": "subscribe",
                 "subscriptions": [{"id": 1, "channelId": system_id}],
             })
-            .to_string()
-            .into(),
+            .to_string(),
         ))
         .await
         .expect("subscribe healthy");

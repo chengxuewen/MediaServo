@@ -249,7 +249,7 @@ impl AccountRegistry {
         let migrated = entry.password_hash.starts_with("sha256:");
         if migrated
             && let Ok(new_hash) = hash_password_argon2(password)
-            && let Some(mut e) = self.lock_write().accounts.get_mut(username)
+            && let Some(e) = self.lock_write().accounts.get_mut(username)
         {
             e.password_hash = new_hash;
         }

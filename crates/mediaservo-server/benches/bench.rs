@@ -13,8 +13,7 @@
 use std::time::{Duration, Instant};
 
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
-use mediaservo_server::monitor::{SharedMetrics, monitor_router};
-use mediaservo_server::signaling::SignalingServer;
+use mediaservo_server::monitor::SharedMetrics;
 
 // ── Benchmark runner (stdlib, no framework) ────────────────────────────────
 

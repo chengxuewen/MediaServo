@@ -413,7 +413,7 @@ fn hash_token(prefix: &str, secret: &str) -> String {
 }
 
 pub fn csv_escape(s: &str) -> String {
-    let mut v = s.replace('\r', "").replace('\n', "");
+    let mut v = s.replace(['\r', '\n'], "");
     if v.starts_with(['=', '+', '-', '@', '\t']) {
         v = format!("'{v}");
     }

@@ -1,4 +1,5 @@
 //! Phase 1b: SignalClient tests (local mock WS server).
+#![allow(clippy::result_large_err)]
 
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
@@ -387,6 +388,7 @@ async fn on_disconnect_fires_when_server_closes() {
 // constants and expectations share the server devices.rs::sig_vector anchor (pinned in batch 2), copied verbatim - never recomputed.
 
 const SIG_VECTOR_VK_B64: &str = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=";
+#[allow(dead_code)]
 const SIG_VECTOR_SIG_CAM0_B64: &str =
     "Gnz2kGCFH6igsOfv5QW0+8aRyu/lP5ytAa8fJA0CPYP3fIX5UsYr6uTjFjqOEEFBUB2scnDffIZ1WfP9O2ECCg==";
 

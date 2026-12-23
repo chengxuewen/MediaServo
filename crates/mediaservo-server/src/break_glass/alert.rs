@@ -303,6 +303,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn smtp_relay_receives_alert_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (rd, mut wr) = stream.into_split();
+            let mut r = tokio::io::BufReader::new(rd);
+            let mut line = String::new();
+            wr.write_all(b"220 mock ESMTP\r\n").await.unwrap();
+            let mut saw_from = false;
+            let mut saw_to = false;
+            loop {
+                line.clear();
+                if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let up = line.trim().to_ascii_uppercase();
+                if up.starts_with("EHLO") {
+                    wr.write_all(b"250-mock\r\n250 OK\r\n").await.unwrap();
+                } else if up.starts_with("MAIL FROM") {
+                    saw_from = true;
+                    wr.write_all(b"250 OK\r\n").await.unwrap();
+                } else if up.starts_with("RCPT TO") {
+                    saw_to = true;
+                    wr.write_all(b"250 OK\r\n").await.unwrap();
+                } else if up == "DATA" {
+                    wr.write_all(b"354 go\r\n").await.unwrap();
+                    let mut body = String::new();
+                    loop {
+                        line.clear();
+                        if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        body.push_str(&line);
+                        if line == ".\r\n" {
+                            break;
+                        }
+                    }
+                    wr.write_all(b"250 queued\r\n").await.unwrap();
+                    wr.flush().await.unwrap();
+                    return (saw_from, saw_to, body);
+                } else if up.starts_with("QUIT") {
+                    let _ = wr.write_all(b"221 bye\r\n").await;
+                    break;
+                } else {
+                    wr.write_all(b"250 OK\r\n").await.unwrap();
+                }
+            }
+            (saw_from, saw_to, String::new())
+        });
+        let cfg = AlertConfig {
+            smtp_addr: Some(addr.to_string()),
+            smtp_from: Some("msrtc@example.test".into()),
+            smtp_to: Some("oncall@example.test".into()),
+            ..Default::default()
+        };
+        let results = dispatch(&cfg, &payload(), 1).await;
+        assert_eq!(results.len(), 1);
+        assert!(results[0].1.is_ok(), "{results:?}");
+        let (saw_from, saw_to, body) = server.await.unwrap();
+        assert!(saw_from && saw_to);
+        assert!(body.contains("break_glass_login") && body.contains("username"), "{body}");
+    }
+
+    #[tokio::test]
     async fn syslog_udp_delivers_line() {
         let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = sock.local_addr().unwrap();

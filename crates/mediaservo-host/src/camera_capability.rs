@@ -51,10 +51,10 @@ pub fn total_memory_bytes() -> u64 {
         return 0;
     };
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
-                return kb * 1024;
-            }
+        if let Some(rest) = line.strip_prefix("MemTotal:")
+            && let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok())
+        {
+            return kb * 1024;
         }
     }
     0

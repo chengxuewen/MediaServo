@@ -194,7 +194,7 @@ pub fn gradient_i420(width: u32, height: u32, phase: u8) -> Vec<u8> {
             let v = ((x * 255 / w.max(1)) as u8)
                 .wrapping_add((y as u8).wrapping_mul(2))
                 .wrapping_add(phase);
-            data[y * w + x] = v.max(24).min(232);
+            data[y * w + x] = v.clamp(24, 232);
         }
     }
     for i in 0..cw * ch {

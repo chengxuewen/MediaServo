@@ -914,8 +914,7 @@ mod tests {
         // 4x2, stride == width*2 (compact YUYV), constant chroma — output
         // unaffected by libyuv's 2-row chroma averaging.
         let mut raw = vec![0u8; 16];
-        for (i, px) in raw.chunks_exact_mut(4).enumerate() {
-            let _ = i;
+        for px in raw.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[76, 84, 76, 255]); // Y U Y V per pixel pair
         }
         let out = convert_to_compact_i420(&raw, YUYV, 4, 2, 8).expect("converts");
@@ -961,8 +960,7 @@ mod tests {
     fn nv12_solid_color_block_converts_to_known_i420() {
         // 4x2, stride 4 (compact): Y 8 bytes, then interleaved UV 4 bytes.
         let mut raw = vec![76u8; 12];
-        for (i, px) in raw[8..].chunks_exact_mut(2).enumerate() {
-            let _ = i;
+        for px in raw[8..].as_chunks_mut::<2>().0 {
             px.copy_from_slice(&[84, 255]);
         }
         let out = convert_to_compact_i420(&raw, NV12, 4, 2, 4).expect("converts");

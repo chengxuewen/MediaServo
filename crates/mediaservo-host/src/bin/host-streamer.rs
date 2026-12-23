@@ -135,7 +135,7 @@ fn emit_on_demand_state(
         gate.demand_recv_ts_us(),
         gate.first_idr_ts_us(),
     );
-    eprintln!("{line}");
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{line}\n").as_bytes());
 }
 
 fn parse_args() -> Result<Args, String> {
