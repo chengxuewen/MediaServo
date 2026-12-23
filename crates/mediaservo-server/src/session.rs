@@ -454,6 +454,8 @@ pub struct AuthRuntime {
     pub allowed_origins: Vec<String>,
     /// Platform OIDC runtime (M4); `None` = local auth mode.
     pub oidc: Option<std::sync::Arc<crate::oidc::runtime::OidcRuntime>>,
+    /// Break-glass emergency access state (M4 / AU-D17).
+    pub break_glass: std::sync::Arc<crate::break_glass::BreakGlassRuntime>,
     /// Unit/integration-test compatibility only; production `from_config` sets false.
     pub legacy_compat_tokens: bool,
 }
@@ -470,6 +472,10 @@ impl AuthRuntime {
         let keys = JwtKeySet::from_config(cfg)?;
         let secure = cfg.tls.is_some()
             || std::env::var("MEDIASERVO_SECURE_COOKIES").as_deref() == Ok("1");
+        let bg_path = session_state_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.join("break_glass.json")));
+        let break_glass = std::sync::Arc::new(crate::break_glass::BreakGlassRuntime::load(bg_path)?);
         Ok(Self {
             keys,
             sessions: SessionStore::new(session_state_path),
@@ -482,6 +488,7 @@ impl AuthRuntime {
             trusted_proxies: cfg.auth.trusted_proxies.clone(),
             allowed_origins: cfg.auth.allowed_origins.clone(),
             oidc: None,
+            break_glass,
             legacy_compat_tokens: false,
         })
     }
@@ -503,6 +510,7 @@ impl AuthRuntime {
             trusted_proxies: Vec::new(),
             allowed_origins: Vec::new(),
             oidc: None,
+            break_glass: std::sync::Arc::new(crate::break_glass::BreakGlassRuntime::for_test()),
             legacy_compat_tokens: true,
         }
     }

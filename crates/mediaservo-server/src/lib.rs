@@ -12,6 +12,7 @@ pub mod admin_cli;
 pub mod apikeys;
 pub mod audit;
 pub mod auth_api;
+pub mod break_glass;
 pub mod config;
 pub mod config_loader;
 pub mod demand;

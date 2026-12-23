@@ -45,7 +45,7 @@ async fn make_state() -> AdminState {
         s.auth = Some(Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some(
             "m1-test-secret-32-bytes-minimum!",
         ))));
-        (s, None)
+        (s, None::<()>)
     };
     let (signaling, sfu) = signaling;
     let (event_tx, _) = broadcast::channel(256);

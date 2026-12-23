@@ -63,6 +63,8 @@ pub enum AccountRegError {
     WeakPassword(String),
     /// Refusing to delete/demote the last admin.
     LastAdmin,
+    /// Break-glass accounts are CLI-managed (emergency path), never edited through the web API.
+    BreakGlassProtected,
 }
 
 /// Admin list view (no password_hash -- the password hash never leaks).
@@ -284,6 +286,57 @@ impl AccountRegistry {
         self.lock_read().accounts.get(username).map(|e| e.auth_version)
     }
 
+    /// Whether the account is a dedicated break-glass emergency admin (AU-D17).
+    pub fn is_break_glass(&self, username: &str) -> bool {
+        self.lock_read().accounts.get(username).is_some_and(|e| e.break_glass)
+    }
+
+    /// Create a dedicated break-glass emergency admin account (CLI-only provisioning).
+    pub fn create_break_glass_account(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<(), AccountRegError> {
+        if username.is_empty() || username.len() > 64 {
+            return Err(AccountRegError::InvalidRole("username must be 1-64 chars".into()));
+        }
+        validate_password(password)?;
+        let hash = hash_password_argon2(password).map_err(AccountRegError::WeakPassword)?;
+        let mut inner = self.lock_write();
+        if inner.accounts.contains_key(username) {
+            return Err(AccountRegError::Duplicate);
+        }
+        inner.accounts.insert(
+            username.to_string(),
+            AccountEntry {
+                password_hash: hash,
+                role: CockpitRole::Admin,
+                vehicles: Vec::new(),
+                auth_version: 1,
+                break_glass: true,
+            },
+        );
+        Ok(())
+    }
+
+    /// Rotate the password of an existing break-glass account (CLI-only).
+    pub fn reset_break_glass_password(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<(), AccountRegError> {
+        validate_password(password)?;
+        let hash = hash_password_argon2(password).map_err(AccountRegError::WeakPassword)?;
+        let mut inner = self.lock_write();
+        let entry = inner.accounts.get_mut(username).ok_or(AccountRegError::Unknown)?;
+        if !entry.break_glass {
+            return Err(AccountRegError::BreakGlassProtected);
+        }
+        entry.password_hash = hash;
+        entry.auth_version = entry.auth_version.saturating_add(1);
+        Ok(())
+    }
+
     /// Snapshot of one account's identity (for live session checks / role refresh).
     pub fn lookup_identity(&self, username: &str) -> Option<AccountIdentity> {
         self.lock_read().accounts.get(username).map(|e| AccountIdentity {
@@ -440,6 +493,9 @@ impl AccountRegistry {
             None => None,
         };
         let mut inner = self.lock_write();
+        if inner.accounts.get(username).is_some_and(|e| e.break_glass) {
+            return Err(AccountRegError::BreakGlassProtected);
+        }
         let admin_count = inner.accounts.values().filter(|e| e.role == CockpitRole::Admin).count();
         let is_admin = inner.accounts.get(username).map(|e| e.role == CockpitRole::Admin).unwrap_or(false);
         if is_admin
@@ -472,6 +528,9 @@ impl AccountRegistry {
     /// Delete account (last-admin protection).
     pub fn delete_account(&self, username: &str) -> Result<(), AccountRegError> {
         let mut inner = self.lock_write();
+        if inner.accounts.get(username).is_some_and(|e| e.break_glass) {
+            return Err(AccountRegError::BreakGlassProtected);
+        }
         let admin_count = inner.accounts.values().filter(|e| e.role == CockpitRole::Admin).count();
         let is_admin = inner.accounts.get(username).map(|e| e.role == CockpitRole::Admin).unwrap_or(false);
         if is_admin && admin_count <= 1 {

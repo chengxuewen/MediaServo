@@ -724,6 +724,170 @@ pub async fn backchannel_logout_handler(
     res
 }
 
+/// POST /api/auth/break-glass -- dedicated emergency admin path (M4 / AU-D17 / F5).
+///
+/// Only accounts marked `break_glass: true` are eligible; ordinary local admins are
+/// always rejected (including in OIDC mode). Carriers: one-time browser credential,
+/// short-lived one-time CLI token, or env token with explicit expiry. Independent rate
+/// limit bucket, mandatory reason, audit + out-of-band alert.
+#[derive(Debug, serde::Deserialize)]
+pub struct BreakGlassRequest {
+    pub username: String,
+    pub reason: String,
+    #[serde(default)]
+    pub carrier: Option<String>,
+    pub secret: String,
+}
+
+fn break_glass_error(status: StatusCode, msg: &str) -> Response {
+    auth_err(status, msg).into_response()
+}
+
+fn issue_break_glass_session(state: &AdminState, identity: &crate::roles::AccountIdentity) -> Response {
+    let ttl = crate::break_glass::BG_SESSION_TTL_SECS;
+    let auth_version = state.accounts.auth_version(&identity.username);
+    let (claims, token) = match session::issue_session_token(
+        &state.auth.keys,
+        &identity.username,
+        identity.role.as_str(),
+        Some(identity.vehicles.clone()),
+        auth_version,
+        TYP_SESSION,
+        ttl,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("break-glass token issuance failed: {e}");
+            return break_glass_error(StatusCode::INTERNAL_SERVER_ERROR, "token issuance failed");
+        }
+    };
+    let jti = claims.jti.clone().unwrap_or_default();
+    let csrf = session::random_b64(32);
+    let record = session::SessionRecord {
+        jti,
+        sub: identity.username.clone(),
+        role: identity.role.as_str().to_string(),
+        vehicles: Some(identity.vehicles.clone()),
+        auth_version,
+        csrf: csrf.clone(),
+        exp: claims.exp as u64,
+        created_at: session::now_secs(),
+        typ: TYP_SESSION.to_string(),
+        peers: Vec::new(),
+        oidc_sid: None,
+        oidc_iss: None,
+    };
+    if let Err(e) = state.auth.sessions.insert_session(record) {
+        tracing::error!("break-glass session persistence failed: {e}");
+        return break_glass_error(StatusCode::INTERNAL_SERVER_ERROR, "session persistence failed");
+    }
+    let cookie_name = session_cookie_name(state.auth.cookie_secure);
+    let cookie = session::build_session_cookie(cookie_name, &token, state.auth.cookie_secure, ttl);
+    login_success_response(
+        &state.auth,
+        serde_json::json!({
+            "username": identity.username,
+            "role": identity.role.as_str(),
+            "expires_in_secs": ttl,
+            "csrf_token": csrf,
+            "break_glass": true,
+        }),
+        Some(cookie),
+    )
+}
+
+pub async fn break_glass_handler(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    axum::Json(req): axum::Json<BreakGlassRequest>,
+) -> Response {
+    let xff = header_str(&headers, "x-forwarded-for").map(str::to_string);
+    if let Err(limited) = state.auth.rate_limiter.check_bucket(
+        "break-glass",
+        xff.as_deref(),
+        "break-glass",
+        std::time::Instant::now(),
+        3.0,
+        0.05,
+    ) {
+        return rate_limit_response(limited.retry_after_secs);
+    }
+    let username = req.username.trim().to_string();
+    let reason = req.reason.trim().to_string();
+    if username.is_empty()
+        || username.len() > 64
+        || req.secret.is_empty()
+        || req.secret.len() > 4096
+        || !(4..=200).contains(&reason.len())
+        || req.carrier.as_deref().is_some_and(|c| !matches!(c, "credential" | "token"))
+    {
+        return break_glass_error(
+            StatusCode::BAD_REQUEST,
+            "break-glass requires username, secret, carrier credential|token, and a 4-200 char reason",
+        );
+    }
+    let Some(identity) = state.accounts.lookup_identity(&username) else {
+        crate::audit::log_event(crate::audit::AuditEvent::BreakGlassDenied {
+            username,
+            reason: "account not eligible".into(),
+        });
+        return break_glass_error(StatusCode::FORBIDDEN, "break-glass access denied");
+    };
+    if identity.role.as_str() != "admin" || !state.accounts.is_break_glass(&username) {
+        crate::audit::log_event(crate::audit::AuditEvent::BreakGlassDenied {
+            username,
+            reason: "not a break-glass admin".into(),
+        });
+        return break_glass_error(StatusCode::FORBIDDEN, "break-glass access denied");
+    }
+
+    let now = session::now_secs();
+    let want_token = req.carrier.as_deref() == Some("token");
+    let want_credential = req.carrier.as_deref() == Some("credential");
+    let mut carrier_used: Option<&'static str> = None;
+    if !want_credential && state.auth.break_glass.env_token_valid(&req.secret, now) {
+        carrier_used = Some("env_token");
+    } else if !want_credential
+        && (want_token || req.secret.matches('.').count() == 2)
+        && let Ok(claims) = state.auth.keys.verify_strict(&req.secret, &[TYP_ADMIN_ONCE])
+        && claims.sub == username
+        && let Some(jti) = claims.jti.as_deref()
+        && state.auth.sessions.consume_admin_once(jti)
+    {
+        carrier_used = Some("cli_token");
+    }
+    if carrier_used.is_none()
+        && !want_token
+        && state.auth.break_glass.consume_credential(&username, &req.secret, now)
+    {
+        carrier_used = Some("credential");
+    }
+    let Some(carrier) = carrier_used else {
+        crate::audit::log_event(crate::audit::AuditEvent::BreakGlassDenied {
+            username,
+            reason: "invalid, expired, or replayed break-glass carrier".into(),
+        });
+        return break_glass_error(StatusCode::UNAUTHORIZED, "break-glass authentication failed");
+    };
+
+    let peer = xff
+        .as_deref()
+        .and_then(|v| v.split(',').next())
+        .unwrap_or("unknown")
+        .trim()
+        .to_string();
+    crate::audit::log_event(crate::audit::AuditEvent::BreakGlassUsed {
+        username: username.clone(),
+        carrier: carrier.to_string(),
+        reason: reason.clone(),
+        peer: peer.clone(),
+    });
+    state.auth.break_glass.record_or_spawn_alert(crate::break_glass::alert_payload(
+        &username, carrier, &reason, &peer, now,
+    ));
+    issue_break_glass_session(&state, &identity)
+}
+
 /// Build a no-store login/session response with optional cookie.
 pub fn login_success_response(
     runtime: &AuthRuntime,

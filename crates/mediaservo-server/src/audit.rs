@@ -179,6 +179,12 @@ pub enum AuditEvent {
     DeviceUpdated { device_id: String, actor: String },
     DeviceRestored { device_id: String, actor: String },
     DeviceKeyReset { device_id: String, actor: String },
+    /// Break-glass login succeeded (M4 / AU-D17): reason + carrier recorded, secret never logged.
+    BreakGlassUsed { username: String, carrier: String, reason: String, peer: String },
+    /// Break-glass login denied (non-break-glass account, wrong/expired/replayed carrier, bad reason).
+    BreakGlassDenied { username: String, reason: String },
+    /// Out-of-band break-glass alert delivery failed after retries for one sink.
+    BreakGlassAlertFailed { sink: String, detail: String },
 }
 
 /// Emit an audit event as a structured `tracing` info-level log.
@@ -458,6 +464,32 @@ pub fn log_event(event: AuditEvent) {
                 username = %username,
                 actor = %actor,
                 "Account deleted by admin"
+            );
+        }
+        AuditEvent::BreakGlassUsed { username, carrier, reason, peer } => {
+            tracing::warn!(
+                audit.event = "break_glass_used",
+                username = %username,
+                carrier = %carrier,
+                reason = %reason,
+                peer = %peer,
+                "Break-glass login used"
+            );
+        }
+        AuditEvent::BreakGlassDenied { username, reason } => {
+            tracing::warn!(
+                audit.event = "break_glass_denied",
+                username = %username,
+                reason = %reason,
+                "Break-glass login denied"
+            );
+        }
+        AuditEvent::BreakGlassAlertFailed { sink, detail } => {
+            tracing::error!(
+                audit.event = "break_glass_alert_failed",
+                sink = %sink,
+                detail = %detail,
+                "Break-glass alert delivery failed"
             );
         }
         AuditEvent::FloorAction { action, actor, target, room_id, detail } => {

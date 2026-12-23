@@ -296,6 +296,7 @@ fn init_instance(dir: &Path) -> Result<(), String> {
     let registry_templates = [
         ("devices.yaml", templates::DEVICES_TEMPLATE),
         ("accounts.yaml", templates::ACCOUNTS_TEMPLATE),
+        ("oidc.yaml.example", templates::OIDC_TEMPLATE),
     ];
     for (name, content) in registry_templates {
         let p = etc.join(name);

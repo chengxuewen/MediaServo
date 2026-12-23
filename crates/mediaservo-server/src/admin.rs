@@ -261,6 +261,7 @@ pub struct LoginResponse {
 pub fn login_router(state: AdminState) -> Router {
     Router::new()
         .route("/api/auth/login", axum::routing::post(login))
+        .route("/api/auth/break-glass", axum::routing::post(auth_api::break_glass_handler))
         .route("/api/auth/exchange", axum::routing::post(exchange))
         .route("/api/auth/session", get(auth_api::session_handler))
         .route("/api/auth/logout", axum::routing::post(auth_api::logout_handler))
@@ -1459,6 +1460,13 @@ fn map_account_reg_error(e: crate::accounts::AccountRegError) -> (StatusCode, Js
         crate::accounts::AccountRegError::LastAdmin => (
             StatusCode::CONFLICT,
             Json(ErrorResponse { error: "cannot delete or demote the last admin".into() }),
+        ),
+        crate::accounts::AccountRegError::BreakGlassProtected => (
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: "break-glass accounts are CLI-managed and cannot be modified via the web API"
+                    .into(),
+            }),
         ),
     }
 }
@@ -4566,5 +4574,211 @@ backchannel_logout: {{ supported: true, uri: "/api/auth/backchannel-logout" }}
         let eb = json_body(ex).await;
         assert!(eb["token"].as_str().is_some_and(|t| !t.is_empty()), "{eb}");
         fx.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn oidc_session_cookie_admin_post_requires_csrf_and_same_origin() {
+        let fx = fixture().await;
+        let login_app = login_router(fx.state.clone());
+        let session_token = run_login_flow(&login_app, &fx.mock, &fx.issuer, "sid-csrf").await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = fx.state.clone();
+        state.accounts_path = tmp.path().join("accounts.yaml").to_string_lossy().into_owned();
+        let admin_app = admin_router(state.clone());
+        let post = |csrf: Option<&str>, origin: &str| {
+            let mut b = Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/accounts")
+                .header("content-type", "application/json")
+                .header("host", "127.0.0.1:9801")
+                .header("origin", origin)
+                .header("cookie", format!("__Host-ms_session={session_token}"));
+            if let Some(t) = csrf {
+                b = b.header("x-csrf-token", t);
+            }
+            b.body(Body::from(
+                r#"{"username":"csrf-user","password":"long-enough-password","role":"viewer","vehicles":[]}"#,
+            ))
+            .unwrap()
+        };
+        // cookie-authenticated mutation without CSRF -> 403
+        let no_csrf = admin_app.clone().oneshot(post(None, "http://127.0.0.1:9801")).await.unwrap();
+        assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+        // session metadata supplies the CSRF token for the OIDC session
+        let sess = login_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/session")
+                    .header("cookie", format!("__Host-ms_session={session_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sess.status(), StatusCode::OK);
+        let sb = json_body(sess).await;
+        assert_eq!(sb["auth_mode"], "oidc");
+        let csrf = sb["csrf_token"].as_str().unwrap().to_string();
+        // wrong Origin with a valid CSRF token -> still 403
+        let bad_origin = admin_app
+            .clone()
+            .oneshot(post(Some(&csrf), "https://evil.example"))
+            .await
+            .unwrap();
+        assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+        // valid OIDC cookie + CSRF + same-origin -> admin mutation succeeds
+        let ok = admin_app.clone().oneshot(post(Some(&csrf), "http://127.0.0.1:9801")).await.unwrap();
+        assert_eq!(ok.status(), StatusCode::CREATED);
+        fx.handle.abort();
+    }
+}
+
+#[cfg(test)]
+mod break_glass_handler_tests {
+    use super::*;
+    use crate::accounts::{AccountRegError, AccountRegistry};
+    use crate::session::{self, TYP_ADMIN_ONCE};
+    use axum::body::Body;
+    use http::{Method, Request, StatusCode};
+    use serde_json::json;
+    use std::sync::Arc;
+    use tower::util::ServiceExt;
+
+    fn bg_req(username: &str, reason: &str, carrier: Option<&str>, secret: &str) -> Request<Body> {
+        let mut body = json!({"username": username, "reason": reason, "secret": secret});
+        if let Some(c) = carrier {
+            body["carrier"] = json!(c);
+        }
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/break-glass")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "198.51.100.7")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn json_body(resp: axum::response::Response) -> serde_json::Value {
+        let b = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        serde_json::from_slice(&b).unwrap_or_default()
+    }
+
+    async fn bg_state() -> (AdminState, tempfile::TempDir) {
+        let mut state = crate::admin::tests::make_state().await;
+        let dir = tempfile::tempdir().unwrap();
+        state.accounts_path = dir.path().join("accounts.yaml").to_string_lossy().into_owned();
+        state.accounts = Arc::new(AccountRegistry::empty());
+        state.accounts.create_account("root", "long-enough-password", "admin", &[]).unwrap();
+        state.accounts.create_break_glass_account("bg", "long-enough-password").unwrap();
+        state.accounts.save(&state.accounts_path).unwrap();
+        (state, dir)
+    }
+
+    #[tokio::test]
+    async fn break_glass_credential_carrier_rejects_ordinary_admin_and_rate_limits() {
+        let (state, _dir) = bg_state().await;
+        let app = login_router(state.clone());
+
+        // ordinary local admin is rejected on the break-glass path
+        let denied = app
+            .clone()
+            .oneshot(bg_req("root", "emergency drill", None, "whatever"))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+        // carrier 1: pre-provisioned one-time browser credential
+        let now = session::now_secs();
+        let cred = state.auth.break_glass.issue_credential("bg", 60, now).unwrap();
+        let ok = app
+            .clone()
+            .oneshot(bg_req("bg", "idp outage drill", Some("credential"), &cred))
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let cookie = ok
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        assert!(cookie.contains("ms_session_dev="), "{cookie}");
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+        let body = json_body(ok).await;
+        assert_eq!(body["break_glass"], true);
+        assert_eq!(body["username"], "bg");
+        assert_eq!(body["role"], "admin");
+        assert!(body["csrf_token"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(body["expires_in_secs"], 900);
+        let alerts = state.auth.break_glass.captured_alerts();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].carrier, "credential");
+        assert_eq!(alerts[0].reason, "idp outage drill");
+        assert_eq!(alerts[0].peer, "198.51.100.7");
+
+        // credential is single use
+        let replay = app
+            .clone()
+            .oneshot(bg_req("bg", "idp outage drill", Some("credential"), &cred))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+
+        // dedicated break-glass bucket (3 burst): the next request is 429 + Retry-After
+        let limited = app
+            .clone()
+            .oneshot(bg_req("bg", "idp outage drill", Some("credential"), &cred))
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(limited.headers().get("retry-after").is_some());
+    }
+
+    #[tokio::test]
+    async fn break_glass_token_carrier_is_one_time_and_account_is_cli_protected() {
+        let (state, _dir) = bg_state().await;
+        let app = login_router(state.clone());
+        let (claims, token) = session::issue_session_token(
+            &state.auth.keys,
+            "bg",
+            "admin",
+            None,
+            state.accounts.auth_version("bg"),
+            TYP_ADMIN_ONCE,
+            300,
+        )
+        .unwrap();
+        state
+            .auth
+            .sessions
+            .register_admin_once(claims.jti.as_deref().unwrap(), claims.exp as u64);
+        let tok = app
+            .clone()
+            .oneshot(bg_req("bg", "idp outage token", Some("token"), &token))
+            .await
+            .unwrap();
+        assert_eq!(tok.status(), StatusCode::OK);
+        let alerts = state.auth.break_glass.captured_alerts();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].carrier, "cli_token");
+        let tok_replay = app
+            .clone()
+            .oneshot(bg_req("bg", "idp outage token", Some("token"), &token))
+            .await
+            .unwrap();
+        assert_eq!(tok_replay.status(), StatusCode::UNAUTHORIZED);
+        let bad = app
+            .clone()
+            .oneshot(bg_req("bg", "x", Some("token"), "anything"))
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        // break-glass accounts are CLI-managed and protected from the web API
+        assert!(matches!(state.accounts.delete_account("bg"), Err(AccountRegError::BreakGlassProtected)));
+        assert!(matches!(
+            state.accounts.update_account("bg", Some("viewer"), None, None),
+            Err(AccountRegError::BreakGlassProtected)
+        ));
     }
 }

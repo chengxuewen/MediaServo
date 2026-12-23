@@ -67,11 +67,12 @@ pub fn dispatch(args: &mut dyn Iterator<Item = String>) -> i32 {
     }
     let mut args = rest.into_iter();
     let Some(sub) = args.next() else {
-        eprintln!("usage: admin bootstrap [--username <name>] | admin token issue --subject <admin> --ttl <secs> | admin migrate-devices [--dry-run]");
+        eprintln!("usage: admin bootstrap [--username <name>] | admin token issue --subject <admin> --ttl <secs> | admin break-glass <create|password|credential|token|revoke> --username <name> [--ttl <secs>] | admin migrate-devices [--dry-run]");
         return 2;
     };
     match sub.as_str() {
         "bootstrap" => cmd_bootstrap(&dir, &mut args),
+        "break-glass" => cmd_break_glass(&dir, &mut args),
         "migrate-devices" => cmd_migrate_devices(&dir, &mut args),
         "token" => {
             let Some(action) = args.next() else {
@@ -421,6 +422,378 @@ fn cmd_token_issue(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
     0
 }
 
+
+fn read_bg_password() -> Result<String, String> {
+    if let Ok(p) = std::env::var("MEDIASERVO_BREAK_GLASS_PASSWORD")
+        && !p.is_empty()
+    {
+        return Ok(p);
+    }
+    eprint!("break-glass password (read from stdin): ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| format!("failed to read password: {e}"))?;
+    let p = line.trim_end_matches(['\r', '\n']).to_string();
+    if p.is_empty() {
+        return Err("password required".into());
+    }
+    Ok(p)
+}
+
+fn parse_bg_user_ttl(
+    args: &mut dyn Iterator<Item = String>,
+    default_ttl: u64,
+) -> Result<(String, u64), String> {
+    let mut username: Option<String> = None;
+    let mut ttl = default_ttl;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--username" => {
+                let Some(v) = args.next() else { return Err("--username requires a value".into()) };
+                username = Some(v);
+            }
+            "--ttl" => {
+                let Some(v) = args.next() else { return Err("--ttl requires a value".into()) };
+                ttl = v.parse::<u64>().map_err(|_| "--ttl must be seconds".to_string())?;
+            }
+            "--password-stdin" => {}
+            other => return Err(format!("unknown break-glass argument: {other}")),
+        }
+    }
+    let username = username.ok_or_else(|| "--username is required".to_string())?;
+    Ok((username, ttl))
+}
+
+fn cmd_break_glass(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
+    let Some(sub) = args.next() else {
+        eprintln!("usage: admin break-glass <create|password|credential|token|revoke> --username <name> [--ttl <secs>]");
+        return 2;
+    };
+    match sub.as_str() {
+        "create" => bg_create(dir, args),
+        "password" => bg_password(dir, args),
+        "credential" => bg_credential(dir, args),
+        "token" => bg_token(dir, args),
+        "revoke" => bg_revoke(dir, args),
+        other => {
+            eprintln!("unknown break-glass subcommand: {other}");
+            2
+        }
+    }
+}
+
+fn bg_create(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
+    let (username, _) = match parse_bg_user_ttl(args, 0) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let (config_path, cfg) = match load_config_at(dir) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let accounts_path = accounts_path(&config_path, &cfg);
+    let _lock = match instance_lock::acquire(&instance_lock::lock_path_for_config(&config_path)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let registry = match AccountRegistry::load(&accounts_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("accounts: {e}");
+            return 1;
+        }
+    };
+    let password = match read_bg_password() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if let Err(e) = registry.create_break_glass_account(&username, &password) {
+        eprintln!("break-glass create failed: {e:?}");
+        return 1;
+    }
+    if let Err(e) = registry.save(&accounts_path) {
+        eprintln!("break-glass save failed: {e}");
+        return 1;
+    }
+    crate::audit::log_event(crate::audit::AuditEvent::AccountCreated {
+        username: username.clone(),
+        actor: "cli-break-glass".into(),
+        role: "admin".into(),
+    });
+    eprintln!("created break-glass admin '{username}' in {}", accounts_path.display());
+    eprintln!("next: `admin break-glass credential --username {username}` (one-time browser credential)");
+    0
+}
+
+fn bg_password(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
+    let (username, _) = match parse_bg_user_ttl(args, 0) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let (config_path, cfg) = match load_config_at(dir) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let accounts_path = accounts_path(&config_path, &cfg);
+    let _lock = match instance_lock::acquire(&instance_lock::lock_path_for_config(&config_path)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let registry = match AccountRegistry::load(&accounts_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("accounts: {e}");
+            return 1;
+        }
+    };
+    let password = match read_bg_password() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if let Err(e) = registry.reset_break_glass_password(&username, &password) {
+        eprintln!("break-glass password rotation failed: {e:?}");
+        return 1;
+    }
+    if let Err(e) = registry.save(&accounts_path) {
+        eprintln!("break-glass save failed: {e}");
+        return 1;
+    }
+    crate::audit::log_event(crate::audit::AuditEvent::AccountUpdated {
+        username: username.clone(),
+        actor: "cli-break-glass".into(),
+    });
+    eprintln!("rotated break-glass password for '{username}'");
+    0
+}
+
+fn bg_state_path(config_path: &Path) -> PathBuf {
+    admin_dir(config_path).join("run").join("break_glass.json")
+}
+
+fn bg_credential(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
+    let (username, ttl) = match parse_bg_user_ttl(args, crate::break_glass::BG_DEFAULT_TTL_SECS) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let (config_path, cfg) = match load_config_at(dir) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let accounts_path = accounts_path(&config_path, &cfg);
+    let registry = match AccountRegistry::load(&accounts_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("accounts: {e}");
+            return 1;
+        }
+    };
+    match registry.lookup_identity(&username) {
+        Some(id) if id.role.as_str() == "admin" && registry.is_break_glass(&username) => {}
+        _ => {
+            eprintln!("credential refused: '{username}' is not a break-glass admin");
+            return 1;
+        }
+    }
+    let path = bg_state_path(&config_path);
+    let runtime = match crate::break_glass::BreakGlassRuntime::load(Some(path)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("break-glass state: {e}");
+            return 1;
+        }
+    };
+    let now = session::now_secs();
+    match runtime.issue_credential(&username, ttl, now) {
+        Ok(token) => {
+            eprintln!(
+                "one-time break-glass credential issued for '{username}' (ttl {ttl}s, shown once; use it or lose it)"
+            );
+            println!("{token}");
+            0
+        }
+        Err(e) => {
+            eprintln!("credential issue failed: {e}");
+            1
+        }
+    }
+}
+
+fn bg_revoke(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
+    let (username, _) = match parse_bg_user_ttl(args, 0) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let (config_path, _cfg) = match load_config_at(dir) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let runtime = match crate::break_glass::BreakGlassRuntime::load(Some(bg_state_path(&config_path))) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("break-glass state: {e}");
+            return 1;
+        }
+    };
+    match runtime.revoke(&username) {
+        Ok(n) => {
+            eprintln!("revoked {n} unused break-glass credential(s) for '{username}'");
+            0
+        }
+        Err(e) => {
+            eprintln!("revoke failed: {e}");
+            1
+        }
+    }
+}
+
+fn bg_token(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i32 {
+    let (username, ttl) = match parse_bg_user_ttl(args, crate::break_glass::BG_DEFAULT_TTL_SECS) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if ttl == 0 || ttl > crate::break_glass::BG_MAX_TTL_SECS {
+        eprintln!("--ttl must be 1..={} seconds", crate::break_glass::BG_MAX_TTL_SECS);
+        return 2;
+    }
+    if ttl > crate::break_glass::BG_DEFAULT_TTL_SECS {
+        eprintln!(
+            "warning: break-glass token ttl {ttl}s exceeds the recommended <= {}s (AU-D17)",
+            crate::break_glass::BG_DEFAULT_TTL_SECS
+        );
+    }
+    let (config_path, cfg) = match load_config_at(dir) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let accounts_path = accounts_path(&config_path, &cfg);
+    let registry = match AccountRegistry::load(&accounts_path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("accounts: {e}");
+            return 1;
+        }
+    };
+    match registry.lookup_identity(&username) {
+        Some(id) if id.role.as_str() == "admin" && registry.is_break_glass(&username) => {}
+        _ => {
+            eprintln!("token refused: '{username}' is not a break-glass admin");
+            return 1;
+        }
+    }
+    // Server running -> use the same-uid local admin socket (registers one-time jti in-process).
+    if let Err(e) = instance_lock::acquire(&instance_lock::lock_path_for_config(&config_path)) {
+        let sock = socket_path_for_config(&config_path);
+        match std::os::unix::net::UnixStream::connect(&sock) {
+            Ok(mut stream) => {
+                use std::io::{BufRead, BufReader, Write};
+                let req = serde_json::json!({"subject": username, "ttl": ttl});
+                if writeln!(stream, "{}", req).is_err() {
+                    eprintln!("local admin socket write failed");
+                    return 1;
+                }
+                let mut line = String::new();
+                if BufReader::new(stream).read_line(&mut line).is_err() {
+                    eprintln!("local admin socket read failed");
+                    return 1;
+                }
+                let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_default();
+                if let Some(tok) = v.get("token").and_then(|x| x.as_str()) {
+                    println!("{tok}");
+                    return 0;
+                }
+                eprintln!("{}", v.get("error").and_then(|x| x.as_str()).unwrap_or("token issue failed"));
+                return 1;
+            }
+            Err(_) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    }
+    let keys = match JwtKeySet::from_config(&cfg) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("keys: {e}");
+            return 1;
+        }
+    };
+    let (claims, token) = match session::issue_session_token(
+        &keys,
+        &username,
+        "admin",
+        Some(registry.lookup_identity(&username).map(|i| i.vehicles).unwrap_or_default()),
+        registry.auth_version(&username),
+        TYP_ADMIN_ONCE,
+        ttl,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("token sign failed: {e}");
+            return 1;
+        }
+    };
+    let ledger_path = admin_dir(&config_path).join("run").join("admin_once_jti.json");
+    let mut ledger: std::collections::HashMap<String, u64> = std::fs::read_to_string(&ledger_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if let Some(jti) = &claims.jti {
+        ledger.insert(jti.clone(), claims.exp as u64);
+    }
+    if let Some(parent) = ledger_path.parent() {
+        let _ = crate::secure_fs::ensure_private_dir(parent);
+    }
+    if let Err(e) = serde_json::to_vec_pretty(&ledger)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| crate::secure_fs::secure_write(&ledger_path, &bytes).map_err(|e| e.to_string()))
+    {
+        eprintln!("failed to persist one-time token ledger: {e}");
+        return 1;
+    }
+    println!("{token}");
+    0
+}
 
 #[cfg(unix)]
 fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
