@@ -23,6 +23,15 @@
 >
 > **Web UI 复审裁决（2026-12-23，§4.6/§7.3）**：UI-1 **B′**（侧栏 Administration 折叠组直列 Devices/Accounts/Access/Audit，按角色可见；Settings 进用户菜单/Admin hub；最多两层；移动抽屉）；UI-2 **A**（固定 4 角色 + 有效权限预览/变更断连提示 + scope 多选）；UI-3 **A**（`devices.html` U1 + 列表/待批准队列/3 区抽屉/Enroll tokens 全区）；UI-4 **A**（独立 `/login` 三模式 + 完整错误/过期状态 + Cookie 会话/服务端先失效登出）。M5 重开评审时按 `docs/plans/auth-unification/PLAN.md` §7.3 逐项验收。
 
+> **M5 prototype update (2026-12-23)**: both authoritative prototypes now implement the
+> auth-unification target state: `portal-unified.html` (B' navigation, standalone login,
+> fixed-role effective permissions, Access tabs/4-state matrix, Audit, read-only Settings)
+> and `devices.html` (U1 Devices page with pending queue, 3-section drawer, Enroll tokens
+> single/bulk/TTL/pre-bound/one-time CSV/usage/revoke, reset-key/rotate-key guidance).
+> Old v1.131 auth/secret/login cards are removed from the active views; see boards
+> `portal-unified.md` and `devices.md` for UI-1..UI-4 mapping. M6 owns real implementation.
+
+
 ## Layout
 
 | Path | Layer | What |

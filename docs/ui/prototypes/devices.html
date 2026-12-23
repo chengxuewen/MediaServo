@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MediaServo Portal — Devices (U1 authoritative prototype)</title>
+<style>
+:root{
+  --bg:#F2F4F8;--surface:#FFFFFF;--raised:#FFFFFF;--sunken:#E9EDF3;
+  --hover:#F1F4F9;--active:#E7ECF4;--scrim:rgba(20,24,33,.45);
+  --tx1:#141821;--tx2:#4A5364;--tx3:#646E82;
+  --bd:#E4E8EF;--bd2:#B9C1CE;--bdc:#8C95A6;--focus:#3651D4;
+  --blue:#4361EE;--blue-hi:#3651D4;--accent:#4361EE;--accent-ink:#3651D4;--accent-tint:#EEF1FF;
+  --ok:#1F9D55;--ok-ink:#157A42;--ok-tint:#E6F7EE;
+  --warn:#C97A00;--warn-ink:#7A4E00;--warn-tint:#FDF3E2;
+  --danger:#E5484D;--danger-ink:#B8262E;--danger-tint:#FDECEC;
+  --off-ink:#646E82;--off-tint:#E8EAEF;--info:#0E7C86;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Roboto,Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono","Roboto Mono",Menlo,Consolas,monospace;
+  --fs11:11px;--fs12:12px;--fs13:13px;--fs14:14px;--fs16:16px;--fs20:20px;
+  --sp2:2px;--sp4:4px;--sp6:6px;--sp8:8px;--sp12:12px;--sp16:16px;--sp20:20px;--sp24:24px;
+  --r4:4px;--r6:6px;--r8:8px;--r10:10px;--rpill:999px;--nav-w:230px;--ctl-h:30px;
+  --glow:0 1px 2px rgba(20,24,33,.06),0 8px 24px rgba(20,24,33,.10);
+}
+:root[data-theme="dark"]{color-scheme:dark;
+  --bg:#0B0E14;--surface:#131824;--raised:#1B2230;--sunken:#080B11;--hover:rgba(255,255,255,.05);--active:rgba(255,255,255,.09);--scrim:rgba(4,6,10,.72);
+  --tx1:#E7ECF5;--tx2:#A7B2C5;--tx3:#7E8BA1;--bd:#242C3C;--bd2:#37415A;--bdc:#5C6A85;--focus:#8EA3F9;
+  --accent:#4361EE;--accent-ink:#8EA3F9;--accent-tint:rgba(67,97,238,.16);
+  --ok:#2FBF71;--ok-ink:#45D18A;--ok-tint:rgba(47,191,113,.14);
+  --warn:#F5A524;--warn-ink:#F5A524;--warn-tint:rgba(245,165,36,.14);
+  --danger:#FF5A5F;--danger-ink:#FF8A8D;--danger-tint:rgba(255,90,95,.16);
+  --off-ink:#98A3B5;--off-tint:rgba(255,255,255,.06);--info:#22D3EE;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--tx1);font-family:var(--sans);font-size:var(--fs14);overflow:hidden}
+button{font-family:inherit;cursor:pointer;font-weight:600;color:inherit}
+input,select,textarea{font-family:inherit;color:var(--tx1)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums slashed-zero}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+#app{display:grid;grid-template-rows:54px 1fr;height:100vh;height:100dvh}
+#topbar{display:flex;align-items:center;gap:var(--sp12);padding:0 var(--sp16);background:var(--surface);border-bottom:1px solid var(--bd);z-index:40}
+#navToggle{display:none}
+.brand{display:flex;align-items:center;gap:var(--sp8);font-weight:700;font-size:15px}
+.brand::after{content:'';width:1px;height:16px;background:var(--bd);margin:0 2px 0 6px}
+.brand .logo{width:26px;height:26px;border-radius:var(--r6);background:conic-gradient(from 210deg,var(--blue),#22D3EE,#2FBF71,var(--blue));display:grid;place-items:center;color:#fff;font-size:13px}
+.crumb{font-size:var(--fs12);color:var(--tx3);display:flex;align-items:center;gap:var(--sp6);margin-left:var(--sp8)}
+.crumb b{color:var(--tx1);font-weight:600}
+.spacer{flex:1}
+.chip{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 var(--sp8);border-radius:var(--rpill);border:1px solid var(--bd2);background:var(--sunken);font-size:var(--fs11);color:var(--tx2);white-space:nowrap}
+.chip.ok{background:var(--ok-tint);border-color:var(--ok);color:var(--ok-ink)}
+.chip.warn{background:var(--warn-tint);border-color:var(--warn);color:var(--warn-ink)}
+.chip.danger{background:var(--danger-tint);border-color:var(--danger);color:var(--danger-ink)}
+.userchip-btn{display:flex;align-items:center;gap:var(--sp8);height:var(--ctl-h);padding:0 var(--sp8);border-radius:var(--r6);border:1px solid var(--bd);background:var(--surface);font-size:var(--fs12);font-weight:600}
+.avatar{width:26px;height:26px;border-radius:var(--r6);background:linear-gradient(135deg,var(--blue),#7A3FBF);color:#fff;display:grid;place-items:center;font-weight:600;font-size:11px}
+#body{min-height:0;display:grid;grid-template-columns:var(--nav-w) 1fr;overflow:hidden}
+#sidebar{background:var(--surface);border-right:1px solid var(--bd);display:flex;flex-direction:column;overflow:hidden}
+.sb-head{display:flex;align-items:center;justify-content:space-between;padding:var(--sp12);border-bottom:1px solid var(--bd)}
+.sb-title{font-size:var(--fs11);color:var(--tx3);font-weight:600}
+.sb-scroll{flex:1;overflow-y:auto;padding:var(--sp8)}
+.sb-foot{padding:var(--sp12);border-top:1px solid var(--bd);font-size:var(--fs11);color:var(--tx3)}
+.nav-group{margin-bottom:var(--sp12)}
+.nav-group-label{display:flex;align-items:center;justify-content:space-between;width:100%;background:none;border:none;font-size:var(--fs11);color:var(--tx3);padding:var(--sp6) var(--sp8) var(--sp4);font-weight:600;text-align:left}
+.nav-group-label .chev{width:12px;height:12px;transition:transform .15s}
+.nav-group[data-open="false"] .chev{transform:rotate(-90deg)}
+.nav-group[data-open="false"] .nav-items{display:none}
+.nav-item{display:flex;align-items:center;gap:10px;padding:var(--sp8);border-radius:var(--r6);color:var(--tx2);cursor:pointer;border:1px solid transparent;margin-bottom:var(--sp2);font-size:var(--fs13);background:none;width:100%;text-align:left}
+.nav-item:hover{background:var(--hover);color:var(--tx1)}
+.nav-item.active{background:var(--accent-tint);color:var(--accent-ink);font-weight:600;border-color:var(--accent)}
+.nav-item .ico{width:18px;height:18px;flex:none;display:grid;place-items:center}
+.nav-badge{margin-left:auto;font-size:var(--fs11);font-family:var(--mono);padding:1px var(--sp6);border-radius:var(--rpill);background:var(--warn-tint);color:var(--warn-ink)}
+#main{overflow:auto;padding:var(--sp20);display:flex;flex-direction:column;gap:var(--sp16)}
+.page-head{display:flex;align-items:flex-start;gap:var(--sp12);flex-wrap:wrap}
+.page-title{font-size:var(--fs20);font-weight:700}
+.page-sub{font-size:var(--fs12);color:var(--tx3);margin-top:var(--sp2)}
+.toolbar{display:flex;align-items:center;gap:var(--sp8);flex-wrap:wrap;margin-left:auto}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--ctl-h);padding:0 var(--sp12);border-radius:var(--r6);border:1px solid var(--bd2);background:var(--surface);color:var(--tx1);font-size:var(--fs12)}
+.btn:hover{border-color:var(--bdc)}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn-primary:hover{filter:brightness(.95)}
+.btn-danger{background:var(--danger-tint);border-color:var(--danger);color:var(--danger-ink)}
+.btn.is-disabled,.btn:disabled{opacity:.55;cursor:not-allowed}
+.iconbtn{width:var(--ctl-h);height:var(--ctl-h);border-radius:var(--r6);border:1px solid var(--bd);background:var(--sunken);color:var(--tx2);display:grid;place-items:center;font-size:14px}
+.search{display:flex;align-items:center;gap:var(--sp6);height:var(--ctl-h);padding:0 var(--sp8);border:1px solid var(--bdc);border-radius:var(--r6);background:var(--sunken)}
+.search input{border:none;background:transparent;outline:none;font-size:var(--fs12);min-width:190px}
+.msg-in{height:var(--ctl-h);border:1px solid var(--bdc);border-radius:var(--r6);background:var(--sunken);padding:0 var(--sp12);font-size:var(--fs12);min-width:0}
+input.msg-in:focus,select.msg-in:focus,textarea.msg-in:focus{outline:2px solid var(--focus);outline-offset:1px}
+textarea.msg-in{height:auto;padding:var(--sp8) var(--sp12);resize:vertical}
+.filterbar{display:flex;gap:var(--sp8);flex-wrap:wrap;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--bd2);border-radius:var(--r6);overflow:hidden;background:var(--surface)}
+.seg button{height:var(--ctl-h);padding:0 var(--sp12);border:none;background:transparent;font-size:var(--fs12);color:var(--tx2)}
+.seg button.on{background:var(--accent-tint);color:var(--accent-ink)}
+.card{background:var(--surface);border:1px solid var(--bd);border-radius:var(--r10);padding:var(--sp16);box-shadow:var(--glow)}
+.card-title{font-size:var(--fs13);font-weight:700;margin-bottom:var(--sp8)}
+.card-sub{font-size:var(--fs12);color:var(--tx3);margin-bottom:var(--sp12);line-height:1.5}
+.grid-2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:var(--sp16);align-items:start}
+.tbl-wrap{overflow:auto;border:1px solid var(--bd);border-radius:var(--r8);background:var(--surface)}
+table.tbl{width:100%;border-collapse:collapse;font-size:var(--fs12)}
+.tbl th{text-align:left;font-size:var(--fs11);color:var(--tx3);font-weight:600;padding:var(--sp8) var(--sp12);border-bottom:1px solid var(--bd);background:var(--sunken);white-space:nowrap}
+.tbl td{padding:var(--sp8) var(--sp12);border-bottom:1px solid var(--bd);vertical-align:top}
+.tbl tr:last-child td{border-bottom:none}
+.tbl tr:hover td{background:var(--hover)}
+.tbl .mono{font-family:var(--mono);font-size:var(--fs11);color:var(--tx3)}
+.actions{display:flex;gap:var(--sp4);justify-content:flex-end;flex-wrap:wrap}
+.badge{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs11);padding:2px 7px;border-radius:var(--rpill);border:1px solid var(--bd2);background:var(--sunken);white-space:nowrap}
+.badge.online{background:var(--ok-tint);border-color:var(--ok);color:var(--ok-ink)}
+.badge.degraded{background:var(--warn-tint);border-color:var(--warn);color:var(--warn-ink)}
+.badge.offline{background:var(--off-tint);border-color:var(--bd2);color:var(--off-ink)}
+.badge.pending{background:var(--accent-tint);border-color:var(--accent);color:var(--accent-ink)}
+.badge.revoked,.badge.expired,.badge.rejected{background:var(--danger-tint);border-color:var(--danger);color:var(--danger-ink)}
+.badge.used{background:var(--off-tint);border-color:var(--bd2);color:var(--off-ink)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+.empty{padding:var(--sp24);text-align:center;color:var(--tx3);font-size:var(--fs12)}
+.banner{display:flex;align-items:center;gap:var(--sp8);padding:var(--sp8) var(--sp12);border-radius:var(--r6);border:1px solid var(--bd2);background:var(--sunken);font-size:var(--fs12);line-height:1.5}
+.banner.warn{background:var(--warn-tint);border-color:var(--warn);color:var(--warn-ink)}
+.banner.danger{background:var(--danger-tint);border-color:var(--danger);color:var(--danger-ink)}
+.banner.ok{background:var(--ok-tint);border-color:var(--ok);color:var(--ok-ink)}
+.field{display:flex;flex-direction:column;gap:var(--sp4);font-size:var(--fs12);color:var(--tx2)}
+.field label{font-size:var(--fs11);color:var(--tx3);font-weight:600}
+.err{color:var(--danger-ink);font-size:var(--fs12);min-height:16px;margin-top:var(--sp4)}
+.muted{color:var(--tx3);font-size:var(--fs12);line-height:1.5}
+.sec-title{font-size:var(--fs11);color:var(--tx3);font-weight:700;text-transform:uppercase;letter-spacing:.04em;margin:var(--sp12) 0 var(--sp6)}
+.sec-title:first-child{margin-top:0}
+.kv{display:flex;justify-content:space-between;gap:var(--sp8);padding:var(--sp6) 0;border-bottom:1px solid var(--bd);font-size:var(--fs12)}
+.kv .k{color:var(--tx3)}
+.kv .v{text-align:right}
+/* Drawer */
+.drawer{position:fixed;top:0;right:0;bottom:0;width:520px;max-width:100%;background:var(--surface);border-left:1px solid var(--bd2);box-shadow:-8px 0 24px rgba(0,0,0,.2);z-index:70;transform:translateX(102%);visibility:hidden;transition:transform .18s ease;display:flex;flex-direction:column}
+.drawer.open{transform:translateX(0);visibility:visible}
+.dr-head{display:flex;align-items:center;gap:var(--sp8);padding:var(--sp12);border-bottom:1px solid var(--bd)}
+.dr-title{font-weight:700;font-size:var(--fs14);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dr-tabs{display:flex;gap:var(--sp4);padding:var(--sp8) var(--sp12);border-bottom:1px solid var(--bd)}
+.dr-tab{flex:1;height:var(--ctl-h);border-radius:var(--r6);border:1px solid var(--bd);background:var(--sunken);color:var(--tx2);font-size:var(--fs12)}
+.dr-tab[aria-selected="true"]{background:var(--accent-tint);border-color:var(--accent);color:var(--accent-ink)}
+.dr-body{flex:1;overflow:auto;padding:var(--sp12)}
+/* Modal */
+.modal-scrim{position:fixed;inset:0;background:var(--scrim);z-index:80;display:none;align-items:center;justify-content:center;padding:var(--sp16)}
+.modal-scrim.show{display:flex}
+.modal{width:min(620px,94vw);max-height:88vh;background:var(--raised);border:1px solid var(--bd2);border-radius:var(--r10);display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--glow)}
+.modal-head{display:flex;align-items:center;gap:var(--sp8);padding:var(--sp12) var(--sp16);border-bottom:1px solid var(--bd)}
+.modal-title{font-weight:700;font-size:var(--fs14);flex:1}
+.modal-body{padding:var(--sp16);overflow:auto;display:flex;flex-direction:column;gap:var(--sp10)}
+.modal-foot{display:flex;gap:var(--sp8);justify-content:flex-end;padding:var(--sp12) var(--sp16);border-top:1px solid var(--bd);flex-wrap:wrap}
+textarea.plain{width:100%;min-height:150px;font-family:var(--mono);font-size:var(--fs11);padding:var(--sp8);border:1px solid var(--bd2);border-radius:var(--r6);background:var(--sunken);color:var(--tx1);word-break:break-all}
+#toast{position:fixed;top:64px;left:50%;transform:translateX(-50%) translateY(-8px);background:var(--raised);border:1px solid var(--bd2);padding:var(--sp8) var(--sp16);border-radius:var(--r6);font-size:var(--fs12);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:100;box-shadow:var(--glow)}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+#proto{position:fixed;right:12px;bottom:12px;z-index:60;font-size:var(--fs11)}
+#protoPanel{position:absolute;right:0;bottom:36px;width:260px;background:var(--raised);border:1px solid var(--bd2);border-radius:var(--r8);padding:var(--sp12);box-shadow:var(--glow);display:flex;flex-direction:column;gap:var(--sp8)}
+#protoPanel[hidden]{display:none}
+.user-pop{position:fixed;top:48px;right:12px;z-index:90;min-width:230px;background:var(--surface);border:1px solid var(--bd2);border-radius:var(--r6);padding:var(--sp12);display:flex;flex-direction:column;gap:var(--sp6);box-shadow:var(--glow)}
+.user-pop[hidden]{display:none}
+.user-pop button{border:none;background:var(--sunken);border-radius:var(--r6);padding:var(--sp8);font-size:var(--fs12);text-align:left}
+.user-pop button:hover{background:var(--hover)}
+@media (max-width:900px){
+  #body{grid-template-columns:1fr}
+  #sidebar{position:fixed;top:54px;bottom:0;left:0;width:min(270px,82vw);z-index:65;transform:translateX(-102%);transition:transform .18s ease;visibility:hidden}
+  body.nav-open #sidebar{transform:translateX(0);visibility:visible;box-shadow:var(--glow)}
+  #navToggle{display:grid}
+  .grid-2{grid-template-columns:1fr}
+  #main{padding:var(--sp12)}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M21 21l-4.3-4.3" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+</svg>
+<div id="app">
+  <header id="topbar">
+    <button class="iconbtn" id="navToggle" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
+    <div class="brand"><span class="logo">◆</span>MediaServo</div>
+    <div class="crumb"><span>Administration</span> / <b id="crumbPage">Devices</b></div>
+    <div class="spacer"></div>
+    <span class="chip" id="phaseChip">U1 · authoritative</span>
+    <button class="userchip-btn" id="userBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="userPop"><span class="avatar">AD</span><span id="ucName">admin.x</span><span id="ucRole" class="chip">admin</span></button>
+  </header>
+  <div id="body">
+    <nav id="sidebar" aria-label="Portal navigation">
+      <div class="sb-head"><span class="sb-title">Navigation</span><button class="iconbtn" id="navCollapse" type="button" aria-label="Collapse navigation" style="display:none">‹</button></div>
+      <div class="sb-scroll" id="navScroll"></div>
+      <div class="sb-foot">Prototype · version from <span class="mono">/health</span> · design asset</div>
+    </nav>
+    <main id="main">
+      <div class="page-head">
+        <div>
+          <div class="page-title" id="viewTitle">Devices</div>
+          <div class="page-sub">Enrolled endpoint identities, pending approvals, and one-time enrollment tokens.</div>
+        </div>
+        <div class="toolbar" id="viewToolbar"></div>
+      </div>
+
+      <section id="viewDevices" aria-labelledby="viewTitle">
+        <div id="listBanner"></div>
+        <div class="card" style="margin-top:12px">
+          <div class="filterbar" role="group" aria-label="Device filters">
+            <div class="search"><svg width="13" height="13" aria-hidden="true"><use href="#i-search"/></svg><input id="devSearch" type="search" placeholder="Search name, ID or label…" aria-label="Search devices"></div>
+            <label class="field" style="flex-direction:row;align-items:center;gap:6px">Status
+              <select class="msg-in" id="statusFilter" aria-label="Filter by status">
+                <option value="all">All statuses</option>
+                <option value="online">Online</option>
+                <option value="degraded">Degraded</option>
+                <option value="offline">Offline</option>
+                <option value="pending">Pending</option>
+                <option value="rejected">Rejected</option>
+                <option value="revoked">Revoked</option>
+              </select>
+            </label>
+            <label class="field" style="flex-direction:row;align-items:center;gap:6px">Type
+              <select class="msg-in" id="typeFilter" aria-label="Filter by type">
+                <option value="all">All types</option>
+                <option value="vehicle">Vehicle</option>
+                <option value="camera">Camera</option>
+                <option value="desktop">Desktop</option>
+                <option value="audio">Audio</option>
+              </select>
+            </label>
+            <span class="muted" id="devCount" role="status" aria-live="polite"></span>
+            <button class="btn" id="clearFilters" type="button">Clear</button>
+          </div>
+          <div class="tbl-wrap" style="margin-top:12px">
+            <table class="tbl" id="devTable">
+              <thead><tr><th>Device</th><th>Type</th><th>Status</th><th>Labels</th><th>Last seen</th><th style="text-align:right">Actions</th></tr></thead>
+              <tbody id="devBody"></tbody>
+            </table>
+          </div>
+          <div id="devEmpty" class="empty" hidden>No devices match the current filters.</div>
+          <div id="devError" class="banner danger" role="alert" hidden style="margin-top:10px"></div>
+        </div>
+
+        <div class="card" id="pendingCard" style="margin-top:16px">
+          <div class="card-title">Pending approval queue</div>
+          <div class="card-sub">Newly enrolled devices stay unapproved until an administrator approves them. An approved device receives its public-key device identity; enrollment uses one-time enroll tokens only.</div>
+          <div id="pendingBody"></div>
+        </div>
+      </section>
+
+      <section id="viewTokens" hidden aria-label="Enroll tokens">
+        <div class="card">
+          <div style="display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap">
+            <div style="flex:1;min-width:240px">
+              <div class="card-title">Enroll tokens</div>
+              <div class="card-sub">One-time enrollment tokens for onboarding endpoints. Plaintext tokens are shown once at creation (close-protected) and can be downloaded as CSV. Delivery guidance: use <span class="mono">--token-file &lt;path&gt;</span> or <span class="mono">--stdin</span>; never pass tokens as command-line arguments.</div>
+            </div>
+            <div class="seg" id="tokenMode" role="radiogroup" aria-label="Token issue mode">
+              <button type="button" role="radio" aria-checked="true" class="on" data-mode="single">Single</button>
+              <button type="button" role="radio" aria-checked="false" data-mode="bulk">Bulk 1–50</button>
+            </div>
+          </div>
+          <div id="tokenForm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:12px">
+            <div class="field">
+              <label for="tokCount">Count (1–50)</label>
+              <input class="msg-in" id="tokCount" type="number" min="1" max="50" value="1" aria-describedby="tokCountHint">
+              <span id="tokCountHint" class="muted">Bulk issues 1–50 independent tokens.</span>
+            </div>
+            <div class="field">
+              <label for="tokTtl">TTL (1h–7d)</label>
+              <select class="msg-in" id="tokTtl">
+                <option value="1">1 hour</option>
+                <option value="6">6 hours</option>
+                <option value="24" selected>24 hours</option>
+                <option value="72">3 days</option>
+                <option value="168">7 days</option>
+              </select>
+              <span class="muted">Max lifetime 7 days.</span>
+            </div>
+            <div class="field">
+              <label for="tokBound">Pre-bound device (optional)</label>
+              <select class="msg-in" id="tokBound"><option value="">None — bind at enrollment</option></select>
+              <span class="muted">Optional: restrict token to one device ID.</span>
+            </div>
+            <div class="field" style="justify-content:flex-end">
+              <button class="btn btn-primary" id="issueTokens" type="button">Issue token</button>
+            </div>
+          </div>
+          <div id="tokErr" class="err" role="alert"></div>
+          <div class="tbl-wrap" style="margin-top:10px">
+            <table class="tbl">
+              <thead><tr><th>Token ID</th><th>State</th><th>Created</th><th>TTL</th><th>Bound device</th><th>Usage snapshot</th><th style="text-align:right">Actions</th></tr></thead>
+              <tbody id="tokBody"></tbody>
+            </table>
+          </div>
+          <div id="tokEmpty" class="empty" hidden>No enrollment tokens issued yet.</div>
+          <div class="banner" style="margin-top:12px">
+            <span class="chip">CLI</span>
+            <span>Device-side enrollment: <span class="mono">mediaservo-host identity enroll --token-file &lt;path&gt;</span> or pipe via <span class="mono">--stdin</span>. Rotation guidance lives in each device's Credentials &amp; sessions section (<span class="mono">identity rotate-key</span>).</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div class="drawer" id="deviceDrawer" role="dialog" aria-modal="true" aria-labelledby="drTitle" aria-hidden="true">
+  <div class="dr-head">
+    <span class="dr-title" id="drTitle">Device</span>
+    <span class="chip" id="drStatus"></span>
+    <button class="iconbtn" id="drClose" type="button" aria-label="Close device details">✕</button>
+  </div>
+  <div class="dr-tabs" id="drTabs" role="tablist" aria-label="Device details sections">
+    <button class="dr-tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="drBody" data-tab="overview">Overview</button>
+    <button class="dr-tab" role="tab" id="tab-identity" aria-selected="false" aria-controls="drBody" data-tab="identity" tabindex="-1">Identity &amp; labels</button>
+    <button class="dr-tab" role="tab" id="tab-creds" aria-selected="false" aria-controls="drBody" data-tab="creds" tabindex="-1">Credentials &amp; sessions</button>
+  </div>
+  <div class="dr-body" id="drBody" role="tabpanel" aria-labelledby="tab-overview"></div>
+</div>
+
+<div class="modal-scrim" id="tokenResultScrim" role="dialog" aria-modal="true" aria-labelledby="tokenResultTitle">
+  <div class="modal">
+    <div class="modal-head">
+      <span class="modal-title" id="tokenResultTitle">New enrollment token</span>
+      <button class="iconbtn" id="tokenResultX" type="button" aria-label="Close one-time token result">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="banner warn" role="alert"><span class="chip warn">shown once</span> Plaintext tokens are shown only once and are never stored in browser storage. Closing without copying or downloading discards them permanently.</div>
+      <textarea class="plain" id="tokenPlain" readonly aria-label="One-time plaintext enrollment tokens"></textarea>
+      <div class="muted" id="tokenResultMeta"></div>
+      <div class="err" id="tokenResultNote" role="status" aria-live="polite"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="tokenCopy" type="button">Copy plaintext</button>
+      <button class="btn" id="tokenCsv" type="button">Download CSV</button>
+      <button class="btn btn-primary" id="tokenDone" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-scrim" id="confirmScrim" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="modal" style="width:min(480px,94vw)">
+    <div class="modal-head"><span class="modal-title" id="confirmTitle">Confirm</span></div>
+    <div class="modal-body"><div class="muted" id="confirmMsg" style="color:var(--tx1);font-size:var(--fs13)"></div></div>
+    <div class="modal-foot"><button class="btn" id="confirmCancel" type="button">Cancel</button><button class="btn btn-danger" id="confirmOk" type="button">Confirm</button></div>
+  </div>
+</div>
+
+<div id="userPop" class="user-pop" role="menu" aria-label="User menu" hidden>
+  <div class="muted" style="padding:0 4px 4px">Signed in as <b id="popUser">admin.x</b> · role <b id="popRole">admin</b></div>
+  <button type="button" role="menuitem" id="menuSettings">Settings (Admin hub · read-only)</button>
+  <button type="button" role="menuitem" id="menuHub">Admin hub</button>
+  <button type="button" role="menuitem" id="menuSignOut">Sign out</button>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="proto">
+  <div id="protoPanel" role="dialog" aria-label="Prototype controls" hidden>
+    <div style="font-weight:700;font-size:12px">Prototype controls (U1)</div>
+    <label class="field">Role
+      <select class="msg-in" id="roleSel"><option value="admin">admin</option><option value="dispatcher">dispatcher</option><option value="operator">operator</option><option value="viewer">viewer</option></select>
+    </label>
+    <label class="field">Device list state
+      <select class="msg-in" id="listStateSel"><option value="data">Data</option><option value="loading">Loading</option><option value="error">Error</option><option value="empty">Empty</option></select>
+    </label>
+    <button class="btn" id="protoClose" type="button">Close</button>
+  </div>
+  <button class="btn" id="protoToggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="protoPanel">Prototype controls</button>
+</div>
+
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const HEALTH = { version: null };
+function versionText(){ return HEALTH.version ? HEALTH.version : 'from /health (unavailable in static prototype)'; }
+function loadHealth(){
+  fetch('/health').then((r) => r.ok ? r.json() : Promise.reject(new Error('health'))).then((j) => {
+    if (j && j.version) HEALTH.version = String(j.version);
+    applyVersion();
+  }).catch(() => applyVersion());
+}
+function applyVersion(){
+  const f = document.querySelector('.sb-foot');
+  if (f) f.textContent = 'Prototype · ' + versionText() + ' · design asset';
+}
+let toastTimer = null;
+function toast(msg){
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+}
+let ROLE = 'admin';
+const ROLE_MODEL = {
+  viewer:   { desc: 'Read-only monitoring of assigned devices.', allDevices: false },
+  operator: { desc: 'Monitoring operations on assigned devices; no administration write access.', allDevices: false },
+  dispatcher: { desc: 'Operations dispatch: monitoring and evidence submission (the single non-admin write exception); no device/account/access administration.', allDevices: true },
+  admin:    { desc: 'Full administration: devices, accounts, access/keys, audit, and configuration.', allDevices: true }
+};
+const DEVICES = [
+  { id:'dev-01', name:'Patrol unit 07', kind:'vehicle', status:'online', labels:['yard','night'], source:'self-enroll', pubkey:'ed25519:9f2a…71bc', seen:'2 s ago', firmware:'2.4.1', inventory:'MS-Host v2 · VH07-2041 · 16 GB', note:'North loop vehicle host.' },
+  { id:'dev-02', name:'Yard truck 11', kind:'vehicle', status:'degraded', labels:['yard'], source:'enroll-token t-1042', pubkey:'ed25519:4c7d…08aa', seen:'12 s ago', firmware:'2.4.1', inventory:'MS-Host v2 · VH11-1180 · 16 GB', note:'Weak cellular link.' },
+  { id:'dev-03', name:'Gate sentinel 02', kind:'vehicle', status:'offline', labels:['gate'], source:'self-enroll', pubkey:'ed25519:88b1…5e10', seen:'3 min ago', firmware:'2.4.0', inventory:'MS-Host v2 · VH02-0442 · 16 GB', note:'' },
+  { id:'dev-04', name:'Perimeter camera', kind:'camera', status:'online', labels:['camera','north'], source:'self-enroll', pubkey:'ed25519:1a3c…9d22', seen:'1 s ago', firmware:'2.3.9', inventory:'CAM-4K · CAM01-7781', note:'' },
+  { id:'dev-05', name:'Ops workstation', kind:'desktop', status:'online', labels:['office'], source:'self-enroll', pubkey:'ed25519:6e90…4f31', seen:'4 s ago', firmware:'2.4.1', inventory:'DESK-03 · x86_64 · 32 GB', note:'' },
+  { id:'dev-06', name:'Ambient audio node', kind:'audio', status:'online', labels:['audio'], source:'enroll-token t-1039', pubkey:'ed25519:22ac…7b04', seen:'2 s ago', firmware:'2.4.1', inventory:'AUD-1 · ENV04-0091', note:'' },
+  { id:'dev-07', name:'Patrol unit 07', kind:'vehicle', status:'online', labels:['duplicate-demo'], source:'self-enroll', pubkey:'ed25519:5b3e…c901', seen:'8 s ago', firmware:'2.4.1', inventory:'MS-Host v2 · VH07-2099 · 16 GB', note:'Duplicate-name sample for 409 handling.' },
+  { id:'dev-08', name:'Dock camera (pending)', kind:'camera', status:'pending', labels:['camera','dock'], source:'enroll-token t-1044', pubkey:'—', seen:'—', firmware:'2.3.9', inventory:'CAM-4K · CAM05-2204', note:'Awaiting approval.' },
+  { id:'dev-09', name:'Lobby beacon (pending)', kind:'audio', status:'pending', labels:['lobby'], source:'enroll-token t-1045', pubkey:'—', seen:'—', firmware:'2.4.1', inventory:'AUD-1 · LOB01-0007', note:'Awaiting approval.' },
+  { id:'dev-10', name:'Archive desktop', kind:'desktop', status:'offline', revoked:true, labels:['archive'], source:'self-enroll', pubkey:'ed25519:7301…aa55', seen:'2 d ago', firmware:'2.3.8', inventory:'DESK-10 · x86_64 · 16 GB', note:'' }
+];
+const TOKENS = [
+  { id:'t-1045', state:'active', created:'2026-12-23 09:40 UTC', ttl:24, bound:'dev-09', uses:0, maxUses:1, expires:'2026-12-24 09:40 UTC' },
+  { id:'t-1044', state:'used', created:'2026-12-23 08:15 UTC', ttl:12, bound:'dev-08', uses:1, maxUses:1, expires:'2026-12-23 20:15 UTC' },
+  { id:'t-1039', state:'expired', created:'2026-12-21 10:02 UTC', ttl:24, bound:'dev-06', uses:0, maxUses:1, expires:'2026-12-22 10:02 UTC' },
+  { id:'t-1035', state:'revoked', created:'2026-12-20 14:22 UTC', ttl:72, bound:'', uses:0, maxUses:1, expires:'2026-12-23 14:22 UTC' }
+];
+const NAV = [
+  { group:'Overview', items:[['overview','Overview']] },
+  { group:'Surveillance', items:[['monitor','Monitor']] },
+  { group:'Communication', items:[['intercom','Intercom']] },
+  { group:'Administration', adminOnly:true, collapsible:true, items:[['devices','Devices'],['accounts','Accounts'],['access','Access'],['audit','Audit']] }
+];
+let navOpen = { Administration: true };
+let current = 'devices';
+let devQ = '', statusFilter = 'all', typeFilter = 'all';
+let listState = 'data';
+let selectedDevice = null, drawerTab = 'overview';
+let confirmCb = null;
+let lastIssued = null, tokenAcknowledged = false;
+let drawerError = '';
+let drawerDraft = null;
+
+function renderNav(){
+  const root = $('#navScroll'); root.innerHTML = '';
+  NAV.forEach((g) => {
+    if (g.adminOnly && ROLE !== 'admin') return;
+    const group = document.createElement('div');
+    group.className = 'nav-group';
+    const open = g.collapsible ? navOpen[g.group] !== false : true;
+    group.dataset.open = String(open);
+    const label = document.createElement('button');
+    label.type = 'button';
+    label.className = 'nav-group-label';
+    if (g.collapsible) {
+      label.setAttribute('aria-expanded', String(open));
+      label.innerHTML = '<span>' + esc(g.group) + '</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg>';
+      label.onclick = () => { navOpen[g.group] = !open; renderNav(); };
+    } else {
+      label.innerHTML = '<span>' + esc(g.group) + '</span>';
+      label.style.cursor = 'default';
+      label.tabIndex = -1;
+    }
+    group.appendChild(label);
+    const items = document.createElement('div');
+    items.className = 'nav-items';
+    g.items.forEach(([id, text]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'nav-item' + (current === id ? ' active' : ''); b.dataset.nav = id;
+      b.innerHTML = '<span class="ico" aria-hidden="true">•</span><span>' + esc(text) + '</span>' + (id === 'devices' ? '<span class="nav-badge" id="navPending"></span>' : '');
+      b.onclick = () => gotoView(id);
+      items.appendChild(b);
+    });
+    group.appendChild(items);
+    root.appendChild(group);
+  });
+  const badge = $('#navPending');
+  if (badge) { const n = DEVICES.filter((d) => d.status === 'pending').length; badge.textContent = String(n); badge.hidden = n === 0; }
+}
+function gotoView(id){
+  if (id !== 'devices' && id !== 'tokens') { toast('Prototype links: this U1 page owns Devices; other pages live in portal-unified.html'); return; }
+  current = id;
+  document.querySelectorAll('#navScroll .nav-item').forEach((n) => n.classList.toggle('active', n.dataset.nav === (id === 'tokens' ? 'devices' : id)));
+  document.querySelectorAll('#main > section').forEach((s) => { s.hidden = (s.id !== 'view' + (id === 'tokens' ? 'Tokens' : 'Devices')); });
+  $('#viewTitle').textContent = id === 'tokens' ? 'Devices · Enroll tokens' : 'Devices';
+  document.body.classList.remove('nav-open');
+  $('#navToggle').setAttribute('aria-expanded', 'false');
+  buildToolbar();
+}
+function buildToolbar(){
+  const tb = $('#viewToolbar');
+  if (current === 'tokens') {
+    tb.innerHTML = '<button class="btn" id="backDevices" type="button">← Back to Devices</button>';
+    $('#backDevices').onclick = () => gotoView('devices');
+  } else {
+    tb.innerHTML = '<button class="btn btn-primary" id="openTokens" type="button">Enroll tokens</button><button class="btn" id="refreshDevices" type="button">Refresh</button>';
+    $('#openTokens').onclick = () => gotoView('tokens');
+    $('#refreshDevices').onclick = () => { renderDevices(); toast('Device list refreshed (simulated)'); };
+  }
+}
+function statusBadge(d){
+  const st = d.revoked ? 'revoked' : d.status;
+  return '<span class="badge ' + esc(st) + '"><span class="dot" aria-hidden="true"></span>' + esc(st) + '</span>' + (d.revoked && d.status !== 'revoked' ? ' <span class="badge revoked">revoked</span>' : '');
+}
+function renderDevices(){
+  const err = $('#devError');
+  if (listState === 'error') {
+    err.hidden = false; err.textContent = 'Unable to load devices — server error (simulated). Retry is available in Prototype controls.';
+    $('#devBody').innerHTML = ''; $('#devEmpty').hidden = true; $('#devCount').textContent = '';
+    return;
+  }
+  err.hidden = true;
+  if (listState === 'loading') {
+    $('#devBody').innerHTML = '<tr><td colspan="6"><div class="empty">Loading devices…</div></td></tr>';
+    $('#devEmpty').hidden = true; $('#devCount').textContent = 'Loading…';
+    return;
+  }
+  const q = devQ.trim().toLowerCase();
+  let rows = DEVICES.filter((d) => {
+    const st = d.revoked ? 'revoked' : d.status;
+    if (statusFilter !== 'all' && st !== statusFilter) return false;
+    if (typeFilter !== 'all' && d.kind !== typeFilter) return false;
+    if (q && !(d.id + ' ' + d.name + ' ' + d.labels.join(' ') + ' ' + d.kind).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (listState === 'empty') rows = [];
+  $('#devCount').textContent = rows.length + ' device' + (rows.length === 1 ? '' : 's');
+  if (!rows.length) {
+    $('#devBody').innerHTML = '';
+    $('#devEmpty').hidden = false;
+    $('#devEmpty').textContent = listState === 'empty' ? 'No devices enrolled yet. Issue an enroll token to onboard the first device.' : 'No devices match the current filters.';
+  } else {
+    $('#devEmpty').hidden = true;
+    $('#devBody').innerHTML = rows.map((d) => {
+      const action = d.revoked
+        ? '<button class="btn" data-restore="' + esc(d.id) + '" type="button">Restore</button>'
+        : '<button class="btn btn-danger" data-revoke="' + esc(d.id) + '" type="button">Revoke</button>';
+      return '<tr data-id="' + esc(d.id) + '">' +
+        '<td><button class="btn" data-open="' + esc(d.id) + '" type="button" style="border:none;padding:0;height:auto;background:none;display:block;text-align:left"><b>' + esc(d.name) + '</b></button><div class="mono">' + esc(d.id) + ' · ' + esc(d.source) + '</div></td>' +
+        '<td><span class="chip">' + esc(d.kind) + '</span></td>' +
+        '<td>' + statusBadge(d) + '</td>' +
+        '<td>' + (d.labels.length ? d.labels.map((l) => '<span class="chip">' + esc(l) + '</span>').join(' ') : '<span class="muted">—</span>') + '</td>' +
+        '<td class="mono">' + esc(d.seen) + '</td>' +
+        '<td><div class="actions"><button class="btn" data-open="' + esc(d.id) + '" type="button">Details</button>' + action + '</div></td>' +
+        '</tr>';
+    }).join('');
+  }
+  document.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => openDrawer(b.dataset.open));
+  document.querySelectorAll('[data-revoke]').forEach((b) => b.onclick = () => revokeDevice(b.dataset.revoke));
+  document.querySelectorAll('[data-restore]').forEach((b) => b.onclick = () => restoreDevice(b.dataset.restore));
+  renderPending();
+}
+function renderPending(){
+  const pending = DEVICES.filter((d) => d.status === 'pending');
+  const box = $('#pendingBody');
+  if (!pending.length) { box.innerHTML = '<div class="empty">No devices awaiting approval.</div>'; return; }
+  box.innerHTML = '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Device</th><th>Type</th><th>Labels</th><th>Source</th><th style="text-align:right">Actions</th></tr></thead><tbody>' +
+    pending.map((d) => '<tr><td><b>' + esc(d.name) + '</b><div class="mono">' + esc(d.id) + '</div></td><td><span class="chip">' + esc(d.kind) + '</span></td><td>' + esc(d.labels.join(', ') || '—') + '</td><td class="mono">' + esc(d.source) + '</td><td><div class="actions"><button class="btn" data-pview="' + esc(d.id) + '" type="button">Review</button><button class="btn btn-danger" data-reject="' + esc(d.id) + '" type="button">Reject</button><button class="btn btn-primary" data-approve="' + esc(d.id) + '" type="button">Approve</button></div></td></tr>').join('') +
+    '</tbody></table></div>';
+  box.querySelectorAll('[data-pview]').forEach((b) => b.onclick = () => openDrawer(b.dataset.pview));
+  box.querySelectorAll('[data-approve]').forEach((b) => b.onclick = () => approveDevice(b.dataset.approve));
+  box.querySelectorAll('[data-reject]').forEach((b) => b.onclick = () => rejectDevice(b.dataset.reject));
+}
+function approveDevice(id){
+  if (ROLE !== 'admin') { toast('Approval requires admin role.'); return; }
+  const d = DEVICES.find((x) => x.id === id); if (!d) return;
+  confirmDlg('Approve ' + d.name, 'Approve enrollment for ' + d.id + '? The device becomes online and its identity can be used immediately.', () => {
+    d.status = 'online'; d.seen = 'just now'; d.pubkey = d.pubkey === '—' ? 'ed25519:' + Math.random().toString(16).slice(2,6) + '…' + Math.random().toString(16).slice(2,6) : d.pubkey;
+    toast('Approved ' + d.id); renderDevices();
+  });
+}
+function rejectDevice(id){
+  if (ROLE !== 'admin') { toast('Reject requires admin role.'); return; }
+  const d = DEVICES.find((x) => x.id === id); if (!d) return;
+  confirmDlg('Reject ' + d.name, 'Reject enrollment for ' + d.id + '? The device stays unapproved and can be reviewed again later.', () => {
+    d.status = 'rejected'; toast('Rejected ' + d.id); renderDevices();
+  });
+}
+function revokeDevice(id){
+  if (ROLE !== 'admin') { toast('Revoke requires admin role.'); return; }
+  const d = DEVICES.find((x) => x.id === id); if (!d) return;
+  confirmDlg('Revoke ' + d.name,
+    'Server-side active WebSocket, SFU media, and signaling sessions for this device are disconnected immediately. Local FrameBus/link tokens are not remotely revocable; a residual risk window remains until the local token expires or is rotated.',
+    () => { d.revoked = true; d.status = 'offline'; d.seen = 'revoked'; toast('Revoked ' + d.id + ' — active server sessions disconnected'); renderDevices(); if (selectedDevice === id) renderDrawer(); });
+}
+function restoreDevice(id){
+  if (ROLE !== 'admin') { toast('Restore requires admin role.'); return; }
+  const d = DEVICES.find((x) => x.id === id); if (!d) return;
+  confirmDlg('Restore ' + d.name, 'Restore ' + d.id + ' to pending approval? It must be approved again before it can connect.', () => {
+    d.revoked = false; d.status = 'pending'; toast('Restored ' + d.id + ' to pending'); renderDevices();
+  });
+}
+function openDrawer(id){
+  selectedDevice = id; drawerTab = 'overview'; drawerError = ''; drawerDraft = null;
+  const d = DEVICES.find((x) => x.id === id); if (!d) return;
+  const dr = $('#deviceDrawer'); dr.classList.add('open'); dr.setAttribute('aria-hidden', 'false');
+  renderDrawer(); $('#drClose').focus();
+}
+function closeDrawer(){
+  const dr = $('#deviceDrawer'); dr.classList.remove('open'); dr.setAttribute('aria-hidden', 'true');
+  const id = selectedDevice; selectedDevice = null; drawerError = ''; drawerDraft = null;
+  const back = document.querySelector('[data-open="' + id + '"]'); if (back) back.focus();
+}
+function renderDrawer(){
+  const d = DEVICES.find((x) => x.id === selectedDevice); if (!d) return;
+  $('#drTitle').textContent = d.name + ' · ' + d.id;
+  const st = d.revoked ? 'revoked' : d.status;
+  $('#drStatus').textContent = st;
+  document.querySelectorAll('.dr-tab').forEach((t) => {
+    const on = t.dataset.tab === drawerTab;
+    t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1;
+    t.onclick = () => { drawerTab = t.dataset.tab; drawerError = ''; renderDrawer(); };
+  });
+  $('#drBody').setAttribute('aria-labelledby', 'tab-' + drawerTab);
+  const b = $('#drBody');
+  if (drawerTab === 'overview') {
+    const sessions = st === 'online' || st === 'degraded'
+      ? '<div class="kv"><span class="k">Signaling WS</span><span class="v">1 active session</span></div><div class="kv"><span class="k">SFU transport</span><span class="v">1 active session</span></div>'
+      : '<div class="muted">No active server-side sessions.</div>';
+    b.innerHTML = '<div class="sec-title">Status</div>' +
+      '<div class="kv"><span class="k">State</span><span class="v">' + statusBadge(d) + '</span></div>' +
+      '<div class="kv"><span class="k">Type</span><span class="v">' + esc(d.kind) + '</span></div>' +
+      '<div class="kv"><span class="k">Last seen</span><span class="v mono">' + esc(d.seen) + '</span></div>' +
+      '<div class="kv"><span class="k">Enrollment source</span><span class="v mono">' + esc(d.source) + '</span></div>' +
+      '<div class="sec-title">Inventory (read-only)</div>' +
+      '<div class="kv"><span class="k">Hardware</span><span class="v mono">' + esc(d.inventory) + '</span></div>' +
+      '<div class="kv"><span class="k">Firmware</span><span class="v mono">' + esc(d.firmware) + '</span></div>' +
+      '<div class="sec-title">Active server sessions</div>' + sessions +
+      '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' +
+      (st === 'pending' ? '<button class="btn btn-primary" id="ovApprove" type="button">Approve</button><button class="btn btn-danger" id="ovReject" type="button">Reject</button>' : '') +
+      (d.revoked ? '<button class="btn" id="ovRestore" type="button">Restore</button>' : '<button class="btn btn-danger" id="ovRevoke" type="button">Revoke</button>') +
+      '</div>';
+    if ($('#ovApprove')) $('#ovApprove').onclick = () => approveDevice(d.id);
+    if ($('#ovReject')) $('#ovReject').onclick = () => rejectDevice(d.id);
+    if ($('#ovRestore')) $('#ovRestore').onclick = () => restoreDevice(d.id);
+    if ($('#ovRevoke')) $('#ovRevoke').onclick = () => revokeDevice(d.id);
+  } else if (drawerTab === 'identity') {
+    if (!drawerDraft) drawerDraft = { name: d.name, note: d.note || '', labels: d.labels.slice(), newLabel: '' };
+    b.innerHTML = '<div class="sec-title">Identity</div>' +
+      (drawerError ? '<div class="banner danger" role="alert" id="idErr">' + esc(drawerError) + '</div>' : '') +
+      '<div class="field" style="margin-top:8px"><label for="idName">Name</label><input class="msg-in" id="idName" value="' + esc(drawerDraft.name) + '" aria-describedby="idNameErr"></div>' +
+      '<div class="err" id="idNameErr" role="alert"></div>' +
+      '<div class="field" style="margin-top:8px"><label for="idNote">Note</label><textarea class="msg-in" id="idNote" rows="2">' + esc(drawerDraft.note) + '</textarea></div>' +
+      '<div class="sec-title">Labels</div>' +
+      '<div id="labelList" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' + (drawerDraft.labels.length ? drawerDraft.labels.map((l) => '<span class="chip">' + esc(l) + ' <button class="iconbtn" style="width:18px;height:18px;border:none;background:none" data-rmlabel="' + esc(l) + '" type="button" aria-label="Remove label ' + esc(l) + '">×</button></span>').join('') : '<span class="muted">No labels.</span>') + '</div>' +
+      '<div style="display:flex;gap:6px"><input class="msg-in" id="newLabel" placeholder="Add label" aria-label="Add label" value="' + esc(drawerDraft.newLabel || '') + '"><button class="btn" id="addLabel" type="button">Add label</button></div>' +
+      '<div class="sec-title">Source</div><div class="muted">' + esc(d.source) + ' · device ID is immutable.</div>' +
+      '<div style="margin-top:14px;display:flex;gap:8px"><button class="btn btn-primary" id="saveIdentity" type="button"' + (ROLE !== 'admin' ? ' disabled data-reason="Identity edit requires admin role."' : '') + '>Save identity</button><button class="btn" id="cancelIdentity" type="button">Reset</button></div>';
+    const syncDraft = () => {
+      drawerDraft.name = $('#idName').value;
+      drawerDraft.note = $('#idNote').value;
+      drawerDraft.newLabel = $('#newLabel') ? $('#newLabel').value : '';
+    };
+    $('#addLabel').onclick = () => {
+      if (ROLE !== 'admin') { toast('Identity edit requires admin role.'); return; }
+      syncDraft();
+      const v = (drawerDraft.newLabel || '').trim();
+      if (!v) return;
+      if (!drawerDraft.labels.includes(v)) drawerDraft.labels.push(v);
+      drawerDraft.newLabel = ''; renderDrawer();
+    };
+    b.querySelectorAll('[data-rmlabel]').forEach((x) => x.onclick = () => {
+      if (ROLE !== 'admin') { toast('Identity edit requires admin role.'); return; }
+      syncDraft(); drawerDraft.labels = drawerDraft.labels.filter((l) => l !== x.dataset.rmlabel); renderDrawer();
+    });
+    $('#saveIdentity').onclick = () => {
+      if (ROLE !== 'admin') { toast('Identity edit requires admin role.'); return; }
+      syncDraft();
+      const name = drawerDraft.name.trim();
+      if (!name) { $('#idNameErr').textContent = 'Name is required.'; $('#idName').focus(); return; }
+      if (DEVICES.some((x) => x.id !== d.id && x.name.trim().toLowerCase() === name.toLowerCase())) {
+        drawerError = '409 Conflict — a device named “' + name + '” already exists. Choose a unique name.';
+        renderDrawer(); const e = $('#idNameErr'); if (e) e.textContent = 'Name already in use (409).';
+        return;
+      }
+      d.name = name; d.note = drawerDraft.note; d.labels = drawerDraft.labels.slice();
+      drawerError = ''; drawerDraft = null; toast('Identity saved'); renderDevices(); renderDrawer();
+    };
+    $('#cancelIdentity').onclick = () => { drawerDraft = null; drawerError = ''; renderDrawer(); };
+  } else {
+    const live = st === 'online' || st === 'degraded';
+    b.innerHTML = '<div class="sec-title">Device credential</div>' +
+      '<div class="kv"><span class="k">Public key fingerprint</span><span class="v mono">' + esc(d.pubkey) + '</span></div>' +
+      '<div class="kv"><span class="k">State</span><span class="v">' + (st === 'pending' ? 'pending approval — no active key' : (d.revoked ? 'revoked' : 'enrolled key active')) + '</span></div>' +
+      '<div class="sec-title">Reset / rotate key</div>' +
+      '<div class="muted">Reset key (server): <span class="mono">POST /api/admin/devices/' + esc(d.id) + '/reset-key</span>. On the host: <span class="mono">mediaservo-host identity rotate-key --token-file &lt;path&gt;</span> or <span class="mono">--stdin</span>; never pass the key/token as a CLI argument. Rotation invalidates the old device key once the new key is accepted.</div>' +
+      '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button class="btn" id="resetKey" type="button"' + (st === 'pending' || d.revoked || ROLE !== 'admin' ? ' disabled data-reason="Reset key requires an enrolled, non-revoked device and admin role."' : '') + '>Reset key…</button>' +
+      '<button class="btn" id="copyRotate" type="button">Copy rotate-key command</button>' +
+      '</div>' +
+      '<div class="banner warn" style="margin-top:12px" role="note">Revoke / reset impact: server-side active WebSocket, SFU media, and signaling sessions are disconnected immediately. Local FrameBus/link tokens are not remotely revocable — a residual risk window remains until the local link token expires or is rotated.</div>' +
+      '<div style="margin-top:10px;display:flex;gap:8px">' +
+      (d.revoked ? '<button class="btn" id="crRestore" type="button">Restore to pending</button>' : '<button class="btn btn-danger" id="crRevoke" type="button">Revoke device</button>') +
+      '</div>' +
+      '<div class="sec-title">Server sessions</div>' +
+      (live ? '<div class="kv"><span class="k">WebSocket</span><span class="v">1 active · disconnected on revoke</span></div><div class="kv"><span class="k">SFU</span><span class="v">1 active · disconnected on revoke</span></div><div class="kv"><span class="k">Signaling</span><span class="v">1 active · disconnected on revoke</span></div>' : '<div class="muted">No active server-side sessions.</div>');
+    $('#resetKey').onclick = () => {
+      if (st === 'pending' || d.revoked || ROLE !== 'admin') { toast('Reset key requires an enrolled, non-revoked device and admin role.'); return; }
+      confirmDlg('Reset device key',
+        'The old device key is invalidated and server-side active WebSocket, SFU media, and signaling sessions are disconnected immediately. The host must rotate with identity rotate-key (--token-file or --stdin). Local FrameBus/link tokens retain a residual risk window until locally rotated.',
+        () => { d.pubkey = 'ed25519:' + Math.random().toString(16).slice(2,6) + '…' + Math.random().toString(16).slice(2,6); toast('Device key reset — active server sessions disconnected'); renderDevices(); renderDrawer(); });
+    };
+    $('#copyRotate').onclick = () => {
+      const cmd = 'mediaservo-host identity rotate-key --token-file <path>';
+      if (navigator.clipboard) navigator.clipboard.writeText(cmd).then(() => toast('Copied rotate-key command')).catch(() => toast(cmd));
+      else toast(cmd);
+    };
+    $('#crRevoke').onclick = () => revokeDevice(d.id);
+    $('#crRestore').onclick = () => restoreDevice(d.id);
+  }
+}
+function renderTokens(){
+  const body = $('#tokBody');
+  body.innerHTML = TOKENS.map((t) => {
+    const stateClass = t.state === 'active' ? 'pending' : t.state;
+    const revoke = t.state === 'active' ? '<button class="btn btn-danger" data-trevoke="' + esc(t.id) + '" type="button">Revoke</button>' : '<span class="muted">—</span>';
+    const bound = t.bound ? esc(t.bound) : '<span class="muted">any device</span>';
+    const usage = t.uses + ' / ' + t.maxUses + ' used';
+    return '<tr><td class="mono">' + esc(t.id) + '</td><td><span class="badge ' + stateClass + '">' + esc(t.state) + '</span></td><td class="mono">' + esc(t.created) + '</td><td>' + esc(t.ttl) + ' h</td><td>' + bound + '</td><td>' + usage + '<div class="mono">expires ' + esc(t.expires) + '</div></td><td><div class="actions">' + revoke + '</div></td></tr>';
+  }).join('');
+  $('#tokEmpty').hidden = TOKENS.length > 0;
+  body.querySelectorAll('[data-trevoke]').forEach((b) => b.onclick = () => {
+    if (ROLE !== 'admin') { toast('Token management requires admin role.'); return; }
+    const t = TOKENS.find((x) => x.id === b.dataset.trevoke); if (!t) return;
+    confirmDlg('Revoke token ' + t.id, 'The enrollment token can no longer be used. Already-enrolled devices keep their own identity.', () => {
+      t.state = 'revoked'; toast('Token revoked: ' + t.id); renderTokens();
+    });
+  });
+}
+function issueTokens(){
+  if (ROLE !== 'admin') { toast('Token management requires admin role.'); $('#tokErr').textContent = '403 Forbidden — token management requires admin role.'; return; }
+  const count = Number($('#tokCount').value);
+  const ttl = Number($('#tokTtl').value);
+  const bound = $('#tokBound').value;
+  const bulk = document.querySelector('#tokenMode button.on').dataset.mode === 'bulk';
+  if (!Number.isInteger(count) || count < 1 || count > 50) { $('#tokErr').textContent = 'Count must be an integer between 1 and 50.'; $('#tokCount').focus(); return; }
+  if (!bulk && count !== 1) { $('#tokErr').textContent = 'Single mode issues exactly 1 token; switch to Bulk for 1–50.'; $('#tokCount').focus(); return; }
+  if (!(ttl >= 1 && ttl <= 168)) { $('#tokErr').textContent = 'TTL must be between 1 hour and 7 days.'; return; }
+  $('#tokErr').textContent = '';
+  const now = new Date();
+  const created = now.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  const exp = new Date(now.getTime() + ttl * 3600 * 1000);
+  const expires = exp.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  const issued = [];
+  for (let i = 0; i < count; i++) {
+    const id = 't-' + (1050 + TOKENS.length + i);
+    const plaintext = 'mset_' + Math.random().toString(36).slice(2, 10) + '_' + Math.random().toString(36).slice(2, 14);
+    const rec = { id, state:'active', created, ttl, bound, uses:0, maxUses:1, expires };
+    TOKENS.unshift(rec);
+    issued.push({ id, token: plaintext, expires, bound });
+  }
+  lastIssued = issued; tokenAcknowledged = false;
+  $('#tokenResultTitle').textContent = count === 1 ? 'New enrollment token' : 'New enrollment tokens (' + count + ')';
+  $('#tokenPlain').value = issued.map((x) => x.id + '  ' + x.token).join('\n');
+  $('#tokenResultMeta').textContent = 'TTL ' + ttl + ' h · expires ' + expires + (bound ? ' · pre-bound to ' + bound : ' · not pre-bound') + ' · ' + count + ' token' + (count === 1 ? '' : 's');
+  $('#tokenResultNote').textContent = '';
+  const sc = $('#tokenResultScrim'); sc.classList.add('show');
+  $('#tokenCopy').focus();
+  renderTokens();
+  toast('Issued ' + count + ' enrollment token' + (count === 1 ? '' : 's'));
+}
+function copyIssued(){
+  if (!lastIssued) return;
+  const text = $('#tokenPlain').value;
+  const done = () => { tokenAcknowledged = true; $('#tokenResultNote').textContent = 'Copied. You may close this dialog.'; toast('Plaintext tokens copied'); };
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(done).catch(() => { $('#tokenPlain').select(); toast('Clipboard unavailable — select and copy manually'); });
+  else { $('#tokenPlain').select(); toast('Select and copy manually'); }
+}
+function downloadCsv(){
+  if (!lastIssued) return;
+  const csvCell = (v) => '"' + String(v).replace(/"/g, '""') + '"';
+  const rows = [['token_id','token','expires_at','bound_device'].join(',')].concat(
+    lastIssued.map((x) => [csvCell(x.id), csvCell(x.token), csvCell(x.expires), csvCell(x.bound || '')].join(','))
+  ).join('\r\n');
+  const blob = new Blob([rows + '\r\n'], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'enroll-tokens-' + new Date().toISOString().slice(0, 10) + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  tokenAcknowledged = true;
+  $('#tokenResultNote').textContent = 'CSV downloaded. You may close this dialog.';
+  toast('CSV downloaded');
+}
+function closeTokenResult(force){
+  if (!force && !tokenAcknowledged) {
+    confirmDlg('Plaintext tokens not saved', 'Closing discards the only display of these enrollment tokens. They cannot be shown again; you would have to issue new tokens.', () => {
+      $('#tokenResultScrim').classList.remove('show'); lastIssued = null;
+    });
+    return;
+  }
+  $('#tokenResultScrim').classList.remove('show'); lastIssued = null;
+}
+function confirmDlg(title, msg, cb){
+  $('#confirmTitle').textContent = title; $('#confirmMsg').textContent = msg; confirmCb = cb;
+  const sc = $('#confirmScrim'); sc.classList.add('show'); $('#confirmCancel').focus();
+}
+function closeConfirm(){ $('#confirmScrim').classList.remove('show'); confirmCb = null; }
+function bindEvents(){
+  $('#devSearch').addEventListener('input', (e) => { devQ = e.target.value; renderDevices(); });
+  $('#statusFilter').addEventListener('change', (e) => { statusFilter = e.target.value; renderDevices(); });
+  $('#typeFilter').addEventListener('change', (e) => { typeFilter = e.target.value; renderDevices(); });
+  $('#clearFilters').onclick = () => { devQ = ''; statusFilter = typeFilter = 'all'; $('#devSearch').value = ''; $('#statusFilter').value = 'all'; $('#typeFilter').value = 'all'; renderDevices(); };
+  $('#issueTokens').onclick = issueTokens;
+  document.querySelectorAll('#tokenMode button').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('#tokenMode button').forEach((x) => {
+      const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on));
+    });
+    const bulk = b.dataset.mode === 'bulk';
+    $('#tokCount').disabled = !bulk; if (!bulk) $('#tokCount').value = '1'; else if ($('#tokCount').value === '1') $('#tokCount').value = '5';
+  });
+  document.querySelectorAll('.dr-tab').forEach((t) => {
+    t.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+      const tabs = [...document.querySelectorAll('.dr-tab')];
+      const i = tabs.indexOf(t);
+      let n;
+      if (e.key === 'ArrowRight') n = tabs[(i + 1) % tabs.length];
+      else if (e.key === 'ArrowLeft') n = tabs[(i - 1 + tabs.length) % tabs.length];
+      else if (e.key === 'Home') n = tabs[0];
+      else n = tabs[tabs.length - 1];
+      e.preventDefault(); n.focus(); n.click();
+    });
+  });
+  $('#drClose').onclick = closeDrawer;
+  $('#deviceDrawer').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeDrawer(); return; }
+    if (e.key !== 'Tab') return;
+    const els = [...$('#deviceDrawer').querySelectorAll('button,input,select,textarea')].filter((x) => !x.disabled && x.offsetParent !== null);
+    if (!els.length) return;
+    const a = els[0], z = els[els.length - 1];
+    if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
+    else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+  });
+  $('#tokenCopy').onclick = copyIssued;
+  $('#tokenCsv').onclick = downloadCsv;
+  $('#tokenDone').onclick = () => closeTokenResult(false);
+  $('#tokenResultX').onclick = () => closeTokenResult(false);
+  $('#tokenResultScrim').addEventListener('click', (e) => { if (e.target === $('#tokenResultScrim')) closeTokenResult(false); });
+  $('#tokenResultScrim').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeTokenResult(false); return; }
+    if (e.key !== 'Tab') return;
+    const els = [...$('#tokenResultScrim').querySelectorAll('button,textarea')].filter((x) => !x.disabled && x.offsetParent !== null);
+    const a = els[0], z = els[els.length - 1];
+    if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
+    else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+  });
+  $('#confirmCancel').onclick = closeConfirm;
+  $('#confirmOk').onclick = () => { const cb = confirmCb; closeConfirm(); if (cb) cb(); };
+  $('#confirmScrim').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeConfirm(); } });
+  $('#confirmScrim').addEventListener('click', (e) => { if (e.target === $('#confirmScrim')) closeConfirm(); });
+  $('#navToggle').onclick = () => {
+    const open = document.body.classList.toggle('nav-open');
+    $('#navToggle').setAttribute('aria-expanded', String(open));
+    $('#navToggle').setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#userPop') && !e.target.closest('#userBtn')) { $('#userPop').hidden = true; $('#userBtn').setAttribute('aria-expanded', 'false'); }
+    if (!e.target.closest('#protoPanel') && !e.target.closest('#protoToggle')) { $('#protoPanel').hidden = true; $('#protoToggle').setAttribute('aria-expanded', 'false'); }
+  });
+  $('#userBtn').onclick = () => {
+    const pop = $('#userPop'); const show = pop.hidden; pop.hidden = !show;
+    $('#userBtn').setAttribute('aria-expanded', String(show));
+  };
+  $('#menuSettings').onclick = () => { $('#userPop').hidden = true; toast('Settings lives in the Admin hub (read-only; see portal-unified.html)'); };
+  $('#menuHub').onclick = () => { $('#userPop').hidden = true; toast('Admin hub: low-frequency pages live in portal-unified.html'); };
+  $('#menuSignOut').onclick = () => { $('#userPop').hidden = true; toast('Sign out: server session invalidated, active WS/SFU sessions disconnected (simulated)'); };
+  $('#protoToggle').onclick = () => {
+    const p = $('#protoPanel'); const show = p.hidden; p.hidden = !show;
+    $('#protoToggle').setAttribute('aria-expanded', String(show));
+  };
+  $('#protoClose').onclick = () => { $('#protoPanel').hidden = true; $('#protoToggle').setAttribute('aria-expanded', 'false'); };
+  $('#roleSel').onchange = (e) => {
+    ROLE = e.target.value;
+    $('#ucRole').textContent = ROLE; $('#popRole').textContent = ROLE; $('#ucName').textContent = ROLE === 'admin' ? 'admin.x' : (ROLE === 'dispatcher' ? 'dispatch.x' : 'viewer.x');
+    $('#popUser').textContent = $('#ucName').textContent;
+    navOpen.Administration = true; renderNav(); buildToolbar(); renderDevices(); if (selectedDevice) renderDrawer();
+    toast('Viewing as ' + ROLE + ' (simulated)');
+  };
+  $('#listStateSel').onchange = (e) => { listState = e.target.value; renderDevices(); };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#confirmScrim').classList.contains('show')) { e.stopPropagation(); closeConfirm(); } });
+}
+function init(){
+  $('#tokBound').innerHTML = '<option value="">None — bind at enrollment</option>' + DEVICES.filter((d) => !d.revoked).map((d) => '<option value="' + esc(d.id) + '">' + esc(d.id + ' · ' + d.name) + '</option>').join('');
+  loadHealth();
+  renderNav();
+  buildToolbar();
+  renderDevices();
+  renderTokens();
+  bindEvents();
+}
+init();
+</script>
+</body>
+</html>

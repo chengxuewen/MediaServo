@@ -1,6 +1,6 @@
 # Unified baseline — MediaServo Portal (single page)
 
-> Surface: web · Theme: light+dark · Status: **Authoritative prototype baseline alongside M5 `devices.html` (v1.0 创建标签；现迭代 v1.131 见 CHANGELOG/sidecar)**
+> Surface: web · Theme: light+dark · Status: **Authoritative prototype baseline alongside M5 `devices.html`; M5 auth-unification state updated (v1.131 iteration notes are historical)**
 > Carrier: `../prototypes/portal-unified.html` · Supersedes the fragmented boards for iteration.
 >
 > **Auth-unification target note (2026-12-21, AU-D14 + F2/F9/F14)**: the historical v1.x iterations below
@@ -12,6 +12,63 @@
 > a11y checklist, and keep U1 `devices.html` under M5 only. M6 includes monitor/shared client/ui-conformance.
 > **Web UI 复审裁决（2026-12-23）**：UI-1 **B′** 导航、UI-2 **A** 账户/角色、UI-3 **A** 设备与登记令牌、UI-4 **A** 独立登录/会话；详见 PLAN §4.6/§7.3。当前 v1.131 仍是旧模型历史基线，M5 须按 §7.3 更新并新建 U1 `devices.html`。
 > See `docs/plans/auth-unification/PLAN.md` v3.0 §4.6/§7.3.
+>
+> **M5 delivered state (2026-12-23) — authoritative current prototype.** The v1.131
+> model (PSK cards, provided-secret registration, Settings login card, Admin bootstrap
+> token paste card, `ROLE_CAPS`, old Admin-hub-only nav) is **historical** and retained
+> below only as iteration history. `portal-unified.html` now implements UI-1..UI-4 and
+> is paired with the second authoritative prototype `devices.html` (U1). The
+> historical notes below are NOT current behavior.
+
+## M5 auth-unification prototype state (2026-12-23; UI-1..UI-4 accepted mappings)
+
+- **UI-1 (B′ navigation)**: sidebar fixed groups `Overview / Surveillance / Communication /
+  Administration`; `Administration` is a collapsible group listing `Devices / Accounts / Access /
+  Audit` directly (admin-only; hidden for viewer/operator/dispatcher), max two levels; active route
+  is highlighted; `Settings` lives in the user menu and Admin hub; Admin hub holds only overview +
+  low-frequency pages (Config/Signaling/Bundles/Sessions/Streams/Rooms/Settings) and marks
+  planned/not-enabled items (Recording/Meeting/Remote/Tower/Legacy `/keys` alias). Narrow widths
+  use a drawer (`#navMobileBtn`). Dead header bell removed; version read from `/health`
+  (`data-health-ver`, sidebar footer, About) with no hard-coded version.
+- **UI-2 (A accounts & roles)**: fixed four roles driven by single source `ROLE_MODEL` /
+  `CAPS_BY_ROLE` (dispatcher has no general write permission; only evidence submit exception).
+  Role picker shows human-readable capability description and live `rolePermPreview()` effective
+  permission summary (pages / write / device scope). Device scope is a searchable multi-select
+  grouped into `Vehicles` and `Other devices`, with empty = no device access and
+  admin/dispatcher = all devices. Role/scope/password changes confirm immediate disconnect of
+  active WebSocket / audio-video / signaling sessions. Self-delete, self-role-change and
+  last-admin delete/demote protection are enforced in UI and save handler. Reset-password and
+  active-sessions view/revoke (one or all) are present. API Keys reuse the same role preview +
+  scope-search component. Viewer/operator/dispatcher see an explicit no-access empty state.
+- **UI-3 (A devices & enroll tokens)**: Devices drawer converges to exactly 3 sections
+  (`Overview` / `Identity & labels` / `Credentials & sessions`); provided-secret registration and
+  PSK flows are removed. Credentials shows reset-key guidance (`POST /api/admin/devices/:id/reset-key`,
+  `identity rotate-key --token-file|--stdin`), revocation wording (server-side active WS/SFU/
+  signaling sessions immediately disconnected) and local FrameBus/link-token residual-risk note.
+  The full U1 authoritative surface lives in `devices.html` (see `boards/devices.md`).
+- **UI-4 (A standalone login/session)**: standalone `#loginScreen` reachable at `/login`/`#login`
+  with local credentials, OIDC hosted-redirect entry (explicit redirecting state, no silent jump),
+  and dedicated break-glass entry (emergency account only; ordinary local admin rejected in OIDC
+  mode; audited). State legs cover OK / 401 invalid generic wording / 401 expired / 403 / locked /
+  429 Retry-After / 503 / session revoked or role changed. `returnTo` is restricted to single-slash
+  in-app paths. No token in URL/localStorage/sessionStorage; CSRF kept in memory only. User menu
+  always exposes visible `Sign out`; sign-out invalidates sessions server-side first, then notes
+  RP-initiated redirect in OIDC mode. Settings login card and Admin bootstrap token paste card are
+  removed.
+- **Access page**: in-page tabs `Keys / Provider & SSO / Break-glass` (no third nav level);
+  Keys is API keys only (one-time secret close protection); Provider tab derives the four UI states
+  `active / delegated / degraded / absent-gated` from auth_mode/provider/health/source with
+  three-state provider health `reachable / degraded / unreachable`; degraded banner and
+  break-glass prompt; Break-glass tab documents the dedicated login entry and recent events.
+- **Audit**: source/degraded banner, ring kind + result filters, search, UTC time label, 90-day
+  retention note and paginated rows (5/page).
+- **Settings**: read-only configuration index (listen/rate/capacity + auth.mode/session TTL/provider/
+  TLS/dev-insecure-cookie), no login card, no Admin bootstrap token paste card, no PSK card; version
+  from `/health`; Appearance preferences retained.
+- **Verification**: Python `html.parser` balance clean; `node --check` clean on both prototypes;
+  headless Chromium DOM smoke ran all key interactions (nav/role filter, accounts editor,
+  access tabs/degraded state, audit pager, settings read-only, login states/returnTo, devices
+  drawer/token validation/close protection/CSV/duplicate-name 409) with zero console errors.
 
 ## Why this exists (user directive 11-13)
 The earlier prototypes were **fragmented and conflicting** — separate files each with their own nav,
