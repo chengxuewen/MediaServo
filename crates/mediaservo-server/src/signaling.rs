@@ -18,7 +18,7 @@ use mediaservo_common::error::CoreError;
 use mediaservo_common::floor::{FloorEvent, FloorSignal};
 use mediaservo_common::protocol::{PeerRole, SignalingMessage};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::broadcast;
 use tokio::sync::watch;
 

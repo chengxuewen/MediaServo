@@ -4936,6 +4936,7 @@ dependencies = [
  "pkcs8",
  "prometheus-client",
  "rand_core 0.6.4",
+ "regex",
  "rust-embed",
  "rustls",
  "rustls-pemfile",

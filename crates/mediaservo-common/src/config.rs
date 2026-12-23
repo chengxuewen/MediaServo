@@ -150,6 +150,10 @@ pub struct AuthConfig {
     pub trusted_proxies: Vec<String>,
     /// Allowed CORS origins (empty = deny cross-origin).
     pub allowed_origins: Vec<String>,
+    /// Conflict detector only: OIDC config lives exclusively in etc/oidc.yaml; any value here
+    /// (e.g. `auth.oidc`) fails startup validation (PLAN §3.5 / M4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc: Option<serde_yaml::Value>,
 }
 
 impl Default for AuthConfig {
@@ -161,6 +165,7 @@ impl Default for AuthConfig {
             allow_insecure_http: false,
             trusted_proxies: Vec::new(),
             allowed_origins: Vec::new(),
+            oidc: None,
         }
     }
 }

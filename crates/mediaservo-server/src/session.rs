@@ -405,6 +405,7 @@ impl AuthRuntime {
         cfg: &mediaservo_common::config::ServerConfig,
         session_state_path: Option<PathBuf>,
     ) -> Result<Self, String> {
+        crate::oidc::validate_no_server_conflict(cfg)?;
         if cfg.auth.allowed_origins.iter().any(|o| o.trim() == "*") {
             return Err("auth.allowed_origins must not contain '*'".into());
         }

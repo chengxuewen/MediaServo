@@ -17,7 +17,6 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use mediaservo_common::auth::{JwtAuth, JwtClaims};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 

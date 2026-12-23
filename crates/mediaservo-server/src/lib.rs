@@ -24,6 +24,7 @@ pub mod http_security;
 pub mod instance_lock;
 pub mod lifecycle;
 pub mod monitor;
+pub mod oidc;
 pub mod on_demand;
 pub mod relay;
 pub mod roles;

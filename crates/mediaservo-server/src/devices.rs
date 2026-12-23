@@ -15,10 +15,8 @@ use mediaservo_common::error::CoreError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
-use subtle::ConstantTimeEq;
 
 /// Device auth failure reason (error code unified as 4010, see the auth-point comment in signaling.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
