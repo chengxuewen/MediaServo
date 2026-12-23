@@ -19,6 +19,19 @@ teams); for development process details, consult git log directly. Newest versio
   `docs/modules/34-site-deployment.md` / `35-container-ops-manual.md` /
   `docs/reference/diag-channels.md` remote-debug guidance.
 
+## v0.2.0-rc.2 (2026-12-23) — Host gateway + deploy identity stability
+
+### Fixed
+- host gateway 未带标签的 Sdp/ICE owner 判定不再对空候选索引 `owners[0]`
+  （修复 `gateway.rs:459` panic）；改为无分配纯函数扫描并补空/单/重复/多 owner
+  回归测试。
+- `deploy host` 仅从 fresh staging/package 树移除 `identity.json`；已有 prefix
+  的 live redeploy 保留站点 `device_id`，避免重复 enroll 审批（PIT-283 语义不变）。
+- 启动 preflight 忽略已删除临时实例（目录/`etc/host.yaml` 不存在）的 stale
+  warning；真实存在但不可读的实例仍保留告警。
+- 发布包进入目标配置含额外摄像头时，`host init` 会补齐缺失标准 token
+  （`issued N link tokens`）；包内 token 已覆盖配置时仍输出 `issued 0 link tokens`。
+
 ## v0.2.0-rc.1 (2026-12-23) — Stable topic + MSF1 v1 wire contract
 
 ### Breaking
@@ -33,17 +46,6 @@ teams); for development process details, consult git log directly. Newest versio
   后续独立性能计划；C ABI 新增 additive 错误码
   `MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10)` 与
   `mediaservo_link_list_topics_info`。
-
-### Fixed
-- host gateway 未带标签的 Sdp/ICE owner 判定不再对空候选索引 `owners[0]`
-  （修复 `gateway.rs:459` panic）；改为无分配纯函数扫描并补空/单/重复/多 owner
-  回归测试。
-- `deploy host` 仅从 fresh staging/package 树移除 `identity.json`；已有 prefix
-  的 live redeploy 保留站点 `device_id`，避免重复 enroll 审批（PIT-283 语义不变）。
-- 启动 preflight 忽略已删除临时实例（目录/`etc/host.yaml` 不存在）的 stale
-  warning；真实存在但不可读的实例仍保留告警。
-- 发布包进入目标配置含额外摄像头时，`host init` 会补齐缺失标准 token
-  （`issued N link tokens`）；包内 token 已覆盖配置时仍输出 `issued 0 link tokens`。
 
 ### Changed
 - FrameBus 增加 catalog 单一来源（topic/schema/version/ACL/attrs）、iceoryx2
