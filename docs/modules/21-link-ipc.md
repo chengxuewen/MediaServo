@@ -111,8 +111,8 @@ topic.class = "video.raw"          # catalog class
 ## 6. Discovery & Publisher Probe
 
 - `FrameBus::list_topics()` enumerates iceoryx2 services and returns `DiscoveredTopic { topic, schema, wire_major, wire_minor, attributes, alive_nodes }`. `alive_nodes` counts connected nodes only; it cannot distinguish publishers from subscribers.
-- Read-only `FrameBus::probe_publishers(topic)` / `probe_topic_live(topic)` opens the service without creating it and returns `TopicLive::Publishers(n)` / `Absent` / `Incompatible`. Subscribers alone report `Publishers(0)`.
-- `TopologyMonitor` uses the probe bus (agent token) for `PublisherMissing`; without a probe bus/token it reports `ProbeUnavailable` and degrades instead of false `PublisherMissing`.
+- Read-only `FrameBus::probe_publishers(topic)` / `probe_topic_live(topic)` opens the service without creating it and returns `TopicLive::Publishers(n)` / `Absent` / `Incompatible` / `Unavailable` (probe failed transiently, e.g. `SystemInFlux`; no claim is made). Subscribers alone report `Publishers(0)`.
+- `TopologyMonitor` uses the probe bus (agent token) for `PublisherMissing`; without a probe bus/token, or when a topic probe returns `Incompatible`/`Unavailable`, it reports `ProbeUnavailable` and degrades instead of false `PublisherMissing`.
 - C ABI adds additive `mediaservo_link_list_topics_info` with schema/version/attributes; old `mediaservo_link_list_topics` callback remains for source compatibility.
 
 ## 7. FrameBus API (Rust)

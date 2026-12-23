@@ -73,6 +73,43 @@ pub fn diff(
     out
 }
 
+/// Probe publisher truth per expected topic; topics whose probe is unavailable/incompatible
+/// degrade to `ProbeUnavailable` instead of a false `PublisherMissing`.
+fn probe_mismatches(
+    expected_processes: &[String],
+    expected_topics: &[FrameTopic],
+    actual_processes: &[OxProcess],
+    probe: impl Fn(&FrameTopic) -> TopicLive,
+) -> Vec<Mismatch> {
+    let mut published = Vec::new();
+    let mut checkable = Vec::with_capacity(expected_topics.len());
+    let mut unavailable = Vec::new();
+    for topic in expected_topics {
+        match probe(topic) {
+            TopicLive::Publishers(n) => {
+                checkable.push(topic.clone());
+                if n > 0 {
+                    published.push(topic.clone());
+                }
+            }
+            TopicLive::Absent => checkable.push(topic.clone()),
+            TopicLive::Incompatible(why) => {
+                tracing::warn!(topic = %topic.as_str(), "publisher probe incompatible: {why}");
+                unavailable.push(format!("{}: incompatible ({why})", topic.as_str()));
+            }
+            TopicLive::Unavailable(why) => {
+                tracing::warn!(topic = %topic.as_str(), "publisher probe unavailable: {why}");
+                unavailable.push(format!("{}: {why}", topic.as_str()));
+            }
+        }
+    }
+    let mut out = diff(expected_processes, &checkable, actual_processes, &published);
+    for reason in unavailable {
+        out.push(Mismatch::ProbeUnavailable { reason });
+    }
+    out
+}
+
 /// oxmgr CLI wrapper (process-level actual-state data source).
 pub struct OxmgrClient {
     bin: PathBuf,
@@ -212,19 +249,12 @@ impl TopologyMonitor {
 
         // Publisher truth comes from the read-only probe (subscribers do not mask a missing publisher).
         let mismatches = match &self.probe_bus {
-            Some(probe) => {
-                let mut published = Vec::new();
-                for topic in &expected_topics {
-                    match probe.probe_publishers(topic) {
-                        TopicLive::Publishers(n) if n > 0 => published.push(topic.clone()),
-                        TopicLive::Publishers(_) | TopicLive::Absent => {}
-                        TopicLive::Incompatible(why) => {
-                            tracing::warn!(topic = %topic.as_str(), "publisher probe incompatible: {why}");
-                        }
-                    }
-                }
-                diff(&expected_processes, &expected_topics, &actual_processes, &published)
-            }
+            Some(probe) => probe_mismatches(
+                &expected_processes,
+                &expected_topics,
+                &actual_processes,
+                |topic| probe.probe_publishers(topic),
+            ),
             None => {
                 let mut m = diff(&expected_processes, &[], &actual_processes, &[]);
                 if !expected_topics.is_empty() {
@@ -288,6 +318,46 @@ fn find_oxmgr() -> PathBuf {
             tracing::warn!("{hint}");
             home.unwrap_or_default().join(".local/bin/oxmgr")
         }
+    }
+}
+
+#[cfg(test)]
+mod probe_mismatch_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_or_incompatible_probe_degrades_without_false_publisher_missing() {
+        let topics = vec![FrameTopic::new("video/raw/cam0"), FrameTopic::new("video/raw/cam1")];
+        let out = probe_mismatches(&[], &topics, &[], |topic| {
+            if topic.as_str() == "video/raw/cam0" {
+                TopicLive::Unavailable("SystemInFlux".to_string())
+            } else {
+                TopicLive::Incompatible("wire.major differs".to_string())
+            }
+        });
+        assert!(!out.iter().any(|m| matches!(m, Mismatch::PublisherMissing { .. })), "{out:?}");
+        assert_eq!(
+            out.iter().filter(|m| matches!(m, Mismatch::ProbeUnavailable { .. })).count(),
+            2,
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn absent_or_zero_publishers_still_reports_publisher_missing() {
+        let topics = vec![FrameTopic::new("video/raw/cam0"), FrameTopic::new("video/raw/cam1")];
+        let out = probe_mismatches(&[], &topics, &[], |topic| {
+            if topic.as_str() == "video/raw/cam0" {
+                TopicLive::Absent
+            } else {
+                TopicLive::Publishers(0)
+            }
+        });
+        assert_eq!(
+            out.iter().filter(|m| matches!(m, Mismatch::PublisherMissing { .. })).count(),
+            2,
+            "{out:?}"
+        );
     }
 }
 

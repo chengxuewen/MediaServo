@@ -2,9 +2,8 @@
 
 /// What the topic-denial probe found about the topic the caller asked for.
 ///
-/// Three cases, never folded together (adjudication 13=A): "does not exist" and
-/// "exists but configured differently" are different facts, and the second one is
-/// usually what a migration-time typo actually hits.
+/// Probe outcomes are never folded together (adjudication 13=A): "does not exist",
+/// "exists but configured differently", and "probe failed" are different facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TopicLive {
     /// The topic service exists and has this many publishers (0 = nobody is publishing yet).
@@ -13,6 +12,8 @@ pub enum TopicLive {
     Absent,
     /// A service exists but was created with incompatible settings (e.g. an older build).
     Incompatible(String),
+    /// The probe could not determine the topic state (e.g. transient bus churn); no claim is made.
+    Unavailable(String),
 }
 
 impl std::fmt::Display for TopicLive {
@@ -23,6 +24,7 @@ impl std::fmt::Display for TopicLive {
             Self::Incompatible(why) => {
                 write!(f, "exists but is configured incompatibly ({why}; possibly an older build)")
             }
+            Self::Unavailable(why) => write!(f, "probe unavailable ({why})"),
         }
     }
 }
@@ -85,7 +87,7 @@ pub enum LinkError {
     ///
     /// Carries the diagnosis a caller needs to fix the call instead of guessing:
     /// its own role, the patterns it *is* allowed, and — on token-bearing paths only —
-    /// a three-way `live` answer about the topic (see [`TopicLive`]).
+    /// a typed `live` answer about the topic (see [`TopicLive`]).
     /// `attach_open` denials leave `live` as `None`: that path rejects a *name-family*
     /// mismatch before any iceoryx2 node exists, so it cannot probe without creating
     /// resources (adjudication 14=A).

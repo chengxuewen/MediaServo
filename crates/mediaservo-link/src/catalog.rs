@@ -85,11 +85,6 @@ pub struct TopicSpec {
 }
 
 impl TopicSpec {
-    /// Whether the token/caps `wire_versions` capability gate applies (pixel topics only).
-    pub fn requires_wire_capability(&self) -> bool {
-        self.class.is_pixel()
-    }
-
     pub fn is_pixel(&self) -> bool {
         self.class.is_pixel()
     }
@@ -222,7 +217,7 @@ mod tests {
         assert_eq!(s.schema, PIXEL_SCHEMA);
         assert_eq!((s.wire_major, s.wire_minor), (1, 1));
         assert_eq!(s.formats, "i420");
-        assert!(s.requires_wire_capability());
+        assert!(s.is_pixel());
         assert_eq!(s.attributes().len(), 6);
         assert!(s.attributes().iter().any(|(k, v)| *k == "wire.major" && v == "1"));
         assert!(s.attributes().iter().any(|(k, v)| *k == "formats" && v == "i420"));
@@ -252,7 +247,7 @@ mod tests {
         ] {
             let s = spec(t).expect(t);
             assert_eq!(s.wire_major, 0, "{t}");
-            assert!(!s.requires_wire_capability(), "{t}");
+            assert!(!s.is_pixel(), "{t}");
             assert_eq!(s.formats, "json", "{t}");
         }
         assert_eq!(spec("control/cmd").unwrap().class, TopicClass::Control);

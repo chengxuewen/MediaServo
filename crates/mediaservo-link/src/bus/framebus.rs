@@ -372,9 +372,9 @@ impl FrameBus {
                 } else if text.contains("Incompatible") {
                     TopicLive::Incompatible(text)
                 } else {
-                    // Unknown failure (e.g. SystemInFlux during service churn): the caller
-                    // gets no claim rather than a wrong one.
-                    TopicLive::Absent
+                    // Unknown failure (e.g. SystemInFlux during service churn): make no claim,
+                    // so callers degrade instead of reporting a false PublisherMissing.
+                    TopicLive::Unavailable(text)
                 }
             }
         }
@@ -430,9 +430,9 @@ impl FrameBus {
 
     /// Shared tail for credential-free attaches (link-open-subscribe B1): iceoryx2 node +
     /// registry. The node id is taken from `acl.node_id` alone — a second `node_id` parameter
-    /// would let the registry entry and the ACL audit log disagree. `wire_major` stays a caller
-    /// input because it is derived differently per entry (caps wire major vs the capability
-    /// ceiling). `publishes` stays empty: credential-free buses never publish, and switching to
+    /// would let the registry entry and the ACL audit log disagree. `wire_versions` stays a
+    /// caller input because it is derived differently per entry (caps vs capability ceiling).
+    /// `publishes` stays empty: credential-free buses never publish, and switching to
     /// `acl.publish_allow.clone()` would alter registry data for future callers.
     fn attach_with_acl(acl: NodeAcl, wire_versions: Vec<u8>) -> Result<Self, LinkError> {
         let config = framebus_config();
@@ -659,7 +659,7 @@ impl FrameBus {
                 topic.as_str()
             ))
         })?;
-        if spec.requires_wire_capability() && !self.wire_versions.contains(&spec.wire_major) {
+        if spec.is_pixel() && !self.wire_versions.contains(&spec.wire_major) {
             return Err(LinkError::VersionMismatch {
                 topic: topic.as_str().to_string(),
                 required: spec.wire_major,
