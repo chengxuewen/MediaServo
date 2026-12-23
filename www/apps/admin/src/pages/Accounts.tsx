@@ -51,7 +51,6 @@ const CAP_INDEX: { cap: string; where: string; tab?: string }[] = [
   { cap: 'Accounts', where: 'this page' },
   { cap: 'Roles & device scope', where: 'this page (role + allowlist)' },
   { cap: 'Authentication', where: 'server login; no separate page' },
-  { cap: 'PSK', where: 'Settings', tab: 'settings' },
   { cap: 'Device credentials', where: 'Devices + Keys', tab: 'devices' },
   { cap: 'Authorization policies', where: 'server role middleware; no page' },
   { cap: 'Security audit', where: 'API live; page pending board B6' },

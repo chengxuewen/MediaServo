@@ -6,6 +6,7 @@
  * Run: LD_LIBRARY_PATH=target/debug ./vehicle_push
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -15,7 +16,8 @@ int main(void) {
         /* 1. Configure */
     mediaservo_push_config_t cfg = MEDIASERVO_PUSH_CONFIG_DEFAULT;
     cfg.url = "ws://127.0.0.1:9800/ws";
-    cfg.psk = "mediaservo-dev";
+    cfg.jwt = getenv("MEDIASERVO_JWT"); /* exactly one of jwt / identity_dir */
+    cfg.identity_dir = getenv("MEDIASERVO_IDENTITY_DIR");
     cfg.room = "vehicle-c";
     cfg.width = 1280;
     cfg.height = 720;

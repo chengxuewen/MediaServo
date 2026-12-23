@@ -9,9 +9,10 @@ use mediaservo_webrtc::traits::PeerConnectionApi;
 #[tokio::main]
 async fn main() {
     let url = std::env::var("SFU_E2E_WS_URL").expect("SFU_E2E_WS_URL");
-    let psk = std::env::var("SFU_E2E_PSK").expect("SFU_E2E_PSK");
     let room = format!("obs-{}", std::process::id());
-    let cfg = PushConfig::new(url, psk, room);
+    let mut cfg = PushConfig::new(url, room);
+    if let Ok(jwt) = std::env::var("SFU_E2E_JWT") { cfg.jwt = Some(jwt); }
+    if let Ok(dir) = std::env::var("SFU_E2E_IDENTITY_DIR") { cfg.identity_dir = Some(dir.into()); }
     let (mut s, _ev) = PushSession::connect(cfg.clone()).await.expect("connect");
     let opts = PublishOptions::default();
     let _ = s.publish_video(&cfg, &opts).await.expect("publish");

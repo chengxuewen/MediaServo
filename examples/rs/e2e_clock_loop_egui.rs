@@ -8,7 +8,7 @@
 //!
 //! Prereq: a mediaservo server running.
 //! ```bash
-//! SFU_E2E_WS_URL=ws://127.0.0.1:9801/ws SFU_E2E_PSK=mediaservo-dev \
+//! SFU_E2E_WS_URL=ws://127.0.0.1:9801/ws SFU_E2E_JWT=<jwt> \
 //! MSRTC_USER=admin MSRTC_PASS=admin123 cargo run -p examples --example e2e_clock_loop_egui
 //! ```
 
@@ -64,7 +64,6 @@ fn spawn_loop(latest: Latest, stats: SharedStats) {
 
 async fn loop_async(latest: Latest, stats: SharedStats) -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::var("SFU_E2E_WS_URL").unwrap_or_else(|_| "ws://127.0.0.1:9801/ws".into());
-    let psk = std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| "mediaservo-dev".into());
     let user = std::env::var("MSRTC_USER").unwrap_or_else(|_| "admin".into());
     let pass = std::env::var("MSRTC_PASS").unwrap_or_else(|_| "admin123".into());
     let room = format!("clockgui-{}", std::process::id());
@@ -73,7 +72,10 @@ async fn loop_async(latest: Latest, stats: SharedStats) -> Result<(), Box<dyn st
         s.status = "connecting".into();
     }
 
-    let mut pcfg = PushConfig::new(url.clone(), psk, room.clone());
+    let http_base = http_base_from_signaling(&url)?;
+    let token = login(&http_base, &user, &pass).await?;
+    let mut pcfg = PushConfig::new(url.clone(), room.clone());
+    pcfg.jwt = Some(token.jwt.clone());
     pcfg.width = W;
     pcfg.height = H;
     pcfg.framerate = 30;
@@ -90,12 +92,9 @@ async fn loop_async(latest: Latest, stats: SharedStats) -> Result<(), Box<dyn st
     push.publish_video(&pcfg, &opts).await?;
     push.start_video_frames(&pcfg)?;
 
-    let http_base = http_base_from_signaling(&url)?;
-    let token = login(&http_base, &user, &pass).await?;
     let ccfg = ClientConfig {
         signaling_url: url.clone(),
         room_id: room.clone(),
-        psk: None,
         jwt: Some(token.jwt),
         role: PeerRole::Consumer,
         hmac_key: None,

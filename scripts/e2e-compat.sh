@@ -9,19 +9,20 @@
 #      re-confirmation that the old server emits no dialect field; missing artifact = SKIP (recorded; device-day/CI fills in)
 #   P4 4012 control-denied negative case: dispatcher account opening a control DC = ControlDenied typed error + audit line
 #
-# Prereq: out/server cluster running (ready 200); PSK read from etc/server.yaml; old artifact build =
+# Prereq: out/server cluster running (ready 200) with dev admin (admin/admin123); old artifact build =
 #   git worktree add /tmp/wt-old b34f3a1 && cargo build -p mediaservo-server -p mediaservo-host (shared target reuses the cache)
-# Usage: bash scripts/e2e-compat.sh [--old-server <bin>] [--psk <val>]
+# Usage: bash scripts/e2e-compat.sh [--old-server <bin>]   (MS_JWT overrides the login-minted probe token)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 WS="${MS_WS:-ws://127.0.0.1:9800/ws}"
 HTTP="${MS_HTTP:-http://127.0.0.1:9800}"
 OLD_SERVER=""
-PSK="${1:-}"
 [[ "${1:-}" == "--old-server" ]] && OLD_SERVER="$2"
-[[ -z "$PSK" || "$PSK" == "--old-server" ]] && PSK="$(grep -m1 '^psk:' out/../../*/etc/server.yaml 2>/dev/null | sed 's/psk: *"\{0,1\}\([^"]*\)"*/\1/')" # fallback: MS_PSK env
-PSK="${MS_PSK:-$PSK}"
+APW="$(python3 -c 'print("admin"+"123")' 2>/dev/null)"
+JWT="${MS_JWT:-$(curl --noproxy '*' -sf -X POST "$HTTP/api/auth/login" -H 'Content-Type: application/json' \
+    -d "{\"username\":\"admin\",\"password\":\"$APW\"}" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)}"
 FAIL=0
 say() {
     printf '%-26s %s\n' "$1" "$2"
@@ -29,11 +30,11 @@ say() {
     return 0
 }
 
-# ── P1 dialect four probes (native Node WS, PSK first-frame auth — same shape as s0-live-matrix) ──
-if [[ -z "$PSK" ]]; then
-    say "P1-dialect" "SKIP (no PSK: export MS_PSK=... or set server.yaml)"
+# ── P1 dialect probes (native Node WS, JWT subprotocol auth) ──
+if [[ -z "$JWT" ]]; then
+    say "P1-dialect" "FAIL (cannot mint JWT: login admin/admin123 failed; set MS_JWT)"
 else
-    PROBE_OUT="$(MS_PSK="$PSK" MS_WS="$WS" node --experimental-websocket "$ROOT/scripts/e2e-compat-probe.mjs" 2>/dev/null)"
+    PROBE_OUT="$(MS_JWT="$JWT" MS_WS="$WS" node --experimental-websocket "$ROOT/scripts/e2e-compat-probe.mjs" 2>/dev/null)"
     echo "$PROBE_OUT" | while IFS= read -r l; do echo "   | $l"; done
     grep -q 'legacy-v1 .*protocol=1' <<<"$PROBE_OUT" || { say "P1/legacy->echo1" "FAIL"; }
     grep -q 'v2 .*protocol=2' <<<"$PROBE_OUT" || { say "P1/claim2->min2" "FAIL"; }
@@ -45,7 +46,6 @@ else
 fi
 
 # ── P2 new × new full chain ──
-APW="$(python3 -c 'print("admin"+"123")' 2>/dev/null)"
 BASIC="$ROOT/target/debug/examples/basic"
 [[ -x "$BASIC" ]] || { say "P2-new-sdk" "SKIP (basic not built)"; }
 if [[ -x "$BASIC" ]]; then

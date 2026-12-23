@@ -40,7 +40,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = ClientConfig {
         signaling_url,
         room_id,
-        psk: None,
         jwt: Some(token.jwt),
         role: PeerRole::Consumer,
         hmac_key: None,

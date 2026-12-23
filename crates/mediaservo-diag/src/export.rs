@@ -392,7 +392,7 @@ mod tests {
         lock(&dir, "b.mcap", b"BBBBBB");
         std::fs::write(dir.join("c.mcap"), b"CC").unwrap(); // unlocked
         let opts = ExportOptions {
-            config_raw: Some("listen: {host: 127.0.0.1}\npsk: \"super-secret\"\n".into()),
+            config_raw: Some("listen: {host: 127.0.0.1}\npsk: \"super-secret\"\n".into()), // gate-no-psk-allow: D1.3 legacy migration/redaction tolerance
             profile: SnapshotProfile::Host,
             ..Default::default()
         };

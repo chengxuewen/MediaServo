@@ -129,10 +129,10 @@ async fn list_rooms(
     State(state): State<AdminState>,
     req: axum::extract::Request,
 ) -> Result<Json<RoomsResponse>, RoomsError> {
-    // M3/0.2.0: the `Authorization: Psk` scheme was retired; always 401 (never falls through).
+    // M3/0.2.0: the legacy pre-shared-key scheme is retired; always 401 (never falls through).
     if let Some(raw) =
         req.headers().get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok())
-        && raw.starts_with("Psk ")
+        && raw.starts_with("Psk ") // gate-no-psk-allow: D1.3 legacy scheme 401 rejection
     {
         return Err(unauthorized_rooms("PSK authentication retired; use an account Bearer token"));
     }

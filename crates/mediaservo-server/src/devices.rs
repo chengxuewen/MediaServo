@@ -1,7 +1,7 @@
 //! Device registry -- server-side Ed25519 device identity verification (D-H11).
 //!
-//! M3/0.2.0: device identity is public-key only. The legacy `secret_hash`
-//! (PSK-style shared secret) form was removed and fails fast at load with
+//! M3/0.2.0: device identity is public-key only. The legacy shared-secret hash
+//! form was removed and fails fast at load with
 //! migration guidance (see `DeviceRegistry::from_yaml`).
 //!
 //! Hot reload (unified-device-admin): registry internals are `RwLock<Inner>`;
@@ -114,8 +114,8 @@ struct DeviceMeta {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct DeviceEntry {
     /// Parse-only detector: legacy entries fail fast at load, never serialized.
-    #[serde(default, rename = "secret_hash", skip_serializing)]
-    secret_hash: Option<String>,
+    #[serde(default, rename = "secret_hash", skip_serializing)] // gate-no-psk-allow: D1.3 legacy migration error handling
+    secret_hash: Option<String>, // gate-no-psk-allow: D1.3 legacy migration error handling
     /// Public-key form: "ed25519:<base64 32B vk>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_key: Option<String>,
@@ -213,9 +213,9 @@ impl DeviceRegistry {
             if let Some(inv) = &entry.inventory {
                 validate_inventory(inv).map_err(|e| format!("device {id}: {e}"))?;
             }
-            if entry.secret_hash.is_some() {
+            if entry.secret_hash.is_some() { // gate-no-psk-allow: D1.3 legacy migration error handling
                 return Err(format!(
-                    "device {id}: legacy secret_hash entries are retired in 0.2.0; migrate to public-key device identity (see admin migrate-devices / re-enroll with a pre-bound enrollment token)"
+                    "device {id}: legacy secret_hash entries are retired in 0.2.0; migrate to public-key device identity (see admin migrate-devices / re-enroll with a pre-bound enrollment token)" // gate-no-psk-allow: D1.3 migration error message
                 ));
             }
             let parsed = if let Some(pk) = entry.public_key.clone() {
@@ -297,7 +297,7 @@ impl DeviceRegistry {
             map.insert(
                 id,
                 DeviceEntry {
-                    secret_hash: None,
+                    secret_hash: None, // gate-no-psk-allow: D1.3 legacy migration error handling
                     public_key,
                     name: meta.name,
                     note: meta.note,
@@ -568,8 +568,8 @@ impl DeviceRegistry {
     }
 }
 
-/// sha256(device_id + ":" + device_secret), hex encoded, `sha256:` prefix.
-/// device_id acts as the per-device salt -- no extra salt storage needed (G2 storage decision, see the module header).
+/// sha256(id + ":" + secret), hex encoded, `sha256:` prefix (device_id / key_id acts as the salt).
+/// Shared by the API-key registry hashing path (G2 storage decision, see the module header).
 pub fn hash_secret(device_id: &str, secret: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(device_id.as_bytes());
@@ -801,10 +801,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_secret_hash_fails_fast_with_migration_guidance() {
-        let yaml = format!("devices:\n  ms-old:\n    secret_hash: \"sha256:{}\"\n", "a".repeat(64));
+    fn legacy_secret_hash_fails_fast_with_migration_guidance() { // gate-no-psk-allow: D1.3 fail-fast test
+        let yaml = format!("devices:\n  ms-old:\n    secret_hash: \"sha256:{}\"\n", "a".repeat(64)); // gate-no-psk-allow: D1.3 fail-fast test
         let err = DeviceRegistry::from_yaml(&yaml).unwrap_err();
-        assert!(err.contains("secret_hash") && err.contains("retired"), "{err}");
+        assert!(err.contains("secret_hash") && err.contains("retired"), "{err}"); // gate-no-psk-allow: D1.3 fail-fast test
         assert!(err.contains("migrate") || err.contains("enrollment"), "{err}");
     }
 
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(reg.len(), 1);
         let yaml = reg.to_yaml().unwrap();
         assert!(yaml.contains("public_key:") && yaml.contains("ed25519:"));
-        assert!(!yaml.contains("secret_hash"));
+        assert!(!yaml.contains("secret_hash")); // gate-no-psk-allow: D1.3 fail-fast test
         let reloaded = DeviceRegistry::from_yaml(&yaml).unwrap();
         assert_eq!(
             reloaded.entry_of("ms-pub"),

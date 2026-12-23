@@ -1561,7 +1561,6 @@ const NEG = {
   'device-config': `flushStaged=function(){};`,
   'device-role': `setGuard=function(){};`,
   accounts: `renderAccounts=function(){};`,
-  psk: `doRotate=function(){};`,
   creds: `resetSecret=function(){};`,
   'devices-filter': `renderDevices=function(){};`,
   'monitor-link': `renderAvail=function(){};`,

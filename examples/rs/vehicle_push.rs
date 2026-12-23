@@ -3,7 +3,7 @@
 //! Prerequisite: a mediaservo server is running (`./mediaservo.sh start server`).
 //!
 //! ```bash
-//! SFU_E2E_WS_URL=ws://127.0.0.1:9800/ws SFU_E2E_PSK=mediaservo-dev \
+//! SFU_E2E_WS_URL=ws://127.0.0.1:9800/ws SFU_E2E_JWT=<jwt> \
 //!   pixi run cargo run -p examples --example vehicle_push
 //! ```
 
@@ -18,10 +18,11 @@ async fn main() {
         .try_init();
     // 1. Configure (vehicle side: camera resolution/fps/bitrate)
     let url = std::env::var("SFU_E2E_WS_URL").unwrap_or_else(|_| "ws://127.0.0.1:9800/ws".into());
-    let psk = std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| "mediaservo-dev".into());
     let room = format!("vehicle-{}", std::process::id());
 
-    let mut cfg = PushConfig::new(url, psk, room);
+    let mut cfg = PushConfig::new(url, room);
+    if let Ok(jwt) = std::env::var("SFU_E2E_JWT") { cfg.jwt = Some(jwt); }
+    if let Ok(dir) = std::env::var("SFU_E2E_IDENTITY_DIR") { cfg.identity_dir = Some(dir.into()); }
     cfg.width = std::env::var("SFU_E2E_WIDTH").ok().and_then(|v| v.parse().ok()).unwrap_or(1280);
     cfg.height = std::env::var("SFU_E2E_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(720);
     cfg.framerate = 30;

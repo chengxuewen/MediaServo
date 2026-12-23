@@ -109,18 +109,4 @@ test.describe('Settings Page', () => {
     await expect(region.getByRole('button', { name: 'Clear', exact: true })).toHaveCount(0);
   });
 
-  // W4: PSK view is one-time + close-protected; rotate opens a confirm modal.
-  // The spec NEVER confirms a rotation (it would invalidate the dev PSK).
-  test('PSK card: view one-time close-protected; rotate opens confirm modal', async ({ page }) => {
-    const region = page.getByRole('region', { name: 'Pre-shared key' });
-    await expect(region).toBeVisible();
-    await region.getByRole('button', { name: 'View', exact: true }).click();
-    await expect(page.getByRole('dialog').getByLabel('PSK value')).toBeVisible();
-    await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
-    await expect(page.getByRole('dialog').last().getByText('Discard the one-time PSK?')).toBeVisible();
-    await page.getByRole('dialog').last().getByRole('button', { name: 'Discard' }).click();
-    await region.getByRole('button', { name: 'Rotate', exact: true }).click();
-    await expect(page.getByRole('dialog').getByLabel('Custom value (optional)')).toBeVisible();
-    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-  });
 });

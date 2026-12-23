@@ -14,7 +14,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SERVER_BIN="${ON_DEMAND_SERVER_BIN:-$ROOT/target/debug/mediaservo-server}"
-PSK="mediaservo-dev"
 TMP_ROOT="${TMPDIR:-/tmp}/msrtc-on-demand-env"
 
 say() { printf '[e2e-on-demand-env] %s\n' "$*" >&2; }
@@ -92,7 +91,6 @@ version: 4
 listen:
   host: "127.0.0.1"
   port: ${ws_port}
-psk: "${PSK}"
 jwt_secret: "e2e-on-demand-jwt-secret"
 admin_jwt_secret: "e2e-on-demand-jwt-secret"
 accounts_file: "accounts.yaml"
@@ -119,6 +117,17 @@ YAML
         rm -rf "$state_dir"
         return 1
     fi
+    local jwt_token=""
+    jwt_token="$(curl --noproxy '*' -sf -X POST "http://127.0.0.1:${ws_port}/api/auth/login" \
+        -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin123"}' \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)"
+    if [ -z "$jwt_token" ]; then
+        say "server login failed; cannot mint test JWT (state=$state_dir)"
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        rm -rf "$state_dir"
+        return 1
+    fi
     cat > "$state_dir/env" <<ENV
 export ON_DEMAND_ENV_STATE="$state_dir"
 export ON_DEMAND_ENV_ID="$env_id"
@@ -127,11 +136,10 @@ export ON_DEMAND_SFU_PORT="$sfu_port"
 export ON_DEMAND_WEAKNET_PORT="$weaknet_port"
 export ON_DEMAND_HTTP_URL="http://127.0.0.1:${ws_port}"
 export SFU_E2E_WS_URL="ws://127.0.0.1:${ws_port}/ws"
-export SFU_E2E_PSK="$PSK"
+export SFU_E2E_JWT="$jwt_token"
 export MS_WS="ws://127.0.0.1:${ws_port}/ws"
 export MS_HTTP="http://127.0.0.1:${ws_port}"
-export MS_PSK="$PSK"
-export MEDIASERVO_PSK="$PSK"
+export MS_JWT="$jwt_token"
 # Unique iceoryx2 runtime/topic namespace for host-streamer / FrameBus tests.
 export MEDIASERVO_FRAMEBUS_ROOT="$iox_root"
 export MEDIASERVO_FRAMEBUS_PREFIX="$iox_prefix"

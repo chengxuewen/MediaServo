@@ -20,7 +20,6 @@ void join_room(AppModel& m, const Env& env, const std::string& room_id, bool vid
     cfg.signaling_url = m.url_ws;
     cfg.room = room_id;
     // T4: attach credentials per mode (every session carries them — the server authenticates each join independently).
-    if (m.auth == AuthMode::Psk) cfg.psk = m.psk;
     if (m.auth == AuthMode::Device) cfg.identity_dir = m.identity_dir;
     if (!m.jwt.empty()) cfg.jwt = m.jwt; // the M1/M2/M5 exchange/paste output
     cfg.role = "Client";
@@ -120,9 +119,6 @@ void perform_login(AppModel& m, const Env& env) {
         m.jwt = *token;
         break;
     }
-    case AuthMode::Psk:
-        m.jwt.clear(); // M3: no JWT; join carries the psk (above)
-        break;
     case AuthMode::Device:
         // M4: Device identity has no REST issuance (the D283 wire exists only on the WS join face) — discovery is impossible,
         // so join directly like M3 (the room name from direct_room/MSRTC_ROOM).
@@ -132,47 +128,9 @@ void perform_login(AppModel& m, const Env& env) {
         m.jwt = m.jwt_paste; // M5: paste directly (a bad token is adjudicated by the 4013 red card at join time)
         break;
     }
-    // The discover phase (after psk-discover): M3 goes through discovery when it has a PSK (the Legacy full view — the main path for cross-room pulls);
-    // with direct_room filled it connects directly (an optional override); M4's Device still has no REST issuance face → join directly;
-    // M5 tolerates failure (the bad-token test point is the join-time red card, not discovery).
-    if (m.auth == AuthMode::Psk && m.direct_room[0]) {
-        m.rooms.clear();
-        if (!m.direct_room[0]) {
-            m.status = "psk: room required (direct join)";
-            m.auto_join = false;
-            return;
-        }
-        RoomRow r;
-        r.room_id = m.direct_room;
-        // The F2 kind guess: a `_`-separated name is treated as a stream room (video); otherwise a whole-vehicle room (control — takes no grid slot).
-        r.kind = r.room_id.find('_') != std::string::npos ? "video" : "control";
-        r.video = r.kind == "video";
-        m.rooms.push_back(std::move(r));
-        m.logged_in = true;
-        m.status.clear();
-        log().add_fmt("info", "psk direct-join target: %s", m.rooms[0].room_id.c_str());
-    } else if (m.auth == AuthMode::Psk) {
-        // psk-discover: the Legacy full list — the same form as the account modes (checking multiple rooms in the tree = cross-room pulls).
-        auto lr = ms::list_rooms_psk(m.url_http, m.psk);
-        if (!lr) {
-            m.status = "psk discover: " + lr.error().message;
-            m.auto_join = false;
-            return;
-        }
-        m.rooms.clear();
-        for (auto& [rid, kind, parent] : parse_rooms_full(*lr)) {
-            RoomRow r;
-            r.room_id = rid;
-            r.kind = kind;
-            r.parent = parent;
-            r.video = kind == "video";
-            m.rooms.push_back(std::move(r));
-        }
-        m.logged_in = true;
-        m.status.clear();
-        std::printf("[discover] psk rooms=%zu\n", m.rooms.size()); // the headless judgment line
-        log().add_fmt("info", "psk discover ok: %zu rooms", m.rooms.size());
-    } else if (m.auth == AuthMode::Device) {
+    // The discover phase: Device has no REST issuance face -> join directly (room from direct_room/MSRTC_ROOM);
+    // JwtPaste tolerates discovery failure (the bad-token test point is the join-time red card, not discovery).
+    if (m.auth == AuthMode::Device) {
         m.rooms.clear();
         if (!m.direct_room[0] && m.identity_dir[0]) {
             // Device has no REST issuance face (the D283 challenge exists only on WS) → direct-join semantics; the room name cannot

@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
 const CFG = {
-  psk: process.env.PSK,
+  jwt: process.env.JWT,
   wsUrl: process.env.WS_URL || 'ws://127.0.0.1:19800/ws',
   container: process.env.CONTAINER || 'msrtc-server-1',
   rooms: parseInt(process.env.ROOMS || '10'),
@@ -23,7 +23,7 @@ const CFG = {
   joinMode: (process.env.JOIN || 'staged').toLowerCase(),
   chrome: process.env.CHROME || '/home/maxsense/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome',
 };
-if (!CFG.psk) { console.error('PSK env required'); process.exit(2); }
+if (!CFG.jwt) { console.error('JWT env required (r18-jwt.txt from setup-server.sh)'); process.exit(2); }
 const bundle = readFileSync(new URL('./load.bundle.js', import.meta.url), 'utf8');
 const log = (...a) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...a);
 
@@ -72,7 +72,7 @@ async function openPage(browser) {
 
 async function runPeer(page, roomId, po) {
   await page.evaluate((o) => window.__runPeer(o), {
-    wsUrl: CFG.wsUrl, psk: CFG.psk, roomId, bitrate: CFG.bitrate, fps: CFG.fps,
+    wsUrl: CFG.wsUrl, jwt: CFG.jwt, roomId, bitrate: CFG.bitrate, fps: CFG.fps,
     role: po.role, produce: po.produce, consume: po.consume, produceDelayMs: po.produceDelayMs || 0,
   }).catch((e) => log('peer runPeer rejected:', e.message));
   return { page, role: po.role, produce: po.produce };

@@ -1337,7 +1337,7 @@ async fn handle_socket(
                             let _ = server.device_registry.save(server.devices_path.as_ref());
                         }
                     }
-                    // Unknown device (offered_vk present): manual approval queue (ALLOW_DEV_ENROLL retired in M3/0.2.0).
+                    // Unknown device (offered_vk present): manual approval queue (legacy auto-enroll retired in M3/0.2.0).
                     if let Some(vk) = pa.offered_vk.as_deref() {
                         let inv = pa.inventory.as_ref().map(|inv| devices::Inventory {
                             serial: inv.serial.clone(),
@@ -1508,7 +1508,7 @@ async fn handle_socket(
                     if let Some(account) = account_identity.clone() {
                         break (room_id, peer_role, None, SessionIdentity::Account(account));
                     }
-                    // M3/0.2.0: no PSK fallback, no device_secret form. A RoomJoin with no
+                    // M3/0.2.0: no pre-shared-key fallback, no shared-secret form. A RoomJoin with no
                     // account session and no device_pubkey is a retired credential -> 4014.
                     tracing::warn!(
                         "Peer {} RoomJoin without account session or device_pubkey -> 4014 (device={:?})",

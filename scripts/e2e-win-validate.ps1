@@ -35,7 +35,7 @@
 #     （后台; 期望: 周期发布 I420 帧到 FrameBus topic video/raw/cam0, 日志无错误）
 # [ ] 启动 streamer:  bin\host-streamer.exe --stream cam0-stream --config ... \
 #         --token C:\mediaservo-host\etc\link\cam0-stream.token \
-#         --signal ws://<SERVER_LAN_IP>:9800/ws --psk <PSK> --room <vehicle-id>
+#         --signal ws://<SERVER_LAN_IP>:9800/ws --identity-dir <DIR> --room <vehicle-id>
 #     （前台; 期望: 协商成功 → 出站 stats 日志 bytes_sent>0 / frames_encoded>0）
 # [ ] server 侧佐证: docker logs mediaservo-server-1 | grep "ReceiveRtpPacket.*key frame" ≥1
 # [ ] SIGTERM（Ctrl+C）→ streamer 优雅退出码 0

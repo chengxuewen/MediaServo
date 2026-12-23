@@ -83,20 +83,20 @@ pub struct ServerConfig {
     #[serde(default)]
     pub tls: Option<TlsConfig>,
 
-    /// G2 device registry file (YAML: `devices: {<id>: {secret_hash}}`).
-    /// Default = `/opt/mediaservo/etc/devices.yaml`; missing file = empty registry (PSK path unaffected).
+    /// G2 device registry file (YAML: `devices: {<id>: {public_key: "ed25519:<base64>", status}}`).
+    /// Default = `/opt/mediaservo/etc/devices.yaml`; missing file = empty registry (device-identity path unaffected).
     #[serde(default)]
     pub devices_file: Option<String>,
 
     /// G3 cockpit account file (YAML: `accounts: {<username>: {password_hash, role, vehicles}}`).
-    /// Default = `/opt/mediaservo/etc/accounts.yaml`; missing file = no accounts (PSK/device paths only).
+    /// Default = `/opt/mediaservo/etc/accounts.yaml`; missing file = no accounts (JWT/device paths only).
     #[serde(default)]
     pub accounts_file: Option<String>,
 
     /// API-key registry file (accountless-client-auth T1, YAML: `api_keys: {<id>: {secret_hash,
     /// role, vehicles}}`) - credential source for the account-free `POST /api/auth/exchange` short JWT.
     /// Default = `api_keys.yaml` next to server.yaml; missing file = empty registry (exchange always 401,
-    /// accounts/PSK/device paths unaffected).
+    /// accounts/device paths unaffected).
     #[serde(default)]
     pub api_keys_file: Option<String>,
 
@@ -921,7 +921,7 @@ jwt_secret: "jwt-secret-256bit-min"
 
     #[test]
     fn server_config_dev_exemption_fields() {
-        // config-first form of MEDIASERVO_ALLOW_DEV_CREDENTIALS / MEDIASERVO_ALLOW_DEV_ENROLL envs —
+        // config-first form of MEDIASERVO_ALLOW_DEV_CREDENTIALS env —
         // survives tree rebuilds (etc/ never overwritten by deploy), env still overrides.
         let yaml = r#"
 listen:
@@ -978,11 +978,11 @@ capture:
   source: "screen"
 encoder:
   backend: "auto"
-psk: "my-legacy-psk"
+psk: "my-legacy-psk" # gate-no-psk-allow: D1.3 legacy yaml tolerance
 "#;
         let parsed: HostConfig = serde_yaml::from_str(yaml).unwrap();
         let re = serde_yaml::to_string(&parsed).unwrap();
-        assert!(!re.contains("psk"));
+        assert!(!re.contains("psk")); // gate-no-psk-allow: D1.3 legacy yaml tolerance
     }
 
     #[test]
@@ -1117,7 +1117,7 @@ consumer_limit_per_stream: 100
 version: 1
 listen: {host: "0.0.0.0", port: 9800}
 room_capacity: 50
-psk: "old-psk"
+psk: "old-psk" # gate-no-psk-allow: D1.3 legacy yaml tolerance
 jwt_secret: "old-jwt"
 admin_jwt_secret: "old-jwt"
 rate_limit: 100

@@ -14,16 +14,18 @@ int main() {
 
     // Configuration comes from environment variables (hardcoded keys/addresses are forbidden)
     const char* url = std::getenv("MEDIASERVO_SIGNAL_URL");
-    const char* psk = std::getenv("MEDIASERVO_PSK");
+    const char* jwt = std::getenv("MEDIASERVO_JWT");
+    const char* identity_dir = std::getenv("MEDIASERVO_IDENTITY_DIR");
     const char* room = std::getenv("MEDIASERVO_ROOM");
-    if (!url || !psk || !room) {
-        std::cerr << "set MEDIASERVO_SIGNAL_URL / MEDIASERVO_PSK / MEDIASERVO_ROOM\n";
+    if (!url || !room || (!jwt && !identity_dir)) {
+        std::cerr << "set MEDIASERVO_SIGNAL_URL / MEDIASERVO_ROOM and exactly one of MEDIASERVO_JWT / MEDIASERVO_IDENTITY_DIR\n";
         return 1;
     }
 
     SignalConfig cfg;
     cfg.url = url;
-    cfg.psk = psk;
+    if (jwt) cfg.jwt = jwt;
+    if (identity_dir) cfg.identity_dir = identity_dir;
     cfg.room = room;
     cfg.role = MEDIASERVO_LINK_ROLE_PUSHER;  // the vehicle-side push role
 

@@ -80,20 +80,13 @@ int main() {
             m.auto_join = true;
         }
     }
-    // T2: the five-mode headless injection channel (MSRTC_AUTH_MODE=account|apikey|psk|device|jwt).
+    // T2: the headless injection channel (MSRTC_AUTH_MODE=account|apikey|device|jwt).
     if (const char* mode = std::getenv("MSRTC_AUTH_MODE"); mode && *mode) {
         auto pick = [](const char* k2) -> const char* {
             const char* v = std::getenv(k2);
             return (v && *v) ? v : nullptr;
         };
-        if (std::strcmp(mode, "psk") == 0) {
-            if (auto* v = pick("MSRTC_PSK")) {
-                std::strncpy(m.psk, v, sizeof(m.psk) - 1);
-                if (auto* r = pick("MSRTC_ROOM")) std::strncpy(m.direct_room, r, sizeof(m.direct_room) - 1);
-                m.auth = AuthMode::Psk;
-                m.auto_join = true;
-            }
-        } else if (std::strcmp(mode, "device") == 0) {
+        if (std::strcmp(mode, "device") == 0) {
             if (auto* v = pick("MSRTC_IDENTITY_DIR")) {
                 std::strncpy(m.identity_dir, v, sizeof(m.identity_dir) - 1);
                 m.auth = AuthMode::Device;

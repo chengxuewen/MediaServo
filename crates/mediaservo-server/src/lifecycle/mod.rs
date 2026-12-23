@@ -2239,7 +2239,7 @@ mod init_bootstrap_tests {
         let _ = std::fs::remove_dir_all(&dir);
         init_instance(&dir).expect("init failed");
         let yaml = std::fs::read_to_string(dir.join("etc/server.yaml")).unwrap();
-        assert!(!yaml.contains("psk"), "0.2.0 template must not contain psk");
+        assert!(!yaml.contains("psk"), "0.2.0 template must not contain psk"); // gate-no-psk-allow: D1.3 legacy migration error handling
         assert!(yaml.contains("jwt_secret:"), "jwt bootstrap must stay");
         let before = yaml.clone();
         init_instance(&dir).expect("second init failed");

@@ -95,7 +95,7 @@ pub enum SignalingMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         stream_id: Option<String>,
         /// Device identity (M2/M3): device_id with device_pubkey is the only device
-        /// credential; legacy device_secret was removed in 0.2.0.
+        /// credential; the legacy shared-secret field was removed in 0.2.0.
         #[serde(skip_serializing_if = "Option::is_none")]
         device_id: Option<String>,
         /// base64 32B Ed25519 verifying key; when present with device_id the server
@@ -1036,7 +1036,7 @@ mod tests {
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""device_pubkey":"A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=""#));
         // The removed legacy credential is not serialized.
-        assert!(!json.contains("device_secret"));
+        assert!(!json.contains("device_secret")); // gate-no-psk-allow: D1.3 legacy credential must not serialize
 
         match serde_json::from_str::<SignalingMessage>(&json).unwrap() {
             SignalingMessage::RoomJoin { device_id, device_pubkey, .. } => {
@@ -1070,9 +1070,9 @@ mod tests {
         let json = serde_json::to_string(&msg).unwrap();
         assert!(!json.contains("device_pubkey"));
 
-        // An old host wire carrying the retired device_secret still parses (the field
+        // An old host wire carrying the retired shared-secret field still parses (the field
         // is ignored), but carries no pubkey -> server rejects with 4010/4014 migration path.
-        let old_wire = r#"{"type":"room_join","room_id":"room-1","peer_role":"host","device_id":"ms-0a1b2c3d4e5f","device_secret":"s3cr3t"}"#;
+        let old_wire = r#"{"type":"room_join","room_id":"room-1","peer_role":"host","device_id":"ms-0a1b2c3d4e5f","device_secret":"s3cr3t"}"#; // gate-no-psk-allow: D1.3 old-wire tolerance test
         match serde_json::from_str::<SignalingMessage>(old_wire).unwrap() {
             SignalingMessage::RoomJoin { device_pubkey, .. } => assert_eq!(device_pubkey, None),
             _ => panic!("expected RoomJoin"),

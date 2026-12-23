@@ -57,7 +57,7 @@ export interface SfuStats {
 // registry (/rooms streams) for registered devices.
 export interface SfuStreamStatRow {
   room: string;
-  /** registered device id; null = ownerless room (e.g. a PSK host room). */
+  /** registered device id; null = ownerless room. */
   owner: string | null;
   peer_id: string;
   role: 'producer' | 'consumer';
@@ -148,10 +148,3 @@ export interface AdminAccountListResponse { accounts: AdminAccount[]; count: num
 export interface AdminAccountCreated { created: string; }
 export interface AdminAccountUpdated { updated: string; }
 export interface AdminAccountDeleted { deleted: string; }
-
-// ── PSK management (psk-admin-management — admin-only endpoints) ──────────
-
-export interface PskResponse {
-  psk: string;
-  hint: string;
-}

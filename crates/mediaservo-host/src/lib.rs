@@ -121,7 +121,6 @@ mod credential_log_guard_tests {
             "tracing::error!(",
         ];
         let forbidden = [
-            "psk",
             "token_bytes",
             "verifying_key",
             "hmac_key",

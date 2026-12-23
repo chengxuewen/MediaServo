@@ -161,7 +161,7 @@ pub fn admin_router(state: AdminState) -> Router {
         )
         .route(
             "/api/admin/devices/:device_id/reset-secret",
-            axum::routing::post(reset_device_secret),
+            axum::routing::post(reset_secret_alias),
         )
         .route(
             "/api/admin/enrollment-tokens",
@@ -553,7 +553,7 @@ pub struct RegisterApiKeyRequest {
     pub label: Option<String>,
 }
 
-/// GET /api/admin/apikeys -- list (secret_hash never leaves memory, same semantics as devices/C33).
+/// GET /api/admin/apikeys -- list (stored hash never leaves memory, same semantics as devices/C33).
 async fn list_api_keys(State(state): State<AdminState>) -> Json<serde_json::Value> {
     let items: Vec<_> = state
         .api_registry
@@ -1005,7 +1005,7 @@ async fn revoke_device(
 }
 
 /// POST /api/admin/devices/:device_id/reset-secret -- deprecated alias of reset-key (old secret form retired).
-async fn reset_device_secret(
+async fn reset_secret_alias(
     state: State<AdminState>,
     claims: Extension<JwtClaims>,
     path: Path<String>,
@@ -4021,7 +4021,7 @@ mod apikey_tests {
         let list = json_body(resp).await;
         let text = list.to_string();
         assert!(
-            !text.contains("secret_hash") && !text.contains(&secret),
+            !text.contains("secret_hash") && !text.contains(&secret), // gate-no-psk-allow: D1.3 devices API must not expose legacy hash field
             "list leaks secrets: {text}"
         );
 

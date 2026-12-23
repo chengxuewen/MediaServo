@@ -52,6 +52,13 @@ jobs:
             echo "SKIP: the checker spans both repos and lives in the parent release shell (colocated layout); this standalone mirror has no python-retirement program"
           fi
 
+  auth-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PSK zero-surface gate (M3)
+        run: bash scripts/gate-no-psk-surface.sh
+
   check:
     strategy:
       matrix:

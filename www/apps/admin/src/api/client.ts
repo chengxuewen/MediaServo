@@ -17,7 +17,6 @@ import type {
   AdminAccountCreated,
   AdminAccountUpdated,
   AdminAccountDeleted,
-  PskResponse,
   FloorSnapshot,
 } from '@mediaservo/client';
 
@@ -316,17 +315,6 @@ export async function createApiKey(keyId: string, role: string, vehicles: string
 
 export async function revokeApiKey(keyId: string): Promise<AdminApiKeyRevoked> {
   return request(`/apikeys/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
-}
-
-// ── PSK management (psk-admin-management — admin-only endpoints) ──────────
-
-export async function getPsk(): Promise<PskResponse> {
-  return request('/psk');
-}
-
-export async function rotatePsk(password?: string): Promise<PskResponse> {
-  const body = password ? { password } : {};
-  return request('/psk', { method: 'POST', body: JSON.stringify(body) });
 }
 
 export function connectEvents(): WebSocket {

@@ -1,5 +1,5 @@
 // R18 load peer — runs in a chromium page. Produces fake 720p H.264 ~2Mbps via
-// mediasoup-client + the server WS signaling (PSK first-message auth), and
+// mediasoup-client + the server WS signaling (JWT subprotocol auth), and
 // consumes the other producer(s) in its room. Bundled by esbuild to an IIFE
 // exposing window.__runPeer / window.__r18stats.
 import * as mediasoupClient from 'mediasoup-client';
@@ -14,9 +14,9 @@ const mapCands = (l) => (l || []).map((c) => ({
 window.__r18stats = { ready: false, produced: false, producerId: null, consumers: 0, errors: [], outboundMbps: 0, inboundMbps: 0, videoWidth: 0 };
 
 window.__runPeer = async function runPeer(opts) {
-  const { wsUrl, psk, roomId, bitrate = 2000000, fps = 30, width = 1280, height = 720, consume = true, role = 'host', produce = true, produceDelayMs = 0 } = opts;
+  const { wsUrl, jwt, roomId, bitrate = 2000000, fps = 30, width = 1280, height = 720, consume = true, role = 'host', produce = true, produceDelayMs = 0 } = opts;
   const S = window.__r18stats;
-  const ws = new WebSocket(wsUrl);
+  const ws = new WebSocket(wsUrl, jwt);
   const waiters = {};
   const send = (o) => ws.send(JSON.stringify(o));
   const wait = (type, timeout = 20000) => new Promise((res, rej) => {
@@ -84,10 +84,7 @@ window.__runPeer = async function runPeer(opts) {
   };
 
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('ws connect failed')); });
-  ws.send(psk); // raw PSK first message (SimplePskAuth)
-  const ack = await wait('error');
-  if (ack.code !== 0) throw new Error('PSK auth failed: ' + ack.message);
-  send({ type: 'room_join', room_id: roomId, peer_role: role, protocol: 4 });
+  send({ type: 'room_join', room_id: roomId, peer_role: role, protocol: 5 });
   const joined = await wait('room_joined');
   myPeerId = joined.peer_id;
   send({ type: 'get_router_rtp_capabilities', room_id: roomId });

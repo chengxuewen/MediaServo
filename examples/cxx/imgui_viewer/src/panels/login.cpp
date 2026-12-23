@@ -17,7 +17,7 @@ void render_login(AppModel& m, const Env& env) {
     ImGui::SetNextItemWidth(280);
     ImGui::InputText("server ws##url", m.url_ws, sizeof(m.url_ws));
     ImGui::InputText("server http##url", m.url_http, sizeof(m.url_http));
-    // The five auth modes (viewer-auth-matrix T3/F1): a horizontal Radio row + on-demand input fields.
+    // The four auth modes (viewer-auth-matrix T3/F1): a horizontal Radio row + on-demand input fields.
     // Irrelevant fields are greyed, not hidden (test screenshots show "what this mode does not need"); the secrets share one show-eyes toggle.
     auto radio = [&](AuthMode mode, const char* label, const char* tip) {
         if (ImGui::RadioButton(label, m.auth == mode)) m.auth = mode;
@@ -25,7 +25,6 @@ void render_login(AppModel& m, const Env& env) {
     };
     radio(AuthMode::Account,  "Account",  "user + password login (role from account)");
     radio(AuthMode::ApiKey,   "API-Key",  "issued key pair -> exchange (permission baked at issue)");
-    radio(AuthMode::Psk,      "PSK",      "shared secret LAN path (skips discovery, direct room)");
     radio(AuthMode::Device,   "Device",   "Ed25519 identity dir (D283 public-key challenge)");
     radio(AuthMode::JwtPaste, "JWT",      "paste token (bad/expired token -> 4013 red banner test)");
     ImGui::Separator();
@@ -40,11 +39,6 @@ void render_login(AppModel& m, const Env& env) {
         ImGui::InputText("key secret", m.key_secret, sizeof(m.key_secret), secret_shown);
         ImGui::SameLine();
         ImGui::Checkbox("show", &m.pass_shown);
-    } else if (m.auth == AuthMode::Psk) {
-        ImGui::InputText("psk", m.psk, sizeof(m.psk), secret_shown);
-        ImGui::SameLine();
-        ImGui::Checkbox("show", &m.pass_shown);
-        ImGui::TextDisabled("connect = discover all rooms (cross-room pull in tree)");
     } else if (m.auth == AuthMode::Device) {
         ImGui::InputText("identity dir", m.identity_dir, sizeof(m.identity_dir));
         ImGui::TextDisabled("dir must contain identity.json + etc/link/signing.pem");
@@ -62,7 +56,6 @@ void render_login(AppModel& m, const Env& env) {
     const char* btn;
     switch (m.auth) {
     case AuthMode::ApiKey: cred_ready = m.key_id[0] && m.key_secret[0]; btn = "Login"; break;
-    case AuthMode::Psk:    cred_ready = m.psk[0] != '\0';               btn = "Connect"; break; // room optional: empty = the discovery tree
     case AuthMode::Device: cred_ready = m.identity_dir[0];              btn = "Connect"; break;
     case AuthMode::JwtPaste: cred_ready = m.jwt_paste[0];               btn = "Connect"; break;
     default:               cred_ready = m.pass[0] != '\0';              btn = "Login"; break;

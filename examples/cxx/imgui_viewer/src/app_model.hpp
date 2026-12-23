@@ -117,9 +117,9 @@ struct Tile {
 };
 
 /// Auth modes (viewer-auth-matrix T2; the F1 five-way Radio). For the semantics table see PLAN §2.1:
-/// Account/ApiKey = the exchange forms (login/exchange → discovery → join); Psk = skip discovery, join directly (the Legacy
-/// discovery 401s); Device = the identity_dir public-key chain; JwtPaste = paste a token directly (a bad token → the 4013 test point).
-enum class AuthMode { Account, ApiKey, Psk, Device, JwtPaste };
+/// Account/ApiKey = the exchange forms (login/exchange → discovery → join); Device = the identity_dir public-key chain;
+/// JwtPaste = paste a token directly (a bad token → the 4013 test point).
+enum class AuthMode { Account, ApiKey, Device, JwtPaste };
 
 /// The application-wide state (the old pre-T3 name Ui; fields kept verbatim = the relocation is diff-auditable).
 struct AppModel {
@@ -134,11 +134,10 @@ struct AppModel {
     AuthMode auth = AuthMode::Account;
     char key_id[64] = "";           // M2
     char key_secret[256] = "";      // M2
-    char psk[256] = "";             // M3
     char direct_room[128] = "";     // M3 only: the target room for joining directly, skipping discovery
     char identity_dir[512] = "";    // M4: the device identity instance directory
     char jwt_paste[2048] = "";      // M5: paste a JWT directly (the bad-token test point)
-    std::string identity_label;     // T4/F6: echoed after connecting ("Device(ms-x)"/"legacy-psk"/...)
+    std::string identity_label;     // T4/F6: echoed after connecting ("Device(ms-x)"/...)
     std::string status;               // the login/listing error line
     std::vector<RoomRow> rooms;
     bool logged_in = false;

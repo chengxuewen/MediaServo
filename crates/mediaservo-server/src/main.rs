@@ -275,7 +275,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     let jwt_auth = config.jwt_secret.as_ref().map(|s| JwtAuth::new(s.as_str()));
 
     // -- G2 device registry load (devices.yaml; default path = same dir as server.yaml) ----------------
-    // Missing file -> empty registry; corrupt file or legacy secret_hash entry -> fail-fast
+    // Missing file -> empty registry; corrupt file or legacy shared-secret entry -> fail-fast
     // with migration guidance (M3/0.2.0).
     let devices_path = config
         .devices_file

@@ -88,7 +88,7 @@ Example: mediaservo-host start /opt/new --take-over --wait-ready 300";
 const DOCTOR_USAGE: &str = "Usage: mediaservo-host doctor [<dir>] [--fix | --compare <old-dir>] [--wait-ready <sec>] [--json] [-h]
 Read-only by default: never writes host.yaml/token/ledger/oxfile, never starts/stops processes, never edits systemd units.
   --fix                renew stale roster tokens only (refused while host is running); only valid with [<dir>], mutually exclusive with --compare/--wait-ready/--json (exit 2).
-  --compare <old-dir>  read-only diff vs old dir: sources/streams counts, room, local_port, identity mode (reuse = same device_id; new/different = enroll approval required; missing = PSK fallback/admin check). Missing identity fails compare precheck.
+  --compare <old-dir>  read-only diff vs old dir: sources/streams counts, room, local_port, identity mode (reuse = same device_id; new/different = enroll approval required; missing = admin check (device identity required for remote auth)). Missing identity fails compare precheck.
   --wait-ready <sec>   1..=3600 bounded health observation (same healthy criteria as start --wait-ready). >=300s = acceptance; <300s = smoke only (acceptance=false, smoke=true).
   --json               print one JSON object to stdout (redacted: no PSK/token/private key values; device_id masked); diagnostics go to stderr.
 Exit codes: 0 all checks ok (and wait-ready ok if requested); 1 any check/conflict/wait-ready failure; 2 usage error.
@@ -3513,7 +3513,7 @@ fn doctor_json_build(
             None if compare.is_some() => {
                 "identity missing — copy old identity or init+enroll".into()
             }
-            None => "identity missing (PSK fallback)".into(),
+            None => "identity missing (device identity required)".into(),
         },
     });
     if let Some(old_dir) = compare {

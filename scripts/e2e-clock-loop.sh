@@ -43,8 +43,6 @@ accounts:
     role: admin
 YAML
 sed -i "s/port: 9800/port: $PORT/" "$LAB/etc/server.yaml"
-# init bootstraps a random PSK; pin the dev PSK the example uses
-sed -i 's/^psk: .*/psk: "mediaservo-dev"/' "$LAB/etc/server.yaml"
 
 echo "== start server (port $PORT, sfu $SFU_PORT) =="
 MEDIASERVO_SFU_PORT="$SFU_PORT" MEDIASERVO_SFU_ANNOUNCED_IP=127.0.0.1 \
@@ -58,7 +56,7 @@ done
 curl -sf --noproxy '*' "http://127.0.0.1:$PORT/health" >/dev/null || { echo "ERROR: server not healthy"; tail -5 "$LAB/server.log"; exit 1; }
 
 run_example() { # $1 = inject ms
-  RUST_LOG=warn SFU_E2E_WS_URL="ws://127.0.0.1:$PORT/ws" SFU_E2E_PSK=mediaservo-dev \
+  RUST_LOG=warn SFU_E2E_WS_URL="ws://127.0.0.1:$PORT/ws" \
     MSRTC_USER=admin MSRTC_PASS=admin123 MSRTC_RUN_SECS="$RUN_SECS" INJECT_DELAY_MS="$1" \
     SFU_E2E_BITRATE=2000 ./target/debug/examples/e2e_clock_loop 2>/dev/null | tail -1
 }

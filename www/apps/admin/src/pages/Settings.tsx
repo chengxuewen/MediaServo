@@ -1,12 +1,10 @@
-// W4 (admin-prototype-restyle, B2 approved real face + current placement per
-// adjudication 2): PSK card + admin bootstrap token card stay HERE (Keys page
-// cross-links); card language per prototype. Rotate gains a confirm modal with
-// optional custom value (server validates 8-128); one-time secrets are
-// close-protected; Clear confirms. The AccessBase provider layer is deferred.
+// W4: account login + admin bootstrap token management. The legacy pre-shared
+// key card was removed in 0.2.0 (device identity / JWT auth). The AccessBase
+// provider layer is deferred (M4).
 import { useState } from 'react';
-import { Button, Confirm, Input, Modal } from '@mediaservo/react';
-import { setToken, clearToken, hasToken, login, getRole, getUsername, getPsk, rotatePsk } from '../api/client';
-import { AlertTriangle, Check } from 'lucide-react';
+import { Button, Confirm, Input } from '@mediaservo/react';
+import { setToken, clearToken, hasToken, login, getRole, getUsername } from '../api/client';
+import { Check } from 'lucide-react';
 
 const cardStyle = {
   background: 'var(--ms-color-surface)',
@@ -58,70 +56,6 @@ export default function Settings() {
   const [clearOpen, setClearOpen] = useState(false);
   const currentUser = getUsername();
   const currentRole = getRole();
-  const isAdmin = currentRole === 'admin';
-
-  // ── PSK management (psk-admin-management) ─────────────────────────────
-  const [pskSecret, setPskSecret] = useState<{ psk: string; hint: string } | null>(null);
-  const [pskCopied, setPskCopied] = useState(false);
-  const [pskError, setPskError] = useState<string | null>(null);
-  const [pskNotice, setPskNotice] = useState<string | null>(null);
-  const [pskBusy, setPskBusy] = useState(false);
-  const [pskHint, setPskHint] = useState<string | null>(null);
-  const [rotateOpen, setRotateOpen] = useState(false);
-  const [customPsk, setCustomPsk] = useState('');
-  const [discardOpen, setDiscardOpen] = useState(false);
-
-  const copyPsk = async () => {
-    if (!pskSecret) return;
-    try {
-      await navigator.clipboard.writeText(pskSecret.psk);
-      setPskCopied(true);
-      setPskError(null);
-    } catch {
-      setPskError('Clipboard unavailable — select the secret manually');
-    }
-  };
-
-  const handleViewPsk = async () => {
-    setPskBusy(true);
-    setPskError(null);
-    setPskNotice(null);
-    try {
-      const resp = await getPsk();
-      setPskSecret(resp);
-      setPskHint(resp.hint);
-      setPskCopied(false);
-    } catch (e) {
-      setPskError(e instanceof Error ? e.message : 'View failed');
-    } finally {
-      setPskBusy(false);
-    }
-  };
-
-  const handleRotatePsk = async () => {
-    setPskBusy(true);
-    setPskError(null);
-    setPskNotice(null);
-    try {
-      const resp = await rotatePsk(customPsk.trim() || undefined);
-      setRotateOpen(false);
-      setCustomPsk('');
-      setPskSecret(resp);
-      setPskHint(resp.hint);
-      setPskCopied(false);
-      setPskNotice('PSK rotated — sync every host with the new key');
-    } catch (e) {
-      setPskError(e instanceof Error ? e.message : 'Rotate failed');
-      setRotateOpen(false);
-    } finally {
-      setPskBusy(false);
-    }
-  };
-
-  const requestPskClose = () => {
-    if (pskCopied) setPskSecret(null);
-    else setDiscardOpen(true);
-  };
 
   const handleLogin = async () => {
     if (!username.trim() || !password) return;
@@ -213,22 +147,6 @@ export default function Settings() {
         )}
       </section>
 
-      {isAdmin && (
-        <section style={cardStyle} aria-label="Pre-shared key">
-          <h2 style={cardTitle}>Pre-shared key (device/agent auth)</h2>
-          <div style={{ ...rowStyle, marginBottom: 'var(--ms-space-2)' }}>
-            <span style={{ fontSize: 'var(--ms-font-size-xs)', color: 'var(--ms-color-text-tertiary)' }}>current</span>
-            <span style={{ ...monoStyle, fontSize: 'var(--ms-font-size-sm)' }}>{pskHint ?? '—'}</span>
-            <span style={{ flex: 1 }} />
-            <Button size="sm" disabled={pskBusy} disabledReason="Working…" onClick={handleViewPsk}>View</Button>
-            <Button size="sm" disabled={pskBusy} disabledReason="Working…" onClick={() => { setCustomPsk(''); setRotateOpen(true); }}>Rotate</Button>
-          </div>
-          <p style={descStyle}>View reveals the full PSK and is audited each time (psk.view). Rotate shows the new value once — sync every host afterwards.</p>
-          {pskError && <p role="alert" style={{ color: 'var(--ms-color-danger)', fontSize: 'var(--ms-font-size-sm)' }}>{pskError}</p>}
-          {pskNotice && <p role="status" style={{ color: 'var(--ms-color-success)', fontSize: 'var(--ms-font-size-sm)' }}>{pskNotice}</p>}
-        </section>
-      )}
-
       <section style={cardStyle} aria-label="About">
         <h2 style={cardTitle}>About</h2>
         <p style={{ margin: 0, fontSize: 'var(--ms-font-size-sm)' }}>MediaServo Admin Dashboard v0.1.0</p>
@@ -247,80 +165,6 @@ export default function Settings() {
         />
       )}
 
-      {rotateOpen && (
-        <Modal
-          open
-          title="Rotate the server PSK?"
-          onClose={() => setRotateOpen(false)}
-          actions={
-            <>
-              <Button onClick={() => setRotateOpen(false)}>Cancel</Button>
-              <Button variant="danger" disabled={pskBusy} disabledReason="Rotating…" onClick={handleRotatePsk}>Rotate</Button>
-            </>
-          }
-        >
-          <p role="alert" style={{ color: 'var(--ms-color-warning)', fontSize: 'var(--ms-font-size-sm)' }}>
-            <AlertTriangle size={14} /> All hosts must sync the new key immediately. The new value is shown once.
-          </p>
-          <Input
-            label="Custom value (optional)"
-            type="password"
-            value={customPsk}
-            onChange={(e) => setCustomPsk(e.target.value)}
-            placeholder="blank = server generates"
-            hint="8-128 characters, no spaces or quotes; blank = random."
-          />
-        </Modal>
-      )}
-
-      {pskSecret && (
-        <Modal
-          open
-          title="PSK (shown once)"
-          onClose={requestPskClose}
-          actions={
-            <>
-              <Button variant="primary" onClick={copyPsk}>{pskCopied ? <><Check size={12} /> Copied</> : 'Copy'}</Button>
-              <Button onClick={requestPskClose}>Done</Button>
-            </>
-          }
-        >
-          <p role="alert" style={{ color: 'var(--ms-color-warning)', fontSize: 'var(--ms-font-size-sm)' }}>
-            <AlertTriangle size={14} /> This key is shown only once — copy it now, then sync all hosts.
-          </p>
-          <textarea
-            readOnly
-            value={pskSecret.psk}
-            rows={3}
-            onFocus={(e) => e.target.select()}
-            aria-label="PSK value"
-            style={{
-              width: '100%',
-              ...monoStyle,
-              fontSize: 'var(--ms-font-size-sm)',
-              padding: 'var(--ms-space-2) var(--ms-space-3)',
-              border: '1px solid var(--ms-color-border)',
-              borderRadius: 'var(--ms-radius-sm)',
-              resize: 'vertical',
-              background: 'var(--ms-color-surface-subtle)',
-              color: 'var(--ms-color-text)',
-            }}
-          />
-          {pskError && <p role="alert">{pskError}</p>}
-        </Modal>
-      )}
-
-      {discardOpen && (
-        <Confirm
-          open
-          title="Discard the one-time PSK?"
-          message="It was not copied. Closing loses it — view again (audited) or rotate to issue a new one."
-          confirmLabel="Discard"
-          tone="danger"
-          onConfirm={() => { setDiscardOpen(false); setPskSecret(null); }}
-          onCancel={() => setDiscardOpen(false)}
-        />
-      )}
     </section>
   );
 }

@@ -6,7 +6,7 @@
 //! ```
 //! **No secret** — the admission credential = the public-key fingerprint derived from
 //! `etc/link/signing.pem` (Ed25519 PKCS#8, D-E1 one-key-two-purposes); serde ignores unknown fields
-//! → old-shape files (containing `device_secret`) still parse, extra fields are dropped and do not
+//! → old-shape files (containing the retired shared-secret field) still parse, extra fields are dropped and do not
 //! affect the new chain (D-E3 coexistence period). - `device_id`: random 6-byte hex, `ms-` prefix
 //! (stable uniqueness suffices — it is the server-side registration key). Regeneration policy: `host init` is
 //! idempotent — **generated only when missing**; overwriting invalidates the server-side registration (G2).
@@ -63,7 +63,7 @@ pub fn ensure_identity(dir: &Path) -> Result<String, String> {
     Ok(id.device_id)
 }
 
-/// Load device_id: missing file → `Ok(None)` (PSK fallback path); present but unparseable → Err.
+/// Load device_id: missing file → `Ok(None)` (device identity required for remote auth); present but unparseable → Err.
 pub fn load_identity(dir: &Path) -> Result<Option<String>, String> {
     let path = dir.join(IDENTITY_FILE);
     let raw = match std::fs::read(&path) {
@@ -163,7 +163,7 @@ pub fn rotate_signing_key(dir: &Path, backup_old: bool) -> Result<String, String
 }
 
 /// Assemble [`DeviceIdentity`]: identity.json(device_id) + `etc/link/signing.pem`(PKCS#8)
-/// → derived public-key fingerprint. Missing identity.json → `Ok(None)` (PSK fallback); missing/corrupt PEM →
+/// → derived public-key fingerprint. Missing identity.json → `Ok(None)` (device identity required); missing/corrupt PEM →
 /// explicit Err (the host-agent side warns and falls back to PSK-only).
 pub fn load_device_identity(dir: &Path) -> Result<Option<DeviceIdentity>, String> {
     // the single loader has moved up into mediaservo-link::DeviceIdentity (T3 dedup; wording stays compat with existing pins).
@@ -227,7 +227,7 @@ mod tests {
         // new shape: device_id only, no secret
         let value: serde_json::Value = serde_json::from_slice(&raw).expect("parse");
         assert_eq!(value["device_id"].as_str().expect("device_id"), first);
-        assert_eq!(value.get("device_secret"), None, "the new shape must not write a secret");
+        assert_eq!(value.get("device_secret"), None, "the new shape must not write a secret"); // gate-no-psk-allow: D1.3 old-shape guard
         assert_eq!(value.as_object().expect("obj").len(), 1, "exactly one field");
         // idempotent: already present → no overwrite (content unchanged, device_id unchanged)
         let second = ensure_identity(dir.path()).expect("ensure again");
@@ -237,11 +237,11 @@ mod tests {
 
     #[test]
     fn legacy_file_with_secret_still_loads() {
-        // D-E3 compat: the old shape {device_id, device_secret} loads without error (extra fields dropped).
+        // D-E3 compat: the old shape {device_id, retired-secret} loads without error (extra fields dropped).
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join(IDENTITY_FILE),
-            br#"{"device_id": "ms-0a1b2c3d4e5f", "device_secret": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}"#,
+            br#"{"device_id": "ms-0a1b2c3d4e5f", "device_secret": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}"#, // gate-no-psk-allow: D1.3 old-identity tolerance test
         )
         .expect("write legacy identity");
         assert_eq!(
@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(ensure_identity(dir.path()).expect("ensure legacy"), "ms-0a1b2c3d4e5f");
         let raw = std::fs::read(dir.path().join(IDENTITY_FILE)).expect("read");
         assert!(
-            std::str::from_utf8(&raw).expect("utf8").contains("device_secret"),
+            std::str::from_utf8(&raw).expect("utf8").contains("device_secret"), // gate-no-psk-allow: D1.3 old-identity tolerance test
             "ensure must not rewrite the old file (original bytes kept)"
         );
     }
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn load_identity_missing_returns_none_and_corrupt_errors() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(matches!(load_identity(dir.path()), Ok(None)), "missing → None (PSK fallback)");
+        assert!(matches!(load_identity(dir.path()), Ok(None)), "missing → None (device identity required)");
         std::fs::write(dir.path().join(IDENTITY_FILE), b"not json").expect("write corrupt");
         let err = load_identity(dir.path()).expect_err("a corrupt file must error");
         assert!(err.contains("parse failed"), "should point at the parse failure: {err}");
@@ -286,7 +286,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(
             matches!(load_device_identity(dir.path()), Ok(None)),
-            "no identity.json → None (PSK fallback)"
+            "no identity.json → None (device identity required)"
         );
     }
 

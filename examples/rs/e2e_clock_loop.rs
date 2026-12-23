@@ -11,7 +11,7 @@
 //!
 //! Prereq: a mediaservo server running. Driven by scripts/e2e-clock-loop.sh.
 //! ```bash
-//! SFU_E2E_WS_URL=ws://127.0.0.1:9801/ws SFU_E2E_PSK=mediaservo-dev \
+//! SFU_E2E_WS_URL=ws://127.0.0.1:9801/ws SFU_E2E_JWT=<jwt> \
 //! MSRTC_USER=admin MSRTC_PASS=admin123 MSRTC_RUN_SECS=12 INJECT_DELAY_MS=0 \
 //!   cargo run -p examples --example e2e_clock_loop
 //! ```
@@ -41,15 +41,19 @@ async fn main() {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::var("SFU_E2E_WS_URL").unwrap_or_else(|_| "ws://127.0.0.1:9801/ws".into());
-    let psk = std::env::var("SFU_E2E_PSK").unwrap_or_else(|_| "mediaservo-dev".into());
     let user = std::env::var("MSRTC_USER").unwrap_or_else(|_| "admin".into());
     let pass = std::env::var("MSRTC_PASS").unwrap_or_else(|_| "admin123".into());
     let run_secs: u64 = env_parse("MSRTC_RUN_SECS", 12);
     let inject_ms: u64 = env_parse("INJECT_DELAY_MS", 0);
     let room = format!("clock-{}", std::process::id());
 
+    // ---- admin login first (JWT authenticates both push and pull on the same server) ----
+    let http_base = http_base_from_signaling(&url)?;
+    let token = login(&http_base, &user, &pass).await?;
+
     // ---- push one clock-burned stream ----
-    let mut pcfg = PushConfig::new(url.clone(), psk, room.clone());
+    let mut pcfg = PushConfig::new(url.clone(), room.clone());
+    pcfg.jwt = Some(token.jwt.clone());
     pcfg.width = env_parse("SFU_E2E_WIDTH", 320u32);
     pcfg.height = env_parse("SFU_E2E_HEIGHT", 180u32);
     pcfg.framerate = 30;
@@ -67,13 +71,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     push.start_video_frames(&pcfg)?; // Squares + TimestampOverlay(Combined), ts == trailer
     println!("pushing clock stream to room {room} ({}x{})", pcfg.width, pcfg.height);
 
-    // ---- pull the same stream back (admin login on the same server) ----
-    let http_base = http_base_from_signaling(&url)?;
-    let token = login(&http_base, &user, &pass).await?;
+    // ---- pull the same stream back (same admin session JWT) ----
     let ccfg = ClientConfig {
         signaling_url: url.clone(),
         room_id: room.clone(),
-        psk: None,
         jwt: Some(token.jwt),
         role: PeerRole::Consumer,
         hmac_key: None,

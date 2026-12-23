@@ -1808,18 +1808,18 @@ sources:
 
     #[test]
     fn oxfile_wires_remote_server_and_ignores_legacy_psk() {
-        let cfg = "signaling:\n  server_url: \"ws://192.168.2.127:9800/ws\"\n  psk: \"prod-psk\"\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n";
+        let cfg = "signaling:\n  server_url: \"ws://192.168.2.127:9800/ws\"\n  psk: \"prod-psk\" # gate-no-psk-allow: D1.3 legacy yaml tolerance\nsources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n";
         let ox = to_oxfile(cfg).unwrap();
         let agent = argv_line(&ox, &app_name("agent"));
         assert!(agent.contains("--remote ws://192.168.2.127:9800/ws"), "agent: {agent}");
-        assert!(!agent.contains("--psk"), "legacy psk must not render: {agent}");
+        assert!(!agent.contains("--psk"), "legacy psk must not render: {agent}"); // gate-no-psk-allow: D1.3 legacy arg must not render
         // unset → not generated (agent builtin default)
         let ox2 = to_oxfile(
             "sources:\n  - id: \"cam0\"\nstreams:\n  - id: \"cam0-stream\"\n    source: \"cam0\"\n",
         )
         .unwrap();
         assert!(!argv_line(&ox2, &app_name("agent")).contains("--remote"));
-        assert!(!ox2.contains("--psk"));
+        assert!(!ox2.contains("--psk")); // gate-no-psk-allow: D1.3 legacy arg must not render
     }
 
     #[test]

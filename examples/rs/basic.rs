@@ -51,7 +51,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = ClientConfig {
         signaling_url,
         room_id,
-        psk: None,
         jwt: Some(token.jwt),
         role: PeerRole::Consumer,
         // S4/T3.5: the e-stop HMAC pre-shared key (same value as the vehicle's MEDIASERVO_CONTROL_HMAC_KEY).

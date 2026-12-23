@@ -8,7 +8,7 @@
 # Precedence rules (per field; not one global order):
 #   web.port / sfu.port: yaml value > env (MEDIASERVO_WEB_PORT / MEDIASERVO_SFU_PORT) > default
 #   sfu.announced_ips: env MEDIASERVO_SFU_ANNOUNCED_IP > yaml > auto-detect
-#   allow_dev_credentials / allow_dev_enroll: env > yaml (env override wins)
+#   allow_dev_credentials: env > yaml (env override wins)
 #   diag: YAML only (no env fallback)
 
 version: 1
@@ -57,18 +57,15 @@ consumer_limit_per_stream: 50
 #api_token_ttl_secs: 43200
 
 # ------------------------------------------------- dev-only exemptions -----
-# Config-first form of the dev env vars (PIT-160 root fix): written here they
-# survive oxfile re-renders and tree rebuilds. Env vars still override
-# (MEDIASERVO_ALLOW_DEV_CREDENTIALS=1 / MEDIASERVO_ALLOW_DEV_ENROLL=1) for compose
-# forms (legacy ALLOW_DEV_ENROLL is a deprecated alias, removed after one CLI-face cycle).
-# DEV TREES ONLY — production keeps both absent (fail-closed defaults).
+# Config-first form of the dev env var (PIT-160 root fix): written here it
+# survives oxfile re-renders and tree rebuilds. Env vars still override
+# (MEDIASERVO_ALLOW_DEV_CREDENTIALS=1) for compose forms.
+# DEV TREES ONLY — production keeps this absent (fail-closed default).
 #
 # allow_dev_credentials: startup guard accepts the known dev placeholder
 #   accounts (admin123 / dispatch123 / operator123) instead of panicking.
-# allow_dev_enroll: unknown devices auto-register after pubkey verify passes
-#   (controlled private networks; off = manual approval queue in the web UI).
+# Unknown devices always enter the manual approval queue in the web UI.
 #allow_dev_credentials: true
-#allow_dev_enroll: true
 
 # ------------------------------------------------------------- SFU ---------
 # mediasoup SFU. When listen.host is 0.0.0.0 an announced address is REQUIRED.

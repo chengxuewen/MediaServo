@@ -93,7 +93,6 @@ PORT=$(free_port)
 cat > "$TMP/inst/etc/host.yaml" <<EOF
 signaling:
   server_url: "ws://127.0.0.1:1/ws"
-  psk: "wire-v1-isolated-psk"
   room: "wire-v1-isolated"
   local_port: $PORT
 sources:
@@ -131,7 +130,7 @@ PIDS+=($!)
 CAP_PID=$!
 
 NOTE "start agent / streamer / recorder / host-diag"
-"$AGENT" --port "$PORT" --remote "ws://127.0.0.1:1/ws" --psk "wire-v1-isolated-psk" \
+"$AGENT" --port "$PORT" --remote "ws://127.0.0.1:1/ws" \
     --room "wire-v1-isolated" --config "$TMP/inst/etc/host.yaml" \
     --token "$TMP/inst/etc/link/agent.token" >"$TMP/agent.log" 2>&1 &
 PIDS+=($!)

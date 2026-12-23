@@ -34,7 +34,7 @@ pub fn derived_fingerprint(value: &str) -> String {
 }
 
 const SENSITIVE_KEYWORDS: &[&str] = &[
-    "psk",
+    "psk", // gate-no-psk-allow: D1.3 redact retired key in legacy configs
     "password",
     "passwd",
     "secret",
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn yaml_snapshot_redacts_secrets_but_keeps_the_rest() {
-        let raw = "signaling:\n  psk: \"prod-psk\"\n  server_url: \"ws://x/ws\"\nsources:\n  - id: cam0\n    mode: generator\n";
+        let raw = "signaling:\n  psk: \"prod-psk\"\n  server_url: \"ws://x/ws\"\nsources:\n  - id: cam0\n    mode: generator\n"; // gate-no-psk-allow: D1.3 legacy key redaction test
         let snap = redact_yaml_secrets(raw).unwrap();
         assert!(!snap.contains("prod-psk"), "raw psk leaked into snapshot: {snap}");
         assert!(snap.contains("redacted:sha256:"));
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn server_snapshot_is_allowlist_projection_without_secrets() {
-        let raw = "listen: {host: 127.0.0.1, port: 9801}\npsk: ppp\njwt_secret: jjj\nadmin_jwt_secret: aaa\nturn: {secret: ttt, uris: \"turn:x\", ttl_secs: 60}\naccounts_file: accounts.yaml\ndevices_file: devices.yaml\napi_keys_file: api_keys.yaml\nallow_dev_credentials: true\ndiag: {enabled: true, out_dir: run/diag}\n";
+        let raw = "listen: {host: 127.0.0.1, port: 9801}\npsk: ppp\njwt_secret: jjj\nadmin_jwt_secret: aaa\nturn: {secret: ttt, uris: \"turn:x\", ttl_secs: 60}\naccounts_file: accounts.yaml\ndevices_file: devices.yaml\napi_keys_file: api_keys.yaml\nallow_dev_credentials: true\ndiag: {enabled: true, out_dir: run/diag}\n"; // gate-no-psk-allow: D1.3 legacy migration/redaction tolerance
         let snap = safe_config_snapshot(raw, SnapshotProfile::Server).unwrap();
         for leak in ["ppp", "jjj", "aaa", "ttt", "accounts.yaml", "devices.yaml", "api_keys.yaml"] {
             assert!(!snap.contains(leak), "leaked {leak}: {snap}");
@@ -338,13 +338,13 @@ mod tests {
         let raw = "version: 1\nlisten:\n  host: 127.0.0.1\n  port: 9800\ndiag:\n  enabled: true\n  runtime:\n    log_level: debug\n";
         let snap = safe_config_snapshot(raw, SnapshotProfile::Server).expect("snapshot");
         assert!(snap.contains("listen"), "{snap}");
-        assert!(!snap.contains("psk"), "{snap}");
+        assert!(!snap.contains("psk"), "{snap}"); // gate-no-psk-allow: D1.3 legacy migration/redaction tolerance
     }
 
     #[test]
     fn host_metadata_records_topology_and_runtime() {
         let rt = crate::config::DiagRuntimeConfig::default();
-        let raw = "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\nsignaling:\n  psk: secret\n";
+        let raw = "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\nsignaling:\n  psk: secret\n"; // gate-no-psk-allow: D1.3 legacy migration/redaction tolerance
         let map = host_metadata("0.1.6", raw, Some(&rt));
         assert_eq!(map.get("io_semantics").map(String::as_str), Some(io_semantics()));
         assert_eq!(map.get("version").map(String::as_str), Some("0.1.6"));

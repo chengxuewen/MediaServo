@@ -135,8 +135,6 @@ pub enum AuditEvent {
     DeviceRegistered { device_id: String, actor: String },
     /// Admin-plane device revocation (unified-device-admin).
     DeviceRevoked { device_id: String, actor: String },
-    /// Admin-plane device secret reset (unified-device-admin).
-    DeviceSecretReset { device_id: String, actor: String },
     /// Admin-plane API-key registration (accountless-client-auth T1) -- stores key_id only; the secret never enters the event.
     ApiKeyRegistered { key_id: String, actor: String },
     /// Admin-plane API-key revocation (subsequent exchange gets 401; issued JWTs die naturally at exp).
@@ -419,14 +417,6 @@ pub fn log_event(event: AuditEvent) {
                 device_id = %device_id,
                 actor = %actor,
                 "Device revoked by admin"
-            );
-        }
-        AuditEvent::DeviceSecretReset { device_id, actor } => {
-            tracing::info!(
-                audit.event = "device_secret_reset",
-                device_id = %device_id,
-                actor = %actor,
-                "Device secret reset by admin"
             );
         }
         AuditEvent::ApiKeyRegistered { key_id, actor } => {

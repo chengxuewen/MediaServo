@@ -1,6 +1,5 @@
 {
   "config": {
-    "psk": "3208e83a072a54ee26ef28c10ae66e6a8bde2a44eca480e536dfe3320d0e9f9f",
     "wsUrl": "ws://127.0.0.1:19800/ws",
     "container": "msrtc-r18",
     "rooms": 8,

@@ -14,7 +14,8 @@
 #   - never modifies the old instance config/identity (checksummed)
 #
 # Usage:
-#   scripts/e2e-host-upgrade.sh --server-url ws://<host>:9800/ws --psk-file <host.yaml> [--smoke|--acceptance]
+#   scripts/e2e-host-upgrade.sh --server-url ws://<host>:9800/ws [--smoke|--acceptance]
+#   (0.2.0: host auth is device identity; the instance keeps identity.json + etc/link/signing.pem)
 # Environment:
 #   E2E_HOST_TREE=<deployed msrtc host tree>   reuse a deployed tree instead of deploying a temp one
 #   E2E_EVIDENCE_DIR=<dir>                     write drill summary log (secrets never written)
@@ -23,7 +24,6 @@ set -euo pipefail
 
 MODE="smoke"
 SERVER_URL="${E2E_SERVER_URL:-}"
-PSK_FILE="${E2E_PSK_FILE:-}"
 ROOM_TAG="e2e-upgrade-$(date +%s)-$$"
 LOCAL_PORT="${E2E_LOCAL_PORT:-}"
 EVIDENCE_DIR="${E2E_EVIDENCE_DIR:-}"
@@ -32,7 +32,6 @@ KEEP_TMP="${E2E_KEEP_TMP:-0}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --server-url) SERVER_URL="${2:?--server-url needs value}"; shift 2 ;;
-        --psk-file) PSK_FILE="${2:?--psk-file needs value}"; shift 2 ;;
         --room) ROOM_TAG="${2:?--room needs value}"; shift 2 ;;
         --local-port) LOCAL_PORT="${2:?--local-port needs value}"; shift 2 ;;
         --evidence-dir) EVIDENCE_DIR="${2:?--evidence-dir needs value}"; shift 2 ;;
@@ -52,11 +51,6 @@ else
 fi
 
 [ -n "$SERVER_URL" ] || { echo "Error: --server-url required (isolated server endpoint)" >&2; exit 2; }
-[ -n "$PSK_FILE" ] || { echo "Error: --psk-file required (reads signaling.psk without printing it)" >&2; exit 2; }
-[ -f "$PSK_FILE" ] || { echo "Error: psk file not found: $PSK_FILE" >&2; exit 2; }
-case "$PSK_FILE" in
-    *out/host/etc/host.yaml) : ;; # read-only source allowed
-esac
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 LIVE_OUT_HOST="$(cd "$ROOT_DIR/../.." >/dev/null 2>&1 && pwd)/out/host"
@@ -141,17 +135,12 @@ export E2E_FAKE_LOG="$TMP/fake-systemctl.log"
 : > "$E2E_FAKE_LOG"
 export PATH="$TMP/fakebin:$PATH"
 
-# Helper: write generator-only config (PSK comes from file; never printed).
+# Helper: write generator-only config (0.2.0 device identity lives beside host.yaml).
 write_cfg() {
     local dir="$1" room="$2" port="$3"
-    python3 - "$PSK_FILE" "$dir/etc/host.yaml" "$SERVER_URL" "$room" "$port" <<'PY'
-import sys, re
-psk_file, out, url, room, port = sys.argv[1:]
-raw = open(psk_file, encoding='utf-8').read()
-m = re.search(r'^\s*psk:\s*"([^"]+)"', raw, re.M) or re.search(r"^\s*psk:\s*'([^']+)'", raw, re.M)
-if not m:
-    raise SystemExit("no signaling.psk found in psk file")
-psk = m.group(1)
+    python3 - "$dir/etc/host.yaml" "$SERVER_URL" "$room" "$port" <<'PY'
+import sys
+out, url, room, port = sys.argv[1:]
 cfg = f'''defaults:
   streams:
     codec: h264
@@ -172,7 +161,6 @@ streams:
     source: "generator"
 signaling:
   server_url: "{url}"
-  psk: "{psk}"
   room: "{room}"
   local_port: {port}
 record:
@@ -237,16 +225,16 @@ if "$NEW_HOST" doctor "$TMP/new" --compare "$TMP/old" --json >/dev/null 2>&1; th
     echo "missing identity must fail compare precheck" >&2; exit 1
 fi
 rm -f "$TMP/old/identity.json"
-# lab drill uses PSK fallback (no enroll approval available); default precheck (no compare) passes
+# lab drill without enrollment approval; default precheck (no compare) passes
 "$NEW_HOST" doctor "$TMP/new" --json > "$TMP/doctor-new.json"
 python3 - "$TMP/doctor-new.json" <<'PY'
 import json,sys
 v=json.load(open(sys.argv[1]))
 assert v["ok"] is True, v
 ident=[c for c in v["checks"] if c["name"]=="identity"][0]
-assert ident["ok"] is True and "PSK fallback" in ident["detail"], ident
+assert ident["ok"] is True and "device identity" in ident["detail"].lower(), ident
 PY
-log "precheck ok (read-only, identity PSK fallback)"
+log "precheck ok (read-only, device identity missing)"
 
 # Owned autostart unit fixture for old dir (for takeover disable + rollback restore checks)
 OLD_CANON="$(cd "$TMP/old" && pwd -P)"

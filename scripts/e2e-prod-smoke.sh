@@ -7,11 +7,9 @@
 # /health, /admin + /voice content-discriminated, admin first-boot login, auth
 # closed, device-provision atomic write, down->up persistence, MemLimit inspect.
 #
-# Log-source re-point (R8): server logs live in run/logs/*.out.log under oxmgr —
-# the old docker-logs scraping (psk_set / "direct write" probes) re-points at the
-# file face. The psk_set=true marker is obsolete (current server logs structured
-# JSON); auth-closed is asserted from the config file (random PSK, not the dev
-# placeholder) + the "Server ready" boot marker.
+# M3 0.2.0: PSK retired. Auth-closed is asserted from the generated server.yaml
+# (no psk key, JWT secrets provisioned) + admin-login + device enrollment-token
+# flow + "Server ready" boot marker.
 #
 # Prereq: the tree prod image present (docker/server/Dockerfile / `build image prod`).
 # Env knobs (all optional): TAG MEDIASERVO_BRAND WEB_PORT AGENT_PORT SSH_PORT
@@ -20,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Scratch inside the repo: host sandboxes sometimes mount /tmp read-only and
-# mktemp would silently produce an empty path (breaking the bad-PSK sub-case).
+# mktemp would silently produce an empty path.
 export TMPDIR="$(pwd)/.smoke-tmp"
 mkdir -p "$TMPDIR"
 
@@ -45,8 +43,6 @@ ok()   { echo "OK: $1"; }
 bad()  { echo "FAIL: $1"; FAIL=1; }
 CURL=(curl --noproxy '*' -s --max-time 5)
 
-# Legal pinned PSK (>=16 chars, [A-Za-z0-9_-]) — exercises the bootstrap path.
-PIN="smoke-psk-$RANDOM-$RANDOM-$RANDOM"
 ENVF="$(mktemp)"
 cat > "$ENVF" <<EOF
 TAG=$TAG
@@ -57,7 +53,6 @@ SSH_PORT=$SSH_PORT
 WEB_PORT=$WEB_PORT
 AGENT_PORT=$AGENT_PORT
 SFU_PORT=$SFU_PORT
-MEDIASERVO_PSK=$PIN
 EOF
 COMPOSE=(docker compose -p "$PROJECT" -f docker-compose.yml --env-file "$ENVF")
 cleanup() {
@@ -106,17 +101,28 @@ login() { "${CURL[@]}" -X POST "http://127.0.0.1:$WEB_PORT/api/auth/login" -H 'C
 TOK="$(login)"
 [ -n "$TOK" ] && ok "admin JWT issued" || bad "admin login failed"
 
-note "PSK bootstrap (pinned via MEDIASERVO_PSK) + auth closed + boot marker"
-PSK=$(docker exec "$CID" sh -c "grep '^psk:' $TREE/etc/server.yaml" | sed 's/.*"\(.*\)".*/\1/')
-[ "$PSK" = "$PIN" ] && ok "PSK pinned from env (bootstrap)" || bad "PSK not pinned ('$PSK')"
-[ "$PSK" != "mediaservo-dev" ] && ok "auth closed (no dev PSK)" || bad "dev PSK in config"
+note "0.2.0 auth closed (no PSK surface, JWT secrets) + boot marker"
+if docker exec "$CID" sh -c "grep -q '^psk:' $TREE/etc/server.yaml"; then # gate-no-psk-allow: D1.3 retired-key absence guard
+    bad "retired psk key present in server.yaml"
+else
+    ok "no psk key in server.yaml"
+fi
+docker exec "$CID" sh -c "grep -q 'jwt_secret:' $TREE/etc/server.yaml && grep -q 'admin_jwt_secret:' $TREE/etc/server.yaml" \
+    && ok "JWT secrets provisioned" || bad "JWT secrets missing"
 docker exec "$CID" sh -c "grep -q 'Server ready' $TREE/run/logs/*.out.log" && ok "run/logs Server ready marker" || bad "no Server ready log"
-docker exec "$CID" sh -c "grep -q 'mediaservo-dev' $TREE/etc/server.yaml" && bad "dev PSK present" || ok "no dev PSK in config"
 
-note "device-provision atomic write (no EBUSY fallback — run/logs file face)"
+note "device identity: unauth 401 + enrollment-token provisioning (atomic write, no EBUSY fallback)"
+UNAUTH=$("${CURL[@]}" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/api/admin/devices")
+[ "$UNAUTH" = 401 ] && ok "admin devices without token = 401" || bad "unauth devices = $UNAUTH"
 if [ -n "$TOK" ]; then
     TOKEN="${TOK#\"token\":\"}"; TOKEN="${TOKEN%\"}"
-    "${CURL[@]}" -X POST "http://127.0.0.1:$WEB_PORT/api/admin/devices" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"note":"smoke"}' >/dev/null 2>&1 || true
+    ENR=$("${CURL[@]}" -X POST "http://127.0.0.1:$WEB_PORT/api/admin/enrollment-tokens" \
+        -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+        -d '{"count":1,"ttl_secs":3600,"label":"smoke"}')
+    echo "$ENR" | grep -q '"token":"' && ok "enrollment token issued (one-time plaintext)" || bad "enrollment token issue failed: $ENR"
+    echo "$ENR" | grep -q '"count":1' && ok "enrollment token count=1" || bad "enrollment count mismatch"
+    ENRL=$("${CURL[@]}" "http://127.0.0.1:$WEB_PORT/api/admin/enrollment-tokens" -H "Authorization: Bearer $TOKEN")
+    echo "$ENRL" | grep -q '"tokens"' && ok "enrollment list endpoint responds" || bad "enrollment list failed"
     if docker exec "$CID" sh -c "grep -q 'falling back to direct write' $TREE/run/logs/*.out.log" 2>/dev/null; then
         bad "atomic write fell back (EBUSY?)"
     else
@@ -135,48 +141,38 @@ P1=$(docker exec "$CID" sh -c 'tr "\0" " " < /proc/1/cmdline')
 echo "$P1" | grep -q "oxmgr daemon run" && ok "PID1 = $P1" || bad "PID1 = $P1"
 
 note "persistence (down -> up, same named volumes)"
-docker exec "$CID" sh -c "grep '^psk:' $TREE/etc/server.yaml" > "$ENVF.psk-before"
+docker exec "$CID" sh -c "grep -E '^(jwt_secret|admin_jwt_secret):' $TREE/etc/server.yaml" > "$ENVF.secrets-before"
 "${COMPOSE[@]}" down >/dev/null 2>&1
 "${COMPOSE[@]}" up -d >/dev/null 2>&1
 CID="$("${COMPOSE[@]}" ps -q server)"
 wait_health || bad "health after re-up"
 TOK2="$(login)"
 [ -n "$TOK2" ] && ok "admin login survives down->up" || bad "persistence login failed"
-docker exec "$CID" sh -c "grep '^psk:' $TREE/etc/server.yaml" > "$ENVF.psk-after"
-diff "$ENVF.psk-before" "$ENVF.psk-after" >/dev/null && ok "PSK not regenerated (secrets persisted)" || bad "PSK regenerated"
-rm -f "$ENVF.psk-before" "$ENVF.psk-after"
+docker exec "$CID" sh -c "grep -E '^(jwt_secret|admin_jwt_secret):' $TREE/etc/server.yaml" > "$ENVF.secrets-after"
+diff "$ENVF.secrets-before" "$ENVF.secrets-after" >/dev/null && ok "JWT secrets not regenerated (persisted)" || bad "JWT secrets regenerated"
+rm -f "$ENVF.secrets-before" "$ENVF.secrets-after"
 
-note "PSK survives volume recreation (down -v -> up, same env) + env scrub"
+note "volume recreation (down -v -> up, isolated fixture) + env scrub"
 "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1
 "${COMPOSE[@]}" up -d >/dev/null 2>&1
 CID="$("${COMPOSE[@]}" ps -q server)"
 wait_health || bad "health after volume recreate"
-PSK3=$(docker exec "$CID" sh -c "grep '^psk:' $TREE/etc/server.yaml" | sed 's/.*"\(.*\)".*/\1/')
-[ "$PSK3" = "$PIN" ] && ok "PSK re-pinned after down -v (fleet-safe)" || bad "PSK after recreate = '$PSK3'"
+TOK3="$(login)"
+[ -n "$TOK3" ] && ok "admin login works after volume recreation" || bad "login after recreate failed"
+if docker exec "$CID" sh -c "grep -q '^psk:' $TREE/etc/server.yaml"; then # gate-no-psk-allow: D1.3 retired-key absence guard
+    bad "retired psk key present after recreate"
+else
+    ok "no psk key after recreate"
+fi
 # positive control: the container CONFIG carries the var (docker inspect face);
 # negative: the PID1 PROCESS env does not (entrypoint unset) — needs root.
-docker inspect "$CID" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -q "^MEDIASERVO_PSK=$PIN$" && ok "container config carries MEDIASERVO_PSK (inspect face)" || bad "container config lost MEDIASERVO_PSK"
-docker exec -u 0 "$CID" sh -c '! grep -q MEDIASERVO_PSK /proc/1/environ' && ok "MEDIASERVO_PSK scrubbed from PID1 env" || bad "MEDIASERVO_PSK visible in PID1 env"
+docker inspect "$CID" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -q "^MEDIASERVO_ADMIN_PASSWORD=$PASS$" && ok "container config carries MEDIASERVO_ADMIN_PASSWORD (inspect face)" || bad "container config lost MEDIASERVO_ADMIN_PASSWORD"
+docker exec -u 0 "$CID" sh -c '! grep -q MEDIASERVO_ADMIN_PASSWORD /proc/1/environ' && ok "MEDIASERVO_ADMIN_PASSWORD scrubbed from PID1 env" || bad "MEDIASERVO_ADMIN_PASSWORD visible in PID1 env"
 
 note "graceful stop (STOPSIGNAL SIGINT baked)"
 docker stop "$CID" >/dev/null 2>&1
 EC=$(docker inspect "$CID" --format '{{.State.ExitCode}}')
 [ "$EC" = 0 ] && ok "docker stop graceful exit = 0" || bad "stop exit = $EC"
-
-note "invalid MEDIASERVO_PSK refuses to start (R1 fail-fast)"
-BADENV="$(mktemp)"
-sed "s/^MEDIASERVO_PSK=.*/MEDIASERVO_PSK=short/" "$ENVF" > "$BADENV"
-BADCOMPOSE=(docker compose -p "$PROJECT-bad" -f docker-compose.yml --env-file "$BADENV")
-"${BADCOMPOSE[@]}" up -d >/dev/null 2>&1
-sleep 6
-BCID="$("${BADCOMPOSE[@]}" ps -q server)"
-if [ -n "$BCID" ] && docker logs "$BCID" 2>&1 | grep -q "MEDIASERVO_PSK invalid"; then
-    ok "invalid PSK -> init refusal in logs (fail-fast)"
-else
-    bad "invalid PSK did NOT refuse (no init error in logs)"
-fi
-"${BADCOMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1
-rm -f "$BADENV"
 
 echo
 if [ "$FAIL" = 0 ]; then

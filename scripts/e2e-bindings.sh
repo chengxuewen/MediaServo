@@ -21,6 +21,11 @@ if ! ss -tln 2>/dev/null | grep -q ":9800"; then
 fi
 ss -tln 2>/dev/null | grep -q ":9800" || { echo "FAIL: server not up on :9800"; exit 1; }
 note "server up"
+JWT_TOKEN="${MEDIASERVO_JWT:-$(curl --noproxy '*' -sf -X POST "http://127.0.0.1:9800/api/auth/login" \
+    -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin123"}' \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)}"
+[ -n "$JWT_TOKEN" ] || { echo "FAIL: cannot mint test JWT (login admin/admin123 failed)"; exit 1; }
+export MEDIASERVO_JWT="$JWT_TOKEN"
 
 # ── 2. shared check helper ─────────────────────────────────
 # check <label> <grep-pattern> <cmd...>  — asserts on output even after a timeout kill
@@ -78,15 +83,16 @@ g++ -std=c++11 -Wall -Wextra \
 check "C++ field: published" "published track" \
     env LD_LIBRARY_PATH="$PWD/target/debug" \
         MEDIASERVO_SIGNAL_URL="ws://127.0.0.1:9800/ws" \
-        MEDIASERVO_PSK="mediaservo-dev" MEDIASERVO_ROOM="vehicle-cxx-e2e" \
+        MEDIASERVO_JWT="$JWT_TOKEN" MEDIASERVO_ROOM="vehicle-cxx-e2e" \
         /tmp/opencode/e2e_cxx < /dev/null
 
 # ── 7. Python field: push to a real server ──────────────────
 note "Python field push"
 check "Python field: connected + published" "frames running" \
-    python3 -c "
+    env MEDIASERVO_JWT="$JWT_TOKEN" python3 -c "
+import os
 from mediaservo.field import PushConfig, PushSession
-s = PushSession.connect(PushConfig(url='ws://127.0.0.1:9800/ws', psk='mediaservo-dev', room='vehicle-py-e2e'))
+s = PushSession.connect(PushConfig(url='ws://127.0.0.1:9800/ws', jwt=os.environ['MEDIASERVO_JWT'], room='vehicle-py-e2e'))
 print('connected')
 t = s.publish_video(); print('published:', t)
 s.start_video_frames(); print('frames running')

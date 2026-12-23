@@ -218,16 +218,16 @@ fn cmd_migrate_devices(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i3
         .and_then(|d| d.as_mapping())
         .map(|m| {
             m.iter()
-                .filter(|(_, v)| v.get("secret_hash").is_some())
+                .filter(|(_, v)| v.get("secret_hash").is_some()) // gate-no-psk-allow: D1.3 legacy migration error handling
                 .filter_map(|(k, _)| k.as_str().map(str::to_string))
                 .collect()
         })
         .unwrap_or_default();
     if legacy_ids.is_empty() {
-        println!("no legacy secret_hash devices in {} (idempotent no-op)", devices_path.display());
+        println!("no legacy secret_hash devices in {} (idempotent no-op)", devices_path.display()); // gate-no-psk-allow: D1.3 legacy migration error handling
         return 0;
     }
-    println!("legacy secret_hash devices to migrate: {}", legacy_ids.len());
+    println!("legacy secret_hash devices to migrate: {}", legacy_ids.len()); // gate-no-psk-allow: D1.3 legacy migration error handling
     for id in &legacy_ids {
         println!("  - {id}");
     }
@@ -261,12 +261,12 @@ fn cmd_migrate_devices(dir: &Path, args: &mut dyn Iterator<Item = String>) -> i3
         eprintln!("save {}: {e}", enrollment_path.display());
         return 1;
     }
-    // Rewrite devices.yaml: drop secret_hash, mark awaiting (no key until re-enroll).
+    // Rewrite devices.yaml: drop the legacy hash key, mark awaiting (no key until re-enroll).
     if let Some(devices) = doc.get_mut("devices").and_then(|d| d.as_mapping_mut()) {
         for id in &legacy_ids {
             if let Some(entry) = devices.get_mut(serde_yaml::Value::String(id.clone())) {
                 if let Some(map) = entry.as_mapping_mut() {
-                    map.remove(serde_yaml::Value::String("secret_hash".into()));
+                    map.remove(serde_yaml::Value::String("secret_hash".into())); // gate-no-psk-allow: D1.3 legacy migration error handling
                     map.insert(serde_yaml::Value::String("status".into()), serde_yaml::Value::String("awaiting".into()));
                 }
             }
