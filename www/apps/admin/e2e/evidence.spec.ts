@@ -10,10 +10,12 @@ test('evidence list renders a retained clip and withdraws it (irreversible confi
   const label = `e2e-spec-${Date.now()}`;
   await page.goto('/devices');
   await page.evaluate(async (lbl) => {
-    const token = localStorage.getItem('mediaservo_admin_token');
+    const s = await fetch('/api/auth/session', { credentials: 'same-origin' });
+    const csrf = s.ok ? ((await s.json()) as { csrf_token?: string }).csrf_token ?? '' : '';
     const res = await fetch(`/api/admin/evidence?room_id=e2e-room&label=${lbl}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/webm' },
+      credentials: 'same-origin',
+      headers: { 'X-CSRF-Token': csrf, 'Content-Type': 'audio/webm' },
       body: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]),
     });
     if (!res.ok) throw new Error(`seed failed: ${res.status}`);

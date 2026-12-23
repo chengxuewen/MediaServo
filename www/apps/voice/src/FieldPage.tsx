@@ -3,7 +3,8 @@ import {
   FloorClient,
   SfuMicProducer,
   login,
-  getToken,
+  hasSession,
+  refreshSession,
   type FloorServerEvent,
 } from '@mediaservo/client';
 import { initialFloorUi, reduceFloorUi, cueFor, talkPosture, type FloorUiState } from './state';
@@ -12,7 +13,6 @@ import { makeCuePlayer } from './cues';
 /** Field cockpit (P3-3, M4): mic + floor on ONE connection (same peer
  *  session), hold-to-talk + optional lock, cue sounds. */
 export function FieldPage({ room, wsUrl }: { room: string; wsUrl: string }) {
-  const [token, setToken] = useState<string | null>(getToken());
   const [user, setUser] = useState('');
   const [pass, setPass] = useState('');
   const [phase, setPhase] = useState<'login' | 'connecting' | 'live'>('login');
@@ -26,22 +26,18 @@ export function FieldPage({ room, wsUrl }: { room: string; wsUrl: string }) {
 
   useEffect(() => { stateRef.current = state; }, [state]);
   useEffect(() => () => { micRef.current?.close(); }, []);
-  // reload path (O26 B9 resync): a stored token connects automatically
+  // reload path: an existing HttpOnly cookie session connects automatically
   useEffect(() => {
-    if (phase === 'login' && token && !user && !pass) void connect();
+    refreshSession().then((s) => { if (s) void connect(); }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
   }, []);
 
   const connect = async () => {
-    let t = token;
-    if (!t || !t.length) {
-      const res = await login(user, pass);
-      t = res.token;
-      localStorage.setItem('mediaservo_admin_token', t);
-      setToken(t);
+    if (!hasSession()) {
+      await login(user, pass);
     }
     setPhase('connecting');
-    const producer = new SfuMicProducer(wsUrl, room, t);
+    const producer = new SfuMicProducer(wsUrl, room, '');
     micRef.current = producer;
     const floor = new FloorClient({
       send: (cmd) => producer.sendFloorCommand(cmd),

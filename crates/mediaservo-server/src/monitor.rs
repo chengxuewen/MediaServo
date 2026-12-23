@@ -36,6 +36,7 @@ struct HealthResponse {
     overall: HealthStatus,
     components: Vec<ComponentHealth>,
     uptime_seconds: u64,
+    version: &'static str,
 }
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -96,7 +97,7 @@ async fn health_handler(State(state): State<MonitorState>) -> Json<HealthRespons
     let overall = overall_health(&components);
     let uptime_seconds = state.start_time.elapsed().as_secs();
 
-    Json(HealthResponse { overall, components, uptime_seconds })
+    Json(HealthResponse { overall, components, uptime_seconds, version: env!("CARGO_PKG_VERSION") })
 }
 
 /// /ready — startup readiness probe.
@@ -114,7 +115,7 @@ async fn ready_handler(
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     };
 
-    (status, Json(HealthResponse { overall, components, uptime_seconds }))
+    (status, Json(HealthResponse { overall, components, uptime_seconds, version: env!("CARGO_PKG_VERSION") }))
 }
 
 async fn stats_handler(State(state): State<MonitorState>) -> Json<StatsResponse> {

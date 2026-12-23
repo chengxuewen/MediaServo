@@ -10,7 +10,7 @@
 // the login page, so the store-bound part lives in StoreBridge.
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getToken, type BoardSnapshot } from '@mediaservo/client';
+import { hasSession, type BoardSnapshot } from '@mediaservo/client';
 import { useBoardStore } from '@mediaservo/talk-ui';
 import { listManagedRooms } from './api/client';
 
@@ -128,16 +128,16 @@ export function FloorNotifProvider({ children }: { children: React.ReactNode }) 
   const [rooms, setRooms] = useState<string[]>([]);
   const [chips, setChips] = useState<FloorNotifChip[]>([]);
   const [heldCount, setHeldCount] = useState(0);
-  const [tokenReady, setTokenReady] = useState(() => Boolean(getToken()));
+  const [sessionReady, setSessionReady] = useState(() => hasSession());
   const location = useLocation();
 
-  // the app may mount on /login; pick the token up after login
+  // the app may mount on /login; pick the session up after login
   useEffect(() => {
-    if (!tokenReady && getToken()) setTokenReady(true);
-  }, [location.pathname, tokenReady]);
+    if (!sessionReady && hasSession()) setSessionReady(true);
+  }, [location.pathname, sessionReady]);
 
   useEffect(() => {
-    if (!tokenReady) return;
+    if (!sessionReady) return;
     let alive = true;
     listManagedRooms()
       .then((r) => {
@@ -147,7 +147,7 @@ export function FloorNotifProvider({ children }: { children: React.ReactNode }) 
     return () => {
       alive = false;
     };
-  }, [tokenReady]);
+  }, [sessionReady]);
 
   // expiry sweep (1s)
   useEffect(() => {
@@ -208,7 +208,7 @@ export function FloorNotifProvider({ children }: { children: React.ReactNode }) 
   const roomsKey = rooms.join('\u0000');
   return (
     <Ctx.Provider value={{ chips, heldCount, dismissChip }}>
-      {tokenReady && rooms.length > 0 && (
+      {sessionReady && rooms.length > 0 && (
         <StoreBridge key={roomsKey} rooms={rooms} onNewChips={mergeChips} onHeldCount={setHeldCount} />
       )}
       {children}

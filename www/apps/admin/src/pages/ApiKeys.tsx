@@ -1,8 +1,5 @@
-// W3 (admin-prototype-restyle): Keys surface in the prototype language —
-// page head + search toolbar + kit Table (Key / Role / Device scope / Label /
-// actions). PSK card + admin bootstrap token partition belong to the B2 board
-// (W4 Settings, H4-gated) and stay out of this page; the backend has no
-// expires field, so no Expires column is fabricated.
+// M6 / UI-2 Keys: API keys only (role + device scope + one-time secret with
+// close protection). No PSK, no admin bootstrap token card.
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Button,
@@ -18,16 +15,20 @@ import {
   THead,
   TR,
 } from '@mediaservo/react';
-import { getApiKeys, createApiKey, revokeApiKey } from '../api/client';
-import type { AdminApiKey } from '../api/client';
+import {
+  ROLE_CAPABILITIES,
+  getAdminDevices,
+  getApiKeys,
+  createApiKey,
+  revokeApiKey,
+  type AccountRole,
+  type AdminApiKey,
+  type AdminDevice,
+} from '../api/client';
+import { DeviceScopePicker, RoleCapabilityPanel } from '../components/RoleScope';
 import { AlertTriangle, Check, Plus } from 'lucide-react';
 
-const ROLES = ['viewer', 'operator', 'admin', 'dispatcher'];
-const ROLE_OPTIONS = ROLES.map((r) => ({ value: r, label: r }));
-
-function parseVehicles(input: string): string[] {
-  return input.split(',').map((v) => v.trim()).filter((v) => v.length > 0);
-}
+const ROLE_OPTIONS = ROLE_CAPABILITIES.map((r) => ({ value: r.role, label: r.role }));
 
 const chipStyle = {
   display: 'inline-block',
@@ -42,26 +43,25 @@ const monoStyle = { fontFamily: 'var(--ms-font-family-mono)' } as const;
 
 export default function ApiKeys() {
   const [keys, setKeys] = useState<AdminApiKey[]>([]);
+  const [knownDevices, setKnownDevices] = useState<AdminDevice[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [query, setQuery] = useState('');
 
-  // create modal
   const [createOpen, setCreateOpen] = useState(false);
   const [newKeyId, setNewKeyId] = useState('');
-  const [newRole, setNewRole] = useState('viewer');
-  const [newVehicles, setNewVehicles] = useState('');
+  const [newRole, setNewRole] = useState<AccountRole>('viewer');
+  const [newVehicles, setNewVehicles] = useState<string[]>([]);
   const [newLabel, setNewLabel] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
-  // one-time secret display (shown after creation, discarded on close — mirrors the Devices secretModal)
   const [secretModal, setSecretModal] = useState<{ title: string; secret: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [discardOpen, setDiscardOpen] = useState(false);
 
-  // revoke confirm (kit Confirm replaces window.confirm) + double-click guard
   const [revoking, setRevoking] = useState<AdminApiKey | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -78,12 +78,15 @@ export default function ApiKeys() {
   }, []);
 
   useEffect(() => { fetchKeys(); }, [fetchKeys]);
+  useEffect(() => {
+    getAdminDevices().then((d) => setKnownDevices(d.devices)).catch(() => { /* manual entry fallback */ });
+  }, []);
 
   const openCreate = () => {
     setCreateOpen(true);
     setNewKeyId('');
     setNewRole('viewer');
-    setNewVehicles('');
+    setNewVehicles([]);
     setNewLabel('');
     setCreateError(null);
   };
@@ -96,7 +99,8 @@ export default function ApiKeys() {
     setCreating(true);
     setCreateError(null);
     try {
-      const resp = await createApiKey(id, newRole, parseVehicles(newVehicles), newLabel.trim() || null);
+      const vehicles = newRole === 'admin' || newRole === 'dispatcher' ? [] : newVehicles;
+      const resp = await createApiKey(id, newRole, vehicles, newLabel.trim() || null);
       setCreateOpen(false);
       setSecretModal({ title: `Created ${resp.key_id}`, secret: resp.secret });
       setCopied(false);
@@ -132,9 +136,13 @@ export default function ApiKeys() {
       await navigator.clipboard.writeText(secretModal.secret);
       setCopied(true);
     } catch {
-      // fallback: show the secret in a read-only box that can be fully selected and copied manually — do not assume clipboard is available
       setCopyError('Clipboard unavailable — select the secret manually');
     }
+  };
+
+  const requestCloseSecret = () => {
+    if (copied) setSecretModal(null);
+    else setDiscardOpen(true);
   };
 
   const q = query.trim().toLowerCase();
@@ -155,7 +163,7 @@ export default function ApiKeys() {
         <Button variant="primary" onClick={openCreate}><Plus size={12} /> New key</Button>
       </div>
       <p role="note" style={{ color: 'var(--ms-color-text-muted)', fontSize: 'var(--ms-font-size-sm)', margin: 'var(--ms-space-2) 0 var(--ms-space-3)' }}>
-        API keys for CI and agents. The pre-shared key (device/agent auth) lives in Settings.
+        Machine credentials for SDK/CI/agents via /api/auth/exchange. Secrets are shown once; revoking blocks future exchanges immediately.
       </p>
 
       {actionMsg && (
@@ -223,7 +231,7 @@ export default function ApiKeys() {
         <Confirm
           open
           title={`Revoke ${revoking.key_id}?`}
-          message="This cannot be undone. Clients using the key lose access immediately."
+          message="This cannot be undone. Future SDK exchanges with this key are refused immediately; already-issued JWTs expire naturally at their TTL."
           confirmLabel="Revoke"
           tone="danger"
           onConfirm={handleRevoke}
@@ -259,17 +267,17 @@ export default function ApiKeys() {
                 id="apikey-role"
                 options={ROLE_OPTIONS}
                 value={newRole}
-                onChange={(v) => setNewRole(v)}
+                onChange={(v) => setNewRole(v as AccountRole)}
                 aria-label="Role"
               />
             </Field>
-            <Input
-              label="Vehicles"
-              id="apikey-vehicles"
-              value={newVehicles}
-              onChange={(e) => setNewVehicles(e.target.value)}
-              placeholder="vehicle-01, vehicle-02"
-              hint="Comma-separated device IDs — only meaningful for viewer/operator."
+            <RoleCapabilityPanel role={newRole} />
+            <DeviceScopePicker
+              role={newRole}
+              selected={newVehicles}
+              knownDevices={knownDevices}
+              onChange={setNewVehicles}
+              idPrefix="apikey"
             />
             <Input
               label="Label"
@@ -287,16 +295,16 @@ export default function ApiKeys() {
         <Modal
           open
           title={secretModal.title}
-          onClose={() => setSecretModal(null)}
+          onClose={requestCloseSecret}
           actions={
             <>
               <Button variant="primary" onClick={handleCopy}>{copied ? <><Check size={12} /> Copied</> : 'Copy'}</Button>
-              <Button onClick={() => setSecretModal(null)}>Done</Button>
+              <Button onClick={requestCloseSecret}>Done</Button>
             </>
           }
         >
           <p role="alert" style={{ color: 'var(--ms-color-warning)', fontSize: 'var(--ms-font-size-sm)' }}>
-            <AlertTriangle size={14} /> This secret is shown only once — save it now.
+            <AlertTriangle size={14} /> This secret is shown only once — save it now. Lost secret = revoke and create a new key.
           </p>
           <textarea
             readOnly
@@ -318,6 +326,18 @@ export default function ApiKeys() {
           />
           {copyError && <p role="alert">{copyError}</p>}
         </Modal>
+      )}
+
+      {discardOpen && (
+        <Confirm
+          open
+          title="Discard the one-time secret?"
+          message="It was not copied. Closing loses it forever — revoke this key and create a new one if you need the secret."
+          confirmLabel="Discard"
+          tone="danger"
+          onConfirm={() => { setDiscardOpen(false); setSecretModal(null); }}
+          onCancel={() => setDiscardOpen(false)}
+        />
       )}
     </section>
   );

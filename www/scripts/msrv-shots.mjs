@@ -16,15 +16,11 @@ const APP = arg('--app', 'http://10.144.0.18:8080/admin');
 const OUT = arg('--out', '/home/maxsense/Documents/ms_rtc/docs/plans/monitor-nvr-visual-parity/evidence/auto');
 fs.mkdirSync(OUT, { recursive: true });
 
-let token = '';
-try {
-  const s = JSON.parse(fs.readFileSync(path.join(SUB, 'www/apps/monitor/.auth/admin.json'), 'utf8'));
-  for (const o of s.origins ?? []) for (const kv of o.localStorage ?? []) if (kv.name === 'mediaservo_admin_token') token = kv.value;
-} catch { /* no token */ }
+const authFile = path.join(SUB, 'www/apps/monitor/.auth/admin.json');
 
 const browser = await chromium.launch();
-const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 });
-await ctx.addInitScript((t) => { try { localStorage.setItem('mediaservo_admin_token', t); localStorage.setItem('ms_demo', '1'); } catch { /* silent */ } }, token);
+const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1, storageState: authFile });
+await ctx.addInitScript(() => { try { localStorage.setItem('ms_demo', '1'); } catch { /* silent */ } });
 const page = await ctx.newPage();
 await page.goto(`${APP}/monitor?demo=1`, { waitUntil: 'networkidle' });
 await page.locator('.wall-grid .video-player.nvr').first().waitFor({ timeout: 20000 });

@@ -103,7 +103,7 @@ async fn devices_requires_auth_and_dispatcher_read_only() {
 }
 
 #[tokio::test]
-async fn legacy_register_returns_410_and_reset_secret_is_reset_key_alias() {
+async fn legacy_register_returns_410_and_reset_key_issues_prebound_token() {
     let state = make_state().await;
     let app = admin_router(state.clone());
     let admin = login(&state, "root").await;
@@ -132,10 +132,10 @@ async fn legacy_register_returns_410_and_reset_secret_is_reset_key_alias() {
     ).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
-    // reset-secret is a deprecated alias of reset-key (awaiting + pre-bound enrollment token).
+    // reset-key clears the old key (awaiting + pre-bound enrollment token).
     state.device_registry.enroll_auto("ms-d1", "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=", None).unwrap();
     let resp = app.clone().oneshot(
-        Request::builder().method(Method::POST).uri("/api/admin/devices/ms-d1/reset-secret")
+        Request::builder().method(Method::POST).uri("/api/admin/devices/ms-d1/reset-key")
             .header("authorization", format!("Bearer {admin}")).body(Body::empty()).unwrap(),
     ).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);

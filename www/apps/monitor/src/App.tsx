@@ -1,36 +1,53 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import Home from './pages/Home';
 import { useAuth } from './hooks/useAuth';
-import { isTokenExpired, clearToken } from '@mediaservo/client';
+import { refreshSession } from '@mediaservo/client';
 
-/**
- * Route guard — redirect to /login when no token (login page is public).
- * Thin-shell posture (P3 slice ①): the monitor home makes no REST calls yet
- * (the wall lands in slice ②③), so the guard proactively rejects expired or
- * malformed tokens here rather than waiting for a 401. Slice ③ adds the
- * request()-layer 401 self-heal (mirrors admin api/client.ts) on top of this.
- */
+function AuthGate({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [error, setError] = useState('');
+  const boot = () => {
+    setState('loading');
+    refreshSession()
+      .then(() => setState('ready'))
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : 'Session check failed');
+        setState('error');
+      });
+  };
+  useEffect(() => { boot(); }, []);
+  if (state === 'loading') {
+    return <div role="status" style={{ padding: 'var(--ms-space-6)', color: 'var(--ms-color-text-secondary)' }}>Checking session…</div>;
+  }
+  if (state === 'error') {
+    return (
+      <div role="alert" style={{ padding: 'var(--ms-space-6)', color: 'var(--ms-color-danger)' }}>
+        {error || 'Sign-in service is unavailable.'} <button type="button" onClick={boot}>Retry</button>
+      </div>
+    );
+  }
+  return <>{children}</>;
+}
+
 function RequireAuth({ children }: { children: ReactNode }) {
-  const { token } = useAuth();
-  const expired = token ? isTokenExpired(token) : false;
-  useEffect(() => {
-    if (token && expired) clearToken();
-  }, [token, expired]);
-  if (!token || expired) return <Navigate to="/login" replace />;
+  const { authenticated } = useAuth();
+  if (!authenticated) return <Navigate to="/login" replace />;
   return <>{children}</>;
 }
 
 export default function App() {
   return (
-    <Routes>
-      <Route path="/login" element={<Login />} />
-      <Route element={<RequireAuth><Layout /></RequireAuth>}>
-        <Route path="/" element={<Home />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+    <AuthGate>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route element={<RequireAuth><Layout /></RequireAuth>}>
+          <Route path="/" element={<Home />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </AuthGate>
   );
 }

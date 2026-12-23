@@ -1,29 +1,20 @@
 import { useEffect, useState } from 'react';
-import { getRole, getToken, getUsername, subscribeAuth } from '@mediaservo/client';
+import { getSession, subscribeAuth, type AuthSession } from '@mediaservo/client';
 
-/**
- * Auth state hook — token/role/username change with setToken/clearToken (same tab).
- * Reuses the shared @mediaservo/client auth surface verbatim (no SDK re-creation);
- * mirrors admin hooks/useAuth.ts but imports the SDK directly.
- */
+/** M6: cookie-session auth state (mirrors admin hook; reuses @mediaservo/client). */
 export function useAuth() {
-  const [token, setTokenState] = useState<string | null>(getToken());
-  const [role, setRole] = useState<string | null>(getRole());
-  const [username, setUsername] = useState<string | null>(getUsername());
+  const [session, setSession] = useState<AuthSession | null>(() => getSession());
 
   useEffect(() => {
-    return subscribeAuth(() => {
-      setTokenState(getToken());
-      setRole(getRole());
-      setUsername(getUsername());
-    });
+    return subscribeAuth(() => setSession(getSession()));
   }, []);
 
+  const role = session?.role ?? null;
+  const username = session?.username ?? null;
   const isAdmin = role === 'admin';
   const isDispatcher = role === 'dispatcher';
-  // admin REST admits admin|dispatcher (server auth_middleware); operator has no
-  // monitor wall access — the frontend tightens accordingly (mirrors admin I1).
+  const authenticated = session !== null;
   const canMonitor = isAdmin || isDispatcher;
 
-  return { token, role, username, isAdmin, isDispatcher, canMonitor };
+  return { session, authenticated, role, username, isAdmin, isDispatcher, canMonitor };
 }

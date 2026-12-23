@@ -69,6 +69,7 @@ gate "doc promises"               python3 scripts/agents/check_promises.py
 gate "auth hardening (M1)"         bash scripts/e2e-admin-auth.sh
 gate "device identity (M2)"        bash scripts/e2e-device-enroll.sh
 gate "PSK zero surface (M3)"      bash scripts/gate-no-psk-surface.sh
+if port_busy; then SKIP "admin ui (M6)" "port 9800 busy"; else gate "admin ui (M6)" bash scripts/e2e-admin-ui.sh; fi
 
 # ── fmt job, three fragments ──
 gate "fmt --check (incremental)"  bash -c '

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { VideoPlayer, Confirm } from '@mediaservo/react';
-import { getToken } from '@mediaservo/client';
 import type { StreamSelection } from '../components/StreamTree';
 import Picker from '../components/Picker';
 import AlertPanel from '../components/AlertPanel';
@@ -480,7 +479,6 @@ export default function Home() {
                         roomId={p.room}
                         streamLabel={p.label}
                         serverUrl={wsServerUrl()}
-                        token={getToken() ?? ''}
                         variant="tile"
                         nvr
                         onZoom={() => setZoomedId((prev) => (prev === id ? null : id))}
@@ -539,7 +537,6 @@ export default function Home() {
           key={`modal-${modal.producerId}`}
           roomId={modal.room}
           serverUrl={wsServerUrl()}
-          token={getToken() ?? ''}
           variant="modal"
           onClose={() => setModal(null)}
         />

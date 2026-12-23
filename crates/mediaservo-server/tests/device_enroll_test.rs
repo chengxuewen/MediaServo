@@ -550,9 +550,9 @@ async fn pending_endpoints_auth_gates() {
     let resp = app
         .oneshot(auth_request(
             Method::POST,
-            "/api/admin/devices/approve",
+            "/api/admin/devices/ms-x/approve",
             Some(&role_token(&state, "dispatcher")),
-            Body::from(r#"{"device_id":"ms-x"}"#),
+            Body::from(r#"{"name":"x"}"#),
         ))
         .await
         .unwrap();
@@ -568,9 +568,9 @@ async fn approve_unknown_returns_404() {
     let resp = app
         .oneshot(auth_request(
             Method::POST,
-            "/api/admin/devices/approve",
+            "/api/admin/devices/ms-ghost/approve",
             Some(&tk),
-            Body::from(r#"{"device_id":"ms-ghost"}"#),
+            Body::from(r#"{}"#),
         ))
         .await
         .unwrap();
@@ -605,9 +605,9 @@ async fn approve_full_chain_hot_effective() {
         .clone()
         .oneshot(auth_request(
             Method::POST,
-            "/api/admin/devices/approve",
+            &format!("/api/admin/devices/{DEV}/approve"),
             Some(&tk),
-            Body::from(format!(r#"{{"device_id":"{DEV}","name":"jetson-7"}}"#)),
+            Body::from(r#"{"name":"jetson-7"}"#),
         ))
         .await
         .unwrap();
@@ -654,9 +654,9 @@ async fn approve_conflict_409_restores_pending() {
     let resp = app
         .oneshot(auth_request(
             Method::POST,
-            "/api/admin/devices/approve",
+            &format!("/api/admin/devices/{DEV}/approve"),
             Some(&tk),
-            Body::from(format!(r#"{{"device_id":"{DEV}"}}"#)),
+            Body::from(r#"{}"#),
         ))
         .await
         .unwrap();

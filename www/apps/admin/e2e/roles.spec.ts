@@ -1,38 +1,31 @@
 import { test, expect } from '@playwright/test';
+import { adminFetch } from './helpers';
 
-// H3: admin role view (storageState signed in as admin — global-setup).
-// Prereq: Docker server (9800) + vite dev (5173).
-
-test.describe('H3 admin role-aware views', () => {
-  test('admin sees audio + vehicles nav, header shows role', async ({ page }) => {
+// M6 admin role view (storageState cookie signed in as admin).
+test.describe('M6 admin role-aware views', () => {
+  test('admin sees Administration group links and header role', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('.header .version')).toContainText('admin [admin]');
-    // W8 retired: Audio merged into Intercom; Rooms/Evidence are Intercom tabs
+    for (const label of ['Devices', 'Accounts', 'Access', 'Audit']) {
+      await expect(page.locator('nav a', { hasText: label }).first()).toBeVisible();
+    }
     await page.locator('nav a', { hasText: 'Intercom' }).click();
     await expect(page.getByRole('tab', { name: 'Rooms' })).toBeVisible();
-    await expect(page.getByRole('tab', { name: 'Evidence' })).toBeVisible();
-    // D12=A: Fleet moved into the Admin hub (one Administration entry)
-    await page.locator('nav a', { hasText: 'Admin' }).click();
-    await expect(page.getByRole('tab', { name: 'Fleet' })).toBeVisible();
   });
 
-  test('admin token keeps full access (write passes auth gate)', async ({ page }) => {
+  test('admin cookie+CSRF write passes auth gate', async ({ page }) => {
     await page.goto('/');
-    const token = await page.evaluate(() => localStorage.getItem('mediaservo_admin_token'));
-    const deleteStatus = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/rooms/nope', { method: 'DELETE', headers: { Authorization: `Bearer ${tok}` } });
-      return res.status;
-    }, token);
-    expect(deleteStatus).toBe(404); // read-only block: room not found → falls through to room lookup (auth passed)
+    const res = await adminFetch(page, '/api/admin/rooms/nope', { method: 'DELETE' });
+    expect(res.status).toBe(404); // auth passed -> falls through to room lookup
   });
 
-  test('intercom board renders (Audio retired, W8)', async ({ page }) => {
+  test('intercom board renders', async ({ page }) => {
     await page.goto('/intercom');
     await expect(page.getByRole('heading', { name: 'Intercom' })).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Board' })).toBeVisible();
   });
 
-  test('vehicles view renders (reports or empty state)', async ({ page }) => {
+  test('fleet view renders', async ({ page }) => {
     await page.goto('/vehicles');
     await expect(page.locator('h2', { hasText: 'Vehicle Status' })).toBeVisible();
     const hasVehicles = await page.locator('.vehicle-card').count();

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { adminFetch } from './helpers';
 
 // Phase S S8: Bundles page + /api/admin/diagnostics contract across roles.
 // Admin: list 200 + ordinary anchor download path. Dispatcher: list 200 but
@@ -11,16 +12,13 @@ test.describe('diagnostics Bundles contract', () => {
   test('role visibility and API list status', async ({ page }, testInfo) => {
     const role = roleOf(testInfo.project.name);
     await page.goto('/');
-    const token = await page.evaluate(() => localStorage.getItem('mediaservo_admin_token'));
-    expect(token).toBeTruthy();
+    // positive control: browser stores no token (cookie session only)
+    expect(await page.evaluate(() => localStorage.getItem('mediaservo_admin_token'))).toBeNull();
 
     if (role === 'viewer') {
       await expect(page.locator('nav a', { hasText: 'Bundles' })).toHaveCount(0);
-      const status = await page.evaluate(async (tok) => {
-        const res = await fetch('/api/admin/diagnostics', { headers: { Authorization: `Bearer ${tok}` } });
-        return res.status;
-      }, token);
-      expect(status).toBe(401);
+      const res = await adminFetch(page, '/api/admin/diagnostics');
+      expect(res.status).toBe(401);
       await page.goto('/bundles');
       await expect(page).not.toHaveURL(/\/bundles/);
       return;
@@ -30,11 +28,7 @@ test.describe('diagnostics Bundles contract', () => {
     await page.goto('/bundles');
     await expect(page.getByRole('heading', { name: 'Bundles' })).toBeVisible();
     await expect(page.getByTestId('bundles-status')).toBeVisible();
-    const list = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/diagnostics', { headers: { Authorization: `Bearer ${tok}` } });
-      const body = await res.json().catch(() => null);
-      return { status: res.status, body };
-    }, token);
+    const list = await adminFetch(page, '/api/admin/diagnostics');
     expect(list.status).toBe(200);
     expect(Array.isArray(list.body?.items)).toBeTruthy();
     if (role === 'dispatcher') {
@@ -53,11 +47,8 @@ test.describe('diagnostics Bundles contract', () => {
     const role = testInfo.project.name;
     if (role !== 'admin' && role !== 'dispatcher') test.skip();
     await page.goto('/bundles');
-    const token = await page.evaluate(() => localStorage.getItem('mediaservo_admin_token'));
-    const list = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/diagnostics', { headers: { Authorization: `Bearer ${tok}` } });
-      return res.json();
-    }, token);
+    const listResp = await adminFetch(page, '/api/admin/diagnostics');
+    const list = listResp.body;
     const items = (list?.items ?? []) as Array<{ id: string; kind: string; download_url: string; can_download: boolean }>;
     if (!items.length) {
       // honest empty state path when no sealed artifacts exist in this fixture
@@ -66,10 +57,7 @@ test.describe('diagnostics Bundles contract', () => {
     }
     const item = items[0];
     if (role === 'dispatcher') {
-      const st = await page.evaluate(async (url) => {
-        const res = await fetch(url);
-        return res.status;
-      }, item.download_url);
+      const st = await page.evaluate(async (url) => (await fetch(url, { credentials: 'same-origin' })).status, item.download_url);
       expect(st).toBe(403);
       return;
     }

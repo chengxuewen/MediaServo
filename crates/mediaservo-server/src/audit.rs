@@ -145,6 +145,8 @@ pub enum AuditEvent {
     AccountUpdated { username: String, actor: String },
     /// Admin-plane account deletion (unified-device-admin).
     AccountDeleted { username: String, actor: String },
+    /// Admin-plane active session revocation (single session or all sessions of an account).
+    AccountSessionsRevoked { username: String, actor: String, detail: String },
     /// G3 authorization denial (C15: every denial must be logged + audited).
     /// action: room_join|consume|produce|config_push|emergency.
     AuthorizationDenied { action: String, peer_id: String, detail: String },
@@ -222,6 +224,9 @@ pub fn log_event(event: AuditEvent) {
         }
         AuditEvent::DiagnosticsDenied { actor, jti, item, reason } => {
             tracing::warn!(audit.event = "diagnostics_denied", actor = %actor, jti = %jti, item = %item, reason = %reason, "diagnostics download denied");
+        }
+        AuditEvent::AccountSessionsRevoked { username, actor, detail } => {
+            tracing::warn!(audit.event = "account_sessions_revoked", username = %username, actor = %actor, detail = %detail, "Account sessions revoked");
         }
         AuditEvent::EnrollmentTokenIssued { prefix, actor } => {
             tracing::info!(audit.event = "enrollment_token_issued", prefix = %prefix, actor = %actor, "Enrollment token issued");

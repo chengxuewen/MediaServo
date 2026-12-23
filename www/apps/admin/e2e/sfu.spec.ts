@@ -22,8 +22,7 @@ async function waitForProducer(page: Page, room: string, timeoutMs = 30000): Pro
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const rooms = await page.evaluate(async () => {
-      const token = localStorage.getItem('mediaservo_admin_token');
-      const res = await fetch('/api/admin/sfu/rooms', { headers: { Authorization: `Bearer ${token}` } });
+      const res = await fetch('/api/admin/sfu/rooms', { credentials: 'same-origin' });
       return res.ok ? res.json() : null;
     });
     const matched = rooms?.rooms?.find((r: { room_id: string }) => r.room_id === room);

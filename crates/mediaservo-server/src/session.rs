@@ -280,6 +280,19 @@ impl SessionStore {
         self.persist()
     }
 
+    /// Active (unexpired) sessions for a subject, oldest first (admin session view).
+    pub fn list_subject(&self, sub: &str) -> Vec<SessionRecord> {
+        let now = now_secs();
+        let mut out: Vec<SessionRecord> = self
+            .sessions
+            .iter()
+            .filter(|e| e.value().sub == sub && e.value().exp > now)
+            .map(|e| e.value().clone())
+            .collect();
+        out.sort_by_key(|r| r.created_at);
+        out
+    }
+
     pub fn get_valid(&self, jti: &str) -> Option<SessionRecord> {
         let now = now_secs();
         if let Some(exp) = self.revoked.get(jti).map(|v| *v.value())
@@ -447,7 +460,6 @@ pub struct AuthRuntime {
     pub rate_limiter: crate::rate_limit::RateLimiter,
     pub session_ttl_secs: u64,
     pub oidc_session_ttl_secs: u64,
-    pub legacy_query_token_compat: bool,
     pub cookie_secure: bool,
     pub allow_insecure_http: bool,
     pub trusted_proxies: Vec<String>,
@@ -482,7 +494,6 @@ impl AuthRuntime {
             rate_limiter: crate::rate_limit::RateLimiter::new(cfg.auth.trusted_proxies.clone()),
             session_ttl_secs: cfg.auth.session_ttl_secs,
             oidc_session_ttl_secs: cfg.auth.oidc_session_ttl_secs,
-            legacy_query_token_compat: cfg.auth.legacy_query_token_compat,
             cookie_secure: secure,
             allow_insecure_http: cfg.auth.allow_insecure_http,
             trusted_proxies: cfg.auth.trusted_proxies.clone(),
@@ -506,7 +517,6 @@ impl AuthRuntime {
             rate_limiter: crate::rate_limit::RateLimiter::new(Vec::new()),
             session_ttl_secs: 3600,
             oidc_session_ttl_secs: 900,
-            legacy_query_token_compat: false,
             cookie_secure: false,
             allow_insecure_http: false,
             trusted_proxies: Vec::new(),

@@ -20,7 +20,6 @@
 //   unknown — never idle. BoardStore marks such rooms `stale: true`.
 
 import { FloorClient, type FloorCommand, type FloorServerEvent } from './floor';
-import { getToken } from './auth';
 import { SIGNALING_PROTOCOL_VERSION } from './protocol';
 
 export type RoomConnState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
@@ -57,7 +56,7 @@ export interface WirePeerPresence {
 export interface BoardStoreOptions {
   /** WS base, e.g. 'http://127.0.0.1:9800'. Default: same origin (''). */
   baseUrl?: string;
-  /** Auth token; defaults to auth getToken() (localStorage). */
+  /** Optional SDK bearer token (subprotocol). Browsers omit it and use the HttpOnly session cookie. */
   token?: string;
   /** Rooms to watch (one signaling connection each). More via watch(). */
   rooms: string[];
@@ -123,9 +122,8 @@ export class BoardStore {
     }
     this.baseUrl = opts.baseUrl ?? '';
     this.reconnectBaseMs = opts.reconnectBaseMs ?? 500;
-    this.token = opts.token ?? getToken();
-    this.wsFactory = opts.wsFactory ?? ((url, protocols) => new WebSocket(url, protocols));
-    if (!this.token) throw new Error('board:no-token');
+    this.token = opts.token ?? null;
+    this.wsFactory = opts.wsFactory ?? ((url, protocols) => (protocols.length ? new WebSocket(url, protocols) : new WebSocket(url)));
     for (const roomId of opts.rooms) this.watch(roomId);
   }
 
@@ -223,7 +221,7 @@ export class BoardStore {
     const origin = this.baseUrl || (typeof location !== 'undefined' ? location.origin : '');
     const base = origin.replace(/\/+$/, '');
     const wsUrl = `${base.replace(/^http/, 'ws')}/ws?observe=1`;
-    const ws = this.wsFactory(wsUrl, [this.token as string]);
+    const ws = this.wsFactory(wsUrl, this.token ? [this.token] : []);
     conn.ws = ws;
     conn.state = 'connecting';
 

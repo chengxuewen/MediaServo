@@ -34,7 +34,7 @@ The implemented server does not use an embedded database; the `AuthProvider` tra
   single-use; CSRF token issued by login/`GET /api/auth/session`, JS memory only,
   `X-CSRF-Token` + Origin/Fetch-Metadata; no JWT in localStorage/sessionStorage/URL; WS uses
   same-origin Cookie+Origin or `POST /api/auth/ws-ticket` (30s single-use session-bound),
-  never `?token=` (M1–M5 legacy compat only explicit off-by-default flag); no browser Admin
+  never `?token=` (the M1–M5 legacy compat flag was removed in M6); no browser Admin
   Token card; CSP/HSTS.
 - **Local session (F3/F16)**: TTLs configurable `auth.session_ttl_secs` default 3600s /
   `auth.oidc.session_ttl_secs` default 900s; `auth_version` + API-key existence+latest role/

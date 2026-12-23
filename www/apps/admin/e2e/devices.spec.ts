@@ -1,73 +1,92 @@
 import { test, expect } from '@playwright/test';
 
-// W2 (admin-prototype-restyle, B3 real credentials face): enrollment +
-// one-time close-protected secrets + reset/revoke semantics confirms.
-// Hub-tab reach (SPA nav) per registered dev quirks.
-async function openDevicesTab(page: import('@playwright/test').Page) {
+// M6 / UI-3: unified devices, pending queue, enrollment tokens, drawer sections.
+async function openDevices(page: import('@playwright/test').Page) {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Admin', exact: true }).click();
-  await page.getByRole('tab', { name: 'Devices' }).click();
+  await page.locator('nav a', { hasText: 'Devices' }).click();
+  await expect(page.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible();
 }
 
-test.describe('Devices credentials lifecycle (W2)', () => {
-  test('head + search + pending/registered tables', async ({ page }) => {
-    await openDevicesTab(page);
-    await expect(page.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible();
-    await expect(page.getByPlaceholder('Search devices…')).toBeVisible();
-    await expect(page.getByRole('button', { name: /Register device/ })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Pending Devices' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Registered Devices' })).toBeVisible();
-    // pending table only exists when the queue is non-empty (honest empty state)
-    const pendingTable = page.getByRole('columnheader', { name: 'First seen' });
-    const pendingEmpty = page.getByRole('status').filter({ hasText: 'No pending devices' });
-    await expect(pendingTable.or(pendingEmpty)).toBeVisible();
+test.describe('Devices surface (M6 / UI-3)', () => {
+  test('no PSK / provided-secret register form; pending + enroll tokens sections render', async ({ page }) => {
+    await openDevices(page);
+    const body = await page.locator('body').innerText();
+    expect(body.toLowerCase()).not.toContain('provided secret');
+    expect(body.toLowerCase()).not.toContain('pre-shared');
+    await expect(page.getByRole('button', { name: /Register device/ })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Pending approval' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Enroll tokens' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Registered devices' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Filter by status' })).toBeVisible();
   });
 
-  test('fleet lens radiogroup + five-count strip + telemetry column (B4)', async ({ page }) => {
-    await openDevicesTab(page);
-    const lens = page.getByRole('radiogroup', { name: 'Device lens' });
-    await expect(lens).toBeVisible();
-    await lens.getByRole('radio', { name: 'Fleet' }).click();
-    await expect(lens.getByRole('radio', { name: 'Fleet' })).toHaveAttribute('aria-checked', 'true');
-    for (const k of ['Vehicles', 'Signal lost', 'Agent unreachable', 'Stalled topics', 'Down processes']) {
-      await expect(page.getByText(k, { exact: true })).toBeVisible();
-    }
-    await expect(page.getByRole('columnheader', { name: 'Telemetry' })).toBeVisible();
-    await lens.getByRole('radio', { name: 'All devices' }).click();
-    await expect(page.getByText('Agent unreachable', { exact: true })).toHaveCount(0);
-  });
+  test('issue token(s) -> one-time close protection -> CSV download -> revoke', async ({ page }) => {
+    await openDevices(page);
+    await page.getByLabel('Count (1–50)').fill('2');
+    await page.getByLabel('Token TTL').selectOption('3600');
+    await page.getByLabel('Label (optional)').fill(`e2e-${Date.now()}`);
+    await page.getByRole('button', { name: /Issue token\(s\)/ }).click();
 
-  test('register with provided secret -> close protection -> reset -> revoke', async ({ page }) => {
-    const id = `ms-${Date.now().toString(16).padStart(12, '0').slice(-12)}`;
-    const secret = 'e2e-provided-secret-123';
-    await openDevicesTab(page);
-    await page.getByRole('button', { name: /Register device/ }).click();
-    await page.getByLabel('Device ID').fill(id);
-    await page.getByLabel('Secret', { exact: true }).fill(secret);
-    await page.getByRole('dialog').getByRole('button', { name: 'Register', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('shown only once');
+    const tokensText = await dialog.getByLabel('One-time enrollment tokens').inputValue();
+    const lines = tokensText.split('\n').filter(Boolean);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/\./);
 
-    // one-time secret modal shows the PROVIDED secret verbatim
-    const secretBox = page.getByRole('dialog').getByLabel('Device secret');
-    await expect(secretBox).toHaveValue(secret);
-    // close protection: Done without copy -> discard confirm (nested dialog: last)
-    await page.getByRole('dialog').last().getByRole('button', { name: 'Done' }).click();
-    await expect(page.getByRole('dialog').last().getByText('Discard the one-time secret?')).toBeVisible();
-    await page.getByRole('dialog').last().getByRole('button', { name: 'Discard' }).click();
-    await expect(page.getByRole('cell', { name: id, exact: true })).toBeVisible();
+    // closing without saving -> discard confirm
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    const discard = page.getByRole('dialog').last();
+    await expect(discard).toContainText('Discard the one-time token(s)?');
+    await discard.getByRole('button', { name: 'Discard' }).click();
 
-    // reset goes through a semantics confirm, then a fresh one-time secret
-    const row = page.getByRole('row').filter({ hasText: id });
-    await row.getByRole('button', { name: 'Reset secret' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Reset', exact: true }).click();
-    await expect(page.getByRole('dialog').getByLabel('Device secret')).not.toHaveValue(secret);
-    await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
-    await page.getByRole('dialog').last().getByRole('button', { name: 'Discard' }).click();
-
-    // revoke semantics confirm removes the credential
+    // newly issued tokens are listed (prefix = first part) and can be revoked
+    const prefix = lines[0].split('.')[0];
+    const row = page.getByRole('row').filter({ hasText: prefix });
+    await expect(row).toBeVisible();
     await row.getByRole('button', { name: 'Revoke' }).click();
-    await expect(page.getByRole('dialog')).toContainText('new connections are refused immediately');
-    await page.getByRole('dialog').getByRole('button', { name: 'Revoke', exact: true }).click();
-    await expect(page.getByText(`Device ${id} revoked`)).toBeVisible();
-    await expect(page.getByRole('cell', { name: id, exact: true })).toHaveCount(0);
+    await expect(page.getByText(`Enrollment token ${prefix} revoked`)).toBeVisible();
+  });
+
+  test('device drawer shows Overview / Identity & labels / Credentials & sessions', async ({ page }) => {
+    await openDevices(page);
+    const rows = page.locator('table').last().getByRole('row');
+    const dataRows = await rows.count();
+    if (dataRows <= 1) {
+      // honest empty state when the fixture server has no registered devices
+      await expect(page.getByRole('status', { name: '' }).filter({ hasText: 'No devices registered' }).first()).toBeVisible();
+      return;
+    }
+    await rows.nth(1).getByRole('button', { name: 'Open' }).click();
+    const drawer = page.getByRole('dialog');
+    await expect(drawer.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    await expect(drawer.getByRole('heading', { name: 'Identity & labels' })).toBeVisible();
+    await expect(drawer.getByRole('heading', { name: 'Credentials & sessions' })).toBeVisible();
+    await expect(drawer).toContainText('identity rotate-key');
+    await expect(drawer).toContainText('residual risk');
+    await expect(drawer).toContainText('identity rotate-key');
+
+    // reset-key -> semantics confirm -> one-time pre-bound token (close protection)
+    await drawer.getByRole('button', { name: 'Reset key' }).click();
+    const confirm = page.getByRole('dialog').last();
+    await expect(confirm).toContainText('mediaservo-host identity rotate-key');
+    await confirm.getByRole('button', { name: 'Reset key' }).click();
+    const tokenDialog = page.getByRole('dialog').last();
+    await expect(tokenDialog).toContainText('shown only once');
+    await tokenDialog.getByRole('button', { name: 'Done' }).click();
+    const discard = page.getByRole('dialog').last();
+    if (await discard.getByText('Discard the one-time token(s)?').count()) {
+      await discard.getByRole('button', { name: 'Discard' }).click();
+    }
+  });
+
+  test('duplicate device name shows a hint in the drawer', async ({ page }) => {
+    await openDevices(page);
+    const rows = page.locator('table').last().getByRole('row');
+    const count = await rows.count();
+    if (count <= 1) test.skip();
+    const dupRow = page.getByRole('row').filter({ hasText: 'ms-dup-1' });
+    await dupRow.getByRole('button', { name: 'Open' }).click();
+    await expect(page.getByRole('dialog').getByText(/Another device already uses this name/)).toBeVisible();
   });
 });

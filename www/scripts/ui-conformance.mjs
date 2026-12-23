@@ -10,8 +10,10 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const SUB = '/home/maxsense/Documents/ms_rtc/3rdparty/MediaServo';
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SUB = path.resolve(SCRIPT_DIR, '../..');
 const wwwReq = createRequire(path.join(SUB, 'www/package.json'));
 const { PNG } = wwwReq('pngjs');
 const pm = wwwReq('pixelmatch');
@@ -23,11 +25,11 @@ const arg = (n, d) => process.argv.includes(n) ? process.argv[process.argv.index
 const page = arg('--page', 'monitor');
 const mode = arg('--mode', 'demo');
 const APP = arg('--app', 'http://localhost:5176/');
-const OUT = arg('--out', '/home/maxsense/Documents/ms_rtc/docs/plans/monitor-nvr-visual-parity/evidence/conformance');
+const OUT = arg('--out', path.join(SUB, 'docs/plans/auth-unification/evidence/ui-conformance'));
 const PROTO = path.join(SUB, 'docs/ui/prototypes/portal-unified.html');
 const VP = { width: 1600, height: 900 };
 // Phase S S8: bundles page support (admin shell). URL = /bundles; the page
-// requires the admin shell token; --token or an existing .auth/admin.json.
+// requires an existing cookie storageState (.auth/admin.json).
 const IS_BUNDLES = page === 'bundles';
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -65,24 +67,14 @@ try {
   // VISUAL_INSHELL=1 compares the REAL product (admin /monitor inside the shell) — same
   // 230px nav context as the prototype — instead of the standalone app.
   const INSHELL = !!process.env.VISUAL_INSHELL;
-  let token = '';
-  if (INSHELL) {
-    try {
-      const s = JSON.parse(fs.readFileSync(path.join(SUB, 'www/apps/monitor/.auth/admin.json'), 'utf8'));
-      for (const o of s.origins ?? []) for (const kv of o.localStorage ?? []) if (kv.name === 'mediaservo_admin_token') token = kv.value;
-    } catch { /* no token */ }
-  }
+  // M6: cookie session storageState (HttpOnly cookie; no browser token/localStorage).
+  let storageFile;
   if (IS_BUNDLES) {
-    const authFile = arg('--auth', path.join(SUB, 'www/apps/admin/.auth/admin.json'));
-    if (!token) {
-      try {
-        const s = JSON.parse(fs.readFileSync(authFile, 'utf8'));
-        for (const o of s.origins ?? []) for (const kv of o.localStorage ?? []) if (kv.name === 'mediaservo_admin_token') token = kv.value;
-      } catch { /* no token */ }
-    }
+    storageFile = arg('--auth', path.join(SUB, 'www/apps/admin/.auth/admin.json'));
+  } else {
+    storageFile = path.join(SUB, 'www/apps/monitor/.auth/admin.json');
   }
-  const ctx = await browser.newContext({ viewport: VP, storageState: INSHELL || IS_BUNDLES ? undefined : path.join(SUB, 'www/apps/monitor/.auth/admin.json') });
-  if (INSHELL || IS_BUNDLES) await ctx.addInitScript((t) => { try { localStorage.setItem('mediaservo_admin_token', t); } catch { /* silent */ } }, token);
+  const ctx = await browser.newContext({ viewport: VP, storageState: storageFile });
   const ip = await ctx.newPage();
   await ip.goto(IS_BUNDLES ? `${APP.replace(/\/$/, '')}/bundles` : INSHELL ? `${APP}/monitor${mode === 'demo' ? '?demo=1' : ''}` : APP + (mode === 'demo' ? '?demo=1' : ''));
   await ip.waitForSelector(IS_BUNDLES ? '#bundles-heading' : '.monitor-home');

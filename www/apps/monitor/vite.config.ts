@@ -7,8 +7,8 @@ const APP_TITLE = process.env.VITE_APP_TITLE || 'MediaServo Monitor';
 // Proxy mirrors the admin/voice posture (PIT-106 lesson: ws:true on both /api and
 // /ws). Dev AND preview need it — login (/api) plus signaling WS (/ws) are same-origin.
 const proxy = {
-  '/api': { target: 'http://127.0.0.1:9800', changeOrigin: true, ws: true },
-  '/ws': { target: 'ws://127.0.0.1:9800', ws: true, changeOrigin: true },
+  '/api': { target: 'http://127.0.0.1:9800', changeOrigin: false, ws: true },
+  '/ws': { target: 'ws://127.0.0.1:9800', ws: true, changeOrigin: false },
 };
 
 export default defineConfig({

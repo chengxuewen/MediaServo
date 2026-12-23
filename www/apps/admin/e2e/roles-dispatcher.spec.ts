@@ -1,70 +1,39 @@
 import { test, expect } from '@playwright/test';
+import { adminFetch } from './helpers';
 
-// H3: dispatcher role read-only view (storageState signed in as dispatcher — global-setup).
-// Asserts: audio/vehicles visible + admin-only REST rejected (server-enforced) + audio panel renders.
-
-test.describe('H3 dispatcher role-aware views', () => {
-  test('dispatcher sees audio + vehicles nav, header shows role', async ({ page }) => {
+// AU-D5 / UI-1: dispatcher = operational reads + POST evidence only; no Administration group.
+test.describe('M6 dispatcher role-aware views', () => {
+  test('dispatcher sees operational nav but no Administration group', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('.header .version')).toContainText('dispatcher [dispatcher]');
-    // W8 retired: Audio merged into Intercom; Rooms/Evidence are Intercom tabs
-    await page.locator('nav a', { hasText: 'Intercom' }).click();
-    await expect(page.getByRole('tab', { name: 'Rooms' })).toBeVisible();
-    await expect(page.getByRole('tab', { name: 'Evidence' })).toBeVisible();
-    // D12=A: Fleet moved into the Admin hub (one Administration entry)
-    await page.locator('nav a', { hasText: 'Admin' }).click();
+    await expect(page.locator('nav a', { hasText: 'Monitor' })).toBeVisible();
+    await expect(page.locator('nav a', { hasText: 'Bundles' })).toBeVisible();
+    await expect(page.locator('nav a', { hasText: 'Intercom' })).toBeVisible();
+    await expect(page.locator('nav a', { hasText: 'Accounts' })).toHaveCount(0);
+    await expect(page.locator('nav a', { hasText: 'Access' })).toHaveCount(0);
+    await expect(page.locator('nav a', { hasText: 'Audit' })).toHaveCount(0);
+    await page.locator('[aria-label="User menu"]').click();
+    await page.getByRole('menuitem', { name: 'Admin hub' }).click();
     await expect(page.getByRole('tab', { name: 'Fleet' })).toBeVisible();
   });
 
-  test('dispatcher admin-only REST denied, read-only allowed', async ({ page }) => {
+  test('dispatcher sensitive admin REST denied (403), operational read allowed', async ({ page }) => {
     await page.goto('/');
-    const token = await page.evaluate(() => localStorage.getItem('mediaservo_admin_token'));
-    // config = admin only
-    const configStatus = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/config', { headers: { Authorization: `Bearer ${tok}` } });
-      return res.status;
-    }, token);
-    expect(configStatus).toBe(401);
-    // write op (delete room) rejected
-    const deleteStatus = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/rooms/nope', { method: 'DELETE', headers: { Authorization: `Bearer ${tok}` } });
-      return res.status;
-    }, token);
-    expect(deleteStatus).toBe(401);
-    // read-only endpoint allowed
-    const statusStatus = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/status', { headers: { Authorization: `Bearer ${tok}` } });
-      return res.status;
-    }, token);
-    expect(statusStatus).toBe(200);
+    const config = await adminFetch(page, '/api/admin/config');
+    expect(config.status).toBe(403);
+    const del = await adminFetch(page, '/api/admin/rooms/nope', { method: 'DELETE' });
+    expect(del.status).toBe(403);
+    const accounts = await adminFetch(page, '/api/admin/accounts');
+    expect(accounts.status).toBe(403);
+    const pending = await adminFetch(page, '/api/admin/devices/pending');
+    expect(pending.status).toBe(403);
+    const status = await adminFetch(page, '/api/admin/status');
+    expect(status.status).toBe(200);
   });
 
-  test('intercom board renders (Audio retired, W8)', async ({ page }) => {
+  test('intercom board renders', async ({ page }) => {
     await page.goto('/intercom');
     await expect(page.getByRole('heading', { name: 'Intercom' })).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Board' })).toBeVisible();
   });
 });
-
-  test('dispatcher admin-only REST denied, read-only allowed', async ({ page }) => {
-    await page.goto('/');
-    const token = await page.evaluate(() => localStorage.getItem('mediaservo_admin_token'));
-    // config = admin only
-    const configStatus = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/config', { headers: { Authorization: `Bearer ${tok}` } });
-      return res.status;
-    }, token);
-    expect(configStatus).toBe(401);
-    // write op (delete room) rejected
-    const deleteStatus = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/rooms/nope', { method: 'DELETE', headers: { Authorization: `Bearer ${tok}` } });
-      return res.status;
-    }, token);
-    expect(deleteStatus).toBe(401);
-    // read-only endpoint allowed
-    const statusStatus = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/status', { headers: { Authorization: `Bearer ${tok}` } });
-      return res.status;
-    }, token);
-    expect(statusStatus).toBe(200);
-  });

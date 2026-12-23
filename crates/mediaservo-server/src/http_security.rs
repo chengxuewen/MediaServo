@@ -35,10 +35,15 @@ pub async fn cors_middleware(
     next: axum::middleware::Next,
 ) -> Response {
     let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
-    if let Some(o) = &origin
-        && !allowed.iter().any(|a| a == o)
-    {
-        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if let Some(o) = &origin {
+        let same_origin = o
+            .strip_prefix("https://")
+            .or_else(|| o.strip_prefix("http://"))
+            .is_some_and(|oh| oh == host);
+        if !same_origin && !allowed.iter().any(|a| a == o) {
+            return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+        }
     }
     let is_preflight = req.method() == Method::OPTIONS;
     if is_preflight {
@@ -101,6 +106,43 @@ pub fn enforce_transport_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cors_allows_same_origin_and_rejects_cross_origin() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use axum::routing::get;
+        use tower::ServiceExt;
+        let app = || {
+            axum::Router::new()
+                .route("/", get(|| async { "ok" }))
+                .layer(axum::middleware::from_fn(|req, next| cors_middleware(Vec::new(), req, next)))
+        };
+        let same = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header("host", "localhost:5173")
+                    .header("origin", "http://localhost:5173")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(same.status(), StatusCode::OK);
+        let cross = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header("host", "localhost:5173")
+                    .header("origin", "https://evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross.status(), StatusCode::FORBIDDEN);
+    }
 
     #[test]
     fn transport_policy_allows_loopback_and_tls_but_rejects_public_plain() {

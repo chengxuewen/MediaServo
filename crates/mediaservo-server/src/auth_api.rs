@@ -29,7 +29,7 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-fn origin_ok(headers: &HeaderMap, runtime: &AuthRuntime) -> bool {
+pub(crate) fn origin_ok(headers: &HeaderMap, runtime: &AuthRuntime) -> bool {
     let host = header_str(headers, "host").unwrap_or("");
     if let Some(origin) = header_str(headers, "origin") {
         if origin == "null" {
@@ -70,12 +70,6 @@ fn extract_bearer(req: &axum::http::Request<Body>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn extract_query_token(req: &axum::http::Request<Body>) -> Option<String> {
-    req.uri().query().and_then(|q| {
-        q.split('&').find_map(|kv| kv.strip_prefix("token=")).map(|v| v.to_string())
-    })
-}
-
 /// Authenticate a request via Cookie or Bearer (and explicit legacy query-token compat).
 /// Enforces CSRF + Origin/Fetch-Metadata on cookie mutations and live revocation checks.
 pub(crate) fn authenticate_request(
@@ -89,18 +83,9 @@ pub(crate) fn authenticate_request(
     } else {
         None
     };
-    let mut legacy_query = false;
     let token = if let Some(t) = bearer.clone() {
         t
     } else if let Some(t) = cookie_token.clone() {
-        t
-    } else if let Some(t) = extract_query_token(req) {
-        if !runtime.legacy_query_token_compat {
-            tracing::warn!("rejected legacy ?token= query authentication (compat flag is off)");
-            return Err(auth_err(StatusCode::UNAUTHORIZED, "missing authorization token"));
-        }
-        tracing::warn!("accepted legacy ?token= query authentication (migration compat enabled)");
-        legacy_query = true;
         t
     } else {
         return Err(auth_err(StatusCode::UNAUTHORIZED, "missing authorization token"));
@@ -127,13 +112,6 @@ pub(crate) fn authenticate_request(
             }
         }
     };
-
-    if legacy_query {
-        crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
-            peer_id: claims.sub.clone(),
-            reason: "legacy query token used".into(),
-        });
-    }
 
     let mut csrf = None;
     let mut session_record = None;
@@ -513,11 +491,13 @@ pub async fn oidc_callback_handler(
 /// GET /api/auth/capabilities -- public, rate-limited auth mode / provider health.
 pub async fn capabilities_handler(State(state): State<AdminState>, headers: HeaderMap) -> Response {
     let xff = header_text(&headers, "x-forwarded-for").map(str::to_string);
-    if let Err(limited) = state.auth.rate_limiter.check_login(
+    if let Err(limited) = state.auth.rate_limiter.check_bucket(
         "capabilities",
         xff.as_deref(),
         "cap",
         std::time::Instant::now(),
+        60.0,
+        10.0,
     ) {
         return rate_limit_response(limited.retry_after_secs);
     }

@@ -164,7 +164,6 @@ export default function ActiveDevices() {
                   roomId={deviceId}
                   streamLabel={streamId}
                   serverUrl={wsServerUrl()}
-                  token={localStorage.getItem('mediaservo_admin_token') || ''}
                   variant="tile"
                   onExpand={() => setModalRoom(key)}
                   onClose={() => { setPlayingRooms(prev => prev.filter(r => r !== key)); setModalRoom(prev => (prev === key ? null : prev)); }}
@@ -184,7 +183,6 @@ export default function ActiveDevices() {
             roomId={deviceId}
             streamLabel={streamId}
             serverUrl={wsServerUrl()}
-            token={localStorage.getItem('mediaservo_admin_token') || ''}
             variant="modal"
             onClose={() => setModalRoom(null)}
           />

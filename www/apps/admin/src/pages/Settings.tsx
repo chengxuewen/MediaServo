@@ -1,10 +1,16 @@
-// W4: account login + admin bootstrap token management. The legacy pre-shared
-// key card was removed in 0.2.0 (device identity / JWT auth). The AccessBase
-// provider layer is deferred (M4).
-import { useState } from 'react';
-import { Button, Confirm, Input } from '@mediaservo/react';
-import { setToken, clearToken, hasToken, login, getRole, getUsername } from '../api/client';
+// M6 / M5 Settings: read-only configuration index + appearance. No login card,
+// no admin bootstrap token paste/save, no PSK, no in-place config editing.
+import { useEffect, useState } from 'react';
+import { Button } from '@mediaservo/react';
+import {
+  fetchCapabilities,
+  getConfigSummary,
+  getHealth,
+  type AdminConfigSummary,
+  type AuthCapabilities,
+} from '../api/client';
 import { Check } from 'lucide-react';
+import { useAuth } from '../hooks/useAuth';
 
 const cardStyle = {
   background: 'var(--ms-color-surface)',
@@ -28,68 +34,45 @@ const descStyle = {
 
 const rowStyle = { display: 'flex', gap: 'var(--ms-space-2)', alignItems: 'center', flexWrap: 'wrap' } as const;
 
-const monoStyle = { fontFamily: 'var(--ms-font-family-mono)' } as const;
-
-const chipStyle = {
-  display: 'inline-block',
-  padding: '0 var(--ms-space-2)',
-  border: '1px solid var(--ms-color-border)',
-  borderRadius: 'var(--ms-radius-full)',
-  fontSize: 'var(--ms-font-size-xs)',
-  color: 'var(--ms-color-text-secondary)',
-} as const;
-
 export default function Settings() {
-  const [username, setUsernameInput] = useState('');
-  const [password, setPassword] = useState('');
-  const [token, setTokenInput] = useState('');
-  const [saved, setSaved] = useState(hasToken());
-  const [showSaved, setShowSaved] = useState(false);
-  const [loginError, setLoginError] = useState<string | null>(null);
-  // V20: theme lives here (single source of truth) — the monitor wall applies it.
-  const [theme, setThemeState] = useState<string>(() => { try { return localStorage.getItem('msrv_theme') || 'light'; } catch { return 'light'; } });
+  const { username, role, isAdmin } = useAuth();
+  const [theme, setThemeState] = useState<string>(() => {
+    try { return localStorage.getItem('msrv_theme') || 'light'; } catch { return 'light'; }
+  });
+  const [caps, setCaps] = useState<AuthCapabilities | null>(null);
+  const [capsError, setCapsError] = useState<string | null>(null);
+  const [config, setConfig] = useState<AdminConfigSummary | null>(null);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [version, setVersion] = useState<string>('');
+  const [uptime, setUptime] = useState<number | null>(null);
+
   const applyTheme = (t: string) => {
     setThemeState(t);
     try { localStorage.setItem('msrv_theme', t); document.documentElement.dataset.theme = t; } catch { /* silent */ }
   };
-  const [loggingIn, setLoggingIn] = useState(false);
-  const [clearOpen, setClearOpen] = useState(false);
-  const currentUser = getUsername();
-  const currentRole = getRole();
 
-  const handleLogin = async () => {
-    if (!username.trim() || !password) return;
-    setLoggingIn(true);
-    setLoginError(null);
-    try {
-      const resp = await login(username.trim(), password);
-      setToken(resp.token);
-      setUsernameInput('');
-      setPassword('');
-      setSaved(true);
-      setShowSaved(true);
-    } catch (e) {
-      setLoginError(e instanceof Error ? e.message : 'Login failed');
-    } finally {
-      setLoggingIn(false);
+  useEffect(() => { applyTheme(theme); /* initial apply */ // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    fetchCapabilities()
+      .then((c) => { if (alive) setCaps(c); })
+      .catch(() => { if (alive) setCapsError('Capabilities unavailable'); });
+    getHealth()
+      .then((h) => {
+        if (!alive) return;
+        setVersion(h.version ?? '');
+        setUptime(typeof h.uptime_seconds === 'number' ? h.uptime_seconds : null);
+      })
+      .catch(() => { /* version hidden when /health unavailable */ });
+    if (isAdmin) {
+      getConfigSummary()
+        .then((c) => { if (alive) setConfig(c); })
+        .catch((e) => { if (alive) setConfigError(e instanceof Error ? e.message : 'Config unavailable'); });
     }
-  };
-
-  const handleSave = () => {
-    if (token.trim()) {
-      setToken(token.trim());
-      setTokenInput('');
-      setSaved(true);
-      setShowSaved(true);
-    }
-  };
-
-  const handleClear = () => {
-    clearToken();
-    setSaved(false);
-    setShowSaved(false);
-    setClearOpen(false);
-  };
+    return () => { alive = false; };
+  }, [isAdmin]);
 
   return (
     <section>
@@ -97,74 +80,58 @@ export default function Settings() {
 
       <section style={cardStyle} aria-label="Appearance">
         <h2 style={cardTitle}>Appearance</h2>
-        <p style={descStyle}>Theme applies to the whole console, including the monitor wall.</p>
+        <p style={descStyle}>Theme applies to the whole console, including the monitor wall (stored as a UI preference; never a credential).</p>
         <div style={rowStyle} role="group" aria-label="Theme">
           <Button variant={theme === 'light' ? 'primary' : undefined} aria-pressed={theme === 'light'} data-theme-choice="light" onClick={() => applyTheme('light')}>Light</Button>
           <Button variant={theme === 'dark' ? 'primary' : undefined} aria-pressed={theme === 'dark'} data-theme-choice="dark" onClick={() => applyTheme('dark')}>Dark</Button>
         </div>
       </section>
 
-      <section style={cardStyle} aria-label="Account Login">
-        <h2 style={cardTitle}>Account Login</h2>
-        <p style={descStyle}>Sign in with a cockpit account (viewer / operator / dispatcher / admin). The token is stored locally; role-aware views apply.</p>
-        {currentUser && (
-          <p role="status" style={{ color: 'var(--ms-color-success)', fontSize: 'var(--ms-font-size-sm)', margin: '0 0 var(--ms-space-2)' }}>
-            <Check size={14} /> Signed in as {currentUser}{currentRole ? ` [${currentRole}]` : ''}
-          </p>
-        )}
-        <div style={rowStyle}>
-          <Input placeholder="username" aria-label="Username" value={username} onChange={(e) => setUsernameInput(e.target.value)} style={{ flex: '0 0 160px' }} />
-          <Input type="password" placeholder="password" aria-label="Password" value={password} onChange={(e) => setPassword(e.target.value)} style={{ flex: '0 0 160px' }} />
-          <Button variant="primary" disabled={loggingIn} disabledReason="Signing in…" onClick={handleLogin}>
-            {loggingIn ? 'Signing in...' : 'Login'}
-          </Button>
-        </div>
-        {loginError && <p role="alert" style={{ color: 'var(--ms-color-danger)', fontSize: 'var(--ms-font-size-sm)' }}>{loginError}</p>}
+      <section style={cardStyle} aria-label="Session">
+        <h2 style={cardTitle}>Session</h2>
+        <p role="status" style={{ color: 'var(--ms-color-text-secondary)', fontSize: 'var(--ms-font-size-sm)', margin: 0 }}>
+          <Check size={14} /> Signed in as {username ?? '—'}{role ? ` [${role}]` : ''}
+        </p>
+        <p style={descStyle}>
+          Browser sessions are held in an HttpOnly cookie; the CSRF token is memory-only. No token is stored in browser storage or URLs.
+        </p>
       </section>
 
-      <section style={cardStyle} aria-label="Admin bootstrap token">
-        <h2 style={cardTitle}>Admin bootstrap token</h2>
-        <p style={descStyle}>Paste the admin JWT from the server startup output (--create-admin-token). Save masks the value; Clear invalidates the local copy.</p>
-        <div style={{ ...rowStyle, marginBottom: 'var(--ms-space-2)' }}>
-          <span style={chipStyle}>{saved ? 'saved' : 'empty'}</span>
-        </div>
-        <div style={rowStyle}>
-          <Input
-            mono
-            placeholder="eyJhbGciOiJIUzI1NiIs..."
-            aria-label="Admin bootstrap token"
-            value={token}
-            onChange={(e) => setTokenInput(e.target.value)}
-            style={{ flex: '1 1 220px' }}
-          />
-          <Button variant="primary" onClick={handleSave}>Save</Button>
-          {saved && <Button onClick={() => setClearOpen(true)}>Clear</Button>}
-        </div>
-        {showSaved && (
-          <p role="status" style={{ color: 'var(--ms-color-success)', fontSize: 'var(--ms-font-size-sm)' }}>
-            <Check size={14} /> Token saved
-          </p>
+      <section style={cardStyle} aria-label="Authentication">
+        <h2 style={cardTitle}>Authentication</h2>
+        {capsError && <p role="alert" style={{ color: 'var(--ms-color-danger)', fontSize: 'var(--ms-font-size-sm)', margin: 0 }}>{capsError}</p>}
+        {caps && (
+          <dl style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '4px var(--ms-space-3)', margin: 0, fontSize: 'var(--ms-font-size-sm)' }}>
+            <dt style={{ color: 'var(--ms-color-text-tertiary)' }}>Mode</dt><dd style={{ margin: 0 }}>{caps.auth_mode}</dd>
+            <dt style={{ color: 'var(--ms-color-text-tertiary)' }}>Provider</dt><dd style={{ margin: 0 }}>{caps.provider_id ?? '— (local accounts)'}</dd>
+            <dt style={{ color: 'var(--ms-color-text-tertiary)' }}>Provider health</dt><dd style={{ margin: 0 }}>{caps.health} ({caps.source})</dd>
+            {config && (
+              <>
+                <dt style={{ color: 'var(--ms-color-text-tertiary)' }}>Session TTL</dt><dd style={{ margin: 0 }}>{config.session_ttl_secs}s</dd>
+                <dt style={{ color: 'var(--ms-color-text-tertiary)' }}>OIDC session TTL</dt><dd style={{ margin: 0 }}>{config.oidc_session_ttl_secs}s</dd>
+                <dt style={{ color: 'var(--ms-color-text-tertiary)' }}>TLS / secure cookies</dt><dd style={{ margin: 0 }}>{config.tls_enabled ? 'enabled' : 'disabled (HTTP)'}</dd>
+                <dt style={{ color: 'var(--ms-color-text-tertiary)' }}>Insecure HTTP allowance</dt>
+                <dd style={{ margin: 0, color: config.allow_insecure_http ? 'var(--ms-color-warning)' : undefined }}>
+                  {config.allow_insecure_http ? 'enabled (dev only)' : 'disabled'}
+                </dd>
+              </>
+            )}
+          </dl>
         )}
+        {configError && <p role="alert" style={{ color: 'var(--ms-color-danger)', fontSize: 'var(--ms-font-size-sm)', margin: 'var(--ms-space-2) 0 0' }}>{configError}</p>}
+        <p style={{ ...descStyle, margin: 'var(--ms-space-2) 0 0' }}>
+          OIDC provider configuration lives in <code>etc/oidc.yaml</code>; changes are made by an operator and require a restart. This page is read-only.
+        </p>
       </section>
 
       <section style={cardStyle} aria-label="About">
         <h2 style={cardTitle}>About</h2>
-        <p style={{ margin: 0, fontSize: 'var(--ms-font-size-sm)' }}>MediaServo Admin Dashboard v0.1.0</p>
+        <p style={{ margin: 0, fontSize: 'var(--ms-font-size-sm)' }}>MediaServo Admin Dashboard{version ? ` v${version}` : ''}</p>
+        {uptime !== null && (
+          <p style={{ ...descStyle, margin: 'var(--ms-space-1) 0 0' }}>Server uptime: {Math.floor(uptime / 3600)}h {Math.floor((uptime % 3600) / 60)}m</p>
+        )}
         <p style={descStyle}>Remote control scenario — monitor device streams, consumers, audio conference rooms, and vehicle status.</p>
       </section>
-
-      {clearOpen && (
-        <Confirm
-          open
-          title="Clear the saved token?"
-          message="The local copy is invalidated; you return to the login page on the next guarded visit."
-          confirmLabel="Clear"
-          tone="danger"
-          onConfirm={handleClear}
-          onCancel={() => setClearOpen(false)}
-        />
-      )}
-
     </section>
   );
 }

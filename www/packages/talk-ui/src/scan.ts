@@ -4,7 +4,7 @@
 // consumers for the OTHER rooms. PTT always targets the focus room by
 // construction (the session's floor/mic wiring never changes target).
 import { useEffect, useRef } from 'react';
-import { SfuConsumerClient, getToken } from '@mediaservo/client';
+import { SfuConsumerClient } from '@mediaservo/client';
 
 /** Concurrency cap for monitored rooms (focus included). */
 export const MON_CAP = 4;
@@ -31,7 +31,7 @@ export function useRoomScan(
       const client = new SfuConsumerClient(
         wsUrl,
         room,
-        getToken() ?? '',
+        '',
         {
           onTrack: (stream) => {
             let el = elsRef.current.get(room);

@@ -1,23 +1,30 @@
+import { useEffect, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { MonitorCog } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
-import { clearToken } from '@mediaservo/client';
+import { logout } from '@mediaservo/client';
 import './Layout.css';
 
-/**
- * Thin-shell topbar (P3 slice ①): brand + identity + logout only. No sidebar —
- * the monitor realtime surface (stream tree + wall + timeline) lands in slice ②③.
- * The B-shell package replaces this shell once approved (PLAN §8 shell-migration batch).
- * Header structure mirrors admin (.header .version / .logout-btn) so the shared
- * login helper's identity assertion works unchanged.
- */
+/** Thin-shell topbar: brand + identity + logout. Cookie session (no browser token). */
 export default function Layout() {
-  const { role, username, token } = useAuth();
+  const { role, username, authenticated } = useAuth();
+  const [version, setVersion] = useState<string>('');
   const navigate = useNavigate();
-  const handleLogout = () => {
-    clearToken();
-    navigate('/login');
+
+  useEffect(() => {
+    let alive = true;
+    fetch('/health', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h: { version?: string } | null) => { if (alive && h?.version) setVersion(h.version); })
+      .catch(() => { /* version stays hidden when unavailable */ });
+    return () => { alive = false; };
+  }, []);
+
+  const handleLogout = async () => {
+    const result = await logout();
+    if (result === 'local') navigate('/login');
   };
+
   return (
     <div className="monitor-shell">
       <header className="header">
@@ -27,10 +34,10 @@ export default function Layout() {
         </span>
         <div className="header-right">
           <span className="version">
-            {username ? `${username}${role ? ` [${role}]` : ''} · ` : ''}v0.1.0
+            {username ? `${username}${role ? ` [${role}]` : ''}` : ''}{version ? ` · v${version}` : ''}
           </span>
-          {token && (
-            <button className="logout-btn" onClick={handleLogout}>Logout</button>
+          {authenticated && (
+            <button className="logout-btn" onClick={handleLogout}>Sign out</button>
           )}
         </div>
       </header>

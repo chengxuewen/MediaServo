@@ -6,8 +6,8 @@ import react from '@vitejs/plugin-react';
 // dev server AND the preview server need it — the O26 matrix runs against
 // preview, and login (/api) plus the signaling WS (/ws) are same-origin.
 const proxy = {
-  '/api': { target: 'http://127.0.0.1:9800', changeOrigin: true, ws: true },
-  '/ws': { target: 'ws://127.0.0.1:9800', ws: true, changeOrigin: true },
+  '/api': { target: 'http://127.0.0.1:9800', changeOrigin: false, ws: true },
+  '/ws': { target: 'ws://127.0.0.1:9800', ws: true, changeOrigin: false },
 };
 
 export default defineConfig({

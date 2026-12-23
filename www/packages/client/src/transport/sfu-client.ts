@@ -346,10 +346,9 @@ export class SfuConsumerClient {
     // fail-closed (accountless-client-auth T4; PIT-171-family hardcoded-value cleanup): no token = no connection;
     // the old 'mediaservo-dev' shared-PSK fallback is retired — browser-side auth = login credentials are the only path; the server's
     // T0 semantics (PSK reserved for host/link clients that truly hold a key) are aligned.
-    if (!this.token) {
-      throw new Error('sfu-terminal:no-token');
-    }
-    this.ws = new WebSocket(wsUrl, [this.token]);
+    // Browser sessions authenticate via the HttpOnly session cookie (no token in JS);
+    // SDK/CLI callers may still pass an explicit bearer token as the subprotocol.
+    this.ws = this.token ? new WebSocket(wsUrl, [this.token]) : new WebSocket(wsUrl);
 
     const authPromise = new Promise<void>((resolve, reject) => {
       this.ws!.onopen = () => {

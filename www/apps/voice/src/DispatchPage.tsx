@@ -3,7 +3,8 @@ import {
   FloorClient,
   SfuConsumerClient,
   login,
-  getToken,
+  hasSession,
+  refreshSession,
   type FloorServerEvent,
   type StreamMeta,
 } from '@mediaservo/client';
@@ -13,7 +14,6 @@ import { initialFloorUi, reduceFloorUi, talkPosture, type FloorUiState } from '.
  *  shows the floor panel (grants/queue/mode) and sends dispatcher commands
  *  (mode_set/mute_set) on the same consumer connection. */
 export function DispatchPage({ room, wsUrl }: { room: string; wsUrl: string }) {
-  const [token, setToken] = useState<string | null>(getToken());
   const [user, setUser] = useState('');
   const [pass, setPass] = useState('');
   const [phase, setPhase] = useState<'login' | 'connecting' | 'live'>('login');
@@ -26,19 +26,15 @@ export function DispatchPage({ room, wsUrl }: { room: string; wsUrl: string }) {
 
   useEffect(() => { stateRef.current = state; }, [state]);
   useEffect(() => () => { clientRef.current?.close(); }, []);
-  // reload path (O26 B3/B9): a stored token connects automatically
+  // reload path: an existing HttpOnly cookie session connects automatically
   useEffect(() => {
-    if (phase === 'login' && token && !user && !pass) void connect();
+    refreshSession().then((s) => { if (s) void connect(); }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
   }, []);
 
   const connect = async () => {
-    let t = token;
-    if (!t || !t.length) {
-      const res = await login(user, pass);
-      t = res.token;
-      localStorage.setItem('mediaservo_admin_token', t);
-      setToken(t);
+    if (!hasSession()) {
+      await login(user, pass);
     }
     setPhase('connecting');
     const floor = new FloorClient({
@@ -46,7 +42,7 @@ export function DispatchPage({ room, wsUrl }: { room: string; wsUrl: string }) {
       roomId: room,
       onEvent: (ev: FloorServerEvent) => setState((s) => reduceFloorUi(s, ev)),
     });
-    const client = new SfuConsumerClient(wsUrl, room, t, {
+    const client = new SfuConsumerClient(wsUrl, room, '', {
       onTrack: (stream, meta) => {
         const key = meta?.producerId ?? `unknown-${Math.random()}`;
         setStreams((m) => new Map(m).set(key, { stream, meta: meta ?? { producerId: key } }));

@@ -142,8 +142,6 @@ pub struct ServerConfig {
 pub struct AuthConfig {
     pub session_ttl_secs: u64,
     pub oidc_session_ttl_secs: u64,
-    /// Explicit migration window only: accept `?token=` on WS/REST with a warning.
-    pub legacy_query_token_compat: bool,
     /// Explicit dev allowance for plain HTTP outside loopback. Loopback is always dev-allowed.
     pub allow_insecure_http: bool,
     /// Trusted proxy CIDRs/IPs for X-Forwarded-* (empty = never trust).
@@ -161,7 +159,6 @@ impl Default for AuthConfig {
         Self {
             session_ttl_secs: 3600,
             oidc_session_ttl_secs: 900,
-            legacy_query_token_compat: false,
             allow_insecure_http: false,
             trusted_proxies: Vec::new(),
             allowed_origins: Vec::new(),

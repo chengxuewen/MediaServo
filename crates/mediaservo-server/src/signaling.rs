@@ -544,23 +544,12 @@ async fn ws_handler(
     let max_size = server.ws_max_message_size;
     let observe_only = uri.query().is_some_and(|q| q.split('&').any(|kv| kv == "observe=1"));
 
-    let query_token = query_param(&uri, "token");
     let mut jwt_token = jwt_header_token;
     let mut preauth: Option<WsPreauth> = None;
 
-    if let Some(tok) = query_token {
-        let compat = server.auth.as_ref().is_some_and(|a| a.legacy_query_token_compat);
-        if !compat {
-            tracing::warn!("WS rejected legacy ?token= query auth (compat flag off)");
-            return (axum::http::StatusCode::UNAUTHORIZED, "query token auth disabled").into_response();
-        }
-        tracing::warn!("WS accepted legacy ?token= query auth (migration compat enabled)");
-        jwt_token = Some(tok);
-    }
-
     if let Some(runtime) = &server.auth {
         let ticket = query_param(&uri, "ticket");
-        if !observe_only && (ticket.is_some() || preauth.is_none() && jwt_token.is_none()) {
+        if ticket.is_some() || preauth.is_none() && jwt_token.is_none() {
             if let Some(ticket) = ticket {
                 let jti = runtime.sessions.consume_ws_ticket(&ticket);
                 let Some(jti) = jti else {

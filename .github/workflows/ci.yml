@@ -70,6 +70,42 @@ jobs:
       - name: OIDC dev e2e (Keycloak compose profile oidc-dev)
         run: bash scripts/e2e-oidc-dev.sh
 
+  identity-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Device identity e2e (M2/M6 contract) + auth regression
+        run: |
+          bash scripts/e2e-device-enroll.sh
+          bash scripts/e2e-admin-auth.sh
+
+  admin-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: www/pnpm-lock.yaml
+      - name: Build server binary
+        run: cargo build -p mediaservo-server --no-default-features
+      - name: Install web workspace dependencies
+        working-directory: www
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright chromium
+        working-directory: www/apps/admin
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Admin + monitor UI gate (vitest/lint/build/Playwright/axe)
+        run: bash scripts/e2e-admin-ui.sh
+
   check:
     strategy:
       matrix:

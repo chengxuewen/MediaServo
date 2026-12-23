@@ -26,15 +26,29 @@ interface FloorRow {
   limits?: { media_grace_secs?: number; max_hold_secs?: number; max_peers?: number };
 }
 
-async function token(page: Page): Promise<string> {
-  const t = await page.evaluate(() => localStorage.getItem('mediaservo_admin_token'));
-  if (!t) throw new Error('no admin token in the live context — setup did not run');
-  return t;
+let cachedSdkToken: string | null = null;
+/** Harness-only SDK session for Playwright APIRequestContext setup calls (browser stays token-free). */
+async function token(request: APIRequestContext): Promise<string> {
+  if (cachedSdkToken) return cachedSdkToken;
+  for (let i = 0; i < 4; i++) {
+    const res = await request.post('/api/auth/login', {
+      data: { username: 'admin', password: 'admin123', client: 'sdk' },
+    });
+    if (res.ok()) {
+      const body = (await res.json()) as { token?: string };
+      if (body.token) {
+        cachedSdkToken = body.token;
+        return body.token;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+  throw new Error('no SDK admin token available for harness API setup');
 }
 
 async function floor(request: APIRequestContext, page: Page, room = ROOM): Promise<FloorRow> {
   const res = await request.get(`/api/admin/floor`, {
-    headers: { Authorization: `Bearer ${await token(page)}` },
+    headers: { Authorization: `Bearer ${await token(request)}` },
   });
   expect(res.ok()).toBeTruthy();
   const body = (await res.json()) as { rooms: FloorRow[] };
@@ -56,14 +70,14 @@ test.beforeEach(async ({ request, page }) => {
   await page.goto('/intercom');
   // Clean slate: grants and queue are server-held and outlive a page. force-release
   // returns 409 on an idle floor, which is exactly the "already clean" answer.
-  const auth = { Authorization: `Bearer ${await token(page)}` };
+  const auth = { Authorization: `Bearer ${await token(request)}` };
   for (const room of [ROOM, EMPTY_ROOM, 'talk-bravo', 'talk-tst']) {
     await request.post(`/api/admin/floor/${room}/force-release`, { headers: auth });
   }
 });
 
 test.afterEach(async ({ request, page }) => {
-  const auth = { Authorization: `Bearer ${await token(page)}` };
+  const auth = { Authorization: `Bearer ${await token(request)}` };
   for (const room of [ROOM, EMPTY_ROOM, 'talk-bravo', 'talk-tst']) {
     await request.post(`/api/admin/floor/${room}/force-release`, { headers: auth });
   }
@@ -241,7 +255,7 @@ async function setMode(
   room = ROOM,
 ): Promise<void> {
   const res = await request.post(`/api/admin/floor/${room}/mode`, {
-    headers: { Authorization: `Bearer ${await token(page)}` },
+    headers: { Authorization: `Bearer ${await token(request)}` },
     data: { mode },
   });
   expect(res.ok(), `mode ${mode} should be accepted`).toBeTruthy();
@@ -261,9 +275,7 @@ async function joinAs(page: Page, room = ROOM): Promise<void> {
     .poll(
       async () =>
         page.evaluate(async (r) => {
-          const res = await fetch('/api/admin/floor', {
-            headers: { Authorization: `Bearer ${localStorage.getItem('mediaservo_admin_token')}` },
-          });
+          const res = await fetch('/api/admin/floor', { credentials: 'same-origin' });
           const body = (await res.json()) as { rooms: Array<{ room_id: string; roster_count: number }> };
           return (body.rooms.find((x) => x.room_id === r) || { roster_count: 0 }).roster_count;
         }, room),
@@ -350,7 +362,7 @@ test('M7 a muted peer is refused the floor', async ({ page, request, browser }) 
     await expect
       .poll(async () => {
         const res = await request.get('/api/admin/floor', {
-          headers: { Authorization: `Bearer ${await token(page)}` },
+          headers: { Authorization: `Bearer ${await token(request)}` },
         });
         const body = (await res.json()) as { rooms: Array<{ room_id: string; muted: string[] }> };
         return (body.rooms.find((r) => r.room_id === ROOM)?.muted ?? []).length;
@@ -512,7 +524,7 @@ test('M14 the group priority policy toggles and is persisted by the server', asy
 }) => {
   const policy = async (): Promise<boolean | undefined> => {
     const res = await request.get('/api/admin/floor', {
-      headers: { Authorization: `Bearer ${await token(page)}` },
+      headers: { Authorization: `Bearer ${await token(request)}` },
     });
     const body = (await res.json()) as { rooms: Array<{ room_id: string; priority_policy?: boolean }> };
     return body.rooms.find((r) => r.room_id === ROOM)?.priority_policy;

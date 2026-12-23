@@ -1,7 +1,7 @@
 // ── admin REST surface (consumer of the /api/admin prefix) ──
-// P0/D270-R1: the auth/JWT pure surface and wire types were extracted to @mediaservo/client (single source),
-// this file re-exports them so existing consumer import paths stay unchanged; request()/REST functions stay admin-only here.
-import { getToken, isTokenExpired, clearToken } from '@mediaservo/client';
+// Auth: Cookie session + in-memory CSRF (apiFetch from @mediaservo/client); no
+// browser token storage. Types/auth helpers are re-exported from the single source.
+import { apiFetch, clearSession, getSession } from '@mediaservo/client';
 import type {
   DeviceListResponse,
   StatsResponse,
@@ -9,7 +9,6 @@ import type {
   SfuStats,
   VehicleStatusResponse,
   AdminDeviceListResponse,
-  AdminDeviceSecret,
   AdminDeviceRevoked,
   PendingDeviceListResponse,
   PendingDeviceApproved,
@@ -18,35 +17,77 @@ import type {
   AdminAccountUpdated,
   AdminAccountDeleted,
   FloorSnapshot,
+  AuditListResponse,
 } from '@mediaservo/client';
 
 export * from '@mediaservo/client';
+export type { AuditEventEntry, AuditListResponse } from '@mediaservo/client';
 
 const BASE = '/api/admin';
 
-function headers(): Record<string, string> {
-  const token = getToken();
-  return token ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
+export class ApiError extends Error {
+  status: number;
+  retryAfter?: number;
+  constructor(message: string, status: number, retryAfter?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+function statusMessage(status: number): string {
+  if (status === 401) return 'Authentication required — please sign in';
+  if (status === 403) return 'You do not have permission to perform this action';
+  if (status === 404) return 'Not found';
+  if (status === 409) return 'Conflict — the request could not be completed';
+  if (status === 429) return 'Too many requests — try again later';
+  if (status === 503) return 'Service unavailable — try again later';
+  return `Request failed (${status})`;
+}
+
+function redirectToLogin() {
+  clearSession();
+  const base = window.location.pathname.startsWith('/admin') ? '/admin' : '';
+  const returnTo = encodeURIComponent(window.location.pathname + window.location.search);
+  window.location.href = `${base}/login?returnTo=${returnTo}`;
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+  let bodyError: string | null = null;
+  try {
+    const j = (await res.json()) as { error?: string };
+    if (j?.error) bodyError = j.error;
+  } catch {
+    /* non-JSON body */
+  }
+  const retryRaw = res.headers.get('retry-after');
+  const retryAfter = retryRaw && Number.isFinite(Number(retryRaw)) ? Number(retryRaw) : undefined;
+  // Backend detail is shown for 4xx business errors; 429/503 use the locked copy.
+  const message = res.status === 429 || res.status === 503 || res.status === 401
+    ? statusMessage(res.status)
+    : (res.status === 403 ? (bodyError ?? statusMessage(res.status)) : (bodyError ?? statusMessage(res.status)));
+  return new ApiError(message, res.status, retryAfter);
 }
 
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, { ...opts, headers: { ...headers(), ...opts?.headers } });
-  if (res.status === 401) {
-    // 401 self-heal: only clear the login state for invalid/expired tokens (valid-but-denied e.g. operator keeps the error state — roles-operator.spec)
-    const token = getToken();
-    if (!token || isTokenExpired(token)) {
-      clearToken();
-      const base = window.location.pathname.startsWith('/admin') ? '/admin' : '';
-      window.location.href = `${base}/login`;
-    }
-    throw new Error('Authentication required — please sign in');
+  const headers = new Headers(opts?.headers ?? {});
+  if (opts?.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
   }
-      // non-2xx: backend error body is {error} — throw the message so callers can see the error branch (C15)
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(body?.error ?? `Request failed (${res.status})`);
-      }
-  return res.json();
+  const res = await apiFetch(`${BASE}${path}`, { ...opts, headers });
+  if (res.status === 401) {
+    // A 401 from the role gate (viewer/operator on admin REST) must not log the
+    // user out; only an invalid/expired admin session self-heals to /login.
+    const sess = getSession();
+    if (!sess || sess.role === 'admin' || sess.role === 'dispatcher') {
+      redirectToLogin();
+    }
+    throw await toApiError(res);
+  }
+  if (!res.ok) throw await toApiError(res);
+  if (res.status === 204) return undefined as T;
+  return res.json() as Promise<T>;
 }
 
 // API functions
@@ -118,31 +159,20 @@ export async function retainEvidence(
   roomId: string,
   label = '',
 ): Promise<{ item: EvidenceItemEntry }> {
-  const token = getToken();
-  const res = await fetch(
+  const res = await apiFetch(
     `${BASE}/evidence?room_id=${encodeURIComponent(roomId)}&label=${encodeURIComponent(label)}`,
     {
       method: 'POST',
-      headers: token
-        ? { Authorization: `Bearer ${token}`, 'Content-Type': 'audio/webm' }
-        : { 'Content-Type': 'audio/webm' },
+      headers: { 'Content-Type': 'audio/webm' },
       body: blob,
     },
   );
   if (res.status === 401) {
-    clearToken();
-    throw new Error('Authentication required');
+    const sess = getSession();
+    if (!sess || sess.role === 'admin' || sess.role === 'dispatcher') redirectToLogin();
+    throw await toApiError(res);
   }
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const j = (await res.json()) as { error?: string };
-      if (j?.error) msg = j.error;
-    } catch {
-      /* keep status text */
-    }
-    throw new Error(msg);
-  }
+  if (!res.ok) throw await toApiError(res);
   return res.json();
 }
 
@@ -156,11 +186,8 @@ export async function listEvidence(): Promise<{
 }
 
 export async function fetchEvidenceBlob(id: string): Promise<Blob> {
-  const token = getToken();
-  const res = await fetch(`${BASE}/evidence/${encodeURIComponent(id)}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await apiFetch(`${BASE}/evidence/${encodeURIComponent(id)}`);
+  if (!res.ok) throw await toApiError(res);
   return res.blob();
 }
 
@@ -227,42 +254,54 @@ export async function getVehicleStatus(): Promise<VehicleStatusResponse> {
   return request('/status');
 }
 
-// ── Security audit ring (SB-5; GET = admin + dispatcher) ──────────────────
-// Wire shape: tagged `kind` (snake_case) + per-variant fields + ts (unix secs).
-// Core-in-memory ring (cap 256, not persisted) — consumers filter by kind/ts.
-export interface AuditEventEntry {
-  kind: string;
-  ts: number;
-  [field: string]: unknown;
+// ── Security audit (persistent source when configured, else in-memory ring) ──
+export async function getAuditEvents(params?: {
+  limit?: number;
+  offset?: number;
+  kind?: string;
+}): Promise<AuditListResponse> {
+  const q = new URLSearchParams();
+  if (params?.limit != null) q.set('limit', String(params.limit));
+  if (params?.offset != null) q.set('offset', String(params.offset));
+  if (params?.kind) q.set('kind', params.kind);
+  const qs = q.toString();
+  return request(`/audit${qs ? `?${qs}` : ''}`);
 }
 
-export interface AuditListResponse {
-  events: AuditEventEntry[];
-  count: number;
-  source: string;
-  retention: string;
-}
-
-export async function getAuditEvents(): Promise<AuditListResponse> {
-  return request('/audit');
-}
 // ── Device management (AdminState) ──────────────────────────────────────
 export async function getAdminDevices(): Promise<AdminDeviceListResponse> {
   return request('/devices');
 }
 
-export async function registerDevice(deviceId: string, secret?: string): Promise<AdminDeviceSecret> {
-  const body: { device_id: string; secret?: string } = { device_id: deviceId };
-  if (secret && secret.trim()) body.secret = secret.trim();
-  return request('/devices', { method: 'POST', body: JSON.stringify(body) });
+export async function patchDevice(
+  deviceId: string,
+  patch: { name?: string | null; note?: string | null; labels?: Record<string, string> },
+): Promise<{ updated: string }> {
+  return request(`/devices/${encodeURIComponent(deviceId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
 }
 
 export async function revokeDevice(deviceId: string): Promise<AdminDeviceRevoked> {
   return request(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
 }
 
-export async function resetDeviceSecret(deviceId: string): Promise<AdminDeviceSecret> {
-  return request(`/devices/${encodeURIComponent(deviceId)}/reset-secret`, { method: 'POST' });
+export async function restoreDevice(deviceId: string): Promise<{ restored: string }> {
+  return request(`/devices/${encodeURIComponent(deviceId)}/restore`, { method: 'POST' });
+}
+
+export interface ResetDeviceKeyResponse {
+  device_id: string;
+  status: string;
+  enroll_token: string | null;
+  prefix: string | null;
+  expires_at: number | null;
+  note: string;
+}
+
+export async function resetDeviceKey(deviceId: string): Promise<ResetDeviceKeyResponse> {
+  return request(`/devices/${encodeURIComponent(deviceId)}/reset-key`, { method: 'POST' });
 }
 
 // ── Pending approval queue (device-enroll manual mode) ─────────────────
@@ -271,9 +310,54 @@ export async function getPendingDevices(): Promise<PendingDeviceListResponse> {
 }
 
 export async function approvePendingDevice(deviceId: string, name?: string): Promise<PendingDeviceApproved> {
-  const body: { device_id: string; name?: string } = { device_id: deviceId };
+  const body: { name?: string } = {};
   if (name && name.trim()) body.name = name.trim();
-  return request('/devices/approve', { method: 'POST', body: JSON.stringify(body) });
+  return request(`/devices/${encodeURIComponent(deviceId)}/approve`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+// ── Enrollment tokens (E1 / F8/F17) ────────────────────────────────────
+export type EnrollmentTokenStatus = 'unused' | 'used' | 'revoked' | 'expired';
+
+export interface EnrollmentTokenView {
+  prefix: string;
+  created_at: number;
+  expires_at: number;
+  bound_device_id: string | null;
+  status: EnrollmentTokenStatus;
+  used_at: number | null;
+  used_by_device_id: string | null;
+  label: string | null;
+}
+
+export interface IssuedEnrollmentToken {
+  prefix: string;
+  token: string;
+  expires_at: number;
+  bound_device_id: string | null;
+}
+
+export interface IssueEnrollmentResponse {
+  tokens: IssuedEnrollmentToken[];
+  csv: string;
+  count: number;
+  note: string;
+}
+
+export async function listEnrollmentTokens(): Promise<{ tokens: EnrollmentTokenView[]; count: number }> {
+  return request('/enrollment-tokens');
+}
+
+export async function issueEnrollmentTokens(body: {
+  count?: number;
+  ttl_secs?: number;
+  bound_device_id?: string;
+  label?: string;
+}): Promise<IssueEnrollmentResponse> {
+  return request('/enrollment-tokens', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function revokeEnrollmentToken(prefix: string): Promise<{ revoked: string }> {
+  return request(`/enrollment-tokens/${encodeURIComponent(prefix)}`, { method: 'DELETE' });
 }
 
 // ── Account management (AdminState) ─────────────────────────────────────
@@ -291,6 +375,26 @@ export async function updateAccount(username: string, patch: { role?: string; ve
 
 export async function deleteAccount(username: string): Promise<AdminAccountDeleted> {
   return request(`/accounts/${encodeURIComponent(username)}`, { method: 'DELETE' });
+}
+
+export interface AccountSessionView {
+  jti: string;
+  created_at: number;
+  expires_at: number;
+  oidc: boolean;
+  peers: number;
+}
+
+export async function getAccountSessions(username: string): Promise<{ sessions: AccountSessionView[]; count: number }> {
+  return request(`/accounts/${encodeURIComponent(username)}/sessions`);
+}
+
+export async function revokeAccountSession(username: string, jti: string): Promise<{ revoked: string }> {
+  return request(`/accounts/${encodeURIComponent(username)}/sessions/${encodeURIComponent(jti)}`, { method: 'DELETE' });
+}
+
+export async function revokeAllAccountSessions(username: string): Promise<{ revoked: number }> {
+  return request(`/accounts/${encodeURIComponent(username)}/sessions`, { method: 'DELETE' });
 }
 
 // ── API Keys management (accountless-client-auth T1; wire types stay admin-only here) ──
@@ -317,12 +421,42 @@ export async function revokeApiKey(keyId: string): Promise<AdminApiKeyRevoked> {
   return request(`/apikeys/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
 }
 
+// ── Read-only settings summary (no secrets) ──────────────────────────────
+export interface AdminConfigSummary {
+  listen_host: string;
+  listen_port: number;
+  rate_limit: number;
+  room_capacity: number;
+  consumer_limit_per_stream: number;
+  session_ttl_secs?: number;
+  oidc_session_ttl_secs?: number;
+  auth_mode?: string;
+  provider_id?: string | null;
+  tls_enabled?: boolean;
+  allow_insecure_http?: boolean;
+}
+
+export async function getConfigSummary(): Promise<AdminConfigSummary> {
+  return request('/config');
+}
+
+export interface HealthResponse {
+  overall: unknown;
+  components: unknown[];
+  uptime_seconds: number;
+  version?: string;
+}
+
+export async function getHealth(): Promise<HealthResponse> {
+  const res = await fetch('/health', { credentials: 'same-origin' });
+  if (!res.ok) throw new ApiError(`Health check failed (${res.status})`, res.status);
+  return res.json() as Promise<HealthResponse>;
+}
+
+/** Admin events WebSocket; browser cookie auth (no token in URL). */
 export function connectEvents(): WebSocket {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const token = getToken();
-  const url = `${protocol}//${window.location.host}/api/admin/events`;
-  // ponytail: pass token via query param for WS (no custom headers in browser WebSocket)
-  return new WebSocket(token ? `${url}?token=${encodeURIComponent(token)}` : url);
+  return new WebSocket(`${protocol}//${window.location.host}/api/admin/events`);
 }
 
 // ── Server diagnostics / Bundles (Phase S S8) ──

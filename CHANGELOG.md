@@ -6,7 +6,7 @@ teams); for development process details, consult git log directly. Newest versio
 ## Unreleased
 
 ### Breaking
-- [server] [host] [client] [bindings] PSK/shared-secret auth is retired (0.2.0):
+- [server] [host] [sdk-client] [sdk-field] PSK/shared-secret auth is retired (0.2.0):
   first WS frame must be a credentialled `RoomJoin`; legacy PSK/old secret
   clients get error **4014** and disconnect; `MEDIASERVO_PSK`, `/api/admin/psk`,
   `SimplePskAuth`/`PskAuthenticator`, `--psk`, `list_rooms_psk` and binding PSK
@@ -19,6 +19,21 @@ teams); for development process details, consult git log directly. Newest versio
   Origin/Fetch-Metadata; local `?token=` is off by default.
 
 ### Added
+- [server] [sdk-client] [deploy] **M6 Web UI BFF session + admin/monitor migration**:
+  browser login/OIDC/break-glass issue HttpOnly session cookies with in-memory CSRF
+  (`X-CSRF-Token` + Origin), no localStorage JWT and no `?token=`; WebSocket auth uses
+  same-origin cookie + Origin (admin events, signaling, SFU) or `/api/auth/ws-ticket`.
+  `/login` three-mode UI, Access tabs (Keys / Provider & SSO / Break-glass), Audit page
+  (persistent source pagination/filter), Accounts (fixed 4-role capability matrix,
+  searchable device scope, sessions/revoke, disconnect warning), Devices (unified list,
+  pending queue, 3-section drawer, enroll tokens single/batch + one-time CSV + revoke,
+  reset-key/restore with F6 disconnect wording, no PSK/provided-secret form), read-only
+  Settings (version from `/health`), Administration collapsible nav + mobile drawer.
+  `/health` exposes `version`; legacy `?token=` query auth and M3 device route aliases
+  (`reset-secret`, legacy `/devices/approve`) removed; CORS accepts same-origin requests.
+  `scripts/e2e-admin-ui.sh` + CI jobs `admin-ui`/`identity-e2e` run client vitest,
+  lint/build, real-browser Playwright + axe against a real server.
+
 - [host] [server] **local-mcap live Foxglove MCP tools**: `list_live_channels` and
   `read_live` read bounded live data from allowlisted loopback Foxglove bridge
   endpoints (`MEDIASERVO_FOXGLOVE_LIVE_ENDPOINTS=name=ws://127.0.0.1:<port>`),

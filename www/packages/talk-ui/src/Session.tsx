@@ -10,7 +10,6 @@ import {
   ReplayBuffer,
   SfuConsumerClient,
   SfuMicProducer,
-  getToken,
   mixStreams,
   type FloorServerEvent,
 } from '@mediaservo/client';
@@ -207,9 +206,8 @@ export function ChannelSession({
   // pauses the track unless this peer holds the floor; floor frames ride the
   // producer ws, the consumer ws delegates to the same FloorClient).
   useEffect(() => {
-    const token = getToken() ?? '';
     let disposed = false;
-    const mic = new SfuMicProducer(wsUrl, roomId, token);
+    const mic = new SfuMicProducer(wsUrl, roomId, '');
     micRef.current = mic;
     // The floor identity is THIS connection (it sends floor_request). Capture it
     // as soon as room_joined delivers it: waiting for produce to resolve missed
@@ -335,7 +333,7 @@ export function ChannelSession({
     const consumer = new SfuConsumerClient(
       wsUrl,
       roomId,
-      token,
+      '',
       {
       onTrack: (stream, meta) => {
         mixRef.current?.add(stream);

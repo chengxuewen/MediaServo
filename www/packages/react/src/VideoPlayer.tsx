@@ -25,7 +25,7 @@ const TileIcon = ({ d }: { d: string }) => (
 export interface VideoPlayerProps {
   roomId: string;
   serverUrl: string;
-  token: string;
+  token?: string;
   /** producer-label (§12-1 device room + stream label): pass stream_id → only consume the producer with that label.
    *  Unset = legacy behavior (derived-room mode). */
   streamLabel?: string;
@@ -67,7 +67,7 @@ const STATUS_COLORS: Record<ConnectionStatus, string> = {
   error: '#e74c3c',
 };
 
-export default function VideoPlayer({ roomId, serverUrl, token, streamLabel, onClose, variant = 'modal', onExpand, nvr = false, onZoom, onRemove, onSpan, spanned = false, zoomed = false, driftMs = null, simulated = false, degraded = false, idleText }: VideoPlayerProps) {
+export default function VideoPlayer({ roomId, serverUrl, token = '', streamLabel, onClose, variant = 'modal', onExpand, nvr = false, onZoom, onRemove, onSpan, spanned = false, zoomed = false, driftMs = null, simulated = false, degraded = false, idleText }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const clientRef = useRef<SfuConsumerClient | null>(null);
   const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -157,7 +157,7 @@ export default function VideoPlayer({ roomId, serverUrl, token, streamLabel, onC
     clientOpts.probeFocused = zoomed || variant === 'modal';
     if (probeCapture) clientOpts.onCaptureTime = (ms) => console.info('[captureTime]', ms);
     if (probeCapture) console.info('[captureProbe] enabled');
-    const client = new SfuConsumerClient(serverUrl, roomId, token, {
+    const client = new SfuConsumerClient(serverUrl, roomId, token ?? '', {
       onTrack: (stream) => {
         logT('onTrack received stream');
         if (videoRef.current) {

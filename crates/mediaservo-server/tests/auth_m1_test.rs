@@ -452,3 +452,165 @@ async fn password_policy_and_last_admin_api_protection() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn m6_sessions_endpoints_and_self_role_change_rejection() {
+    let state = make_state().await;
+    let login_app = login_router(state.clone());
+    let admin_app = admin_router(state.clone());
+
+    // SDK login for root (Bearer) to call admin APIs.
+    let resp = login_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"username":"root","password":"long-enough-password","client":"sdk"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let root_token = json_body(resp).await["token"].as_str().unwrap().to_string();
+
+    // Create a second admin; self role change is still rejected.
+    let resp = admin_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/accounts")
+                .header("authorization", format!("Bearer {root_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"username":"second","password":"long-enough-password","role":"admin","vehicles":[]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = admin_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/admin/accounts/root")
+                .header("authorization", format!("Bearer {root_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"role":"viewer"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "self role change must be rejected");
+
+    // Create alice, log her in (SDK bearer => a real local session record), list sessions, revoke one.
+    let resp = admin_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/accounts")
+                .header("authorization", format!("Bearer {root_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"username":"alice","password":"long-enough-password","role":"viewer","vehicles":[]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = login_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"username":"alice","password":"long-enough-password","client":"sdk"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let alice_token = json_body(resp).await["token"].as_str().unwrap().to_string();
+
+    let resp = admin_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/accounts/alice/sessions")
+                .header("authorization", format!("Bearer {root_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let list = json_body(resp).await;
+    assert_eq!(list["count"], 1, "{list}");
+    let jti = list["sessions"][0]["jti"].as_str().unwrap().to_string();
+
+    let resp = admin_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/admin/accounts/alice/sessions/{jti}"))
+                .header("authorization", format!("Bearer {root_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Revoked session token no longer authenticates.
+    let resp = login_app
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/session")
+                .header("authorization", format!("Bearer {alice_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Unknown account sessions list -> 404.
+    let resp = admin_app
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/accounts/nobody/sessions")
+                .header("authorization", format!("Bearer {root_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn m6_health_exposes_version() {
+    let state = make_state().await;
+    let app = mediaservo_server::monitor::monitor_router(state.signaling.clone());
+    let resp = app
+        .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let v = body["version"].as_str().unwrap_or("");
+    assert!(!v.is_empty(), "health must expose version: {body}");
+}
+

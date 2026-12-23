@@ -1,13 +1,7 @@
-// W6 (admin-prototype-restyle, B1 approved real-data face): Accounts in the
-// prototype language — head + search + kit Table (Username/Role/Device scope/
-// actions) + create/edit modals + kit Confirm. The AccessBase provider layer
-// (delegated/degraded/break-glass) is deferred per adjudication 1 and NOT
-// implemented here. Capability index is an honest read-only map: real faces
-// link, absent faces say so (audit page pending B6; SSO/LDAP not in build).
-// Scope semantics fixed to server truth (roles.rs can_pull): viewer/operator
-// empty allowlist = NO devices (the old "empty = all" hint was wrong).
-import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+// M6 / UI-2 (A): fixed 4-role account editor with capability summary and
+// searchable device multi-select. Roles/capabilities come from the single
+// @mediaservo/client ROLE_CAPABILITIES source (mirrors server roles.rs).
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Combobox,
@@ -22,16 +16,26 @@ import {
   THead,
   TR,
 } from '@mediaservo/react';
-import { getAdminAccounts, createAccount, updateAccount, deleteAccount, getUsername } from '../api/client';
-import type { AdminAccount, AccountRole } from '../api/client';
+import {
+  ROLE_CAPABILITIES,
+  getAdminAccounts,
+  getAdminDevices,
+  getAccountSessions,
+  revokeAccountSession,
+  revokeAllAccountSessions,
+  createAccount,
+  updateAccount,
+  deleteAccount,
+  getUsername,
+  type AccountSessionView,
+  type AccountRole,
+  type AdminAccount,
+  type AdminDevice,
+} from '../api/client';
 import { Plus } from 'lucide-react';
+import { DeviceScopePicker, RoleCapabilityPanel } from '../components/RoleScope';
 
-const ROLES: AccountRole[] = ['viewer', 'operator', 'admin', 'dispatcher'];
-const ROLE_OPTIONS = ROLES.map((r) => ({ value: r, label: r }));
-
-function parseVehicles(input: string): string[] {
-  return input.split(',').map((v) => v.trim()).filter((v) => v.length > 0);
-}
+const ROLE_OPTIONS = ROLE_CAPABILITIES.map((r) => ({ value: r.role, label: r.role }));
 
 const chipStyle = {
   display: 'inline-block',
@@ -44,47 +48,42 @@ const chipStyle = {
 
 const monoStyle = { fontFamily: 'var(--ms-font-family-mono)' } as const;
 
-const SCOPE_HINT = 'Comma-separated device IDs. viewer/operator: empty = no devices; admin/dispatcher: any device.';
-
-// Honest capability index (B1): where each capability actually lives today.
-const CAP_INDEX: { cap: string; where: string; tab?: string }[] = [
-  { cap: 'Accounts', where: 'this page' },
-  { cap: 'Roles & device scope', where: 'this page (role + allowlist)' },
-  { cap: 'Authentication', where: 'server login; no separate page' },
-  { cap: 'Device credentials', where: 'Devices + Keys', tab: 'devices' },
-  { cap: 'Authorization policies', where: 'server role middleware; no page' },
-  { cap: 'Security audit', where: 'API live; page pending board B6' },
-  { cap: 'SSO / MFA', where: 'not in this build' },
-  { cap: 'LDAP / AD federation', where: 'not in this build' },
-];
+type SessionsTarget = { username: string } | null;
 
 export default function Accounts() {
-  const navigate = useNavigate();
   const [accounts, setAccounts] = useState<AdminAccount[]>([]);
+  const [knownDevices, setKnownDevices] = useState<AdminDevice[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [query, setQuery] = useState('');
   const currentUsername = getUsername();
 
-  // create-account modal
+  // create modal
   const [createOpen, setCreateOpen] = useState(false);
   const [createUsername, setCreateUsername] = useState('');
   const [createPassword, setCreatePassword] = useState('');
   const [createRole, setCreateRole] = useState<AccountRole>('viewer');
-  const [createVehicles, setCreateVehicles] = useState('');
+  const [createVehicles, setCreateVehicles] = useState<string[]>([]);
   const [createError, setCreateError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // edit-account modal
+  // edit modal + confirm
   const [editing, setEditing] = useState<AdminAccount | null>(null);
   const [editRole, setEditRole] = useState<AccountRole>('viewer');
-  const [editVehicles, setEditVehicles] = useState('');
+  const [editVehicles, setEditVehicles] = useState<string[]>([]);
   const [editPassword, setEditPassword] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
+  const [confirmSave, setConfirmSave] = useState(false);
 
-  // delete confirm (kit Confirm replaces window.confirm)
+  // delete confirm
   const [deleting, setDeleting] = useState<AdminAccount | null>(null);
+
+  // sessions modal
+  const [sessionsFor, setSessionsFor] = useState<SessionsTarget>(null);
+  const [sessions, setSessions] = useState<AccountSessionView[]>([]);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
 
   const fetchAccounts = useCallback(async () => {
     try {
@@ -99,13 +98,18 @@ export default function Accounts() {
   }, []);
 
   useEffect(() => { fetchAccounts(); }, [fetchAccounts]);
+  useEffect(() => {
+    getAdminDevices().then((d) => setKnownDevices(d.devices)).catch(() => { /* picker falls back to manual entry */ });
+  }, []);
+
+  const adminCount = useMemo(() => accounts.filter((a) => a.role === 'admin').length, [accounts]);
 
   const openCreate = () => {
     setCreateOpen(true);
     setCreateUsername('');
     setCreatePassword('');
     setCreateRole('viewer');
-    setCreateVehicles('');
+    setCreateVehicles([]);
     setCreateError(null);
   };
 
@@ -116,7 +120,7 @@ export default function Accounts() {
     setSaving(true);
     setCreateError(null);
     try {
-      const resp = await createAccount(username, createPassword, createRole, parseVehicles(createVehicles));
+      const resp = await createAccount(username, createPassword, createRole, createRole === 'admin' || createRole === 'dispatcher' ? [] : createVehicles);
       setCreateOpen(false);
       setActionMsg({ type: 'success', text: `Account ${resp.created} created` });
       fetchAccounts();
@@ -130,10 +134,20 @@ export default function Accounts() {
   const openEdit = (acc: AdminAccount) => {
     setEditing(acc);
     setEditRole(acc.role as AccountRole);
-    setEditVehicles(acc.vehicles.join(', '));
+    setEditVehicles(acc.vehicles);
     setEditPassword('');
     setEditError(null);
+    setConfirmSave(false);
   };
+
+  const editChanges = useMemo(() => {
+    if (!editing) return [] as string[];
+    const changes: string[] = [];
+    if (editRole !== editing.role) changes.push(`role ${editing.role} → ${editRole}`);
+    if (JSON.stringify([...editVehicles].sort()) !== JSON.stringify([...editing.vehicles].sort())) changes.push('device scope');
+    if (editPassword.trim()) changes.push('password reset');
+    return changes;
+  }, [editing, editRole, editVehicles, editPassword]);
 
   const handleUpdate = async () => {
     if (!editing || saving) return;
@@ -142,15 +156,17 @@ export default function Accounts() {
     try {
       const patch: { role?: string; vehicles?: string[]; new_password?: string } = {
         role: editRole,
-        vehicles: parseVehicles(editVehicles),
+        vehicles: editRole === 'admin' || editRole === 'dispatcher' ? [] : editVehicles,
       };
       if (editPassword.trim()) patch.new_password = editPassword;
       const resp = await updateAccount(editing.username, patch);
       setEditing(null);
+      setConfirmSave(false);
       setActionMsg({ type: 'success', text: `Account ${resp.updated} updated` });
       fetchAccounts();
     } catch (e) {
       setEditError(e instanceof Error ? e.message : 'Update failed');
+      setConfirmSave(false);
     } finally {
       setSaving(false);
     }
@@ -167,6 +183,46 @@ export default function Accounts() {
     } catch (e) {
       setActionMsg({ type: 'error', text: e instanceof Error ? e.message : 'Delete failed' });
       setDeleting(null);
+    }
+  };
+
+  const loadSessions = useCallback(async (username: string) => {
+    setSessionsLoading(true);
+    setSessionsError(null);
+    try {
+      const data = await getAccountSessions(username);
+      setSessions(data.sessions);
+    } catch (e) {
+      setSessionsError(e instanceof Error ? e.message : 'Failed to load sessions');
+      setSessions([]);
+    } finally {
+      setSessionsLoading(false);
+    }
+  }, []);
+
+  const openSessions = (username: string) => {
+    setSessionsFor({ username });
+    setSessions([]);
+    loadSessions(username);
+  };
+
+  const revokeSession = async (jti: string) => {
+    if (!sessionsFor) return;
+    try {
+      await revokeAccountSession(sessionsFor.username, jti);
+      await loadSessions(sessionsFor.username);
+    } catch (e) {
+      setSessionsError(e instanceof Error ? e.message : 'Revoke failed');
+    }
+  };
+
+  const revokeAll = async () => {
+    if (!sessionsFor) return;
+    try {
+      await revokeAllAccountSessions(sessionsFor.username);
+      await loadSessions(sessionsFor.username);
+    } catch (e) {
+      setSessionsError(e instanceof Error ? e.message : 'Revoke failed');
     }
   };
 
@@ -188,7 +244,7 @@ export default function Accounts() {
         <Button variant="primary" onClick={openCreate}><Plus size={12} /> New account</Button>
       </div>
       <p role="note" style={{ color: 'var(--ms-color-text-muted)', fontSize: 'var(--ms-font-size-sm)', margin: 'var(--ms-space-2) 0 var(--ms-space-3)' }}>
-        Account management · roles & device scope
+        Account management · fixed 4 roles, device scope, password reset and active sessions. Role/scope/password changes disconnect active sessions immediately.
       </p>
 
       {actionMsg && (
@@ -219,47 +275,42 @@ export default function Accounts() {
             </TR>
           </THead>
           <TBody>
-            {rows.map((acc) => (
-              <TR key={acc.username}>
-                <TD><b style={monoStyle}>{acc.username}</b></TD>
-                <TD><span style={chipStyle}>{acc.role}</span></TD>
-                <TD>
-                  {acc.role === 'admin' || acc.role === 'dispatcher' ? (
-                    <span style={{ color: 'var(--ms-color-text-tertiary)' }}>— (all devices)</span>
-                  ) : acc.vehicles.length > 0 ? (
-                    <span style={{ display: 'flex', gap: 'var(--ms-space-1)', flexWrap: 'wrap' }}>
-                      {/* B4 scope cross-link: jump to the device in the Devices tab */}
-                      {acc.vehicles.map((v) => (
-                        <button
-                          key={v}
-                          style={{ ...chipStyle, background: 'none', cursor: 'pointer' }}
-                          title={`Open ${v} in Devices`}
-                          onClick={() => navigate('/admin', { state: { tab: 'devices', query: v } })}
-                        >
-                          {v}
-                        </button>
-                      ))}
+            {rows.map((acc) => {
+              const isSelf = acc.username === currentUsername;
+              const isLastAdmin = acc.role === 'admin' && adminCount <= 1;
+              return (
+                <TR key={acc.username}>
+                  <TD><b style={monoStyle}>{acc.username}</b></TD>
+                  <TD><span style={chipStyle}>{acc.role}</span></TD>
+                  <TD>
+                    {acc.role === 'admin' || acc.role === 'dispatcher' ? (
+                      <span style={{ color: 'var(--ms-color-text-tertiary)' }}>— (all devices)</span>
+                    ) : acc.vehicles.length > 0 ? (
+                      <span style={{ display: 'flex', gap: 'var(--ms-space-1)', flexWrap: 'wrap' }}>
+                        {acc.vehicles.map((v) => <span key={v} style={chipStyle}>{v}</span>)}
+                      </span>
+                    ) : (
+                      <span style={chipStyle}>no devices</span>
+                    )}
+                  </TD>
+                  <TD>
+                    <span style={{ display: 'flex', gap: 'var(--ms-space-2)', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                      <Button size="sm" onClick={() => openSessions(acc.username)}>Sessions</Button>
+                      <Button size="sm" onClick={() => openEdit(acc)}>Edit</Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={isSelf || isLastAdmin}
+                        disabledReason={isSelf ? 'Cannot delete the account you are logged in as' : 'Cannot delete the last admin'}
+                        onClick={() => setDeleting(acc)}
+                      >
+                        Delete
+                      </Button>
                     </span>
-                  ) : (
-                    <span style={chipStyle}>no devices</span>
-                  )}
-                </TD>
-                <TD>
-                  <span style={{ display: 'flex', gap: 'var(--ms-space-2)', justifyContent: 'flex-end' }}>
-                    <Button size="sm" onClick={() => openEdit(acc)}>Edit</Button>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      disabled={acc.username === currentUsername}
-                      disabledReason="Cannot delete the account you are logged in as"
-                      onClick={() => setDeleting(acc)}
-                    >
-                      Delete
-                    </Button>
-                  </span>
-                </TD>
-              </TR>
-            ))}
+                  </TD>
+                </TR>
+              );
+            })}
             {rows.length === 0 && (
               <TR>
                 <TD colSpan={4}>
@@ -271,42 +322,11 @@ export default function Accounts() {
         </Table>
       )}
 
-      <h2 style={{ fontSize: 'var(--ms-font-size-sm)', fontWeight: 'var(--ms-font-weight-semibold)', margin: 'var(--ms-space-4) 0 var(--ms-space-1)' }}>
-        Capability index
-      </h2>
-      <p role="note" style={{ color: 'var(--ms-color-text-tertiary)', fontSize: 'var(--ms-font-size-xs)', margin: '0 0 var(--ms-space-2)' }}>
-        Read-only map of where each access capability lives today. Absent faces are labelled, not simulated.
-      </p>
-      <Table>
-        <THead>
-          <TR>
-            <TH>Capability</TH>
-            <TH>Where it lives</TH>
-          </TR>
-        </THead>
-        <TBody>
-          {CAP_INDEX.map((c) => (
-            <TR key={c.cap}>
-              <TD>{c.cap}</TD>
-              <TD>
-                {c.tab ? (
-                  <Button size="sm" variant="ghost" onClick={() => navigate('/admin', { state: { tab: c.tab } })}>
-                    {c.where}
-                  </Button>
-                ) : (
-                  <span style={{ color: 'var(--ms-color-text-tertiary)' }}>{c.where}</span>
-                )}
-              </TD>
-            </TR>
-          ))}
-        </TBody>
-      </Table>
-
       {deleting && (
         <Confirm
           open
           title={`Delete ${deleting.username}?`}
-          message="The account loses access immediately. This cannot be undone."
+          message="The account loses access immediately and its active WS/SFU/signaling sessions are disconnected. This cannot be undone."
           confirmLabel="Delete"
           tone="danger"
           onConfirm={handleDelete}
@@ -329,16 +349,17 @@ export default function Accounts() {
           }
         >
           <Input label="Username" id="acc-username" value={createUsername} onChange={(e) => setCreateUsername(e.target.value)} placeholder="operator-01" />
-          <Input label="Password" id="acc-password" type="password" value={createPassword} onChange={(e) => setCreatePassword(e.target.value)} />
+          <Input label="Password" id="acc-password" type="password" value={createPassword} onChange={(e) => setCreatePassword(e.target.value)} hint="12–256 characters" />
           <Field label="Role" htmlFor="acc-role">
             <Combobox id="acc-role" options={ROLE_OPTIONS} value={createRole} onChange={(v) => setCreateRole(v as AccountRole)} aria-label="Role" />
           </Field>
-          <Input label="Vehicles" id="acc-vehicles" value={createVehicles} onChange={(e) => setCreateVehicles(e.target.value)} placeholder="vehicle-01, vehicle-02" hint={SCOPE_HINT} />
+          <RoleCapabilityPanel role={createRole} />
+          <DeviceScopePicker role={createRole} selected={createVehicles} knownDevices={knownDevices} onChange={setCreateVehicles} idPrefix="create" />
           {createError && <p role="alert">{createError}</p>}
         </Modal>
       )}
 
-      {editing && (
+      {editing && !confirmSave && (
         <Modal
           open
           title={`Edit ${editing.username}`}
@@ -346,18 +367,86 @@ export default function Accounts() {
           actions={
             <>
               <Button onClick={() => setEditing(null)}>Cancel</Button>
-              <Button variant="primary" disabled={saving} disabledReason="Saving…" onClick={handleUpdate}>
+              <Button variant="primary" disabled={saving} disabledReason="Saving…" onClick={() => { if (editChanges.length > 0) setConfirmSave(true); else handleUpdate(); }}>
                 {saving ? 'Saving...' : 'Save'}
               </Button>
             </>
           }
         >
+          {editing.username === currentUsername && (
+            <p role="note" style={{ fontSize: 'var(--ms-font-size-xs)', color: 'var(--ms-color-text-tertiary)' }}>
+              You cannot change your own role; use another admin account.
+            </p>
+          )}
+          {editing.role === 'admin' && adminCount <= 1 && (
+            <p role="note" style={{ fontSize: 'var(--ms-font-size-xs)', color: 'var(--ms-color-warning)' }}>
+              Last admin: role demotion is blocked until another admin exists.
+            </p>
+          )}
           <Field label="Role" htmlFor="edit-role">
-            <Combobox id="edit-role" options={ROLE_OPTIONS} value={editRole} onChange={(v) => setEditRole(v as AccountRole)} aria-label="Role" />
+            <Combobox id="edit-role" options={ROLE_OPTIONS} value={editRole} onChange={(v) => setEditRole(v as AccountRole)} aria-label="Role" disabled={editing.username === currentUsername || (editing.role === 'admin' && adminCount <= 1)} />
           </Field>
-          <Input label="Vehicles" id="edit-vehicles" value={editVehicles} onChange={(e) => setEditVehicles(e.target.value)} placeholder="vehicle-01, vehicle-02" hint={SCOPE_HINT} />
-          <Input label="New password" id="edit-password" type="password" value={editPassword} onChange={(e) => setEditPassword(e.target.value)} placeholder="Leave blank to keep current" />
+          <RoleCapabilityPanel role={editRole} />
+          <DeviceScopePicker role={editRole} selected={editVehicles} knownDevices={knownDevices} onChange={setEditVehicles} idPrefix="edit" />
+          <Input label="Reset password (optional)" id="edit-password" type="password" value={editPassword} onChange={(e) => setEditPassword(e.target.value)} placeholder="Leave blank to keep current" hint="12–256 characters" />
           {editError && <p role="alert">{editError}</p>}
+        </Modal>
+      )}
+
+      {editing && confirmSave && (
+        <Confirm
+          open
+          title={`Apply changes to ${editing.username}?`}
+          message={`Changes: ${editChanges.join(', ')}. Active WebSocket/audio/video sessions for this account will be disconnected immediately.`}
+          confirmLabel="Apply changes"
+          tone="danger"
+          onConfirm={handleUpdate}
+          onCancel={() => setConfirmSave(false)}
+        />
+      )}
+
+      {sessionsFor && (
+        <Modal
+          open
+          title={`Active sessions — ${sessionsFor.username}`}
+          onClose={() => setSessionsFor(null)}
+          actions={
+            <>
+              <Button onClick={() => setSessionsFor(null)}>Close</Button>
+              <Button variant="danger" disabled={sessionsFor.username === currentUsername || sessions.length === 0} disabledReason={sessionsFor.username === currentUsername ? 'Use sign out for your own session' : 'No active sessions'} onClick={revokeAll}>
+                Revoke all
+              </Button>
+            </>
+          }
+        >
+          {sessionsError && <p role="alert">{sessionsError}</p>}
+          {sessionsLoading && <p role="status">Loading sessions…</p>}
+          {!sessionsLoading && sessions.length === 0 && !sessionsError && (
+            <p role="status" style={{ color: 'var(--ms-color-text-muted)' }}>No active sessions.</p>
+          )}
+          {sessions.length > 0 && (
+            <Table>
+              <THead>
+                <TR><TH>Created (UTC)</TH><TH>Expires (UTC)</TH><TH>Type</TH><TH>Peers</TH><TH style={{ textAlign: 'right' }}>Action</TH></TR>
+              </THead>
+              <TBody>
+                {sessions.map((s) => (
+                  <TR key={s.jti}>
+                    <TD style={monoStyle}>{new Date(s.created_at * 1000).toISOString().replace('T', ' ').slice(0, 19)}</TD>
+                    <TD style={monoStyle}>{new Date(s.expires_at * 1000).toISOString().replace('T', ' ').slice(0, 19)}</TD>
+                    <TD>{s.oidc ? 'oidc' : 'local'}</TD>
+                    <TD>{s.peers}</TD>
+                    <TD>
+                      <Button size="sm" variant="danger" onClick={() => revokeSession(s.jti)}>Revoke</Button>
+                    </TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          )}
+          <p role="note" style={{ fontSize: 'var(--ms-font-size-xs)', color: 'var(--ms-color-text-tertiary)', margin: 'var(--ms-space-2) 0 0' }}>
+            Revoking a session disconnects its active WS/SFU signaling peers immediately.
+          </p>
         </Modal>
       )}
     </section>

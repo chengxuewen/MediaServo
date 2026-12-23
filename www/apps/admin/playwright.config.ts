@@ -1,5 +1,7 @@
 import { defineConfig } from '@playwright/test';
 
+const ADMIN_URL = process.env.M6_ADMIN_URL || 'http://localhost:5173';
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 30000,
@@ -12,25 +14,25 @@ export default defineConfig({
       // V59: intercom-live runs against the DEPLOYED :8080 entry via its own
       // config (playwright.live.config.ts) — it must never leak into this suite.
       testIgnore: /roles-(dispatcher|operator)\.spec\.ts|login\.spec\.ts|restart-heal\.spec\.ts|sfu\.spec\.ts|vehicle-.*\.spec\.ts|intercom-live\.spec\.ts/,
-      use: { baseURL: 'http://localhost:5173', storageState: '.auth/admin.json' },
+      use: { baseURL: ADMIN_URL, storageState: '.auth/admin.json' },
     },
     // dispatcher suite (H3 role-aware read-only view)
     {
       name: 'dispatcher',
       testMatch: /roles-dispatcher\.spec\.ts|diagnostics\.spec\.ts/,
-      use: { baseURL: 'http://localhost:5173', storageState: '.auth/dispatcher.json' },
+      use: { baseURL: ADMIN_URL, storageState: '.auth/dispatcher.json' },
     },
     // viewer suite (Phase S S8: diagnostics list 401 + no Bundles nav entry)
     {
       name: 'viewer',
       testMatch: /diagnostics\.spec\.ts/,
-      use: { baseURL: 'http://localhost:5173', storageState: '.auth/viewer.json' },
+      use: { baseURL: ADMIN_URL, storageState: '.auth/viewer.json' },
     },
     // operator suite (I1 review: no monitoring nav + admin REST rejected)
     {
       name: 'operator',
       testMatch: /roles-operator\.spec\.ts/,
-      use: { baseURL: 'http://localhost:5173', storageState: '.auth/operator.json' },
+      use: { baseURL: ADMIN_URL, storageState: '.auth/operator.json' },
     },
     // anonymous suite (no storageState): login page + route guards + 401 self-heal
     {
@@ -39,7 +41,7 @@ export default defineConfig({
       name: 'talk-media',
       testMatch: /talk-media\.spec\.ts/,
       use: {
-        baseURL: 'http://localhost:5173',
+        baseURL: ADMIN_URL,
         storageState: '.auth/admin.json',
         launchOptions: {
           args: [
@@ -53,7 +55,7 @@ export default defineConfig({
     {
       name: 'anon',
       testMatch: /login\.spec\.ts/,
-      use: { baseURL: 'http://localhost:5173' },
+      use: { baseURL: ADMIN_URL },
     },
   ],
 });

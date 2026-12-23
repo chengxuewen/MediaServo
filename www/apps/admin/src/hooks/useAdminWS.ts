@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { connectEvents, hasToken } from '../api/client';
+import { connectEvents, hasSession } from '../api/client';
 
 export function useAdminWS(onEvent: (event: any) => void) {
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    if (!hasToken()) return;
+    if (!hasSession()) return;
 
     let ws: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;

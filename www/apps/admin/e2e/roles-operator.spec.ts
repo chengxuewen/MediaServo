@@ -1,31 +1,26 @@
 import { test, expect } from '@playwright/test';
+import { adminFetch } from './helpers';
 
-// I1 review regression: operator (G3 can_status but no admin REST access) must not see the monitoring nav —
-// frontend canMonitor must match server auth_middleware admission (admin|dispatcher).
-
-test.describe('I1 operator admission alignment', () => {
-  test('operator does NOT see audio/vehicles nav, header shows role', async ({ page }) => {
+// I1 operator admission alignment: no monitoring/admin nav; admin REST rejected.
+test.describe('M6 operator admission alignment', () => {
+  test('operator sees no monitoring/admin nav and gets the server 401 error state', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('.header .version')).toContainText('operator [operator]');
     await expect(page.locator('nav a', { hasText: 'Intercom' })).toHaveCount(0);
-    await expect(page.locator('nav a', { hasText: 'Vehicles' })).toHaveCount(0);
-    // Dashboard data goes through admin REST → operator is server-rejected → 401 error state (admission parity)
+    await expect(page.locator('nav a', { hasText: 'Accounts' })).toHaveCount(0);
+    await expect(page.locator('nav a', { hasText: 'Monitor' })).toHaveCount(0);
     await expect(page.locator('.error')).toContainText('Authentication required');
   });
 
-  test('operator admin REST denied (server admission)', async ({ page }) => {
+  test('operator admin REST denied (server admission, session stays valid)', async ({ page }) => {
     await page.goto('/');
-    const token = await page.evaluate(() => localStorage.getItem('mediaservo_admin_token'));
-    const statusStatus = await page.evaluate(async (tok) => {
-      const res = await fetch('/api/admin/status', { headers: { Authorization: `Bearer ${tok}` } });
-      return res.status;
-    }, token);
-    expect(statusStatus).toBe(401);
+    const status = await adminFetch(page, '/api/admin/status');
+    expect(status.status).toBe(401);
+    const session = await adminFetch(page, '/api/auth/session');
+    expect(session.status).toBe(200);
   });
 });
 
-// V60 (O1=B): the nav hides Intercom from operators, so the route must not be a
-// hidden entrance either. Typing the URL sends them home with a notice.
 test('operator cannot reach the intercom route by URL', async ({ page }) => {
   await page.goto('/intercom/talk-alpha');
   await expect(page).not.toHaveURL(/\/intercom/);

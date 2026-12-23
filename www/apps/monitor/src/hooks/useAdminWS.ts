@@ -1,16 +1,16 @@
 import { useEffect, useRef } from 'react';
-import { connectEvents, hasToken } from '../api/client';
+import { connectEvents, hasSession } from '../api/client';
 
 /**
  * Admin events WS (mirrors admin hooks/useAdminWS.ts): reconnect with exponential
  * backoff 2→30s + jitter (avoids a handshake storm during server restarts).
- * Reuses the shared connectEvents()/hasToken() surface.
+ * Reuses connectEvents()/hasSession(); cookie auth on the events WS.
  */
 export function useAdminWS(onEvent: (event: unknown) => void) {
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    if (!hasToken()) return;
+    if (!hasSession()) return;
 
     let ws: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;

@@ -159,10 +159,6 @@ pub fn admin_router(state: AdminState) -> Router {
             axum::routing::post(approve_device_by_id),
         )
         .route(
-            "/api/admin/devices/:device_id/reset-secret",
-            axum::routing::post(reset_secret_alias),
-        )
-        .route(
             "/api/admin/enrollment-tokens",
             get(list_enrollment_tokens).post(issue_enrollment_tokens),
         )
@@ -173,11 +169,18 @@ pub fn admin_router(state: AdminState) -> Router {
         // device-enroll S5.4: manual-mode pending queue (pending=GET list / approve=POST admit).
         // Role gate = the existing auth_middleware (admin full; dispatcher read-only -- POST denied).
         .route("/api/admin/devices/pending", get(list_pending_devices))
-        .route("/api/admin/devices/approve", axum::routing::post(approve_pending_device))
         .route("/api/admin/accounts", get(list_accounts).post(create_account))
         .route(
             "/api/admin/accounts/:username",
             axum::routing::put(update_account).delete(delete_account),
+        )
+        .route(
+            "/api/admin/accounts/:username/sessions",
+            get(list_account_sessions).delete(revoke_account_sessions),
+        )
+        .route(
+            "/api/admin/accounts/:username/sessions/:jti",
+            axum::routing::delete(revoke_account_session),
         )
         // accountless-client-auth T1: API-key management plane (admin full; dispatcher read-only --
         // POST/DELETE denied by the existing auth_middleware, same discipline as devices).
@@ -226,7 +229,8 @@ pub fn admin_router(state: AdminState) -> Router {
     router
         .with_state(state.clone())
         // PIT-103 (G2 side fix): the admin API previously had no auth at all (check_auth dead code) --
-        // clients (www admin) already sent Bearer on REST and ?token= on the events WS; this adds the server-side enforcement.
+        // M6: browser REST uses the Cookie session + CSRF, events WS uses Cookie + Origin;
+        // SDK/CLI callers keep Authorization: Bearer (no query token).
         .layer(axum::middleware::from_fn_with_state(state, auth_middleware))
 }
 
@@ -1016,15 +1020,6 @@ async fn revoke_device(
     Ok(Json(serde_json::json!({ "revoked": device_id })))
 }
 
-/// POST /api/admin/devices/:device_id/reset-secret -- deprecated alias of reset-key (old secret form retired).
-async fn reset_secret_alias(
-    state: State<AdminState>,
-    claims: Extension<JwtClaims>,
-    path: Path<String>,
-) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ErrorResponse>)> {
-    reset_device_key(state, claims, path).await
-}
-
 // -- device-enroll S5.4: pending queue (manual mode) ------------------------------------------
 
 /// GET /api/admin/devices/pending -- pending devices (verified but not admitted; in-memory table D-E5, cleared on restart).
@@ -1049,25 +1044,6 @@ async fn list_pending_devices(State(state): State<AdminState>) -> Json<serde_jso
         })
         .collect();
     Json(serde_json::json!({ "pending": pending, "count": pending.len() }))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ApproveDeviceRequest {
-    pub device_id: String,
-    /// Optional display name (enters the registry public_key-form entry; default null).
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-/// POST /api/admin/devices/approve -- approve a pending device:
-/// hit -> enroll_auto (public_key form) + save + kick from pending; miss -> 404; already registered by a race -> 409.
-/// approve = the policy gate (D-E8): the device's next connection still walks the verify challenge; possession proof is not waived.
-async fn approve_pending_device(
-    State(state): State<AdminState>,
-    Extension(claims): Extension<JwtClaims>,
-    axum::Json(req): axum::Json<ApproveDeviceRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ErrorResponse>)> {
-    approve_pending_impl(state, claims, req.device_id, req.name).await
 }
 
 async fn approve_pending_impl(
@@ -1366,6 +1342,26 @@ async fn update_account(
     Path(username): Path<String>,
     axum::Json(req): axum::Json<UpdateAccountRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    if username == claims.sub
+        && let Some(new_role) = req.role.as_deref()
+        && state
+            .accounts
+            .lookup_identity(&username)
+            .is_some_and(|id| id.role.as_str() != new_role)
+    {
+        let admin_count = state
+            .accounts
+            .list_accounts()
+            .iter()
+            .filter(|a| a.role == "admin")
+            .count();
+        if admin_count > 1 {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse { error: "cannot change your own role".into() }),
+            ));
+        }
+    }
     state
         .accounts
         .update_account(
@@ -1395,6 +1391,108 @@ async fn update_account(
         }
     }
     Ok(Json(serde_json::json!({ "updated": username })))
+}
+
+/// GET /api/admin/accounts/:username/sessions -- active local sessions (admin only).
+async fn list_account_sessions(
+    State(state): State<AdminState>,
+    Path(username): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    if state.accounts.lookup_identity(&username).is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse { error: "account not found".into() }),
+        ));
+    }
+    let sessions: Vec<serde_json::Value> = state
+        .auth
+        .sessions
+        .list_subject(&username)
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "jti": r.jti,
+                "created_at": r.created_at,
+                "expires_at": r.exp,
+                "oidc": r.oidc_iss.is_some(),
+                "peers": r.peers.len(),
+            })
+        })
+        .collect();
+    let count = sessions.len();
+    Ok(Json(serde_json::json!({ "sessions": sessions, "count": count })))
+}
+
+/// DELETE /api/admin/accounts/:username/sessions -- revoke all active sessions.
+async fn revoke_account_sessions(
+    State(state): State<AdminState>,
+    Extension(claims): Extension<JwtClaims>,
+    Path(username): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    if username == claims.sub {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse { error: "cannot revoke all your own sessions from this session; sign out instead".into() }),
+        ));
+    }
+    let jtis = state
+        .auth
+        .sessions
+        .revoke_subject(&username)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse { error: format!("session revoke failed: {e}") }),
+            )
+        })?;
+    for jti in &jtis {
+        state.signaling.terminate_session(jti);
+    }
+    crate::audit::log_event(crate::audit::AuditEvent::AccountSessionsRevoked {
+        username: username.clone(),
+        actor: claims.sub,
+        detail: format!("all ({} sessions)", jtis.len()),
+    });
+    Ok(Json(serde_json::json!({ "revoked": jtis.len() })))
+}
+
+/// DELETE /api/admin/accounts/:username/sessions/:jti -- revoke one active session.
+async fn revoke_account_session(
+    State(state): State<AdminState>,
+    Extension(claims): Extension<JwtClaims>,
+    Path((username, jti)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorResponse>)> {
+    let Some(rec) = state.auth.sessions.get_valid(&jti) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse { error: "session not found or expired".into() }),
+        ));
+    };
+    if rec.sub != username {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse { error: "session not found for account".into() }),
+        ));
+    }
+    if jti == claims.jti.as_deref().unwrap_or("") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse { error: "cannot revoke the current session; sign out instead".into() }),
+        ));
+    }
+    state.auth.sessions.revoke(&jti, rec.exp).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse { error: format!("session revoke failed: {e}") }),
+        )
+    })?;
+    state.signaling.terminate_session(&jti);
+    crate::audit::log_event(crate::audit::AuditEvent::AccountSessionsRevoked {
+        username: username.clone(),
+        actor: claims.sub,
+        detail: format!("one (jti={jti})"),
+    });
+    Ok(Json(serde_json::json!({ "revoked": jti })))
 }
 
 /// DELETE /api/admin/accounts/{username} -- delete an account (admin only).
@@ -1466,7 +1564,7 @@ fn map_account_reg_error(e: crate::accounts::AccountRegError) -> (StatusCode, Js
 
 // ── Auth helper ─────────────────────────────────────────────────────────────
 
-/// Take the token from the Authorization: Bearer <jwt> header or the `?token=<jwt>` query parameter.
+/// Legacy helper: take the token from the Authorization: Bearer <jwt> header (query tokens removed in M6).
 fn extract_token(req: &axum::http::Request<Body>) -> Option<String> {
     req.headers()
         .get(axum::http::header::AUTHORIZATION)
@@ -2233,20 +2331,43 @@ struct ServerConfigResponse {
     rate_limit: u32,
     room_capacity: usize,
     consumer_limit_per_stream: usize,
+    session_ttl_secs: u64,
+    oidc_session_ttl_secs: u64,
+    auth_mode: &'static str,
+    provider_id: Option<String>,
+    tls_enabled: bool,
+    allow_insecure_http: bool,
 }
 
 async fn server_config(State(state): State<AdminState>) -> Json<ServerConfigResponse> {
+    let (auth_mode, provider_id) = match &state.auth.oidc {
+        Some(oidc) => ("oidc", Some(oidc.cfg.provider_id.clone())),
+        None => ("local", None),
+    };
     Json(ServerConfigResponse {
         listen_host: state.listen_host.clone(),
         listen_port: state.listen_port,
         rate_limit: state.rate_limit,
         room_capacity: state.room_capacity,
         consumer_limit_per_stream: state.consumer_limit_per_stream,
+        session_ttl_secs: state.auth.session_ttl_secs,
+        oidc_session_ttl_secs: state.auth.oidc_session_ttl_secs,
+        auth_mode,
+        provider_id,
+        tls_enabled: state.auth.cookie_secure,
+        allow_insecure_http: state.auth.allow_insecure_http,
     })
 }
 
-async fn ws_events(ws: WebSocketUpgrade, State(state): State<AdminState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws_events(socket, state))
+async fn ws_events(
+    ws: WebSocketUpgrade,
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Response {
+    if headers.contains_key("origin") && !auth_api::origin_ok(&headers, &state.auth) {
+        return (StatusCode::FORBIDDEN, "cross-origin websocket rejected").into_response();
+    }
+    ws.on_upgrade(move |socket| handle_ws_events(socket, state)).into_response()
 }
 
 #[cfg(feature = "sfu-mediasoup")]

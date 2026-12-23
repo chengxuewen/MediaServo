@@ -153,7 +153,6 @@ admin_jwt_secret: "__JWT__"
 # auth:
 #   session_ttl_secs: 3600          # local browser/SDK session lifetime
 #   oidc_session_ttl_secs: 900      # OIDC local session lifetime
-#   legacy_query_token_compat: false
 #   allow_insecure_http: false
 #   trusted_proxies: []
 #   allowed_origins: []

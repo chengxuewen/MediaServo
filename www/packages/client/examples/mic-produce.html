@@ -10,10 +10,10 @@
   import { SfuMicProducer } from '../src/index.ts';
   const $ = (id) => document.getElementById(id);
   $('go').onclick = async () => {
-    const tok = localStorage.getItem('mediaservo_admin_token');
     try {
+      // M6: browser sessions are HttpOnly cookies (same-origin /ws); no token in JS storage.
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const p = new SfuMicProducer('ws://127.0.0.1:9800', $('room').value.trim() || 'audio-mic-example', tok || '');
+      const p = new SfuMicProducer('ws://127.0.0.1:9800', $('room').value.trim() || 'audio-mic-example', '');
       await p.produceAudio(stream.getAudioTracks()[0]);
       $('out').textContent = 'PRODUCED OK';
     } catch (e) { $('out').textContent = 'ERR: ' + e.message; }

@@ -20,8 +20,8 @@ export default defineConfig({
     proxy: {
       // PIT-106 (I2 review): the events WS (/api/admin/events) previously lacked ws:true → under 5173 it
       // stayed stuck at CONNECTING forever and piled up half-open sockets that dragged down the proxy (/ws video was affected too)
-      '/api': { target: 'http://127.0.0.1:9800', changeOrigin: true, ws: true },
-      '/ws': { target: 'ws://127.0.0.1:9800', ws: true, changeOrigin: true },
+      '/api': { target: 'http://127.0.0.1:9800', changeOrigin: false, ws: true },
+      '/ws': { target: 'ws://127.0.0.1:9800', ws: true, changeOrigin: false },
     },
   },
   build: {

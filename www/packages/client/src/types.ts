@@ -88,7 +88,16 @@ export interface SfuStatsListResponse { streams: SfuStreamStatRow[]; }
 // Wire mirror of server audit.rs AuditEvent (serde tag="kind"); per-variant fields
 // vary (peer_id/device_id/room_id/stream_id/actor/username/action/…), hence the index signature.
 export interface AuditEventEntry { kind: string; ts: number; [field: string]: unknown; }
-export interface AuditListResponse { events: AuditEventEntry[]; count: number; source: string; retention: string; }
+export interface AuditListResponse {
+  events: AuditEventEntry[];
+  count: number;
+  total?: number;
+  limit?: number;
+  offset?: number;
+  source: string;
+  retention: string;
+  verification?: unknown;
+}
 
 // H3: multi-vehicle status report (StatusReport wire mirror — E3).
 export interface TopicFlow {
@@ -134,14 +143,41 @@ export interface StatusReport {
 }
 export interface VehicleStatusResponse { vehicles: { room_id: string; report: StatusReport }[]; }
 // Device/account admin (AdminState — authorized device and account management endpoints)
-export interface AdminDevice { device_id: string; }
+export interface DeviceInventory {
+  serial?: string | null;
+  model?: string | null;
+  os?: string | null;
+  macs?: string[];
+}
+export interface AdminDevice {
+  device_id: string;
+  public_key: string | null;
+  status: 'approved' | 'awaiting' | 'revoked' | string;
+  name: string | null;
+  note: string | null;
+  labels: Record<string, string>;
+  name_source: string | null;
+  note_source: string | null;
+  inventory: DeviceInventory | null;
+  first_seen_ms: number | null;
+  last_ip: string | null;
+}
 export interface AdminDeviceListResponse { devices: AdminDevice[]; count: number; }
-export interface AdminDeviceSecret { device_id: string; secret: string; secret_hash: string; note: string; }
-export interface AdminDeviceRevoked { device_id: string; revoked: boolean; }
+export interface AdminDeviceRevoked { device_id?: string; revoked?: string | boolean; }
 // device-enroll §5.4: pending approval queue (signature verified, not yet enrolled; in-memory table cleared on restart)
-export interface PendingDevice { device_id: string; public_key: string; first_seen_ms: number; verified: boolean; }
+export interface PendingDevice {
+  device_id: string;
+  public_key: string;
+  public_key_short?: string;
+  first_seen_ms: number;
+  verified: boolean;
+  name?: string | null;
+  note?: string | null;
+  inventory?: DeviceInventory | null;
+  first_seen_ip?: string | null;
+}
 export interface PendingDeviceListResponse { pending: PendingDevice[]; count: number; }
-export interface PendingDeviceApproved { device_id: string; public_key: string; name: string | null; note: string; }
+export interface PendingDeviceApproved { device_id: string; public_key?: string; name?: string | null; note?: string; }
 export type AccountRole = 'viewer' | 'operator' | 'admin' | 'dispatcher';
 export interface AdminAccount { username: string; role: string; vehicles: string[]; }
 export interface AdminAccountListResponse { accounts: AdminAccount[]; count: number; }
