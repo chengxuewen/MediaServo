@@ -145,6 +145,18 @@ if [ -f "$TMP/identity.json" ]; then
     echo "FAIL: re-deploy shipped an identity.json (PIT-283 violated)"; FAIL=1
 fi
 
+# ── 6b. live redeploy preserves an existing site identity (identity.json) ──
+# PIT-283 only strips a freshly generated build-machine identity; an already
+# initialized site prefix must keep its device_id across re-deploy.
+printf '{\n  "device_id": "msrtc-0123456789ab"\n}\n' > "$TMP/identity.json"
+chmod 600 "$TMP/identity.json"
+./mediaservo.sh deploy host --prefix "$TMP" >/dev/null
+if [ -f "$TMP/identity.json" ] && grep -q '"msrtc-0123456789ab"' "$TMP/identity.json"; then
+    echo "OK: live redeploy preserved existing identity.json (device_id unchanged)"
+else
+    echo "FAIL: live redeploy removed or rewrote existing identity.json"; FAIL=1
+fi
+
 # ── 7. start/status/stop smoke (C25: clear iceoryx2 + leftover processes first — an app
 # from the previous run holding 17980 makes this start correctly reject via the C32 conflict guard) ────
 # PIT-192-family guard: this leg starts a REAL instance on 17980 — structurally

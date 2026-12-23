@@ -469,16 +469,33 @@ pub fn discover_instances(self_dir: &Path) -> (Vec<InstanceSummary>, Vec<String>
             all.push(d.clone());
         }
     }
+    let (out, unreadable) = collect_instance_summaries(&all, &self_canon, &dir_pids, &dir_units);
+    warnings.extend(unreadable);
+    (out, warnings)
+}
+
+fn collect_instance_summaries(
+    all: &[PathBuf],
+    self_canon: &Path,
+    dir_pids: &HashMap<PathBuf, Vec<u32>>,
+    dir_units: &HashMap<PathBuf, Vec<String>>,
+) -> (Vec<InstanceSummary>, Vec<String>) {
     let mut out = Vec::new();
+    let mut warnings = Vec::new();
     for canon in all {
         if canon == self_canon {
             continue;
         }
-        match read_instance_summary(&canon) {
+        // Stale systemd units can outlive a deleted temporary instance; only a
+        // present config is a real unreadable-instance warning.
+        if !canon.join("etc").join("host.yaml").is_file() {
+            continue;
+        }
+        match read_instance_summary(canon) {
             Ok(mut s) => {
-                s.pids = dir_pids.get(&canon).cloned().unwrap_or_default();
+                s.pids = dir_pids.get(canon).cloned().unwrap_or_default();
                 s.pids.sort_unstable();
-                s.units = dir_units.get(&canon).cloned().unwrap_or_default();
+                s.units = dir_units.get(canon).cloned().unwrap_or_default();
                 s.units.sort();
                 out.push(s);
             }
@@ -1103,6 +1120,30 @@ mod tests {
         assert_eq!(s.device_id, None, "old dir without identity.json falls back to PSK mode");
         assert_eq!(s.sources, vec!["cam0".to_string()]);
         assert_eq!(s.streams, vec!["s0".to_string()]);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn stale_other_instance_missing_config_produces_no_warning() {
+        let t = std::env::temp_dir().join(format!(
+            "msrtc-stale-instance-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let missing = t.join("deleted-instance");
+        let self_dir = t.join("self");
+        std::fs::create_dir_all(&self_dir).unwrap();
+        let (out, warnings) = collect_instance_summaries(
+            &[missing.clone()],
+            &self_dir,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert!(out.is_empty(), "{out:?}");
+        assert!(
+            !warnings.iter().any(|w| w.contains(&missing.display().to_string())),
+            "{warnings:?}"
+        );
         let _ = std::fs::remove_dir_all(&t);
     }
 
