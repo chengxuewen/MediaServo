@@ -265,6 +265,9 @@ pub fn login_router(state: AdminState) -> Router {
         .route("/api/auth/session", get(auth_api::session_handler))
         .route("/api/auth/logout", axum::routing::post(auth_api::logout_handler))
         .route("/api/auth/ws-ticket", axum::routing::post(auth_api::ws_ticket_handler))
+        .route("/api/auth/oidc/login", get(auth_api::oidc_login_handler))
+        .route("/api/auth/oidc/callback", get(auth_api::oidc_callback_handler))
+        .route("/api/auth/capabilities", get(auth_api::capabilities_handler))
         .with_state(state)
 }
 

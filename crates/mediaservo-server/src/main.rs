@@ -263,10 +263,26 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         return Err(format!("audit persistence init failed: {e} — refusing to start").into());
     }
     let session_state_path = instance_root.join("run").join("auth_sessions.json");
-    let auth_runtime = std::sync::Arc::new(
+    let mut auth_runtime =
         mediaservo_server::session::AuthRuntime::from_config(&config, Some(session_state_path))
-            .map_err(|e| format!("auth runtime: {e} — refusing to start"))?,
-    );
+            .map_err(|e| format!("auth runtime: {e} — refusing to start"))?;
+    let oidc_path = resolve_path("oidc.yaml");
+    if std::path::Path::new(&oidc_path).exists() {
+        let oidc_cfg = mediaservo_server::oidc::OidcConfig::from_file(std::path::Path::new(&oidc_path))
+            .map_err(|e| format!("oidc config {oidc_path}: {e} — refusing to start"))?;
+        tracing::info!(
+            provider = %oidc_cfg.provider_id,
+            issuer = %oidc_cfg.issuer,
+            "OIDC provider configured from {oidc_path}"
+        );
+        auth_runtime.oidc = Some(std::sync::Arc::new(
+            mediaservo_server::oidc::runtime::OidcRuntime::new(oidc_cfg)
+                .map_err(|e| format!("oidc runtime: {e} — refusing to start"))?,
+        ));
+    } else {
+        tracing::info!("OIDC config {oidc_path}: absent — local auth mode");
+    }
+    let auth_runtime = std::sync::Arc::new(auth_runtime);
     for (jti, exp) in mediaservo_server::admin_cli::load_admin_once_jtis(std::path::Path::new(&config_path)) {
         auth_runtime.sessions.register_admin_once(&jti, exp);
     }

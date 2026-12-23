@@ -396,6 +396,8 @@ pub struct AuthRuntime {
     pub allow_insecure_http: bool,
     pub trusted_proxies: Vec<String>,
     pub allowed_origins: Vec<String>,
+    /// Platform OIDC runtime (M4); `None` = local auth mode.
+    pub oidc: Option<std::sync::Arc<crate::oidc::runtime::OidcRuntime>>,
     /// Unit/integration-test compatibility only; production `from_config` sets false.
     pub legacy_compat_tokens: bool,
 }
@@ -423,6 +425,7 @@ impl AuthRuntime {
             allow_insecure_http: cfg.auth.allow_insecure_http,
             trusted_proxies: cfg.auth.trusted_proxies.clone(),
             allowed_origins: cfg.auth.allowed_origins.clone(),
+            oidc: None,
             legacy_compat_tokens: false,
         })
     }
@@ -443,6 +446,7 @@ impl AuthRuntime {
             allow_insecure_http: false,
             trusted_proxies: Vec::new(),
             allowed_origins: Vec::new(),
+            oidc: None,
             legacy_compat_tokens: true,
         }
     }
@@ -455,6 +459,16 @@ pub fn cookie_value<'a>(cookie_header: Option<&'a str>, name: &str) -> Option<&'
         let (k, v) = part.split_once('=')?;
         (k == name).then_some(v)
     })
+}
+
+pub fn build_tx_cookie_proxy(runtime: &AuthRuntime, tx_id: &str) -> String {
+    let secure = runtime.cookie_secure;
+    crate::oidc::transactions::build_tx_cookie(
+        crate::oidc::transactions::oidc_tx_cookie_name(secure),
+        tx_id,
+        secure,
+        crate::oidc::transactions::OIDC_TX_TTL_SECS,
+    )
 }
 
 pub fn session_cookie_name(secure: bool) -> &'static str {

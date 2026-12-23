@@ -17,6 +17,9 @@ use crate::roles::CockpitRole;
 
 pub mod jwks;
 pub mod provider;
+pub mod runtime;
+pub mod tokens;
+pub mod transactions;
 
 pub const OIDC_SCHEMA_VERSION: u32 = 1;
 

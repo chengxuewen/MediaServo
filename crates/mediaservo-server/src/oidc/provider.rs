@@ -137,6 +137,68 @@ impl OidcHttp {
         serde_json::from_slice(&buf).map_err(|e| format!("oidc http: invalid JSON: {e}"))
     }
 
+    pub async fn post_form_json(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+        timeout_secs: u64,
+        max_bytes: u64,
+    ) -> Result<serde_json::Value, String> {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Err("oidc http: URL must be http(s)".into());
+        }
+        fn enc(s: &str) -> String {
+            let mut out = String::new();
+            for b in s.as_bytes() {
+                match *b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                        out.push(*b as char)
+                    }
+                    _ => out.push_str(&format!("%{b:02X}")),
+                }
+            }
+            out
+        }
+        let body: String = form
+            .iter()
+            .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let timeout = Duration::from_secs(timeout_secs.max(1));
+        let req = self
+            .client
+            .post(url)
+            .timeout(timeout)
+            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(reqwest::header::ACCEPT, "application/json")
+            .body(body);
+        let mut resp = tokio::time::timeout(timeout, req.send())
+            .await
+            .map_err(|_| "oidc http: timeout".to_string())?
+            .map_err(|e| format!("oidc http: request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("oidc http: token endpoint HTTP {}", resp.status().as_u16()));
+        }
+        if let Some(len) = resp.content_length()
+            && len > max_bytes
+        {
+            return Err(format!("oidc http: response too large ({len} bytes)"));
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            let chunk = tokio::time::timeout(timeout, resp.chunk())
+                .await
+                .map_err(|_| "oidc http: body timeout".to_string())?
+                .map_err(|e| format!("oidc http: body read failed: {e}"))?;
+            let Some(chunk) = chunk else { break };
+            if buf.len() as u64 + chunk.len() as u64 > max_bytes {
+                return Err("oidc http: response exceeds max_bytes".into());
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&buf).map_err(|e| format!("oidc http: invalid JSON: {e}"))
+    }
+
     pub async fn fetch_discovery(&self, cfg: &OidcConfig) -> Result<DiscoveryDocument, String> {
         let url = discovery_url(cfg);
         let val = self

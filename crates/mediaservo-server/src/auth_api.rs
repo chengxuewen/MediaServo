@@ -6,17 +6,19 @@ use crate::session::{
     TYP_SDK, TYP_SESSION,
 };
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use mediaservo_common::auth::{JwtAuth, JwtClaims};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub struct AuthPrincipal {
     pub claims: JwtClaims,
     pub csrf: Option<String>,
     pub used_cookie: bool,
+    pub auth_mode: String,
 }
 
 fn auth_err(status: StatusCode, msg: &str) -> (StatusCode, Json<ErrorResponse>) {
@@ -153,6 +155,7 @@ pub fn authenticate_request(
     }
 
     // Live account/key revocation + latest role/vehicles (F3/AU-D3/C13).
+    let oidc_session = session_record.as_ref().is_some_and(|r| r.oidc_iss.is_some());
     if let Some(key_id) = claims.sub.strip_prefix("apikey:") {
         match state.api_registry.lookup(key_id) {
             Some(entry) => {
@@ -162,22 +165,31 @@ pub fn authenticate_request(
             None => return Err(auth_err(StatusCode::UNAUTHORIZED, "api key revoked")),
         }
     } else if claims.typ.as_deref() != Some(TYP_ADMIN_ONCE) {
-        match (state.accounts.lookup_identity(&claims.sub), state.accounts.auth_version(&claims.sub)) {
-            (Some(identity), Some(ver)) => {
-                if let Some(tok_ver) = claims.auth_version
-                    && tok_ver != ver
-                {
-                    return Err(auth_err(StatusCode::UNAUTHORIZED, "session invalidated"));
-                }
-                claims.role = Some(identity.role.as_str().to_string());
-                if !identity.vehicles.is_empty() {
-                    claims.vehicles = Some(identity.vehicles);
-                }
+        if oidc_session {
+            // OIDC principals are not in accounts.yaml; role/vehicles were mapped at callback
+            // and stored in the local session record.
+            if let Some(rec) = &session_record {
+                claims.role = Some(rec.role.clone());
+                claims.vehicles = rec.vehicles.clone();
             }
-            _ => {
-                // Account-less legacy tokens (test compat only) keep claims; production rejects.
-                if !runtime.legacy_compat_tokens {
-                    return Err(auth_err(StatusCode::UNAUTHORIZED, "account no longer exists"));
+        } else {
+            match (state.accounts.lookup_identity(&claims.sub), state.accounts.auth_version(&claims.sub)) {
+                (Some(identity), Some(ver)) => {
+                    if let Some(tok_ver) = claims.auth_version
+                        && tok_ver != ver
+                    {
+                        return Err(auth_err(StatusCode::UNAUTHORIZED, "session invalidated"));
+                    }
+                    claims.role = Some(identity.role.as_str().to_string());
+                    if !identity.vehicles.is_empty() {
+                        claims.vehicles = Some(identity.vehicles);
+                    }
+                }
+                _ => {
+                    // Account-less legacy tokens (test compat only) keep claims; production rejects.
+                    if !runtime.legacy_compat_tokens {
+                        return Err(auth_err(StatusCode::UNAUTHORIZED, "account no longer exists"));
+                    }
                 }
             }
         }
@@ -206,7 +218,8 @@ pub fn authenticate_request(
         }
     }
 
-    Ok(AuthPrincipal { claims, csrf, used_cookie })
+    let auth_mode = if oidc_session { "oidc" } else { "local" }.to_string();
+    Ok(AuthPrincipal { claims, csrf, used_cookie, auth_mode })
 }
 
 /// GET /api/auth/session -- current session metadata + in-memory CSRF token (no-store).
@@ -224,7 +237,7 @@ pub async fn session_handler(
         "username": principal.claims.sub,
         "role": principal.claims.role,
         "vehicles": principal.claims.vehicles,
-        "auth_mode": "local",
+        "auth_mode": principal.auth_mode,
         "expires_at": exp,
         "csrf_token": principal.csrf,
     });
@@ -296,6 +309,239 @@ pub async fn ws_ticket_handler(
         }
     }
     auth_err(StatusCode::UNAUTHORIZED, "session not active").into_response()
+}
+
+fn rate_limit_response(retry_after_secs: u64) -> Response {
+    let mut res = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(ErrorResponse { error: "too many requests; try again later".into() }),
+    )
+        .into_response();
+    if let Ok(v) = header::HeaderValue::from_str(&retry_after_secs.to_string()) {
+        res.headers_mut().insert(header::RETRY_AFTER, v);
+    }
+    res
+}
+
+fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// GET /api/auth/oidc/login -- start authorization-code + PKCE login.
+pub async fn oidc_login_handler(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(oidc) = state.auth.oidc.clone() else {
+        return auth_err(StatusCode::SERVICE_UNAVAILABLE, "oidc is not configured").into_response();
+    };
+    let xff = header_text(&headers, "x-forwarded-for").map(str::to_string);
+    if let Err(limited) = state.auth.rate_limiter.check_login(
+        "oidc-login",
+        xff.as_deref(),
+        "oidc",
+        std::time::Instant::now(),
+    ) {
+        return rate_limit_response(limited.retry_after_secs);
+    }
+    let now = session::now_secs();
+    let return_to = q.get("return_to").map(String::as_str);
+    let (tx, url) = match oidc.begin_login(now, return_to).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("oidc login start failed: {e}");
+            let status = if e.contains("return_to") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            return auth_err(status, "oidc login unavailable").into_response();
+        }
+    };
+    let mut res = StatusCode::FOUND.into_response();
+    if let Ok(loc) = header::HeaderValue::from_str(&url) {
+        res.headers_mut().insert(header::LOCATION, loc);
+    }
+    let cookie = session::build_tx_cookie_proxy(&state.auth, &tx.id);
+    if let Ok(v) = header::HeaderValue::from_str(&cookie) {
+        res.headers_mut().append(header::SET_COOKIE, v);
+    }
+    res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    res.headers_mut()
+        .insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+    res
+}
+
+/// GET /api/auth/oidc/callback -- consume transaction, exchange code, verify tokens,
+/// issue local session cookie, redirect to validated return_to.
+pub async fn oidc_callback_handler(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(oidc) = state.auth.oidc.clone() else {
+        return auth_err(StatusCode::SERVICE_UNAVAILABLE, "oidc is not configured").into_response();
+    };
+    let xff = header_text(&headers, "x-forwarded-for").map(str::to_string);
+    if let Err(limited) = state.auth.rate_limiter.check_login(
+        "oidc-callback",
+        xff.as_deref(),
+        "oidc",
+        std::time::Instant::now(),
+    ) {
+        return rate_limit_response(limited.retry_after_secs);
+    }
+    crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
+        peer_id: "oidc".into(),
+        reason: "oidc callback attempt".into(),
+    });
+    let cookie = header_text(&headers, "cookie").unwrap_or("");
+    let tx_cookie_name = crate::oidc::transactions::oidc_tx_cookie_name(state.auth.cookie_secure);
+    let tx_id = [
+        tx_cookie_name,
+        crate::oidc::transactions::COOKIE_OIDC_TX_HOST,
+        crate::oidc::transactions::COOKIE_OIDC_TX_DEV,
+    ]
+    .iter()
+    .find_map(|n| cookie_value(Some(cookie), n).filter(|v| !v.is_empty()))
+    .map(str::to_string);
+    let Some(tx_id) = tx_id else {
+        return auth_err(StatusCode::BAD_REQUEST, "oidc transaction cookie missing").into_response();
+    };
+    if let Some(err) = q.get("error") {
+        tracing::warn!("oidc provider returned error: {err}");
+        return auth_err(StatusCode::BAD_REQUEST, "oidc provider rejected login").into_response();
+    }
+    let (Some(state_val), Some(code)) = (q.get("state"), q.get("code")) else {
+        return auth_err(StatusCode::BAD_REQUEST, "oidc callback missing state/code").into_response();
+    };
+    let now = session::now_secs();
+    let login = match oidc
+        .complete_login(now, &tx_id, state_val, code, q.get("iss").map(String::as_str))
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("oidc callback rejected: {e}");
+            let mut res = auth_err(StatusCode::BAD_REQUEST, "oidc login failed").into_response();
+            let clear = crate::oidc::transactions::clear_tx_cookie(
+                tx_cookie_name,
+                state.auth.cookie_secure,
+            );
+            if let Ok(v) = header::HeaderValue::from_str(&clear) {
+                res.headers_mut().append(header::SET_COOKIE, v);
+            }
+            return res;
+        }
+    };
+    let role = login.principal.role.as_str().to_string();
+    let vehicles = Some(login.principal.vehicles.clone().unwrap_or_default());
+    let ttl = state.auth.oidc_session_ttl_secs;
+    let (claims, token) = match session::issue_session_token(
+        &state.auth.keys,
+        &login.principal.subject,
+        &role,
+        vehicles.clone(),
+        None,
+        TYP_SESSION,
+        ttl,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("oidc session token issuance failed: {e}");
+            return auth_err(StatusCode::INTERNAL_SERVER_ERROR, "token issuance failed")
+                .into_response();
+        }
+    };
+    let jti = claims.jti.clone().unwrap_or_default();
+    let csrf = session::random_b64(32);
+    let record = session::SessionRecord {
+        jti,
+        sub: login.principal.subject.clone(),
+        role,
+        vehicles,
+        auth_version: None,
+        csrf,
+        exp: claims.exp as u64,
+        created_at: now,
+        typ: TYP_SESSION.to_string(),
+        peers: Vec::new(),
+        oidc_sid: login.oidc_sid,
+        oidc_iss: Some(login.principal.issuer.clone()),
+    };
+    if let Err(e) = state.auth.sessions.insert_session(record) {
+        tracing::error!("oidc session persistence failed: {e}");
+        return auth_err(StatusCode::INTERNAL_SERVER_ERROR, "session persistence failed")
+            .into_response();
+    }
+    crate::audit::log_event(crate::audit::AuditEvent::AuthSuccess {
+        peer_id: login.principal.subject.clone(),
+        device_id: None,
+    });
+    let cookie_name = session_cookie_name(state.auth.cookie_secure);
+    let cookie = session::build_session_cookie(
+        cookie_name,
+        &token,
+        state.auth.cookie_secure,
+        ttl,
+    );
+    let mut res = StatusCode::SEE_OTHER.into_response();
+    if let Ok(loc) = header::HeaderValue::from_str(login.return_to.as_deref().unwrap_or("/")) {
+        res.headers_mut().insert(header::LOCATION, loc);
+    }
+    if let Ok(v) = header::HeaderValue::from_str(&cookie) {
+        res.headers_mut().append(header::SET_COOKIE, v);
+    }
+    let clear = crate::oidc::transactions::clear_tx_cookie(
+        tx_cookie_name,
+        state.auth.cookie_secure,
+    );
+    if let Ok(v) = header::HeaderValue::from_str(&clear) {
+        res.headers_mut().append(header::SET_COOKIE, v);
+    }
+    res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    res.headers_mut()
+        .insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+    res
+}
+
+/// GET /api/auth/capabilities -- public, rate-limited auth mode / provider health.
+pub async fn capabilities_handler(State(state): State<AdminState>, headers: HeaderMap) -> Response {
+    let xff = header_text(&headers, "x-forwarded-for").map(str::to_string);
+    if let Err(limited) = state.auth.rate_limiter.check_login(
+        "capabilities",
+        xff.as_deref(),
+        "cap",
+        std::time::Instant::now(),
+    ) {
+        return rate_limit_response(limited.retry_after_secs);
+    }
+    let now = session::now_secs();
+    let (provider_id, auth_mode, health, checked_at, source) = match &state.auth.oidc {
+        Some(rt) => {
+            let h = rt.health().await;
+            (
+                Some(rt.cfg.provider_id.clone()),
+                "oidc",
+                h.health,
+                h.checked_at,
+                h.source,
+            )
+        }
+        None => (None, "local", "reachable", now, "unknown"),
+    };
+    let mut res = Json(serde_json::json!({
+        "schema_version": 1,
+        "provider_id": provider_id,
+        "auth_mode": auth_mode,
+        "health": health,
+        "checked_at": checked_at,
+        "source": source,
+    }))
+    .into_response();
+    res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    res
 }
 
 /// Build a no-store login/session response with optional cookie.
