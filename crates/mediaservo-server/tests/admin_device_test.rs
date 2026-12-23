@@ -61,8 +61,9 @@ async fn make_state(devices_path: String) -> AdminState {
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
         sfu_manager: sfu,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 
 #[cfg(not(feature = "sfu-mediasoup"))]
 async fn make_state(devices_path: String) -> AdminState {
@@ -95,8 +96,9 @@ async fn make_state(devices_path: String) -> AdminState {
         api_registry: Arc::new(mediaservo_server::apikeys::ApiKeyRegistry::empty()),
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 
 fn role_token(state: &AdminState, role: &str) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
@@ -107,7 +109,8 @@ fn role_token(state: &AdminState, role: &str) -> String {
         exp: now + 3600,
         role: Some(role.into()),
         vehicles: None,
-    };
+    
+        ..Default::default()};
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,
@@ -501,8 +504,9 @@ async fn make_state_loaded(devices_path: String) -> AdminState {
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
         sfu_manager: sfu,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 
 #[cfg(not(feature = "sfu-mediasoup"))]
 async fn make_state_loaded(devices_path: String) -> AdminState {
@@ -535,8 +539,9 @@ async fn make_state_loaded(devices_path: String) -> AdminState {
         api_registry: Arc::new(mediaservo_server::apikeys::ApiKeyRegistry::empty()),
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 
 // -- CRUD completion (secret semantics + list interplay + the persistence loop) --
 

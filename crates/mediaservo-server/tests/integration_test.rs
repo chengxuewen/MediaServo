@@ -682,7 +682,8 @@ fn account_token(username: &str, role: &str, vehicles: &[&str]) -> String {
         exp: now + 3600,
         role: Some(role.into()),
         vehicles: Some(vehicles.iter().map(|s| s.to_string()).collect()),
-    };
+    
+        ..Default::default()};
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,
@@ -1183,7 +1184,8 @@ async fn bad_jwt_rejects_4013_and_never_degrades_to_psk_legacy() {
         exp: now + 3600,
         role: Some("viewer".into()),
         vehicles: None,
-    };
+    
+        ..Default::default()};
     let rogue = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,

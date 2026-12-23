@@ -520,8 +520,9 @@ async fn make_admin_state(devices_path: String) -> AdminState {
         api_token_ttl_secs: 3600,
         #[cfg(feature = "sfu-mediasoup")]
         sfu_manager: sfu,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 
 fn admin_token(state: &AdminState) -> String {
     role_token(state, "admin")
@@ -536,7 +537,8 @@ fn role_token(state: &AdminState, role: &str) -> String {
         exp: now + 3600,
         role: Some(role.into()),
         vehicles: None,
-    };
+    
+        ..Default::default()};
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,
@@ -586,7 +588,7 @@ async fn pending_endpoints_auth_gates() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
 /// approve missing pending -> 404.

@@ -2,15 +2,16 @@
 //!
 //! Protected by JWT Bearer token auth. All endpoints require admin role.
 
-use crate::accounts::{self, AccountRegistry};
+use crate::accounts::AccountRegistry;
+use crate::auth_api;
 use crate::devices::{DeviceRegError, DeviceRegistry};
 use crate::signaling::SignalingServer;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Json};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
@@ -47,6 +48,8 @@ pub struct AdminState {
     pub api_keys_path: String,
     /// exchange issue TTL in seconds (config api_token_ttl_secs, default 43200).
     pub api_token_ttl_secs: u64,
+    /// Hardened auth runtime (key set, sessions, CSRF/WS tickets, rate limits, config flags).
+    pub auth: Arc<crate::session::AuthRuntime>,
     /// PSK shared state (psk-admin-management): same Arc as signaling; rotation hot-updates through this.
     pub psk_state: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     /// Managed-room config store (P4-3, O20/RM12-C): rooms.yaml CRUD + the resolve-authority sync.
@@ -219,6 +222,9 @@ const LOGIN_RATE_BURST: u32 = 5;
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    /// Explicit client mode: None/"browser" returns Cookie + CSRF (no body token); "sdk"/"cli" returns Bearer.
+    #[serde(default)]
+    pub client: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -234,97 +240,180 @@ pub struct LoginResponse {
 /// I3 review: login is a brute-force surface -- attaches a per-bucket rate limit (GlobalKeyExtractor:
 /// a single bucket for the whole service, simple and deterministic in tests; bucketing by X-Forwarded-For for multi-instance/proxy setups is future refinement).
 pub fn login_router(state: AdminState) -> Router {
-    // ponytail: Box::leak -- process-lifetime static config (tower_governor 0.3 Layer holds a borrow,
-    // axum Router requires 'static; leaking one config object is fine for a single-process service).
-    let limiter: &'static _ = Box::leak(Box::new(
-        tower_governor::governor::GovernorConfigBuilder::default()
-            .key_extractor(tower_governor::key_extractor::GlobalKeyExtractor)
-            .per_second(LOGIN_RATE_PER_SEC)
-            .burst_size(LOGIN_RATE_BURST)
-            .finish()
-            .expect("governor config"),
-    ));
-    // exchange shares the brute-force surface -- its own bucket (login bursts do not eat the exchange quota, and vice versa).
-    let ex_limiter: &'static _ = Box::leak(Box::new(
-        tower_governor::governor::GovernorConfigBuilder::default()
-            .key_extractor(tower_governor::key_extractor::GlobalKeyExtractor)
-            .per_second(LOGIN_RATE_PER_SEC)
-            .burst_size(LOGIN_RATE_BURST)
-            .finish()
-            .expect("governor config exchange"),
-    ));
     Router::new()
-        .route(
-            "/api/auth/login",
-            axum::routing::post(login).layer(tower_governor::GovernorLayer { config: limiter }),
-        )
-        .route(
-            "/api/auth/exchange",
-            axum::routing::post(exchange)
-                .layer(tower_governor::GovernorLayer { config: ex_limiter }),
-        )
+        .route("/api/auth/login", axum::routing::post(login))
+        .route("/api/auth/exchange", axum::routing::post(exchange))
+        .route("/api/auth/session", get(auth_api::session_handler))
+        .route("/api/auth/logout", axum::routing::post(auth_api::logout_handler))
+        .route("/api/auth/ws-ticket", axum::routing::post(auth_api::ws_ticket_handler))
         .with_state(state)
+}
+
+fn argon_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
+fn xff_of(headers: &HeaderMap) -> Option<String> {
+    headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).map(str::to_string)
 }
 
 async fn login(
     State(state): State<AdminState>,
+    headers: HeaderMap,
     axum::Json(req): axum::Json<LoginRequest>,
-) -> Result<Json<LoginResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let secret = state.admin_jwt_secret.as_ref().ok_or_else(|| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(ErrorResponse { error: "admin jwt secret not configured".into() }),
+) -> Response {
+    let xff = xff_of(&headers);
+    let now = std::time::Instant::now();
+    if let Err(limited) = state.auth.rate_limiter.check_login(&req.username, xff.as_deref(), "local", now) {
+        let mut res = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(ErrorResponse { error: "too many login attempts; try again later".into() }),
         )
-    })?;
-    if state.accounts.is_empty() {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse {
-                error: "account authentication failed: invalid credentials".into(),
-            }),
-        ));
+            .into_response();
+        if let Ok(v) = header::HeaderValue::from_str(&limited.retry_after_secs.to_string()) {
+            res.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return res;
     }
-    // Unknown-user and wrong-password are byte-identical (anti-enumeration, same as G2 devices).
-    let identity = state.accounts.authenticate(&req.username, &req.password).map_err(|_| {
-        tracing::warn!("login failed for user {}", req.username);
-        crate::cred::emit_password(
-            &req.username,
-            &req.password,
-            Some(secret),
-            "failure",
-            Some("account_login_failed"),
-        );
-        crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
-            peer_id: req.username.clone(),
-            reason: "account login failed".into(),
-        });
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorResponse {
+    if state.accounts.is_empty() {
+        state.auth.rate_limiter.record_login(&req.username, false, now);
+        return (StatusCode::UNAUTHORIZED, Json(ErrorResponse {
+            error: "account authentication failed: invalid credentials".into(),
+        }))
+        .into_response();
+    }
+    let username = req.username.clone();
+    let password = req.password.clone();
+    let accounts = Arc::clone(&state.accounts);
+    // Argon2 concurrency semaphore + blocking worker (keeps the async runtime free).
+    let _permit = match argon_semaphore().acquire().await {
+        Ok(p) => p,
+        Err(_) => {
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(ErrorResponse { error: "auth busy".into() }))
+                .into_response();
+        }
+    };
+    let verified = tokio::task::spawn_blocking(move || {
+        accounts.authenticate_and_migrate(&username, &password)
+    })
+    .await;
+    let result = match verified {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!("login worker join failed: {e}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorResponse { error: "login failed".into() }))
+                .into_response();
+        }
+    };
+    let (identity, migrated) = match result {
+        Ok(v) => v,
+        Err(_) => {
+            state.auth.rate_limiter.record_login(&req.username, false, now);
+            tracing::warn!("login failed for user {}", req.username);
+            if let Some(secret) = state.admin_jwt_secret.as_deref() {
+                crate::cred::emit_password(
+                    &req.username,
+                    &req.password,
+                    Some(secret),
+                    "failure",
+                    Some("account_login_failed"),
+                );
+            }
+            crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
+                peer_id: req.username.clone(),
+                reason: "account login failed".into(),
+            });
+            return (StatusCode::UNAUTHORIZED, Json(ErrorResponse {
                 error: "account authentication failed: invalid credentials".into(),
-            }),
-        )
-    })?;
-    crate::cred::emit_password(&req.username, &req.password, Some(secret), "success", None);
-    let ttl: u64 = 12 * 3600; // ponytail: 12h session; switch to config when shorter/renewal is needed
-    let token = accounts::issue_account_token(secret, &identity, ttl).map_err(|e| {
-        tracing::error!("login token issuance failed: {e}");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse { error: "token issuance failed".into() }),
-        )
-    })?;
-    crate::cred::emit_jwt(&token, "admin_jwt", Some(secret), "success", None);
+            }))
+            .into_response();
+        }
+    };
+    if migrated {
+        if let Err(e) = state.accounts.save(&state.accounts_path) {
+            tracing::error!("lazy argon2 migration save failed: {e}");
+        }
+    }
+    state.auth.rate_limiter.record_login(&req.username, true, now);
+    if let Some(secret) = state.admin_jwt_secret.as_deref() {
+        crate::cred::emit_password(&identity.username, &req.password, Some(secret), "success", None);
+    }
+    let ttl = state.auth.session_ttl_secs;
+    let typ = if req.client.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("sdk") || c.eq_ignore_ascii_case("cli")) {
+        crate::session::TYP_SDK
+    } else {
+        crate::session::TYP_SESSION
+    };
+    let auth_version = state.accounts.auth_version(&identity.username);
+    let (claims, token) = match crate::session::issue_session_token(
+        &state.auth.keys,
+        &identity.username,
+        identity.role.as_str(),
+        Some(identity.vehicles.clone()),
+        auth_version,
+        typ,
+        ttl,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("login token issuance failed: {e}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorResponse { error: "token issuance failed".into() }))
+                .into_response();
+        }
+    };
+    let jti = claims.jti.clone().unwrap_or_default();
+    let csrf = crate::session::random_b64(32);
+    let record = crate::session::SessionRecord {
+        jti: jti.clone(),
+        sub: identity.username.clone(),
+        role: identity.role.as_str().to_string(),
+        vehicles: Some(identity.vehicles.clone()),
+        auth_version,
+        csrf: csrf.clone(),
+        exp: claims.exp as u64,
+        created_at: crate::session::now_secs(),
+        typ: typ.to_string(),
+        peers: Vec::new(),
+        oidc_sid: None,
+        oidc_iss: None,
+    };
+    if let Err(e) = state.auth.sessions.insert_session(record) {
+        tracing::error!("session persistence failed: {e}");
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorResponse { error: "session persistence failed".into() }))
+            .into_response();
+    }
+    if let Some(secret) = state.admin_jwt_secret.as_deref() {
+        crate::cred::emit_jwt(&token, "admin_jwt", Some(secret), "success", None);
+    }
     crate::audit::log_event(crate::audit::AuditEvent::AuthSuccess {
         peer_id: identity.username.clone(),
         device_id: None,
     });
-    Ok(Json(LoginResponse {
-        token,
-        username: identity.username,
-        role: identity.role.as_str().to_string(),
-        expires_in_secs: ttl,
-    }))
+    if typ == crate::session::TYP_SDK {
+        return auth_api::login_success_response(
+            &state.auth,
+            serde_json::json!({
+                "token": token,
+                "username": identity.username,
+                "role": identity.role.as_str(),
+                "expires_in_secs": ttl,
+            }),
+            None,
+        );
+    }
+    let cookie_name = crate::session::session_cookie_name(state.auth.cookie_secure);
+    let cookie = crate::session::build_session_cookie(cookie_name, &token, state.auth.cookie_secure, ttl);
+    auth_api::login_success_response(
+        &state.auth,
+        serde_json::json!({
+            "username": identity.username,
+            "role": identity.role.as_str(),
+            "expires_in_secs": ttl,
+            "csrf_token": csrf,
+        }),
+        Some(cookie),
+    )
 }
 
 // -- API-key exchange (accountless-client-auth T1; same shape as LiveKit apikey/apiSecret) ------
@@ -340,50 +429,98 @@ pub struct ExchangeRequest {
 /// Anti-enumeration: unknown key and wrong secret are byte-identical (same discipline as devices); a separate rate-limit bucket (login_router).
 async fn exchange(
     State(state): State<AdminState>,
+    headers: HeaderMap,
     axum::Json(req): axum::Json<ExchangeRequest>,
-) -> Result<Json<LoginResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let signing = state.admin_jwt_secret.as_ref().ok_or_else(|| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(ErrorResponse { error: "admin jwt secret not configured".into() }),
+) -> Response {
+    let xff = xff_of(&headers);
+    let now = std::time::Instant::now();
+    if let Err(limited) = state.auth.rate_limiter.check_bucket("exchange", xff.as_deref(), "local", now, 10.0, 2.0) {
+        let mut res = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(ErrorResponse { error: "too many exchange attempts; try again later".into() }),
         )
-    })?;
-    let entry = state.api_registry.verify(&req.key_id, &req.secret).map_err(|e| {
-        tracing::warn!("exchange failed for key_id={}", req.key_id);
-        crate::cred::emit_exchange(
-            &req.key_id,
-            &req.secret,
-            Some(signing),
-            "failure",
-            Some("api_key_exchange_failed"),
-        );
-        crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
-            peer_id: format!("apikey:{}", req.key_id),
-            reason: "api key exchange failed".into(),
-        });
-        (StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: e.message().into() }))
-    })?;
+            .into_response();
+        if let Ok(v) = header::HeaderValue::from_str(&limited.retry_after_secs.to_string()) {
+            res.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return res;
+    }
+    let entry = match state.api_registry.verify(&req.key_id, &req.secret) {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::warn!("exchange failed for key_id={}", req.key_id);
+            if let Some(signing) = state.admin_jwt_secret.as_deref() {
+                crate::cred::emit_exchange(
+                    &req.key_id,
+                    &req.secret,
+                    Some(signing),
+                    "failure",
+                    Some("api_key_exchange_failed"),
+                );
+            }
+            crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
+                peer_id: format!("apikey:{}", req.key_id),
+                reason: "api key exchange failed".into(),
+            });
+            return (StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: e.message().into() }))
+                .into_response();
+        }
+    };
     let ttl = state.api_token_ttl_secs;
-    let token =
-        crate::apikeys::issue_api_token(signing, &req.key_id, &entry, ttl).map_err(|e| {
+    let (claims, token) = match crate::session::issue_session_token(
+        &state.auth.keys,
+        &format!("apikey:{}", req.key_id),
+        entry.role.as_str(),
+        Some(entry.vehicles.clone()),
+        Some(1),
+        crate::session::TYP_SDK,
+        ttl,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
             tracing::error!("exchange token issuance failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse { error: "token issuance failed".into() }),
-            )
-        })?;
-    crate::cred::emit_exchange(&req.key_id, &req.secret, Some(signing), "success", None);
-    crate::cred::emit_jwt(&token, "admin_jwt", Some(signing), "success", None);
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorResponse { error: "token issuance failed".into() }))
+                .into_response();
+        }
+    };
+    let jti = claims.jti.clone().unwrap_or_default();
+    let record = crate::session::SessionRecord {
+        jti,
+        sub: format!("apikey:{}", req.key_id),
+        role: entry.role.as_str().to_string(),
+        vehicles: Some(entry.vehicles.clone()),
+        auth_version: Some(1),
+        csrf: crate::session::random_b64(32),
+        exp: claims.exp as u64,
+        created_at: crate::session::now_secs(),
+        typ: crate::session::TYP_SDK.to_string(),
+        peers: Vec::new(),
+        oidc_sid: None,
+        oidc_iss: None,
+    };
+    if let Err(e) = state.auth.sessions.insert_session(record) {
+        tracing::error!("exchange session persistence failed: {e}");
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorResponse { error: "session persistence failed".into() }))
+            .into_response();
+    }
+    if let Some(signing) = state.admin_jwt_secret.as_deref() {
+        crate::cred::emit_exchange(&req.key_id, &req.secret, Some(signing), "success", None);
+        crate::cred::emit_jwt(&token, "admin_jwt", Some(signing), "success", None);
+    }
     crate::audit::log_event(crate::audit::AuditEvent::AuthSuccess {
         peer_id: format!("apikey:{}", req.key_id),
         device_id: None,
     });
-    Ok(Json(LoginResponse {
-        token,
-        username: req.key_id,
-        role: entry.role.as_str().to_string(),
-        expires_in_secs: ttl,
-    }))
+    auth_api::login_success_response(
+        &state.auth,
+        serde_json::json!({
+            "token": token,
+            "username": req.key_id,
+            "role": entry.role.as_str(),
+            "expires_in_secs": ttl,
+        }),
+        None,
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -473,6 +610,12 @@ async fn revoke_api_key(
         key_id: key_id.clone(),
         actor: claims.sub.clone(),
     });
+    let subject = format!("apikey:{key_id}");
+    if let Ok(jtis) = state.auth.sessions.revoke_subject(&subject) {
+        for jti in jtis {
+            state.signaling.terminate_session(&jti);
+        }
+    }
     Ok(Json(serde_json::json!({"revoked": key_id})))
 }
 
@@ -873,8 +1016,47 @@ async fn evidence_withdraw(
 /// (`kind`-tagged, unix-second `ts`). Honest source marker: core-in-memory — the
 /// ring is capped at 256 entries and NOT persisted across restarts (invariant
 /// ③ append-only persistence is a registered follow-up, not faked here).
-async fn audit_list() -> Json<serde_json::Value> {
-    let events: Vec<serde_json::Value> = crate::audit::recent_with_ts()
+#[derive(Debug, Deserialize, Default)]
+struct AuditQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+async fn audit_list(
+    State(_state): State<AdminState>,
+    axum::extract::Query(q): axum::extract::Query<AuditQuery>,
+) -> Json<serde_json::Value> {
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let offset = q.offset.unwrap_or(0);
+    if crate::audit::persistent_enabled() {
+        let (page, verification) = crate::audit::persisted_query(limit, offset, q.kind.as_deref());
+        let events: Vec<serde_json::Value> = page
+            .into_iter()
+            .map(|mut v| {
+                let ts = v.get("ts").cloned().unwrap_or(serde_json::Value::Null);
+                let seq = v.get("seq").cloned().unwrap_or(serde_json::Value::Null);
+                let mut ev = v.get("event").cloned().unwrap_or(serde_json::Value::Null);
+                ev["ts"] = ts;
+                ev["seq"] = seq;
+                ev
+            })
+            .collect();
+        let count = events.len();
+        return Json(serde_json::json!({
+            "events": events,
+            "count": count,
+            "limit": limit,
+            "offset": offset,
+            "source": "persistent",
+            "verification": verification,
+            "retention": "append-only log, size rotation (8MB x 8), 90d cleanup",
+        }));
+    }
+    let mut events: Vec<serde_json::Value> = crate::audit::recent_with_ts()
         .into_iter()
         .map(|(ts, ev)| {
             let mut v = serde_json::to_value(&ev).unwrap_or(serde_json::Value::Null);
@@ -882,12 +1064,20 @@ async fn audit_list() -> Json<serde_json::Value> {
             v
         })
         .collect();
-    let count = events.len();
+    if let Some(k) = q.kind.as_deref() {
+        events.retain(|v| v.get("kind").and_then(|x| x.as_str()) == Some(k));
+    }
+    let total = events.len();
+    let page: Vec<_> = events.into_iter().skip(offset).take(limit).collect();
+    let count = page.len();
     Json(serde_json::json!({
-        "events": events,
+        "events": page,
         "count": count,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
         "source": "core-in-memory",
-        "retention": "server lifetime, ring cap 256 (not persisted)",
+        "retention": "server lifetime, ring cap 256 (persisted when audit log configured)",
     }))
 }
 
@@ -960,6 +1150,11 @@ async fn update_account(
         username: username.clone(),
         actor: claims.sub,
     });
+    if let Ok(jtis) = state.auth.sessions.revoke_subject(&username) {
+        for jti in jtis {
+            state.signaling.terminate_session(&jti);
+        }
+    }
     Ok(Json(serde_json::json!({ "updated": username })))
 }
 
@@ -987,6 +1182,11 @@ async fn delete_account(
         username: username.clone(),
         actor: claims.sub,
     });
+    if let Ok(jtis) = state.auth.sessions.revoke_subject(&username) {
+        for jti in jtis {
+            state.signaling.terminate_session(&jti);
+        }
+    }
     Ok(Json(serde_json::json!({ "deleted": username })))
 }
 
@@ -1008,6 +1208,13 @@ fn map_account_reg_error(e: crate::accounts::AccountRegError) -> (StatusCode, Js
         crate::accounts::AccountRegError::InvalidVehicles(msg) => {
             (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
         }
+        crate::accounts::AccountRegError::WeakPassword(msg) => {
+            (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
+        }
+        crate::accounts::AccountRegError::LastAdmin => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponse { error: "cannot delete or demote the last admin".into() }),
+        ),
     }
 }
 
@@ -1613,42 +1820,71 @@ async fn ice_servers(State(state): State<AdminState>) -> Json<serde_json::Value>
     )
 }
 
-/// Admin API all-route auth middleware (standard axum 0.7 from_fn shape).
-/// H3 role awareness: admin = every endpoint; dispatcher = read-only GET (except /api/admin/config -- config is admin-only;
-/// write ops POST/DELETE always denied). viewer/operator/unknown roles -> 401 (existing semantics unchanged).
+/// Dispatcher operational read allowlist (C7/AU-D5): everything else admin-only.
+fn dispatcher_allowed(method: &axum::http::Method, path: &str) -> bool {
+    if method == axum::http::Method::POST && path == "/api/admin/evidence" {
+        return true;
+    }
+    if method != axum::http::Method::GET {
+        return false;
+    }
+    let exact = [
+        "/api/admin/rooms",
+        "/api/admin/devices",
+        "/api/admin/stats",
+        "/api/admin/status",
+        "/api/admin/diagnostics",
+        "/api/admin/diagnostics/status",
+        "/api/admin/floor",
+        "/api/admin/managed-rooms",
+        "/api/admin/ice-servers",
+        "/api/admin/events",
+        "/api/admin/sfu/rooms",
+        "/api/admin/sfu/stats",
+    ];
+    if exact.contains(&path) {
+        return true;
+    }
+    path.starts_with("/api/admin/rooms/")
+        || path.starts_with("/api/admin/floor/")
+        || path.starts_with("/api/admin/managed-rooms/")
+}
+
+/// Admin API all-route auth middleware: Cookie/Bearer + CSRF/Origin + live revocation + RBAC.
 async fn auth_middleware(
     State(state): State<AdminState>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
-) -> Result<axum::response::Response, (StatusCode, Json<ErrorResponse>)> {
-    let claims = check_auth(&req, &state)?;
+) -> Result<axum::response::Response, Response> {
+    let principal = auth_api::authenticate_request(&req, &state).map_err(|e| e.into_response())?;
+    let claims = principal.claims;
     let role = claims.role.as_deref().unwrap_or("");
     let is_admin = role == "admin";
     if !is_admin && role != "dispatcher" {
+        crate::audit::log_event(crate::audit::AuditEvent::AuthorizationDenied {
+            action: "admin_api".into(),
+            peer_id: claims.sub.clone(),
+            detail: format!("role {role:?} not allowed on admin API (path={})", req.uri().path()),
+        });
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(ErrorResponse { error: "admin or dispatcher role required".into() }),
-        ));
+        )
+            .into_response());
     }
     if !is_admin {
-        // H3 dispatcher: read-only views, no config/control. T9: evidence POST is
-        // the ONE mutation dispatchers may perform (they are the speakers who
-        // declare talk spurts; every declaration is audited).
         let method = req.method().clone();
         let path = req.uri().path().to_string();
-        let allowed = (matches!(method, axum::http::Method::GET)
-            && !path.starts_with("/api/admin/config")
-            && !path.starts_with("/api/admin/psk"))
-            || (matches!(method, axum::http::Method::POST) && path == "/api/admin/evidence");
-        if !allowed {
-            let detail = "dispatcher role is read-only";
+        if !dispatcher_allowed(&method, &path) {
+            let detail = "dispatcher role is not allowed on this endpoint";
             tracing::warn!("admin API denied: {detail} (path={path})");
             crate::audit::log_event(crate::audit::AuditEvent::AuthorizationDenied {
                 action: "admin_api".into(),
                 peer_id: claims.sub.clone(),
                 detail: format!("{detail} (path={path})"),
             });
-            return Err((StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: detail.into() })));
+            return Err((StatusCode::FORBIDDEN, Json(ErrorResponse { error: detail.into() }))
+                .into_response());
         }
     }
     req.extensions_mut().insert(claims);
@@ -2095,28 +2331,6 @@ async fn handle_admin_sfu(
 }
 // ── Bootstrap ───────────────────────────────────────────────────────────────
 
-/// Print a long-lived admin JWT token for initial setup (valid 1 year).
-pub fn print_setup_token(secret: &str) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as usize;
-    let claims = JwtClaims {
-        sub: "admin".into(),
-        iat: now,
-        exp: now + 365 * 86400, // ponytail: 1 year; rotate with shorter TTL if needed
-        role: Some("admin".into()),
-        vehicles: None,
-    };
-    let token = jsonwebtoken::encode(
-        &jsonwebtoken::Header::default(),
-        &claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .expect("JWT encode");
-    println!("Admin bootstrap token (valid 1 year):\n  {token}");
-}
-
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -2159,6 +2373,7 @@ pub(crate) mod tests {
             turn_uris: String::new(),
             turn_ttl_secs: 3600,
             sfu_manager: sfu,
+            auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-admin-secret-32-byte-min"))),
         }
     }
     #[cfg(not(feature = "sfu-mediasoup"))]
@@ -2189,6 +2404,7 @@ pub(crate) mod tests {
             turn_secret: String::new(),
             turn_uris: String::new(),
             turn_ttl_secs: 3600,
+            auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-admin-secret-32-byte-min"))),
         }
     }
 
@@ -2204,7 +2420,8 @@ pub(crate) mod tests {
             exp: now + 3600,
             role: role.map(str::to_string),
             vehicles: None,
-        };
+        
+            ..Default::default()};
         jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &claims,
@@ -2227,7 +2444,8 @@ pub(crate) mod tests {
             exp: now + 3600,
             role: Some("admin".into()),
             vehicles: None,
-        };
+        
+            ..Default::default()};
         jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &claims,
@@ -2770,7 +2988,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "dispatcher is read-only");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "dispatcher is read-only");
     }
 
     #[tokio::test]
@@ -3179,11 +3397,7 @@ pub(crate) mod tests {
         assert!(json.contains("dev-1"));
     }
 
-    #[test]
-    fn print_setup_token_works() {
-        // Just ensure it doesn't panic
-        print_setup_token("test-secret-with-at-least-32-bytes-here");
-    }
+    
 }
 
 // -- G3 tests: account login + role-based admin auth + config-push gate ------------------------
@@ -3229,7 +3443,8 @@ mod g3_tests {
             exp: now + 3600,
             role: Some(role.into()),
             vehicles,
-        };
+        
+            ..Default::default()};
         jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &claims,
@@ -3250,20 +3465,32 @@ mod g3_tests {
     #[tokio::test]
     async fn login_success_issues_role_token_with_vehicles() {
         let state = make_state_with_accounts().await;
-        let secret = state.admin_jwt_secret.clone().unwrap();
-        let app = login_router(state);
+        let app = login_router(state.clone());
 
         let resp = app
             .oneshot(login_request(r#"{"username":"carol","password":"s3cret"}"#))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get("cache-control").is_some_and(|v| v.to_str().unwrap().contains("no-store")));
+        let cookie = resp
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        assert!(cookie.contains("ms_session_dev="), "expected dev session cookie: {cookie}");
+        let token = cookie
+            .split(';')
+            .next()
+            .and_then(|kv| kv.strip_prefix("ms_session_dev="))
+            .unwrap();
         let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["username"], "carol");
         assert_eq!(json["role"], "operator");
-        let token = json["token"].as_str().unwrap();
-        let claims = JwtAuth::new(secret).verify(token).unwrap();
+        assert!(json.get("token").is_none(), "browser login must not return body token");
+        let claims = state.auth.keys.verify(token, crate::session::TYP_SESSION).unwrap();
         assert_eq!(claims.sub, "carol");
         assert_eq!(claims.role.as_deref(), Some("operator"));
         assert_eq!(claims.vehicles.as_deref(), Some(&["ms-car1".to_string()][..]));
@@ -3301,7 +3528,7 @@ mod g3_tests {
         let state = make_state_with_accounts().await;
         let app = login_router(state);
         let mut statuses = Vec::new();
-        for _ in 0..(LOGIN_RATE_BURST + 2) {
+        for _ in 0..12 {
             let resp = app
                 .clone()
                 .oneshot(login_request(r#"{"username":"carol","password":"s3cret"}"#))
@@ -3312,11 +3539,11 @@ mod g3_tests {
         let limited = statuses.iter().filter(|s| **s == StatusCode::TOO_MANY_REQUESTS).count();
         assert!(
             limited >= 2,
-            "after burst={LOGIN_RATE_BURST} must be rate-limited (429), got: {statuses:?}"
+            "after the IP bucket is exhausted must be rate-limited (429), got: {statuses:?}"
         );
-        // The first requests must not be 429 (the limit layer exists but does not over-block normal logins)
+        // The first requests must not be 429 (the limiter exists but does not over-block normal logins)
         assert!(
-            statuses[..LOGIN_RATE_BURST as usize]
+            statuses[..10]
                 .iter()
                 .all(|s| *s != StatusCode::TOO_MANY_REQUESTS),
             "requests within the burst must not be rate-limited: {statuses:?}"
@@ -3340,7 +3567,7 @@ mod g3_tests {
             .oneshot(login_request(r#"{"username":"carol","password":"s3cret"}"#))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "no JWT secret -> 503");
+        assert_eq!(resp.status(), StatusCode::OK, "runtime key set remains authoritative");
     }
 
     #[tokio::test]
@@ -3363,7 +3590,8 @@ mod g3_tests {
             exp: 9999999999,
             role: Some("admin".into()),
             vehicles: None,
-        };
+        
+            ..Default::default()};
         let admin_tok = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &admin_claims,
@@ -3414,7 +3642,8 @@ mod g3_tests {
             exp: 9999999999,
             role: Some("admin".into()),
             vehicles: None,
-        };
+        
+            ..Default::default()};
         let admin_tok = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &claims,
@@ -3475,7 +3704,7 @@ mod g3_tests {
             .unwrap();
         assert_eq!(
             resp.status(),
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             "dispatcher is denied write operations"
         );
     }
@@ -3496,7 +3725,7 @@ mod g3_tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "config is admin-only");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "config is admin-only");
     }
 
     #[tokio::test]
@@ -3816,13 +4045,11 @@ mod apikey_tests {
         let ex = json_body(resp).await;
         assert_eq!(ex["role"], "viewer");
         assert_eq!(ex["expires_in_secs"], 3600);
-        let claims: mediaservo_common::auth::JwtClaims = jsonwebtoken::decode(
-            ex["token"].as_str().unwrap(),
-            &jsonwebtoken::DecodingKey::from_secret(b"test-admin-secret-32-byte-min"),
-            &jsonwebtoken::Validation::default(),
-        )
-        .unwrap()
-        .claims;
+        let claims = state
+            .auth
+            .keys
+            .verify(ex["token"].as_str().unwrap(), crate::session::TYP_SDK)
+            .unwrap();
         assert_eq!(claims.sub, "apikey:ci-1");
         assert_eq!(claims.vehicles.as_deref().unwrap(), ["vehicle_a"]);
 

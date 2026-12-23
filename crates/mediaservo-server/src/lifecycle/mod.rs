@@ -63,7 +63,7 @@ fn test_env_guard() -> TestEnvGuard {
 /// Admin-plane subcommand table (main.rs dispatch predicate). `run` is not listed -- it goes to daemon mode (explicit form).
 pub const LIFECYCLE_CMDS: &[&str] = &[
     "init", "start", "stop", "restart", "status", "doctor", "config", "logs", "startup", "monit",
-    "ps", "version",
+    "ps", "version", "admin",
 ];
 
 pub fn is_lifecycle_cmd(c: &str) -> bool {
@@ -87,6 +87,7 @@ pub fn dispatch(cmd: &str, args: &mut dyn Iterator<Item = String>) -> i32 {
             println!("{} {}", server_product(), env!("CARGO_PKG_VERSION"));
             0
         }
+        "admin" => crate::admin_cli::dispatch(args),
         other => {
             eprintln!("unknown subcommand: {other}");
             2

@@ -64,6 +64,7 @@ async fn make_state(config_path: String) -> (AdminState, String) {
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
         sfu_manager: sfu,
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
     };
     (state, devices_path)
 }
@@ -103,6 +104,7 @@ async fn make_state(config_path: String) -> (AdminState, String) {
         api_registry: Arc::new(mediaservo_server::apikeys::ApiKeyRegistry::empty()),
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
     };
     (state, devices_path)
 }
@@ -116,7 +118,8 @@ fn role_token(state: &AdminState, role: &str) -> String {
         exp: now + 3600,
         role: Some(role.into()),
         vehicles: None,
-    };
+    
+        ..Default::default()};
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,

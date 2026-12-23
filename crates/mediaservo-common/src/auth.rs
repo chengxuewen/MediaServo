@@ -94,7 +94,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 // ── JWT Authentication ──────────────────────────────────────────────────────
 
 /// JWT claims for signaling authentication.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JwtClaims {
     /// Subject (peer identifier).
     pub sub: String,
@@ -111,6 +111,22 @@ pub struct JwtClaims {
     /// admin/dispatcher ignore it = any vehicle). additive - old tokens default to empty.
     #[serde(default)]
     pub vehicles: Option<Vec<String>>,
+
+    /// Hardening fields (M1): token type (`sess` | `sdk` | `admin_once`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typ: Option<String>,
+    /// Issuer constant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iss: Option<String>,
+    /// Audience constant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aud: Option<String>,
+    /// Unique token id (session/revocation key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jti: Option<String>,
+    /// Auth version of the account/key at issuance (live revocation check).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_version: Option<u64>,
 }
 
 /// JWT authenticator using HS256.
@@ -137,6 +153,7 @@ impl JwtAuth {
             vehicles: None,
             iat: now,
             exp: now + ttl_secs as usize,
+            ..Default::default()
         };
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
@@ -262,6 +279,7 @@ mod tests {
             exp: now - 3600, // expired 1 hour ago
             role: None,
             vehicles: None,
+            ..Default::default()
         };
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
@@ -296,6 +314,7 @@ mod tests {
             exp: now + 3600,
             role: Some("operator".into()),
             vehicles: Some(vec!["ms-car1".into()]),
+            ..Default::default()
         };
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
@@ -313,6 +332,7 @@ mod tests {
             exp: now + 3600,
             role: Some("admin".into()),
             vehicles: None,
+            ..Default::default()
         };
         let json = serde_json::to_string(&legacy).unwrap();
         let parsed_legacy: JwtClaims = serde_json::from_str(&json).unwrap();

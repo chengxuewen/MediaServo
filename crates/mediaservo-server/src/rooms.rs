@@ -589,6 +589,7 @@ mod tests {
                     exp: now + 3600,
                     role: Some("viewer".into()),
                     vehicles: Some(vehicles),
+                    ..Default::default()
                 },
                 &jsonwebtoken::EncodingKey::from_secret(
                     state.admin_jwt_secret.as_deref().unwrap().as_bytes(),
@@ -754,7 +755,7 @@ mod tests {
             "stream-room join exempt family = listed subset-of joinable"
         );
         // viewer allowlist hits the base owner -> stream room equally visible (owner inheritance, same direction)
-        state.accounts.create_account("v2", "pw", "viewer", &["ms-car1".to_string()]).unwrap();
+        state.accounts.create_account("v2", "long-enough-password", "viewer", &["ms-car1".to_string()]).unwrap();
         let vt = crate::admin::tests::token_of_role(&state, "v2", Some("viewer"));
         let (_, body) = get_rooms(&state, Some(&vt)).await;
         assert!(
@@ -762,7 +763,7 @@ mod tests {
             "{body} streams of allowlisted vehicles embedded via the vehicle room"
         );
         // Not in the allowlist -> stream room not visible
-        state.accounts.create_account("v3", "pw", "viewer", &["ms-car2".to_string()]).unwrap();
+        state.accounts.create_account("v3", "long-enough-password", "viewer", &["ms-car2".to_string()]).unwrap();
         let vt3 = crate::admin::tests::token_of_role(&state, "v3", Some("viewer"));
         let (_, body) = get_rooms(&state, Some(&vt3)).await;
         assert!(!body.contains("ms-car1_test"), "{body} unauthorized stream room must be hidden");
@@ -771,7 +772,7 @@ mod tests {
     #[tokio::test]
     async fn http_viewer_allowlist_filter_hot_effect() {
         let state = crate::admin::tests::make_state().await;
-        state.accounts.create_account("v1", "pw", "viewer", &["ms-car1".to_string()]).unwrap();
+        state.accounts.create_account("v1", "long-enough-password", "viewer", &["ms-car1".to_string()]).unwrap();
         let tok = crate::admin::tests::token_of_role(&state, "v1", Some("viewer"));
         for (id, owner) in [("vehicle_t1", "ms-car1"), ("vehicle_t2", "ms-car2")] {
             state

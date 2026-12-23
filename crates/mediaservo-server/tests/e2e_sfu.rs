@@ -534,7 +534,8 @@ fn g3_token(username: &str, role: &str, vehicles: &[&str]) -> String {
         exp: now + 3600,
         role: Some(role.into()),
         vehicles: Some(vehicles.iter().map(|s| s.to_string()).collect()),
-    };
+    
+        ..Default::default()};
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,

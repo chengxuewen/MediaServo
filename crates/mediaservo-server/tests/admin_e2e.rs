@@ -57,8 +57,9 @@ async fn make_state() -> AdminState {
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
         sfu_manager: sfu,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 #[cfg(not(feature = "sfu-mediasoup"))]
 async fn make_state() -> AdminState {
     let signaling = SignalingServer::new(65536, None);
@@ -90,8 +91,9 @@ async fn make_state() -> AdminState {
         api_registry: Arc::new(mediaservo_server::apikeys::ApiKeyRegistry::empty()),
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 
 fn admin_token(state: &AdminState) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
@@ -102,7 +104,8 @@ fn admin_token(state: &AdminState) -> String {
         exp: now + 3600,
         role: Some("admin".into()),
         vehicles: None,
-    };
+    
+        ..Default::default()};
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,

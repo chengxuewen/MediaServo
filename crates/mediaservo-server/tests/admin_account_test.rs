@@ -60,8 +60,9 @@ async fn make_state(devices_path: String, accounts_path: String) -> AdminState {
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
         sfu_manager: sfu,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 
 #[cfg(not(feature = "sfu-mediasoup"))]
 async fn make_state(devices_path: String, accounts_path: String) -> AdminState {
@@ -94,8 +95,9 @@ async fn make_state(devices_path: String, accounts_path: String) -> AdminState {
         api_registry: Arc::new(mediaservo_server::apikeys::ApiKeyRegistry::empty()),
         api_keys_path: format!("/tmp/ms-apikeys-{}.yaml", uuid::Uuid::new_v4()),
         api_token_ttl_secs: 3600,
-    }
+        auth: std::sync::Arc::new(mediaservo_server::session::AuthRuntime::for_test(Some("test-secret-min-32-bytes!!!"))),
 }
+    }
 
 fn role_token(state: &AdminState, role: &str) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
@@ -106,7 +108,8 @@ fn role_token(state: &AdminState, role: &str) -> String {
         exp: now + 3600,
         role: Some(role.into()),
         vehicles: None,
-    };
+    
+        ..Default::default()};
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,
@@ -169,13 +172,13 @@ async fn accounts_dispatcher_read_only() {
         ))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.status(), StatusCode::FORBIDDEN, "accounts are admin-only");
     let res = app
         .oneshot(auth_request(
             Method::POST,
             "/api/admin/accounts",
             Some(&dispatcher_token(&state)),
-            Body::from(r#"{"username":"eve","password":"pw","role":"viewer","vehicles":[]}"#),
+            Body::from(r#"{"username":"eve","password":"long-enough-password","role":"viewer","vehicles":[]}"#),
         ))
         .await
         .unwrap();
@@ -194,7 +197,7 @@ async fn accounts_create_then_login_hot() {
             "/api/admin/accounts",
             Some(&admin_token(&state)),
             Body::from(
-                r#"{"username":"bob","password":"pw123","role":"operator","vehicles":["ms-car9"]}"#,
+                r#"{"username":"bob","password":"long-enough-password","role":"operator","vehicles":["ms-car9"]}"#,
             ),
         ))
         .await
@@ -208,14 +211,14 @@ async fn accounts_create_then_login_hot() {
             Method::POST,
             "/api/auth/login",
             None,
-            Body::from(r#"{"username":"bob","password":"pw123"}"#),
+            Body::from(r#"{"username":"bob","password":"long-enough-password"}"#),
         ))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_of(res).await;
     assert_eq!(body["role"], "operator");
-    assert!(!body["token"].as_str().unwrap().is_empty(), "a JWT should be issued");
+    assert!(body.get("token").is_none(), "browser login must not return a body token");
 }
 
 #[tokio::test]
@@ -225,7 +228,7 @@ async fn accounts_list_excludes_password_hash() {
     // create two accounts
     for u in ["carol", "dave"] {
         let payload =
-            format!(r#"{{"username":"{u}","password":"pw","role":"viewer","vehicles":[]}}"#);
+            format!(r#"{{"username":"{u}","password":"long-enough-password","role":"viewer","vehicles":[]}}"#);
         let res = app
             .clone()
             .oneshot(auth_request(
@@ -266,7 +269,7 @@ async fn accounts_create_duplicate_409() {
             Method::POST,
             "/api/admin/accounts",
             Some(&admin_token(&state)),
-            Body::from(r#"{"username":"eve","password":"pw","role":"viewer","vehicles":[]}"#),
+            Body::from(r#"{"username":"eve","password":"long-enough-password","role":"viewer","vehicles":[]}"#),
         ))
     };
     let res1 = post(&app).await.unwrap();
@@ -284,7 +287,7 @@ async fn accounts_invalid_role_400() {
             Method::POST,
             "/api/admin/accounts",
             Some(&admin_token(&state)),
-            Body::from(r#"{"username":"eve","password":"pw","role":"superuser","vehicles":[]}"#),
+            Body::from(r#"{"username":"eve","password":"long-enough-password","role":"superuser","vehicles":[]}"#),
         ))
         .await
         .unwrap();
@@ -303,7 +306,7 @@ async fn accounts_update_role_hot() {
             Method::POST,
             "/api/admin/accounts",
             Some(&token),
-            Body::from(r#"{"username":"carol","password":"pw","role":"viewer","vehicles":[]}"#),
+            Body::from(r#"{"username":"carol","password":"long-enough-password","role":"viewer","vehicles":[]}"#),
         ))
         .await
         .unwrap();
@@ -329,7 +332,7 @@ async fn accounts_update_role_hot() {
             Method::POST,
             "/api/auth/login",
             None,
-            Body::from(r#"{"username":"carol","password":"pw"}"#),
+            Body::from(r#"{"username":"carol","password":"long-enough-password"}"#),
         ))
         .await
         .unwrap();
@@ -349,7 +352,7 @@ async fn accounts_delete_makes_login_fail() {
             Method::POST,
             "/api/admin/accounts",
             Some(&token),
-            Body::from(r#"{"username":"eve","password":"pw","role":"viewer","vehicles":[]}"#),
+            Body::from(r#"{"username":"eve","password":"long-enough-password","role":"viewer","vehicles":[]}"#),
         ))
         .await
         .unwrap();
@@ -374,7 +377,7 @@ async fn accounts_delete_makes_login_fail() {
             Method::POST,
             "/api/auth/login",
             None,
-            Body::from(r#"{"username":"eve","password":"pw"}"#),
+            Body::from(r#"{"username":"eve","password":"long-enough-password"}"#),
         ))
         .await
         .unwrap();

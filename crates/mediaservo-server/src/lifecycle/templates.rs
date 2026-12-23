@@ -151,6 +151,19 @@ psk: "__PSK__"
 jwt_secret: "__JWT__"
 admin_jwt_secret: "__JWT__"
 
+# Auth hardening knobs (M1; defaults in code):
+# auth:
+#   session_ttl_secs: 3600          # local browser/SDK session lifetime
+#   oidc_session_ttl_secs: 900      # OIDC local session lifetime
+#   legacy_query_token_compat: false
+#   allow_insecure_http: false
+#   trusted_proxies: []
+#   allowed_origins: []
+# JWT keyed signing set (current first; old keys retained >= longest TTL+600s):
+# jwt_signing_keys:
+#   - kid: "k1"
+#     secret: "<at least 32 bytes>"
+
 # TLS (optional) -- when configured the server listens with WSS/HTTPS (main.rs:363 bind_rustls).
 # Default = the whole section absent = pure HTTP/WS. Effective on restart (read at startup, no hot updates). No serde defaults on sub-keys; once tls is enabled
 # both files are required and a missing file fails at startup:
@@ -171,7 +184,7 @@ accounts_file: "accounts.yaml"
 # api_keys_file: "api_keys.yaml"
 # exchange-issued JWT lifetime in seconds. Default 43200 = 12h (aligned with account login TTL; revocation granularity = issued JWTs die naturally at exp, F10).
 # Effective: restart (main.rs reads into state.api_token_ttl_secs).
-# api_token_ttl_secs: 43200
+# api_token_ttl_secs: 3600
 
 # SFU advertised address (mediasoup on 0.0.0.0 requires announced -- PIT-44/58/138; C38 triage layer 1).
 # Unset = auto-detect the outbound IP (bare metal may omit the whole sfu section); in-container detection unreachable = must configure (PIT-44/58/138).
@@ -1651,7 +1664,7 @@ diag:
         assert!(cfg.tls.is_none(), "the tls commented example must not be activated");
         assert!(cfg.api_keys_file.is_none());
         assert_eq!(cfg.ws_max_message_size, 65536);
-        assert_eq!(cfg.api_token_ttl_secs, 43200);
+        assert_eq!(cfg.api_token_ttl_secs, 3600);
         let re: ServerConfig = mediaservo_server::config_loader::load_static_server_config(
             &serde_yaml::to_string(&cfg).unwrap(),
         )

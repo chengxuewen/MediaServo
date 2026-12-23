@@ -136,7 +136,8 @@ async fn kill_socket_releases_the_floor_and_promotes() {
                 exp: now + 3600,
                 role: Some("dispatcher".into()),
                 vehicles: None,
-            },
+            
+                ..Default::default()},
             &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
         )
         .unwrap()
@@ -326,7 +327,8 @@ async fn restart_token_survives_and_floor_resets_to_idle() {
                 exp: now + 3600,
                 role: Some("dispatcher".into()),
                 vehicles: None,
-            },
+            
+                ..Default::default()},
             &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
         )
         .unwrap()

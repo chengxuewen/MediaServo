@@ -205,6 +205,12 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
             .map_err(|e| format!("Config {config_path}: {e} — refusing to start"))?;
     }
     tracing::info!("Config loaded from {config_path}");
+    mediaservo_server::http_security::enforce_transport_policy(
+        &config.listen.host,
+        config.tls.is_some(),
+        config.auth.allow_insecure_http,
+    )
+    .map_err(|e| format!("{e} — refusing to start"))?;
 
     // Attach tee bus and periodic stats snapshot (explicit path from config).
     mediaservo_diag::tee_install::attach_log_bus(tee.as_ref(), token_path.as_deref(), "server");
@@ -234,6 +240,36 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
             config_dir.join(path).to_string_lossy().into_owned()
         }
     };
+
+    // ── M1 auth hardening: instance lock, persistent audit, auth runtime ──
+    let instance_root = config_dir.parent().unwrap_or(std::path::Path::new("."));
+    let _instance_lock = mediaservo_server::instance_lock::acquire(
+        &mediaservo_server::instance_lock::lock_path_for_config(std::path::Path::new(&config_path)),
+    )
+    .map_err(|e| format!("{e} — refusing to start"))?;
+    let audit_dir = instance_root.join("run").join("audit");
+    let audit_key_path = instance_root.join("run").join("audit-hmac.key");
+    let audit_key = match std::env::var("MEDIASERVO_AUDIT_HMAC_KEY") {
+        Ok(v) if !v.is_empty() => Some(v.into_bytes()),
+        _ => {
+            if !audit_key_path.exists() {
+                let _ = mediaservo_server::secure_fs::ensure_private_dir(audit_key_path.parent().unwrap_or(std::path::Path::new(".")));
+                let _ = mediaservo_server::secure_fs::secure_write(&audit_key_path, mediaservo_server::session::random_b64(32).as_bytes());
+            }
+            mediaservo_server::secure_fs::read_private_file(&audit_key_path).ok().map(|s| s.into_bytes())
+        }
+    };
+    if let Err(e) = mediaservo_server::audit::init_persistent(audit_dir.join("audit.log"), audit_key) {
+        return Err(format!("audit persistence init failed: {e} — refusing to start").into());
+    }
+    let session_state_path = instance_root.join("run").join("auth_sessions.json");
+    let auth_runtime = std::sync::Arc::new(
+        mediaservo_server::session::AuthRuntime::from_config(&config, Some(session_state_path))
+            .map_err(|e| format!("auth runtime: {e} — refusing to start"))?,
+    );
+    for (jti, exp) in mediaservo_server::admin_cli::load_admin_once_jtis(std::path::Path::new(&config_path)) {
+        auth_runtime.sessions.register_admin_once(&jti, exp);
+    }
 
     // Build JWT authenticator from config (optional)
     let jwt_auth = config.jwt_secret.as_ref().map(|s| JwtAuth::new(s.as_str()));
@@ -358,6 +394,12 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         panic!("{e}");
     }
     let accounts = std::sync::Arc::new(accounts);
+    mediaservo_server::admin_cli::spawn_control_socket(
+        std::path::Path::new(&config_path),
+        std::sync::Arc::clone(&accounts),
+        std::sync::Arc::clone(&auth_runtime),
+    )
+    .map_err(|e| format!("admin control socket: {e} — refusing to start"))?;
 
     // I2 review: account tokens are signed with admin_jwt_secret, /ws verifies with jwt_secret --
     // a mismatch = account auth silently falls back to PSK (matrix bypass); fail-fast at startup.
@@ -367,11 +409,6 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         config.admin_jwt_secret.as_deref(),
     ) {
         panic!("{e}");
-    }
-
-    // Print admin setup token if configured
-    if let Some(ref secret) = config.admin_jwt_secret {
-        admin::print_setup_token(secret);
     }
 
     // Create the signaling server (shared state for WebSocket rooms)
@@ -391,6 +428,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
                 srv.on_demand = std::sync::Arc::new(mediaservo_server::on_demand::OnDemandHub::new(
                     config.demand,
                 ));
+                srv.auth = Some(std::sync::Arc::clone(&auth_runtime));
                 srv.device_registry = std::sync::Arc::clone(&device_registry);
                 srv.allow_dev_enroll =
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(allow_dev_enroll));
@@ -418,6 +456,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
     #[cfg(not(feature = "sfu-mediasoup"))]
     let signaling_server = {
         let mut srv = signaling::SignalingServer::new(config.ws_max_message_size, jwt_auth);
+        srv.auth = Some(std::sync::Arc::clone(&auth_runtime));
         srv.device_registry = std::sync::Arc::clone(&device_registry);
         // SB-2 (J3=C): rooms.yaml per-room floor overlay (then re-bake seeded rooms)
         srv.floor_room_store = Some(std::sync::Arc::clone(&room_config));
@@ -515,6 +554,7 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         api_registry: std::sync::Arc::clone(&api_registry),
         api_keys_path: api_keys_path.clone(),
         api_token_ttl_secs: config.api_token_ttl_secs,
+        auth: std::sync::Arc::clone(&auth_runtime),
         #[cfg(feature = "sfu-mediasoup")]
         sfu_manager: std::sync::Arc::clone(&signaling_server.sfu_manager),
     };
@@ -536,6 +576,16 @@ async fn run_server(argv: Vec<String>) -> Result<(), Box<dyn std::error::Error>>
         .merge(admin_router);
     let app = mediaservo_server::static_files::add_admin_routes(app);
     let app = mediaservo_server::static_files::add_voice_routes(app); // P3-3 voice app under /voice
+
+    // M1 transport hardening: security headers + exact-origin CORS (never '*'+credentials).
+    let allowed_origins = auth_runtime.allowed_origins.clone();
+    let app = app.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let allowed = allowed_origins.clone();
+            async move { mediaservo_server::http_security::cors_middleware(allowed, req, next).await }
+        },
+    ));
+    let app = app.layer(axum::middleware::from_fn(mediaservo_server::http_security::security_middleware));
 
     // Rate limiting: per-IP governor using config.rate_limit requests/sec
     // ponytail: rate limiter disabled for testing

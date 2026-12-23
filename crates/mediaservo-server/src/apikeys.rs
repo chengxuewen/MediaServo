@@ -14,7 +14,6 @@
 //! The `sub` namespace prefix `apikey:` keeps API keys isolated from account usernames (F5, auditable attribution).
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::path::Path;
 use std::sync::{PoisonError, RwLock};
 
@@ -53,10 +52,22 @@ pub struct ApiKeyEntry {
     pub label: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct RegistryFile {
+    #[serde(default = "default_schema_version")]
+    schema_version: u8,
     #[serde(default)]
     api_keys: BTreeMap<String, FileEntry>,
+}
+
+impl Default for RegistryFile {
+    fn default() -> Self {
+        Self { schema_version: 1, api_keys: BTreeMap::new() }
+    }
+}
+
+fn default_schema_version() -> u8 {
+    1
 }
 
 #[derive(Debug)]
@@ -107,6 +118,12 @@ impl ApiKeyRegistry {
     pub fn from_yaml(text: &str) -> Result<Self, CoreError> {
         let file: RegistryFile = serde_yaml::from_str(text)
             .map_err(|e| CoreError::ConfigParse(format!("api_keys yaml: {e}")))?;
+        if file.schema_version != 1 {
+            return Err(CoreError::ConfigParse(format!(
+                "api_keys: unsupported schema_version {} (want 1)",
+                file.schema_version
+            )));
+        }
         let mut keys = HashMap::new();
         for (id, fe) in file.api_keys {
             if !valid_key_id(&id) {
@@ -137,6 +154,7 @@ impl ApiKeyRegistry {
     fn to_yaml(&self) -> Result<String, CoreError> {
         let inner = self.lock_read();
         let file = RegistryFile {
+            schema_version: 1,
             api_keys: inner
                 .keys
                 .iter()
@@ -171,25 +189,9 @@ impl ApiKeyRegistry {
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
         let path = path.as_ref();
         let yaml = self.to_yaml()?;
-        let tmp = path.with_extension("yaml.tmp");
-        let res = (|| -> std::io::Result<()> {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(yaml.as_bytes())?;
-            f.sync_all()?;
-            drop(f);
-            std::fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        match res {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                Err(CoreError::ConfigParse(format!(
-                    "api_keys file {}: write failed: {e}",
-                    path.display()
-                )))
-            }
-        }
+        crate::secure_fs::secure_write(path, yaml.as_bytes()).map_err(|e| {
+            CoreError::ConfigParse(format!("api_keys file {}: write failed: {e}", path.display()))
+        })
     }
 
     /// Register: server generates the secret (uuid v4, 36 chars, same entropy source as devices); plaintext returned **only this once**.
@@ -207,7 +209,8 @@ impl ApiKeyRegistry {
         let role = CockpitRole::parse(role).ok_or_else(|| {
             ApiKeyRegError::Invalid("role: viewer|operator|admin|dispatcher".into())
         })?;
-        let secret = uuid::Uuid::new_v4().to_string();
+        // 256-bit CSPRNG secret (base64url), plaintext returned once.
+        let secret = crate::session::random_b64(32);
         let hash = decode_hash(&hash_secret(key_id, &secret))
             .expect("hash_secret output is always decodable");
         let mut inner = self.lock_write();
@@ -243,6 +246,11 @@ impl ApiKeyRegistry {
             .collect();
         out.sort();
         out
+    }
+
+    /// Live lookup for per-request revocation/role refresh (F3/AU-D3).
+    pub fn lookup(&self, key_id: &str) -> Option<ApiKeyEntry> {
+        self.lock_read().keys.get(key_id).cloned()
     }
 
     /// exchange authentication decision point: constant-time secret comparison; unknown keys go through a dummy equal-length comparison (no existence timing leak).
@@ -302,6 +310,7 @@ pub fn issue_api_token(
         exp: now + ttl_secs as usize,
         role: Some(entry.role.as_str().to_string()),
         vehicles: Some(entry.vehicles.clone()),
+        ..Default::default()
     };
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),

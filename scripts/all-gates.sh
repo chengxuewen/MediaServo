@@ -66,6 +66,7 @@ gate "docs links"                 python3 scripts/agents/check_docs_links.py
 gate "docs numbering"             python3 scripts/agents/check_docs_numbers.py
 gate "promises self-test"         python3 scripts/agents/check_promises.py --self-test
 gate "doc promises"               python3 scripts/agents/check_promises.py
+gate "auth hardening (M1)"         bash scripts/e2e-admin-auth.sh
 
 # ── fmt job, three fragments ──
 gate "fmt --check (incremental)"  bash -c '

@@ -59,6 +59,15 @@ pub struct ServerConfig {
     #[serde(default)]
     pub admin_jwt_secret: Option<String>,
 
+    /// Auth hardening configuration (M1). Defaults keep legacy single-key configs working.
+    #[serde(default)]
+    pub auth: AuthConfig,
+
+    /// Keyed JWT signing keys (kid + secret). Empty = derive one legacy key from
+    /// admin_jwt_secret/jwt_secret; values are at least 32 bytes in new configs.
+    #[serde(default)]
+    pub jwt_signing_keys: Vec<JwtSigningKey>,
+
     /// Rate limit (requests per second per connection).
     #[serde(default = "default_rate_limit")]
     pub rate_limit: u32,
@@ -135,6 +144,47 @@ pub struct ServerConfig {
     pub diag: Option<ServerDiagConfig>,
 }
 
+/// Auth/session hardening knobs (M1).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AuthConfig {
+    pub session_ttl_secs: u64,
+    pub oidc_session_ttl_secs: u64,
+    /// Explicit migration window only: accept `?token=` on WS/REST with a warning.
+    pub legacy_query_token_compat: bool,
+    /// Explicit dev allowance for plain HTTP outside loopback. Loopback is always dev-allowed.
+    pub allow_insecure_http: bool,
+    /// Trusted proxy CIDRs/IPs for X-Forwarded-* (empty = never trust).
+    pub trusted_proxies: Vec<String>,
+    /// Allowed CORS origins (empty = deny cross-origin).
+    pub allowed_origins: Vec<String>,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            session_ttl_secs: 3600,
+            oidc_session_ttl_secs: 900,
+            legacy_query_token_compat: false,
+            allow_insecure_http: false,
+            trusted_proxies: Vec::new(),
+            allowed_origins: Vec::new(),
+        }
+    }
+}
+
+/// One key in the JWT signing key set. Rotation overlaps old/current keys for at least
+/// the longest token TTL + 600s (operator/config responsibility, validated at load).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct JwtSigningKey {
+    pub kid: String,
+    pub secret: String,
+    #[serde(default)]
+    pub created_at: Option<u64>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -144,6 +194,8 @@ impl Default for ServerConfig {
             psk: None,
             jwt_secret: None,
             admin_jwt_secret: None,
+            auth: AuthConfig::default(),
+            jwt_signing_keys: Vec::new(),
             rate_limit: default_rate_limit(),
             ws_max_message_size: default_ws_max_message_size(),
             consumer_limit_per_stream: default_consumer_limit_per_stream(),
@@ -815,7 +867,7 @@ fn default_ws_max_message_size() -> usize {
     65536
 }
 fn default_api_token_ttl() -> u64 {
-    43200
+    3600
 }
 
 fn default_consumer_limit_per_stream() -> usize {

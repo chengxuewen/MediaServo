@@ -123,6 +123,10 @@ pub struct SignalingServer {
     pub floor_rate: Arc<dashmap::DashMap<String, (std::time::Instant, u32)>>,
     /// v5 on-demand publishing hub (connection/producer/consumer registry + controllers + stats).
     pub on_demand: Arc<crate::on_demand::OnDemandHub>,
+    /// M1 hardened auth runtime shared with the admin plane (None in legacy unit tests).
+    pub auth: Option<Arc<crate::session::AuthRuntime>>,
+    /// Per-session disconnect broadcasters (jti -> watch sender).
+    pub session_disconnects: Arc<dashmap::DashMap<String, watch::Sender<bool>>>,
 }
 
 impl SignalingServer {
@@ -279,6 +283,8 @@ impl SignalingServer {
             floor_rooms: Arc::new(seed_floor_rooms()),
             floor_rate: Arc::new(dashmap::DashMap::new()),
             on_demand: Arc::new(crate::on_demand::OnDemandHub::default()),
+            auth: None,
+            session_disconnects: Arc::new(dashmap::DashMap::new()),
         }
     }
 
@@ -326,6 +332,8 @@ impl SignalingServer {
             floor_rooms: Arc::new(seed_floor_rooms()),
             floor_rate: Arc::new(dashmap::DashMap::new()),
             on_demand: Arc::new(crate::on_demand::OnDemandHub::default()),
+            auth: None,
+            session_disconnects: Arc::new(dashmap::DashMap::new()),
         }
     }
 
@@ -369,6 +377,13 @@ impl SignalingServer {
             "Shutdown signal broadcast to {} active connections",
             self.active_connections.load(Ordering::Relaxed)
         );
+    }
+
+    /// Terminate all WebSocket connections bound to a session jti (logout/revocation).
+    pub fn terminate_session(&self, jti: &str) {
+        if let Some(tx) = self.session_disconnects.get(jti) {
+            let _ = tx.send(true);
+        }
     }
 
     /// Number of currently active WebSocket connections.
@@ -461,34 +476,147 @@ pub fn signaling_router(server: SignalingServer) -> Router {
     Router::new().route("/ws", get(ws_handler)).with_state(server)
 }
 
+#[derive(Debug, Clone)]
+struct WsPreauth {
+    identity: AccountIdentity,
+    jti: Option<String>,
+}
+
+fn query_param(uri: &axum::http::Uri, name: &str) -> Option<String> {
+    uri.query().and_then(|q| {
+        q.split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            (k == name).then(|| v.to_string())
+        })
+    })
+}
+
+fn cookie_from_headers(headers: &HeaderMap, name: &str) -> Option<String> {
+    let cookie = headers.get("cookie")?.to_str().ok()?;
+    for part in cookie.split(';') {
+        let part = part.trim();
+        if let Some((k, v)) = part.split_once('=')
+            && k == name
+            && !v.is_empty()
+        {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     uri: axum::http::Uri,
     State(server): State<SignalingServer>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     // Extract JWT from the sec-websocket-protocol header -- supports both "Bearer <jwt>" and a bare <jwt>
     // PIT-49: browser subprotocols forbid spaces (RFC 6455 token), so only a bare JWT can be passed
-    let jwt_token = headers
+    let jwt_header_token = headers
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok())
         .map(|v| v.trim().strip_prefix("Bearer ").unwrap_or(v.trim()))
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty());
-    // PIT-49: the subprotocol must be echoed (browsers require the Sec-WebSocket-Protocol response confirmation),
-    // otherwise browser negotiation fails and the connection is refused (admin JWT travels via the subprotocol)
     let client_protocols: Vec<String> = headers
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(',').map(|p| p.trim().to_string()).collect())
         .unwrap_or_default();
     let max_size = server.ws_max_message_size;
-    // `?observe=1` = "I am only watching" (the intercom board opens one such
-    // connection per room). Transport-level and additive: old servers ignore it.
     let observe_only = uri.query().is_some_and(|q| q.split('&').any(|kv| kv == "observe=1"));
+
+    let query_token = query_param(&uri, "token");
+    let mut jwt_token = jwt_header_token;
+    let mut preauth: Option<WsPreauth> = None;
+
+    if let Some(tok) = query_token {
+        let compat = server.auth.as_ref().is_some_and(|a| a.legacy_query_token_compat);
+        if !compat {
+            tracing::warn!("WS rejected legacy ?token= query auth (compat flag off)");
+            return (axum::http::StatusCode::UNAUTHORIZED, "query token auth disabled").into_response();
+        }
+        tracing::warn!("WS accepted legacy ?token= query auth (migration compat enabled)");
+        jwt_token = Some(tok);
+    }
+
+    if let Some(runtime) = &server.auth {
+        let ticket = query_param(&uri, "ticket");
+        if !observe_only && (ticket.is_some() || preauth.is_none() && jwt_token.is_none()) {
+            if let Some(ticket) = ticket {
+                let jti = runtime.sessions.consume_ws_ticket(&ticket);
+                let Some(jti) = jti else {
+                    return (axum::http::StatusCode::UNAUTHORIZED, "invalid or expired ws ticket").into_response();
+                };
+                let Some(rec) = runtime.sessions.get_valid(&jti) else {
+                    return (axum::http::StatusCode::UNAUTHORIZED, "session expired").into_response();
+                };
+                let Some(role) = CockpitRole::parse(&rec.role) else {
+                    return (axum::http::StatusCode::UNAUTHORIZED, "invalid session role").into_response();
+                };
+                preauth = Some(WsPreauth {
+                    identity: AccountIdentity {
+                        username: rec.sub.clone(),
+                        role,
+                        vehicles: rec.vehicles.clone().unwrap_or_default(),
+                    },
+                    jti: Some(jti),
+                });
+                jwt_token = None;
+            } else {
+                // same-origin browser cookie session (HttpOnly) -- strict typ=sess + live registry.
+                let cookie_name = crate::session::session_cookie_name(runtime.cookie_secure);
+                let raw = cookie_from_headers(&headers, cookie_name)
+                    .or_else(|| cookie_from_headers(&headers, crate::session::COOKIE_SESSION_HOST))
+                    .or_else(|| cookie_from_headers(&headers, crate::session::COOKIE_SESSION_DEV));
+                if let Some(raw) = raw {
+                    // Origin check when present (same-origin browser WS).
+                    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+                        let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+                        let origin_host = origin
+                            .strip_prefix("https://")
+                            .or_else(|| origin.strip_prefix("http://"))
+                            .unwrap_or("");
+                        if origin_host != host
+                            && !runtime.allowed_origins.iter().any(|o| o == origin)
+                        {
+                            return (axum::http::StatusCode::FORBIDDEN, "cross-origin websocket rejected").into_response();
+                        }
+                    }
+                    match runtime.keys.verify(&raw, crate::session::TYP_SESSION) {
+                        Ok(claims) => {
+                            let jti = claims.jti.clone();
+                            if let Some(jti) = jti.as_deref()
+                                && let Some(rec) = runtime.sessions.get_valid(jti)
+                            {
+                                if let Some(role) = CockpitRole::parse(&rec.role) {
+                                    preauth = Some(WsPreauth {
+                                        identity: AccountIdentity {
+                                            username: rec.sub.clone(),
+                                            role,
+                                            vehicles: rec.vehicles.clone().unwrap_or_default(),
+                                        },
+                                        jti: Some(jti.to_string()),
+                                    });
+                                    jwt_token = None;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("WS cookie session rejected: {e}");
+                            return (axum::http::StatusCode::UNAUTHORIZED, "invalid session cookie").into_response();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     ws.max_message_size(max_size)
         .protocols(client_protocols)
-        .on_upgrade(move |socket| handle_socket(socket, server, jwt_token, observe_only))
+        .on_upgrade(move |socket| handle_socket(socket, server, jwt_token, observe_only, preauth))
+        .into_response()
 }
 
 /// Send a signaling message to this peer directly (not broadcast).
@@ -733,11 +861,36 @@ mod jwt_rejection_tests {
     }
 }
 
+struct SessionPeerGuard {
+    runtime: Arc<crate::session::AuthRuntime>,
+    jti: String,
+    peer_id: String,
+}
+
+impl Drop for SessionPeerGuard {
+    fn drop(&mut self) {
+        self.runtime.sessions.detach_peer(&self.jti, &self.peer_id);
+    }
+}
+
+async fn wait_session_disconnect(rx: Option<watch::Receiver<bool>>) {
+    match rx {
+        Some(mut r) => {
+            if *r.borrow() {
+                return;
+            }
+            let _ = r.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 async fn handle_socket(
     socket: WebSocket,
     server: SignalingServer,
     jwt_token: Option<String>,
     observe_only: bool,
+    preauth: Option<WsPreauth>,
 ) {
     // Track active connection count
     server.active_connections.fetch_add(1, Ordering::Relaxed);
@@ -769,17 +922,70 @@ async fn handle_socket(
     // G3 session identity: the parsed result of the JWT role claim (overwritten to Device after a successful RoomJoin device auth).
     let mut account_identity: Option<AccountIdentity> = None;
 
+    let mut session_jti: Option<String> = None;
+    if let Some(pa) = preauth {
+        account_identity = Some(pa.identity);
+        session_jti = pa.jti;
+        peer_id = format!(
+            "{}-{}",
+            account_identity.as_ref().map(|a| a.username.as_str()).unwrap_or("user"),
+            &uuid::Uuid::new_v4().to_string()[..8]
+        );
+        authenticated = true;
+        tracing::info!("WS pre-authenticated session: user={}", peer_id);
+    }
+
     // ── JWT auth (verified whenever a token is presented; PSK is fallback) ──
-    // [!] do NOT gate with `if !authenticated` -- when psk is unset, authenticated is pre-set to true, which would skip the presented
-    // token entirely: the account identity would never be established -> the session degrades to Legacy -> the produce/data authorization gates get bypassed
-    // (the root cause of the double failure of e2e_sfu role_enforcement/data_domain on 2026-08-31, exposed by a fake-green test).
-    if (!authenticated || jwt_token.is_some())
-        && let (Some(jwt_auth), Some(token)) = (&server.jwt_auth, &jwt_token)
+    if account_identity.is_none()
+        && (!authenticated || jwt_token.is_some())
+        && let Some(token) = jwt_token.as_deref()
     {
-        match jwt_auth.verify(token) {
+        if let Some(runtime) = &server.auth {
+            match runtime.keys.verify_strict(token, &[crate::session::TYP_SESSION, crate::session::TYP_SDK]) {
+                Ok(claims) => {
+                    let Some(role_str) = claims.role.as_deref() else {
+                        let reason = "token has no role claim".to_string();
+                        audit::log_event(AuditEvent::AuthFailure { peer_id: peer_id.clone(), reason });
+                        let _ = ws_sender.lock().await.send(Message::Text(send_msg(&SignalingMessage::Error { code: 4013, message: "JWT invalid or expired".into() }).unwrap())).await;
+                        return;
+                    };
+                    let Some(role) = CockpitRole::parse(role_str) else {
+                        let reason = format!("token role {role_str:?} not recognized");
+                        audit::log_event(AuditEvent::AuthFailure { peer_id: peer_id.clone(), reason });
+                        let _ = ws_sender.lock().await.send(Message::Text(send_msg(&SignalingMessage::Error { code: 4011, message: "unknown role".into() }).unwrap())).await;
+                        return;
+                    };
+                    let Some(jti) = claims.jti.clone() else {
+                        let _ = ws_sender.lock().await.send(Message::Text(send_msg(&SignalingMessage::Error { code: 4013, message: "JWT invalid or expired".into() }).unwrap())).await;
+                        return;
+                    };
+                    if runtime.sessions.get_valid(&jti).is_none() {
+                        let _ = ws_sender.lock().await.send(Message::Text(send_msg(&SignalingMessage::Error { code: 4013, message: "session expired or revoked".into() }).unwrap())).await;
+                        return;
+                    }
+                    account_identity = Some(AccountIdentity {
+                        username: claims.sub.clone(),
+                        role,
+                        vehicles: claims.vehicles.clone().unwrap_or_default(),
+                    });
+                    session_jti = Some(jti);
+                    peer_id = format!("{}-{}", claims.sub, &uuid::Uuid::new_v4().to_string()[..8]);
+                    authenticated = true;
+                    audit::log_event(AuditEvent::AuthSuccess { peer_id: peer_id.clone(), device_id: None });
+                }
+                Err(e) => {
+                    tracing::warn!("WS JWT rejected: {e}");
+                    audit::log_event(AuditEvent::AuthFailure { peer_id: peer_id.clone(), reason: format!("jwt rejected: {e}") });
+                    let _ = ws_sender.lock().await.send(Message::Text(send_msg(&SignalingMessage::Error { code: 4013, message: "JWT invalid or expired".into() }).unwrap())).await;
+                    return;
+                }
+            }
+        } else if let Some(jwt_auth) = &server.jwt_auth {
+            let token = token.to_string();
+            match jwt_auth.verify(&token) {
             Ok(claims) => {
                 crate::cred::emit_jwt_with_fp(
-                    token,
+                    &token,
                     "jwt_secret",
                     server.jwt_key_fingerprint.as_deref(),
                     "success",
@@ -823,15 +1029,12 @@ async fn handle_socket(
             }
             Err(e) => {
                 crate::cred::emit_jwt_with_fp(
-                    token,
+                    &token,
                     "jwt_secret",
                     server.jwt_key_fingerprint.as_deref(),
                     "failure",
                     Some("invalid_or_expired"),
                 );
-                // T0 fail-closed (accountless-client-auth): a token presented but verification failed = refuse.
-                // The old path fell through to PSK -- with PSK correct the identity = Legacy = the whole G3 matrix bypassed (an expired token actually gained privilege).
-                // 4013 = the terminal code of the auth family (the Rust error family / TS classification / D273 doc three-sided sync is the completion criterion).
                 tracing::warn!(
                     "JWT verification failed: {e} -> 4013 (no longer falls back to PSK)"
                 );
@@ -846,6 +1049,7 @@ async fn handle_socket(
                 let _ = ws_sender.lock().await.send(Message::Text(send_msg(&error).unwrap())).await;
                 return;
             }
+        }
         }
     }
 
@@ -917,6 +1121,24 @@ async fn handle_socket(
     let _ = ws_sender.lock().await.send(Message::Text(send_msg(&ack).unwrap())).await;
     tracing::info!("Auth ack sent, entering RoomJoin phase");
 
+    // Bind the account session to this WS peer so logout/role-change can terminate it immediately.
+    let mut session_disc_rx: Option<watch::Receiver<bool>> = None;
+    let _session_peer_guard = if let (Some(runtime), Some(jti)) = (&server.auth, session_jti.clone()) {
+        runtime.sessions.attach_peer(&jti, &peer_id);
+        let tx = server
+            .session_disconnects
+            .entry(jti.clone())
+            .or_insert_with(|| {
+                let (tx, _) = watch::channel(false);
+                tx
+            })
+            .clone();
+        session_disc_rx = Some(tx.subscribe());
+        Some(SessionPeerGuard { runtime: Arc::clone(runtime), jti, peer_id: peer_id.clone() })
+    } else {
+        None
+    };
+
     // Phase 2: RoomJoin
     // device-enroll S5.2/S5.3: a Join carrying device_pubkey walks the "challenge -> answer -> verify" state machine;
     // the secret form and the credential-less path are byte-identical (regression isolation, D-E3 coexistence for one cycle).
@@ -930,6 +1152,10 @@ async fn handle_socket(
         // Check for shutdown during RoomJoin
         if *shutdown_rx.borrow() {
             tracing::info!("Shutdown requested during RoomJoin for peer {}", peer_id);
+            return;
+        }
+        if session_disc_rx.as_ref().is_some_and(|r| *r.borrow()) {
+            tracing::info!("Session revoked during RoomJoin for peer {}", peer_id);
             return;
         }
 
@@ -1795,6 +2021,10 @@ async fn handle_socket(
             None => tokio::select! {
                 // a1: heartbeat death = the same pipeline as a peer Close (break -> the existing disconnect cleanup).
                 _ = hb_rx.recv() => break,
+                _ = wait_session_disconnect(session_disc_rx.clone()) => {
+                    tracing::info!("Session revoked, disconnecting peer {}", relay_peer_id);
+                    break;
+                }
                 r = receiver.next() => match r {
                     Some(Ok(m)) => m,
                     _ => break,
