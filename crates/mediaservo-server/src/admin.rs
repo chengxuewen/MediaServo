@@ -267,6 +267,11 @@ pub fn login_router(state: AdminState) -> Router {
         .route("/api/auth/ws-ticket", axum::routing::post(auth_api::ws_ticket_handler))
         .route("/api/auth/oidc/login", get(auth_api::oidc_login_handler))
         .route("/api/auth/oidc/callback", get(auth_api::oidc_callback_handler))
+        .route(
+            "/api/auth/oidc/logout",
+            get(auth_api::oidc_logout_handler).post(auth_api::oidc_logout_handler),
+        )
+        .route("/api/auth/backchannel-logout", axum::routing::post(auth_api::backchannel_logout_handler))
         .route("/api/auth/capabilities", get(auth_api::capabilities_handler))
         .with_state(state)
 }
@@ -297,6 +302,17 @@ async fn login(
             res.headers_mut().insert(header::RETRY_AFTER, v);
         }
         return res;
+    }
+    if state.auth.oidc.is_some() {
+        state.auth.rate_limiter.record_login(&req.username, false, now);
+        crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
+            peer_id: req.username.clone(),
+            reason: "local password login disabled in oidc mode".into(),
+        });
+        return (StatusCode::FORBIDDEN, Json(ErrorResponse {
+            error: "local password login is disabled in oidc mode".into(),
+        }))
+        .into_response();
     }
     if state.accounts.is_empty() {
         state.auth.rate_limiter.record_login(&req.username, false, now);

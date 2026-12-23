@@ -192,6 +192,8 @@ struct PersistedState {
     revoked: Vec<(String, u64)>,
     #[serde(default)]
     admin_once: Vec<(String, u64)>,
+    #[serde(default)]
+    oidc_logout_jti: Vec<(String, u64)>,
 }
 
 /// Bounded in-memory session registry + persistent revocation/state file.
@@ -200,6 +202,7 @@ pub struct SessionStore {
     sessions: DashMap<String, SessionRecord>,
     revoked: DashMap<String, u64>,
     admin_once: DashMap<String, u64>,
+    oidc_logout_jti: DashMap<String, u64>,
     ws_tickets: DashMap<String, WsTicket>,
     state_path: Option<PathBuf>,
 }
@@ -210,6 +213,7 @@ impl SessionStore {
             sessions: DashMap::new(),
             revoked: DashMap::new(),
             admin_once: DashMap::new(),
+            oidc_logout_jti: DashMap::new(),
             ws_tickets: DashMap::new(),
             state_path,
         };
@@ -244,6 +248,11 @@ impl SessionStore {
                 self.admin_once.insert(jti, exp);
             }
         }
+        for (jti, exp) in state.oidc_logout_jti {
+            if exp > now {
+                self.oidc_logout_jti.insert(jti, exp);
+            }
+        }
         Ok(())
     }
 
@@ -258,7 +267,10 @@ impl SessionStore {
         self.admin_once.retain(|_, exp| *exp > now);
         let admin_once: Vec<(String, u64)> =
             self.admin_once.iter().map(|e| (e.key().clone(), *e.value())).collect();
-        let state = PersistedState { sessions, revoked, admin_once };
+        self.oidc_logout_jti.retain(|_, exp| *exp > now);
+        let oidc_logout_jti: Vec<(String, u64)> =
+            self.oidc_logout_jti.iter().map(|e| (e.key().clone(), *e.value())).collect();
+        let state = PersistedState { sessions, revoked, admin_once, oidc_logout_jti };
         let json = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
         crate::secure_fs::secure_write(Path::new(path), &json).map_err(|e| e.to_string())
     }
@@ -321,6 +333,49 @@ impl SessionStore {
         Ok(jtis)
     }
 
+    /// Back-channel logout `jti` replay prevention (persistent across restart).
+    pub fn consume_oidc_logout_jti(&self, jti: &str, exp: u64) -> bool {
+        let now = now_secs();
+        self.oidc_logout_jti.retain(|_, e| *e > now);
+        if self.oidc_logout_jti.contains_key(jti) {
+            return false;
+        }
+        self.oidc_logout_jti.insert(jti.to_string(), exp.max(now + 1));
+        let _ = self.persist();
+        true
+    }
+
+    /// Terminate local sessions matching OIDC `(iss, sub|sid)`; returns removed records
+    /// so the caller can drop active WS/SFU peers.
+    pub fn terminate_oidc_sessions(
+        &self,
+        iss: &str,
+        sub: Option<&str>,
+        sid: Option<&str>,
+    ) -> Result<Vec<SessionRecord>, String> {
+        let now = now_secs();
+        let matched: Vec<SessionRecord> = self
+            .sessions
+            .iter()
+            .filter(|e| {
+                let rec = e.value();
+                rec.oidc_iss.as_deref() == Some(iss)
+                    && (sub.is_some_and(|s| rec.sub == s)
+                        || sid.is_some_and(|s| rec.oidc_sid.as_deref() == Some(s)))
+            })
+            .map(|e| e.value().clone())
+            .collect();
+        for rec in &matched {
+            self.revoked.insert(rec.jti.clone(), rec.exp.max(now + 1));
+            self.sessions.remove(&rec.jti);
+            self.ws_tickets.retain(|_, t| t.jti != rec.jti);
+        }
+        if !matched.is_empty() {
+            self.persist()?;
+        }
+        Ok(matched)
+    }
+
     /// Register a one-time admin token jti (loaded from the CLI ledger or issued by CLI/socket).
     pub fn register_admin_once(&self, jti: &str, exp: u64) {
         self.admin_once.insert(jti.to_string(), exp);
@@ -379,6 +434,7 @@ impl SessionStore {
         self.revoked.retain(|_, exp| *exp > now);
         self.ws_tickets.retain(|_, t| t.exp > now);
         self.admin_once.retain(|_, exp| *exp > now);
+        self.oidc_logout_jti.retain(|_, exp| *exp > now);
     }
 }
 
@@ -596,5 +652,46 @@ mod tests {
         let ticket = store.issue_ws_ticket("j1").unwrap();
         assert_eq!(store.consume_ws_ticket(&ticket).as_deref(), Some("j1"));
         assert_eq!(store.consume_ws_ticket(&ticket), None);
+    }
+
+    #[test]
+    fn oidc_backchannel_terminates_by_sid_or_sub_and_persists_jti() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let store = SessionStore::new(Some(path.clone()));
+        let mk = |jti: &str, sub: &str, sid: Option<&str>, iss: &str| SessionRecord {
+            jti: jti.into(),
+            sub: sub.into(),
+            role: "admin".into(),
+            vehicles: None,
+            auth_version: None,
+            csrf: "c".into(),
+            exp: now_secs() + 600,
+            created_at: now_secs(),
+            typ: TYP_SESSION.into(),
+            peers: Vec::new(),
+            oidc_sid: sid.map(str::to_string),
+            oidc_iss: Some(iss.into()),
+        };
+        store.insert_session(mk("j-oidc1", "sub-1", Some("sid-1"), "https://idp")).unwrap();
+        store.insert_session(mk("j-oidc2", "sub-1", Some("sid-2"), "https://idp")).unwrap();
+        store.insert_session(mk("j-oidc3", "sub-2", Some("sid-1"), "https://idp")).unwrap();
+        // local session (no oidc_iss) is never touched by oidc termination
+        let mut local = mk("j-local2", "sub-1", Some("sid-1"), "https://idp");
+        local.oidc_iss = None;
+        store.insert_session(local).unwrap();
+        let recs = store
+            .terminate_oidc_sessions("https://idp", Some("sub-1"), Some("sid-1"))
+            .unwrap();
+        let mut ids: Vec<String> = recs.iter().map(|r| r.jti.clone()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["j-oidc1", "j-oidc2", "j-oidc3"]);
+        assert!(store.get_valid("j-oidc1").is_none());
+        assert!(store.get_valid("j-local2").is_some());
+        assert!(store.consume_oidc_logout_jti("lj-1", now_secs() + 60));
+        assert!(!store.consume_oidc_logout_jti("lj-1", now_secs() + 60));
+        // replay ledger survives restart
+        let reloaded = SessionStore::new(Some(path));
+        assert!(!reloaded.consume_oidc_logout_jti("lj-1", now_secs() + 60));
     }
 }

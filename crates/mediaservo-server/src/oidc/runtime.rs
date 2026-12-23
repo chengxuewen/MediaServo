@@ -4,9 +4,12 @@
 use std::sync::Arc;
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use tokio::sync::RwLock;
 
 use super::jwks::JwksCache;
+use super::logout::{LogoutClaims, build_end_session_url, verify_logout_token};
 use super::provider::{DiscoveryDocument, OidcHttp};
 use super::tokens::verify_tokens;
 use super::transactions::{
@@ -28,6 +31,8 @@ pub struct OidcLoginResult {
     pub principal: OidcPrincipal,
     pub return_to: Option<String>,
     pub oidc_sid: Option<String>,
+    /// Provider ID token kept memory-only for RP-initiated logout hint.
+    pub id_token_hint: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,6 +50,7 @@ pub struct OidcRuntime {
     pub transactions: TransactionTable,
     discovery: RwLock<Option<DiscoveryDocument>>,
     health: RwLock<ProviderHealth>,
+    id_token_hints: Mutex<BTreeMap<String, (String, u64)>>,
 }
 
 impl std::fmt::Debug for OidcRuntime {
@@ -71,6 +77,7 @@ impl OidcRuntime {
                 checked_at: 0,
                 source: "unknown",
             }),
+            id_token_hints: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -192,7 +199,69 @@ impl OidcRuntime {
             principal: verified.principal,
             return_to: tx.return_to,
             oidc_sid,
+            id_token_hint: tr.id_token,
         })
+    }
+
+    /// Remember the provider ID token hint for RP-initiated logout (memory-only, bounded).
+    pub fn remember_id_token_hint(&self, jti: &str, token: &str, exp: u64, now: u64) {
+        let mut map = self.id_token_hints.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (_, e)| *e > now);
+        if map.len() >= 1024 {
+            return;
+        }
+        map.insert(jti.to_string(), (token.to_string(), exp));
+    }
+
+    fn take_id_token_hint(&self, jti: &str, now: u64) -> Option<String> {
+        let mut map = self.id_token_hints.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (_, e)| *e > now);
+        map.remove(jti).map(|(t, _)| t)
+    }
+
+    /// Verify a back-channel logout token via discovery + JWKS.
+    pub async fn backchannel_logout(
+        &self,
+        now: u64,
+        token: &str,
+    ) -> Result<LogoutClaims, String> {
+        let doc = self.discovery(now).await?;
+        verify_logout_token(
+            &self.cfg,
+            &self.jwks_cache,
+            &self.http,
+            &doc.jwks_uri,
+            token,
+            now,
+        )
+        .await
+    }
+
+    /// Build the provider end-session redirect for RP-initiated logout. Returns
+    /// `Ok(None)` when no provider endpoint is available (local logout still succeeds).
+    pub async fn build_logout_redirect(
+        &self,
+        jti: &str,
+        requested_post_logout_uri: Option<&str>,
+        now: u64,
+    ) -> Result<Option<String>, String> {
+        let hint = self.take_id_token_hint(jti, now);
+        let doc = match self.discovery(now).await {
+            Ok(d) => d,
+            Err(_) => return Ok(None),
+        };
+        let Some(endpoint) = doc.end_session_endpoint.as_deref() else {
+            return Ok(None);
+        };
+        let state = crate::session::random_b64(16);
+        build_end_session_url(
+            endpoint,
+            &self.cfg,
+            hint.as_deref(),
+            requested_post_logout_uri,
+            &state,
+        )
+        .map(Some)
     }
 }
 
@@ -317,6 +386,7 @@ Pm/Wjh6wwV/mufaJh5BzL1cZJwAogQQPM0F9sPfVNxgqHTSSLFRChg2h
             "authorization_endpoint": format!("{base}/realms/msrtc/auth"),
             "token_endpoint": format!("{base}/realms/msrtc/token"),
             "jwks_uri": format!("{base}/realms/msrtc/certs"),
+            "end_session_endpoint": format!("{base}/realms/msrtc/logout"),
         });
         {
             let mut g = state.lock().unwrap();
@@ -394,6 +464,17 @@ claims_mapping:
         assert_eq!(res.principal.vehicles, Some(vec!["v1".to_string()]));
         assert_eq!(res.return_to.as_deref(), Some("/devices"));
         assert_eq!(res.oidc_sid.as_deref(), Some("sid-9"));
+        let jti = "local-jti-1";
+        rt.remember_id_token_hint(jti, &res.id_token_hint, now + 900, now);
+        let logout_url = rt
+            .build_logout_redirect(jti, None, now)
+            .await
+            .unwrap()
+            .expect("redirect");
+        assert!(logout_url.contains("id_token_hint="), "{logout_url}");
+        assert!(logout_url.contains("state="), "{logout_url}");
+        // hint is one-shot
+        assert!(rt.build_logout_redirect(jti, None, now).await.unwrap().unwrap().contains("state="));
         let bodies = state.lock().unwrap().seen_bodies.clone();
         let token_call = bodies.iter().find(|b| b.starts_with("/realms/msrtc/token ")).unwrap();
         assert!(token_call.contains("grant_type=authorization_code"));

@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::roles::CockpitRole;
 
 pub mod jwks;
+pub mod logout;
 pub mod provider;
 pub mod runtime;
 pub mod tokens;

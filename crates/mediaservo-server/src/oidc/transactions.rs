@@ -136,7 +136,7 @@ impl TransactionTable {
     }
 }
 
-fn percent_encode(s: &str) -> String {
+pub(super) fn percent_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.as_bytes() {
         match *b {

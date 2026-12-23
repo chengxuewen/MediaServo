@@ -455,6 +455,7 @@ pub async fn oidc_callback_handler(
         }
     };
     let jti = claims.jti.clone().unwrap_or_default();
+    let session_jti = jti.clone();
     let csrf = session::random_b64(32);
     let record = session::SessionRecord {
         jti,
@@ -474,6 +475,9 @@ pub async fn oidc_callback_handler(
         tracing::error!("oidc session persistence failed: {e}");
         return auth_err(StatusCode::INTERNAL_SERVER_ERROR, "session persistence failed")
             .into_response();
+    }
+    if let Some(rt) = &state.auth.oidc {
+        rt.remember_id_token_hint(&session_jti, &login.id_token_hint, claims.exp as u64, now);
     }
     crate::audit::log_event(crate::audit::AuditEvent::AuthSuccess {
         peer_id: login.principal.subject.clone(),
@@ -540,6 +544,182 @@ pub async fn capabilities_handler(State(state): State<AdminState>, headers: Head
         "source": source,
     }))
     .into_response();
+    res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    res
+}
+
+fn percent_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let h = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .ok()
+                    .and_then(|s| u8::from_str_radix(s, 16).ok());
+                if let Some(b) = h {
+                    out.push(b);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn query_param_uri(uri: &axum::http::Uri, name: &str) -> Option<String> {
+    let q = uri.query()?;
+    q.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == name).then(|| percent_decode_query(v))
+    })
+}
+
+fn clear_session_cookie_header(state: &AdminState) -> Option<header::HeaderValue> {
+    let c = build_clear_cookie(session_cookie_name(state.auth.cookie_secure), state.auth.cookie_secure);
+    header::HeaderValue::from_str(&c).ok()
+}
+
+/// GET/POST /api/auth/oidc/logout -- local session revoke + optional RP-initiated
+/// end-session redirect (provider end_session_endpoint + id_token_hint + allowlisted
+/// post_logout_redirect_uri + state). Provider down still completes local logout.
+pub async fn oidc_logout_handler(
+    State(state): State<AdminState>,
+    req: axum::http::Request<Body>,
+) -> Response {
+    let principal = match authenticate_request(&req, &state) {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let now = session::now_secs();
+    let jti = principal.claims.jti.clone().unwrap_or_default();
+    if !jti.is_empty() {
+        let _ = state.auth.sessions.revoke(&jti, principal.claims.exp as u64);
+        state.signaling.terminate_session(&jti);
+    }
+    let requested_uri = query_param_uri(req.uri(), "post_logout_redirect_uri");
+    if let Some(rt) = &state.auth.oidc {
+        match rt
+            .build_logout_redirect(&jti, requested_uri.as_deref(), now)
+            .await
+        {
+            Ok(Some(url)) => {
+                let mut res = StatusCode::SEE_OTHER.into_response();
+                if let Ok(loc) = header::HeaderValue::from_str(&url) {
+                    res.headers_mut().insert(header::LOCATION, loc);
+                }
+                if let Some(v) = clear_session_cookie_header(&state) {
+                    res.headers_mut().append(header::SET_COOKIE, v);
+                }
+                res.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-store"),
+                );
+                res.headers_mut().insert(
+                    header::REFERRER_POLICY,
+                    header::HeaderValue::from_static("no-referrer"),
+                );
+                return res;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("oidc logout redirect rejected: {e}");
+                return auth_err(StatusCode::BAD_REQUEST, "invalid post_logout_redirect_uri")
+                    .into_response();
+            }
+        }
+    }
+    let mut res = Json(serde_json::json!({"logged_out": true})).into_response();
+    res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    if let Some(v) = clear_session_cookie_header(&state) {
+        res.headers_mut().append(header::SET_COOKIE, v);
+    }
+    res
+}
+
+/// POST /api/auth/backchannel-logout -- OIDC back-channel logout receiver.
+/// Validates logout token (JWKS, iss/aud/exp/iat/events/typ/no-nonce), persistent
+/// jti replay check, terminates matching local OIDC sessions + active WS/SFU peers.
+pub async fn backchannel_logout_handler(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(rt) = state.auth.oidc.clone() else {
+        return auth_err(StatusCode::NOT_FOUND, "oidc is not configured").into_response();
+    };
+    if body.len() > 8192 {
+        return auth_err(StatusCode::PAYLOAD_TOO_LARGE, "logout token request too large")
+            .into_response();
+    }
+    let ct = header_text(&headers, "content-type").unwrap_or("");
+    if !ct.starts_with("application/x-www-form-urlencoded") {
+        return auth_err(StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected form-urlencoded")
+            .into_response();
+    }
+    let xff = header_text(&headers, "x-forwarded-for").map(str::to_string);
+    if let Err(limited) = state.auth.rate_limiter.check_login(
+        "oidc-backchannel",
+        xff.as_deref(),
+        "oidc",
+        std::time::Instant::now(),
+    ) {
+        return rate_limit_response(limited.retry_after_secs);
+    }
+    let form = String::from_utf8_lossy(&body);
+    let token = form.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == "logout_token").then(|| percent_decode_query(v))
+    });
+    let Some(token) = token.filter(|t| !t.is_empty()) else {
+        return auth_err(StatusCode::BAD_REQUEST, "missing logout_token").into_response();
+    };
+    let now = session::now_secs();
+    let claims = match rt.backchannel_logout(now, &token).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("backchannel logout rejected: {e}");
+            crate::audit::log_event(crate::audit::AuditEvent::AuthFailure {
+                peer_id: "oidc-backchannel".into(),
+                reason: "invalid logout token".into(),
+            });
+            return auth_err(StatusCode::BAD_REQUEST, "invalid logout_token").into_response();
+        }
+    };
+    if let Some(jti) = claims.jti.as_deref()
+        && !state.auth.sessions.consume_oidc_logout_jti(jti, claims.exp)
+    {
+        return auth_err(StatusCode::BAD_REQUEST, "replayed logout token").into_response();
+    }
+    match state.auth.sessions.terminate_oidc_sessions(
+        &claims.issuer,
+        claims.subject.as_deref(),
+        claims.sid.as_deref(),
+    ) {
+        Ok(recs) => {
+            for rec in recs {
+                state.signaling.terminate_session(&rec.jti);
+            }
+        }
+        Err(e) => {
+            tracing::error!("backchannel logout session termination failed: {e}");
+            return auth_err(StatusCode::INTERNAL_SERVER_ERROR, "logout processing failed")
+                .into_response();
+        }
+    }
+    let mut res = StatusCode::OK.into_response();
     res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
     res
 }
