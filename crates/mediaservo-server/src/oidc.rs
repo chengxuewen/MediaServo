@@ -15,6 +15,9 @@ use serde_json::Value;
 
 use crate::roles::CockpitRole;
 
+pub mod jwks;
+pub mod provider;
+
 pub const OIDC_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,7 +173,7 @@ fn split_url(raw: &str) -> Result<(&str, &str), String> {
     Ok((scheme, rest))
 }
 
-fn validate_https_or_loopback(raw: &str, allow_loopback: bool, field: &str) -> Result<(), String> {
+pub(crate) fn validate_url_public(raw: &str, allow_loopback: bool, field: &str) -> Result<(), String> {
     let (scheme, rest) = split_url(raw)?;
     let host_port = rest.split('/').next().unwrap_or("");
     let host = if host_port.starts_with('[') {
@@ -242,7 +245,7 @@ impl OidcConfig {
             return Err("oidc config: provider_id must be 1-64 chars [A-Za-z0-9._-]".into());
         }
         normalize_issuer(&self.issuer)?;
-        validate_https_or_loopback(
+        validate_url_public(
             &self.issuer,
             self.allow_insecure_loopback_http,
             "issuer",
@@ -266,13 +269,13 @@ impl OidcConfig {
         if self.redirect_uri.contains('#') {
             return Err("oidc config: redirect_uri must not contain a fragment".into());
         }
-        validate_https_or_loopback(
+        validate_url_public(
             &self.redirect_uri,
             self.allow_insecure_loopback_http,
             "redirect_uri",
         )?;
         for uri in &self.post_logout_redirect_uris {
-            validate_https_or_loopback(
+            validate_url_public(
                 uri,
                 self.allow_insecure_loopback_http,
                 "post_logout_redirect_uri",
