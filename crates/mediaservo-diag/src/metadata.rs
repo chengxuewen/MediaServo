@@ -117,7 +117,25 @@ fn server_safe_snapshot(raw: &str) -> Result<String, String> {
     serde_yaml::to_string(&serde_yaml::Value::Mapping(map)).map_err(|e| e.to_string())
 }
 
-/// Server slice metadata map (io_semantics/version/topology/runtime/config_sha256).
+fn wire_contract_json(topics: &[String]) -> String {
+    let mut entries = serde_json::Map::new();
+    for topic in topics {
+        if let Some(spec) = mediaservo_link::catalog::spec(topic) {
+            entries.insert(
+                topic.clone(),
+                serde_json::json!({
+                    "schema": spec.schema,
+                    "wire_major": spec.wire_major,
+                    "wire_minor": spec.wire_minor,
+                    "class": spec.topic_class,
+                }),
+            );
+        }
+    }
+    serde_json::Value::Object(entries).to_string()
+}
+
+/// Server slice metadata map (io_semantics/version/topology/wire_contract/runtime/config_sha256).
 pub fn server_metadata(
     version: &str,
     config_raw: &str,
@@ -127,6 +145,12 @@ pub fn server_metadata(
     map.insert("io_semantics".to_string(), io_semantics().to_string());
     map.insert("version".to_string(), version.to_string());
     map.insert("topology".to_string(), "{\"profile\":\"server\"}".to_string());
+    let server_topics: Vec<String> = ["rooms", "sfu", "audit", "cred"]
+        .into_iter()
+        .map(mediaservo_link::catalog::telemetry_server)
+        .chain(std::iter::once(mediaservo_link::catalog::DIAG_LOG_SERVER.to_string()))
+        .collect();
+    map.insert("wire_contract".to_string(), wire_contract_json(&server_topics));
     if let Some(rt) = runtime
         && let Ok(json) = serde_json::to_string(rt)
     {
@@ -219,6 +243,26 @@ pub fn host_metadata(
         Err(_) => "unavailable".to_string(),
     };
     map.insert("topology".to_string(), topology);
+
+    let mut host_topics: Vec<String> = Vec::new();
+    if let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(config_raw) {
+        if let Some(arr) = doc.get("sources").and_then(|v| v.as_sequence()) {
+            for s in arr {
+                if let Some(id) = s.get("id").and_then(|v| v.as_str()) {
+                    host_topics.push(mediaservo_link::catalog::video_raw(id));
+                    host_topics.push(mediaservo_link::catalog::telemetry_video(id));
+                }
+            }
+        }
+        if let Some(arr) = doc.get("streams").and_then(|v| v.as_sequence()) {
+            for s in arr {
+                if let Some(id) = s.get("id").and_then(|v| v.as_str()) {
+                    host_topics.push(mediaservo_link::catalog::telemetry_stream(id));
+                }
+            }
+        }
+    }
+    map.insert("wire_contract".to_string(), wire_contract_json(&host_topics));
 
     if let Some(rt) = runtime
         && let Ok(json) = serde_json::to_string(rt)

@@ -231,7 +231,7 @@ fn gateway_url(gateway_arg: Option<&str>) -> String {
 }
 /// vision topic (bridge.rs B3 convention: `vision/<camera-id>` mirrors the camera id).
 fn vision_topic(camera_id: &str) -> String {
-    format!("vision/{camera_id}")
+    mediaservo_link::catalog::vision(camera_id)
 }
 
 /// vision message-format gate: JSON payloads only (FrameMeta::FORMAT_JSON, same wire format as the E2 stats).
@@ -675,15 +675,8 @@ async fn main() -> ExitCode {
         .flatten()
         .unwrap_or_else(|| "vehicle".to_string());
     let room = vehicle_room;
-    let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
-        Ok(w) => w.legacy_v0,
-        Err(e) => {
-            tracing::error!("streamer: {e}");
-            return ExitCode::from(1);
-        }
-    };
 
-    // token → FrameBus attach → subscribe video/raw/<source-id>
+    // token → FrameBus attach → subscribe canonical video/raw/<source-id> (MSF1 v1 only)
     let token_bytes = match std::fs::read(&args.token) {
         Ok(b) => b,
         Err(e) => {
@@ -705,19 +698,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let base_topic = format!("video/raw/{}", cam.id);
-    let topic_name = if legacy_v0 {
-        base_topic.clone()
-    } else {
-        match mediaservo_link::frame_v1::dialect_topic(&base_topic, 1) {
-            Some(t) => t,
-            None => {
-                tracing::error!("streamer: v1 topic dialect unavailable for {base_topic}");
-                return ExitCode::from(1);
-            }
-        }
-    };
-    let topic = FrameTopic::new(topic_name);
+    let topic = FrameTopic::new(mediaservo_link::catalog::video_raw(&cam.id));
     // D-H14 order-agnostic + SystemInFlux residue tolerance: only transient failures retry
     // (capturer-late / SHM residue), bounded to 10 attempts (30s). Permanent ACL/config errors
     // exit immediately with one actionable diagnostic instead of spinning and flooding logs.
@@ -758,7 +739,7 @@ async fn main() -> ExitCode {
 
     // S2/S6 CC27+CC41: streamer reads camera state from telemetry/video/<id> (Pusher ACL allows
     // telemetry/video/* and forbids telemetry/stream/*). Keeps the last state for diagnostics.
-    let status_topic = FrameTopic::new(format!("telemetry/video/{}", cam.id));
+    let status_topic = FrameTopic::new(mediaservo_link::catalog::telemetry_video(&cam.id));
     let camera_status: std::sync::Arc<
         std::sync::Mutex<Option<mediaservo_common::protocol::CameraStatus>>,
     > = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -954,7 +935,7 @@ async fn main() -> ExitCode {
     );
 
     // E2 additive: push-state topic + monotonic clock origin (for stats publishing)
-    let stats_topic = FrameTopic::new(format!("telemetry/stream/{}", stream.id));
+    let stats_topic = FrameTopic::new(mediaservo_link::catalog::telemetry_stream(&stream.id));
     let started = Instant::now();
     let mut exit_code: u8 = 0;
     let mut last_stats = Instant::now();
@@ -1209,7 +1190,7 @@ mod tests {
         v1_raw.extend_from_slice(&raw);
         assert_eq!(first_frame_payload(&FrameRef::new(meta, v1_raw)).unwrap(), raw.as_slice());
         let v0 = FrameRef::new(FrameMeta { version: 0, ..meta }, raw.clone());
-        assert_eq!(first_frame_payload(&v0).unwrap(), raw.as_slice());
+        assert!(first_frame_payload(&v0).is_err(), "legacy v0 pixel frame must be rejected");
         let bad = FrameRef::new(FrameMeta { version: 1, ..meta }, vec![0u8; 10]);
         assert!(first_frame_payload(&bad).is_err());
     }

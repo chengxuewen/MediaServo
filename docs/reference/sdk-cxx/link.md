@@ -254,9 +254,9 @@ assert(b.error().code == MEDIASERVO_LINK_ERR_BUS);
 ### 5.3 Frame bus publish/subscribe (compile-verified example ships with the SDK)
 
 A complete, CI-built consumer lives in `examples/sdk/cxx/framebus_stats.cpp` (C++11, `Bus::attach_file` /
-`attach_local`, `Stream::on_frame`, v0/v1 stats). It is compiled and run by
-`scripts/e2e-sdk-examples.sh` against a live publisher for both wire majors. The sketch below stays
-as a small API-shape reference:
+`attach_local`, `Stream::on_frame`, MSF1 v1 stats). It is compiled and run by
+`scripts/e2e-sdk-examples.sh` against a live canonical v1 publisher. The sketch below stays
+as a small API-shape reference (pixel frames must carry `version=1` + MSF1 extension):
 
 ```cpp
 // Semantic anchors = bindings/c/mediaservo-link-c/src/lib.rs unit test
@@ -267,12 +267,13 @@ Bus subscriber = Bus::attach("", token_pem_processor, vk_pem).value();
 Stream st = subscriber.subscribe("video/raw/front").value(); // subscribe before publish
 
 mediaservo_frame_meta_t meta{};
-meta.seq = 7; meta.width = 640; meta.height = 480; meta.format = 1; // I420
-meta.version = 0;              // WIRE_VERSION; non-zero is rejected by publish (INVALID_ARG)
+meta.seq = 7; meta.width = 4; meta.height = 2; meta.format = 1; // I420 only this round
+meta.version = 1;              // canonical MSF1 pixel major; v0 pixel frames are rejected
 meta.is_keyframe = 1; meta.reserved = 0;
 meta.ts_mono_ns = 1000; meta.ts_epoch_ns = 2000;
-std::vector<uint8_t> payload(64, 0xAA);
-publisher.publish("video/raw/front", payload, meta).value();
+// payload = 68B MSF1 extension (3 I420 plane descriptors + optional TLVs) + packed I420 bytes
+std::vector<uint8_t> payload = make_msf1_i420_payload(4, 2, 0xAA);
+publisher.publish("video/raw/front", payload.data(), payload.size(), meta).value();
 
 Frame f = st.recv().value();   // blocking; meta/payload are copies
 assert(f.meta.seq == 7 && f.data == payload);
@@ -392,10 +393,15 @@ independent version sources); the soname MAJOR (`.so.0`) = the ABI generation, a
    after subscribing; the service config `buffer_size=1 + enable_safe_overflow(true)` = **latest-frame
    overwrite semantics** (a slow consumer keeps only the newest frame), and `max_publishers(1)` is enforced
    by iceoryx2 (D239) — a second publisher on the same topic gets `BUS` from `publish`.
-4. **Topic naming**: slash-hierarchical strings. Raw frames are `video/raw/<source-id>` (v1 dialect:
-   `video/raw/v1/<source-id>`), processed frames `video/proc/<id>`; must convert to a legal iceoryx2 ServiceId, an illegal name → `BUS` ("invalid topic
-   name"). ACL wildcards support only the trailing-`/*` prefix match (`FrameTopic::matches`:
-   `video/raw/*` matches `video/raw/front`, and also the v1 dialect `video/raw/v1/front`).
+4. **Topic naming**: slash-hierarchical catalog names. Raw frames are canonical `video/raw/<source-id>`
+   (MSF1 v1 only; no `video/raw/v1/<id>` alias), processed frames `video/proc/<id>`, JSON trees
+   `vision/`, `telemetry/`, `diagnostic` `diag/log/`/`telemetry/server/`. Topic names must be in
+   `crates/mediaservo-link/src/catalog.rs` and convert to a legal iceoryx2 ServiceId; unknown/legacy
+   names fail explicitly. ACL wildcards support only the trailing-`/*` prefix match
+   (`video/raw/*` matches `video/raw/front`).
+   Service attributes (`wire.major/minor/schema/layout_hash/formats/topic.class`) are verified on
+   open; mismatches map to `MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10)` and
+   `mediaservo_link_list_topics_info` exposes schema/version/attributes for `list_topics()`.
 5. **token_pem is actually a JWT string**: the `bus_attach` parameter is named `token_pem` but the
    implementation goes through `CapabilityToken::from_raw` (JWT text); only `vk_pem` is a real Ed25519 PEM.
    For the issuance form see the C unit test (`CapabilityToken::sign(&acl, 3600, &sk)`); a deployed host
@@ -431,7 +437,7 @@ independent version sources); the soname MAJOR (`.so.0`) = the ABI generation, a
   runs `-std=c++11` — test-cxx.sh is authoritative (the C++11 baseline is the delivery contract).
 - The bus positive chain now has real C/C++ code: `examples/sdk/c/framebus_stats.c`,
   `examples/sdk/cxx/framebus_stats.cpp` and `examples/sdk/cxx/framebus_viewer/`, compiled and run end to end
-  by `scripts/e2e-sdk-examples.sh` / `scripts/e2e-viewer.sh` (v0 and v1 rows) — §5.3 is no longer hypothetical.
+  by `scripts/e2e-sdk-examples.sh` / `scripts/e2e-viewer.sh` (canonical MSF1 v1 rows) — §5.3 is no longer hypothetical.
 
 ## 9. See Also
 

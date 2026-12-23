@@ -69,7 +69,7 @@ pub fn effective_encoder_backend(codec: &str, requested: &str) -> String {
     }
     let backends = available_encoder_backends();
     for candidate in ["videotoolbox", "nvenc", "vaapi", "hardware"] {
-        if backends.iter().any(|b| *b == candidate) {
+        if backends.contains(&candidate) {
             return candidate.to_string();
         }
     }

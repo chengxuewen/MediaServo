@@ -121,3 +121,13 @@ See `crates/mediaservo-webrtc/` and `vendored`/submodule webrtc-sys sources.
 - `PublishState` carries a closed state set (`dormant`/`streaming`/`failed`) and
   a mandatory generation. Malformed, unknown-variant and unknown-state messages
   are dropped with audit/warn without closing the WebSocket.
+
+## 6. Local FrameBus wire contract (0.2.0-rc.1)
+
+Local multiprocess frames use the catalog + MSF1 v1 envelope (not WebRTC signaling): canonical
+`video/raw/<id>` with 36B FrameMeta (`version=1`) + fixed 20B MSF1 header + plane descriptors + TLVs
+and packed I420 payload. Service attributes (`wire.major=1`, `wire.schema=video.msf1.packed`,
+`formats=i420`) gate open/publish/subscribe; JSON/control/diag topics remain `wire.major=0`.
+`frame_v1` flags bit0 = REQUIRED_EXTENSION; unknown optional TLVs/minors are skippable, reserved flags
+and required unknown minors are rejected. See `docs/modules/21-link-ipc.md` and
+`docs/modules/31-upgrade-migration.md` for the full TLV/attrs/migration contract.

@@ -148,3 +148,12 @@ For the link-conflict discipline and cross-language comparison tests (c/cxx/py/p
 ## 13. deck vs codec (not a replacement, D229)
 
 deck depends on codec (facade); the codec engine stays independent — no merger. If deck absorbed codec, the lower abstraction would depend back on the upper SDK (layer inversion). Precedent: FFmpeg's own split libraries (libavcodec engine / libavformat+libavdevice wrappers — deck's record/playback exactly plays the latter pair's role). deck = the media-processing layer above codec, absorbing the layer's semantics but not its implementation.
+
+## Wire evolution note (0.2.0-rc.1)
+
+The link layer owns the canonical topic catalog, MSF1 v1 envelope, iceoryx2 service attributes and
+version/capability errors (`VersionMismatch`, `MissingAttributes`, `UnsupportedMinor`,
+`UnsupportedFlags`); consumers (Sdk C/C++/Python/Node, host, diag, examples/tools) must use catalog
+helpers and treat pixel `video/raw/<id>` as MSF1 v1 I420 only. JSON/telemetry/control/diag topics stay
+`wire.major=0`. See `docs/modules/21-link-ipc.md` for the contract and `31-upgrade-migration.md` for
+token renewal/rollback.

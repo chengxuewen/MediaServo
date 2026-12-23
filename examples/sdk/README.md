@@ -18,7 +18,9 @@ topic per interval **from inside the frame callback**:
 [stats] topic=video/raw/cam0 wire=1 fmt=I420 1920x1080 fps=30.0 latency_avg_ms=2.46 frames=60 gaps=0 bad=0 planes=3
 ```
 
-- `wire` is the frame's wire major (`0` = frozen 36B prefix, `1` = prefix + MSF1 extension).
+- Canonical pixel topics (`video/raw/<id>`) carry MSF1 v1 only (`wire=1`, `minor=1`); the legacy
+  `wire=0` pixel path and `video/raw/v1/<id>` alias are retired. JSON/telemetry topics stay
+  `wire.major=0`.
 - `latency_avg_ms` uses `ts_epoch_ns` (falls back to `ts_mono_ns`); a publisher that leaves both zero
   reports `0.00`.
 - `gaps` counts `seq` jumps (dropped frames), `bad` counts rejected v1 frames (bounds/TLV failure —
@@ -87,7 +89,11 @@ Boundaries you must know before relying on it:
 - **No peer UID check**: unlike `attach_auth`, this entry does not verify who the peer is.
 - **Wildcards are prefix semantics**: `video/raw/*` reads the whole `video/raw/` subtree. The entry is
   hard-limited to the Monitor preset (`video/*`, `telemetry/*`, `diag/log/*`); anything else fails with
-  `MEDIASERVO_LINK_ERR_ACL_DENIED` and a wildcard therefore means "the whole family".
+  `MEDIASERVO_LINK_ERR_ACL_DENIED` and a wildcard therefore means "the whole family". Exact topics
+  must be in the catalog; legacy names such as `video/raw/v1/<id>` are rejected.
+- **Service attributes are verified**: open-attach checks catalog `wire.major`/`wire.schema`; missing
+  or mismatched attributes fail with `MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10)` instead of a silent
+  zero-frame stream.
 - `mediaservo_link_list_topics` needs no credential at all, so "enumerate + read without any
   credential" is one combined capability — treat the whole host as trusted, not just the tool.
 
@@ -128,18 +134,22 @@ shared bus enumerates other consumers' topics too.
 `framebus-stats`, so CI and log capture work unchanged. The branded host tree ships
 `bin/<brand>-framebus-{stats,top}` next to the viewer.
 
-## v0 / v1
+## MSF1 v1 envelope
 
-The extension parser validates every length/offset before reading; malformed v1 frames are rejected
-as a whole (PLAN ruling 8). Unknown TLV tags are skipped. The 36B prefix is identical for both
-majors, so a v0 consumer that ignores `meta.version` still reads the prefix correctly.
+The extension parser validates every length/offset before reading; malformed frames are rejected as
+a whole. Unknown TLV tags are skipped; reserved flag bits and unknown required minors are rejected
+(`UnsupportedFlags`/`UnsupportedMinor`). `flags bit0 = REQUIRED_EXTENSION`; this round only
+`format=1` (I420) is accepted (NV12/RGBA are rejected).
 
 Reference producer for local testing (Rust, from the source tree):
 
 ```bash
-cargo run -p mediaservo-link --bin framebus_pub_loop -- video/raw/sdk 3110400 30 0   # v0
-cargo run -p mediaservo-link --bin framebus_pub_loop -- video/raw/v1/sdk 3110400 30 1  # v1
+cargo run -p mediaservo-link --bin framebus_pub_loop -- video/raw/sdk 3110400 30 1
 ```
+
+`--token`/`--caps` paths also expose the new `MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10)` code; the
+older `list_topics` callback remains, and `mediaservo_link_list_topics_info` returns schema/version/
+attributes details (`framebus-stats --list-topics` equivalent in viewer shows them).
 
 ## Notes
 

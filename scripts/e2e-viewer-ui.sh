@@ -70,7 +70,7 @@ run_viewer() { # run_viewer <token> <ppm> <duration> [--topic ...]
 }
 
 start_pubs() {
-    "$ROOT/target/debug/framebus_pub_loop" video/raw/v1/ui 1024 30 1 >"$TMP/pub_video.log" 2>&1 &
+    "$ROOT/target/debug/framebus_pub_loop" video/raw/ui 1024 30 1 >"$TMP/pub_video.log" 2>&1 &
     PIDS+=($!)
     "$ROOT/target/debug/framebus_pub_loop" telemetry/stream/ui 200 5 0 json >"$TMP/pub_json.log" 2>&1 &
     PIDS+=($!)
@@ -79,7 +79,7 @@ start_pubs() {
 
 NOTE "A: video tile + telemetry table"
 start_pubs
-run_viewer "$TMP/i/etc/link/agent.token" "$TMP/a.ppm" 3 --topic video/raw/v1/ui --topic telemetry/stream/ui
+run_viewer "$TMP/i/etc/link/agent.token" "$TMP/a.ppm" 3 --topic video/raw/ui --topic telemetry/stream/ui
 ui=$(grep -o '\[ui\] wall=[0-9]* msgs=[0-9]* errors=[0-9]*' "$TMP/err.log" | tail -1)
 echo "  $ui"
 [ "$ui" = "[ui] wall=1 msgs=1 errors=0" ] || FAIL_MSG "A: expected wall=1 msgs=1 errors=0, got '${ui:-none}'"

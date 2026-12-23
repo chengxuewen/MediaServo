@@ -16,6 +16,28 @@ fn token(role: Role, node_id: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
     (CapabilityToken::sign(&acl, 3600, &sk).unwrap(), vk)
 }
 
+fn meta_v1(width: u32, height: u32, seq: u64) -> FrameMeta {
+    FrameMeta {
+        seq,
+        width,
+        height,
+        format: 1,
+        version: 1,
+        is_keyframe: seq == 1,
+        ts_mono_ns: seq * 100,
+        ts_epoch_ns: seq * 200,
+    }
+}
+
+fn i420_payload(width: u32, height: u32, fill: u8) -> Vec<u8> {
+    vec![fill; (width * height * 3 / 2) as usize]
+}
+
+fn msf1_ext(width: u32, height: u32, payload_len: usize) -> Vec<u8> {
+    mediaservo_link::frame_v1::ext_for_packed_i420(width, height, payload_len)
+        .expect("packed I420 extension")
+}
+
 #[tokio::test]
 async fn pubsub_roundtrip() {
     // publisher: Capture (pub video/raw/*); subscriber: Processor (sub video/raw/*) - asymmetric roles (D237)
@@ -25,25 +47,18 @@ async fn pubsub_roundtrip() {
     let bus_sub = FrameBus::attach("", &tok_sub, &vk_sub).unwrap();
     let topic = FrameTopic::new(format!("video/raw/fb0-{}", std::process::id())); // unique name, avoids cross-run residue
     let stream = bus_sub.subscribe(&topic).unwrap();
-    let meta = FrameMeta {
-        seq: 1,
-        width: 640,
-        height: 480,
-        format: 1, // I420
-        version: FrameMeta::WIRE_VERSION,
-        is_keyframe: true,
-        ts_mono_ns: 100,
-        ts_epoch_ns: 200,
-    };
-    bus_pub.publish(&topic, &[1u8, 2, 3], &meta).unwrap();
+    let meta = meta_v1(4, 2, 1);
+    let payload = i420_payload(4, 2, 0x5a);
+    let ext = msf1_ext(4, 2, payload.len());
+    bus_pub.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await; // debug: check for a timing issue
     let frame = tokio::time::timeout(std::time::Duration::from_secs(3), stream.recv())
         .await
         .expect("recv timeout")
         .expect("frame");
-    assert_eq!(frame.payload(), &[1u8, 2, 3]);
+    assert_eq!(frame.payload_i420().unwrap(), payload.as_slice());
     assert_eq!(frame.meta().seq, 1);
-    assert_eq!(frame.meta().width, 640);
+    assert_eq!(frame.meta().width, 4);
     assert!(frame.meta().is_keyframe);
 }
 
@@ -74,11 +89,14 @@ async fn single_publisher_conflict() {
     let (tok_a, vk_a) = token(Role::Capture, "capture-a");
     let bus_a = FrameBus::attach("", &tok_a, &vk_a).unwrap();
     let topic = FrameTopic::new("video/raw/fb3");
-    bus_a.publish(&topic, &[1], &FrameMeta::default()).unwrap();
+    let meta = meta_v1(4, 2, 1);
+    let payload = i420_payload(4, 2, 0x11);
+    let ext = msf1_ext(4, 2, payload.len());
+    bus_a.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
     // node B publishes the same topic -> TopicConflict (D239)
     let (tok_b, vk_b) = token(Role::Capture, "capture-b");
     let bus_b = FrameBus::attach("", &tok_b, &vk_b).unwrap();
-    let err = bus_b.publish(&topic, &[2], &FrameMeta::default()).unwrap_err();
+    let err = bus_b.publish_segments(&topic, &[&ext, &payload], &meta).unwrap_err();
     assert!(
         matches!(err, LinkError::TopicConflict { .. }),
         "the second publisher must conflict, got: {err:?}"
@@ -90,8 +108,11 @@ async fn same_node_republish_allowed() {
     let (tok, vk) = token(Role::Capture, "capture-same");
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
     let topic = FrameTopic::new("video/raw/fb4");
-    bus.publish(&topic, &[1], &FrameMeta::default()).unwrap();
-    bus.publish(&topic, &[2], &FrameMeta::default()).unwrap(); // republishing from the same node must be allowed
+    let meta = meta_v1(4, 2, 1);
+    let payload = i420_payload(4, 2, 0x22);
+    let ext = msf1_ext(4, 2, payload.len());
+    bus.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
+    bus.publish_segments(&topic, &[&ext, &payload], &meta).unwrap(); // republishing from the same node must be allowed
 }
 
 #[test]
@@ -101,8 +122,12 @@ fn probe_matches_own_service_builder_config() {
     let (tok, vk) = token(Role::Capture, "capture-probe");
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
     let topic = FrameTopic::new(format!("video/raw/probe-{}", std::process::id()));
-    bus.publish(&topic, &[1, 2, 3], &FrameMeta::default()).unwrap();
+    let meta = meta_v1(4, 2, 1);
+    let payload = i420_payload(4, 2, 0x33);
+    let ext = msf1_ext(4, 2, payload.len());
+    bus.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
     assert_eq!(bus.probe_topic_live(&topic), TopicLive::Publishers(1));
+    assert_eq!(bus.probe_publishers(&topic), TopicLive::Publishers(1));
 }
 
 #[tokio::test]
@@ -113,23 +138,18 @@ async fn publish_segments_scatter_layout_exact() {
     let bus_sub = FrameBus::attach("", &tok_sub, &vk_sub).unwrap();
     let topic = FrameTopic::new(format!("video/raw/scatter-{}", std::process::id()));
     let stream = bus_sub.subscribe(&topic).unwrap();
-    let meta = FrameMeta {
-        seq: 42,
-        width: 4,
-        height: 2,
-        format: 1,
-        version: 1,
-        is_keyframe: true,
-        ts_mono_ns: 77,
-        ts_epoch_ns: 88,
-    };
-    bus_pub.publish_segments(&topic, &[&[1u8, 2], &[], &[3u8, 4, 5, 6]], &meta).unwrap();
+    let meta = meta_v1(4, 2, 42);
+    let payload = i420_payload(4, 2, 0x44);
+    let ext = msf1_ext(4, 2, payload.len());
+    let mut segments: Vec<&[u8]> = vec![&ext, &payload[..4], &[], &payload[4..]];
+    segments.retain(|s| !s.is_empty());
+    bus_pub.publish_segments(&topic, &segments, &meta).unwrap();
     let frame = tokio::time::timeout(std::time::Duration::from_secs(3), stream.recv())
         .await
         .expect("recv timeout")
         .expect("frame");
     assert_eq!(frame.meta(), &meta);
-    assert_eq!(frame.payload(), &[1u8, 2, 3, 4, 5, 6]);
+    assert_eq!(frame.payload_i420().unwrap(), payload.as_slice());
 }
 #[tokio::test]
 async fn publish_oversize_is_rejected_without_delivery() {
@@ -140,7 +160,7 @@ async fn publish_oversize_is_rejected_without_delivery() {
     let topic = FrameTopic::new(format!("video/raw/oversize-{}", std::process::id()));
     let stream = bus_sub.subscribe(&topic).unwrap();
     let oversized = vec![0u8; 4 * 1024 * 1024];
-    let err = bus_pub.publish(&topic, &oversized, &FrameMeta::default()).unwrap_err();
+    let err = bus_pub.publish(&topic, &oversized, &meta_v1(4, 2, 1)).unwrap_err();
     assert!(matches!(err, LinkError::Bus(_)), "oversize must be a bus error: {err:?}");
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(150), stream.recv()).await.is_err(),
@@ -155,16 +175,16 @@ async fn publish_with_payload_uninit_success_and_error_drops_loan() {
     let bus_sub = FrameBus::attach("", &tok_sub, &vk_sub).unwrap();
     let topic = FrameTopic::new(format!("video/raw/uninit-{}", std::process::id()));
     let stream = bus_sub.subscribe(&topic).unwrap();
-    let meta =
-        FrameMeta { seq: 9, width: 4, height: 2, format: 1, version: 1, ..Default::default() };
-    let prefix = [0xAAu8];
-    let pattern: Vec<u8> = (0..16u8).map(|i| i.wrapping_mul(3)).collect();
+    let meta = meta_v1(4, 2, 9);
+    let pattern: Vec<u8> = (0..12u8).map(|i| i.wrapping_mul(3)).collect();
+    let ext = msf1_ext(4, 2, pattern.len());
+    let prefix: &[u8] = &ext;
     // SAFETY: the closure initializes every byte of the loaned payload slice.
     unsafe {
         bus_pub
             .publish_with_payload_uninit(
                 &topic,
-                &[&prefix],
+                &[prefix],
                 pattern.len(),
                 &meta,
                 |dst| -> Result<(), String> {
@@ -180,8 +200,7 @@ async fn publish_with_payload_uninit_success_and_error_drops_loan() {
         .await
         .expect("recv timeout")
         .expect("frame");
-    assert_eq!(frame.payload()[0], 0xAA);
-    assert_eq!(&frame.payload()[1..], pattern.as_slice());
+    assert_eq!(frame.payload_i420().unwrap(), pattern.as_slice());
 
     let passes = bus_pub.publish_write_passes();
     // SAFETY: closure deliberately returns Err after partial write; FrameBus must drop the loan.
@@ -201,18 +220,17 @@ async fn publish_with_payload_uninit_success_and_error_drops_loan() {
 }
 #[test]
 fn publish_write_passes_match_frame_shape() {
-    // CC38/S-9 write-count fixture: one SHM write pass per publish call.
-    // legacy_v0 on = v0 publish + v1 publish_segments = 2 passes/frame;
-    // legacy_v0 off (v1 only) = 1 pass/frame.
+    // CC38/S-9 write-count fixture: one SHM write pass per publish call (single-write v1 invariant).
     let (tok, vk) = token(Role::Capture, "capture-writepass");
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
     let topic = FrameTopic::new(format!("video/raw/writepass-{}", std::process::id()));
-    let meta = FrameMeta::default();
-    bus.publish(&topic, &[1, 2, 3], &meta).unwrap();
-    bus.publish_segments(&topic, &[&[4, 5], &[6, 7]], &meta).unwrap();
-    assert_eq!(bus.publish_write_passes(), 2, "v0+v1 frame = two SHM write passes");
-    bus.publish_segments(&topic, &[&[8, 9], &[10, 11]], &meta).unwrap();
-    assert_eq!(bus.publish_write_passes(), 3, "v1-only frame = one SHM write pass per frame");
+    let meta = meta_v1(4, 2, 1);
+    let payload = i420_payload(4, 2, 0x55);
+    let ext = msf1_ext(4, 2, payload.len());
+    bus.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
+    assert_eq!(bus.publish_write_passes(), 1, "one frame = one SHM write pass");
+    bus.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
+    assert_eq!(bus.publish_write_passes(), 2, "one SHM write pass per frame (no dual publish)");
 }
 
 #[tokio::test]
@@ -230,17 +248,10 @@ async fn many_subscribers_share_single_source_topic() {
         let stream = bus.subscribe(&topic).unwrap();
         subs.push((bus, stream));
     }
-    let meta = FrameMeta {
-        seq: 7,
-        width: 16,
-        height: 16,
-        format: 1,
-        version: FrameMeta::WIRE_VERSION,
-        is_keyframe: true,
-        ts_mono_ns: 1,
-        ts_epoch_ns: 2,
-    };
-    bus_pub.publish(&topic, &[9u8; 4], &meta).unwrap();
+    let meta = meta_v1(16, 16, 7);
+    let payload = i420_payload(16, 16, 9);
+    let ext = msf1_ext(16, 16, payload.len());
+    bus_pub.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
     // latest-slot overwrite semantics: everyone must receive the frame
     for (i, (_, stream)) in subs.iter().enumerate() {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(3), stream.recv())

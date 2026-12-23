@@ -61,16 +61,25 @@ fn monitor_preset_boundaries_are_behavioural() {
     // admit shapes: family itself, subtree, wildcard. `video/*` now covers both stages,
     // and the stage wildcard covers the v1 dialect too (adjudication 3=A).
     for ok in [
-        "video/cam0",
         "video/raw/cam0",
-        "video/raw/v1/cam0",
+        "video/proc/s0",
         "video/*",
         "video/raw/*",
-        "telemetry/x",
+        "telemetry/video/cam0",
+        "telemetry/stream/s0",
         "telemetry/*",
         "diag/log/agent",
     ] {
         assert!(allowed(ok), "should admit {ok}");
+    }
+    for bad_catalog in ["video/cam0", "video/raw/v1/cam0"] {
+        match FrameBus::attach_open([bad_catalog]) {
+            Err(LinkError::Attach(msg)) => {
+                assert!(msg.contains("catalog"), "{bad_catalog}: {msg}");
+            }
+            Err(other) => panic!("{bad_catalog}: expected Attach, got {other:?}"),
+            Ok(_) => panic!("{bad_catalog}: legacy/non-catalog topic must be rejected"),
+        }
     }
     // deny: other families and prefix look-alikes that are not family boundaries
     for bad in [

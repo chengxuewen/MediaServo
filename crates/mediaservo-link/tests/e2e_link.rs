@@ -37,45 +37,52 @@ async fn e2e_capture_stitch_push() {
     let push_bus = FrameBus::attach("", &tok_push, &vk_push).unwrap();
     let stitched_sub = push_bus.subscribe(&stitched_topic).unwrap();
 
-    // capture publishes raw frames
+    // capture publishes raw frames (v1 MSF1)
     let cam_meta = FrameMeta {
         seq: 1,
-        width: 1920,
-        height: 1080,
+        width: 4,
+        height: 2,
         format: 1,
-        version: FrameMeta::WIRE_VERSION,
+        version: 1,
         is_keyframe: true,
         ts_mono_ns: 0,
         ts_epoch_ns: 0,
     };
-    capture_bus.publish(&cam_topic, &[0xCC; 100], &cam_meta).unwrap();
+    let cam_payload = vec![0xCCu8; 12];
+    let cam_ext = mediaservo_link::frame_v1::ext_for_packed_i420(4, 2, cam_payload.len()).unwrap();
+    capture_bus.publish_segments(&cam_topic, &[&cam_ext, &cam_payload], &cam_meta).unwrap();
 
     // stitch node receives camera frames -> "stitch" (plain relay here, placeholder logic) -> publishes the stitched stream
     let cam_frame = tokio::time::timeout(Duration::from_secs(3), cam_stream.recv())
         .await
         .expect("recv cam timeout")
         .expect("cam frame");
-    assert_eq!(cam_frame.meta().width, 1920);
+    assert_eq!(cam_frame.meta().width, 4);
     let stitch_meta = FrameMeta {
         seq: 2,
-        width: 3840, // stitched width (placeholder: two 1920-wide feeds side by side)
-        height: 1080,
+        width: 8, // stitched width (placeholder)
+        height: 2,
         format: 1,
-        version: FrameMeta::WIRE_VERSION,
+        version: 1,
         is_keyframe: true,
         ts_mono_ns: 0,
         ts_epoch_ns: 0,
     };
-    proc_bus.publish(&stitched_topic, cam_frame.payload(), &stitch_meta).unwrap();
+    let stitch_payload = vec![0xDDu8; 24];
+    let stitch_ext =
+        mediaservo_link::frame_v1::ext_for_packed_i420(8, 2, stitch_payload.len()).unwrap();
+    proc_bus
+        .publish_segments(&stitched_topic, &[&stitch_ext, &stitch_payload], &stitch_meta)
+        .unwrap();
 
     // push node receives the stitched frame
     let stitched = tokio::time::timeout(Duration::from_secs(3), stitched_sub.recv())
         .await
         .expect("recv stitched timeout")
         .expect("stitched frame");
-    assert_eq!(stitched.meta().width, 3840, "stitched frame should carry the stitched width");
+    assert_eq!(stitched.meta().width, 8, "stitched frame should carry the stitched width");
     assert_eq!(stitched.meta().seq, 2);
-    assert_eq!(stitched.payload().len(), 100);
+    assert_eq!(stitched.payload_i420().unwrap(), stitch_payload.as_slice());
 }
 
 #[tokio::test]
@@ -93,9 +100,13 @@ async fn e2e_single_publisher_conflict() {
     let topic = FrameTopic::new(format!("video/proc/e2e-conflict-{suffix}"));
     let (tok_a, vk_a) = token(Role::Processor, "e2e-proc-a");
     let bus_a = FrameBus::attach("", &tok_a, &vk_a).unwrap();
-    bus_a.publish(&topic, &[1], &FrameMeta::default()).unwrap();
+    let meta =
+        FrameMeta { seq: 1, width: 4, height: 2, format: 1, version: 1, ..Default::default() };
+    let payload = vec![1u8; 12];
+    let ext = mediaservo_link::frame_v1::ext_for_packed_i420(4, 2, payload.len()).unwrap();
+    bus_a.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
     let (tok_b, vk_b) = token(Role::Processor, "e2e-proc-b");
     let bus_b = FrameBus::attach("", &tok_b, &vk_b).unwrap();
-    let err = bus_b.publish(&topic, &[2], &FrameMeta::default()).unwrap_err();
+    let err = bus_b.publish_segments(&topic, &[&ext, &payload], &meta).unwrap_err();
     assert!(matches!(err, LinkError::TopicConflict { .. }), "the second publisher must conflict");
 }

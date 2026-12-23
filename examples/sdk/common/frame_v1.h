@@ -29,6 +29,9 @@
 #define MSF1_PLANE_DESC_LEN 16u
 #define MSF1_MAX_PLANES 3u
 #define MSF1_TLV_HEADER_LEN 4u
+#define MSF1_CURRENT_WIRE_MINOR 1u
+#define MSF1_FLAG_REQUIRED_EXTENSION 1u
+#define MSF1_FLAG_RESERVED_MASK (~MSF1_FLAG_REQUIRED_EXTENSION)
 
 typedef struct {
     uint32_t offset;
@@ -70,7 +73,9 @@ static inline int msf1_parse(const uint8_t* ext, size_t len, msf1_ext_t* out, co
     size_t pos;
     size_t planes_end;
     uint32_t reserved;
+    uint32_t flags;
     uint8_t plane_count;
+    uint8_t wire_minor;
     uint8_t i;
 
     if (err != NULL) {
@@ -89,13 +94,28 @@ static inline int msf1_parse(const uint8_t* ext, size_t len, msf1_ext_t* out, co
         return -1;
     }
     ext_len = (size_t)msf1_u32(ext + 4);
+    flags = msf1_u32(ext + 8);
     payload_len = (size_t)msf1_u32(ext + 12);
     plane_count = ext[16];
+    wire_minor = ext[17];
     reserved = (uint32_t)msf1_u16(ext + 18);
 
     if (reserved != 0) {
         if (err != NULL) {
             *err = "reserved field not zero";
+        }
+        return -1;
+    }
+    if ((flags & MSF1_FLAG_RESERVED_MASK) != 0u) {
+        if (err != NULL) {
+            *err = "unsupported reserved flag bits";
+        }
+        return -1;
+    }
+    if (wire_minor > MSF1_CURRENT_WIRE_MINOR &&
+        (flags & MSF1_FLAG_REQUIRED_EXTENSION) != 0u) {
+        if (err != NULL) {
+            *err = "unsupported required extension minor";
         }
         return -1;
     }
@@ -125,8 +145,8 @@ static inline int msf1_parse(const uint8_t* ext, size_t len, msf1_ext_t* out, co
         return -1;
     }
 
-    out->wire_minor = ext[17];
-    out->flags = msf1_u32(ext + 8);
+    out->wire_minor = wire_minor;
+    out->flags = flags;
     out->payload_len = (uint32_t)payload_len;
     out->plane_count = plane_count;
     out->ext_len = (uint32_t)ext_len;

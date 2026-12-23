@@ -31,6 +31,24 @@ pub const PLANE_DESC_LEN: usize = 16;
 pub const MAX_PLANES: usize = 3;
 /// TLV header (tag u16 + len u16).
 pub const TLV_HEADER_LEN: usize = 4;
+/// Highest MSF1 wire minor this SDK understands.
+pub const CURRENT_WIRE_MINOR: u8 = 1;
+/// flags bit0: an extension in this frame is required for correct parsing.
+pub const FLAG_REQUIRED_EXTENSION: u32 = 1 << 0;
+/// All other flags bits are reserved and must stay zero.
+pub const FLAG_RESERVED_MASK: u32 = !FLAG_REQUIRED_EXTENSION;
+
+/// MSF1 TLV tags (inherited from framebus-wire-v1 ruling 12).
+pub const TLV_SESSION_ID: u16 = 1;
+pub const TLV_COLORSPACE: u16 = 2;
+pub const TLV_QUANTIZATION: u16 = 3;
+pub const TLV_TRANSFER: u16 = 4;
+pub const TLV_ROTATION: u16 = 0x10;
+pub const TLV_FLIP: u16 = 0x11;
+
+/// Maximum extension header size when session/colorspace/quantization/transfer TLVs are emitted:
+/// four TLVs (8-byte u64 value and three 1-byte values, each 4-byte aligned).
+pub const PACKED_I420_MSF1_EXT_LEN: usize = PACKED_I420_EXT_LEN + 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaneDesc {
@@ -54,19 +72,6 @@ pub struct FrameExtV1<'a> {
     pub planes: Vec<PlaneDesc>,
     pub tlvs: Vec<Tlv<'a>>,
     pub payload: &'a [u8],
-}
-
-/// Topic-as-dialect name (PLAN §1.9.5): `video/raw/cam0` + major 1 -> `video/raw/v1/cam0`.
-/// The version segment goes **before the last segment** so that a stage wildcard
-/// (`video/raw/*`) still covers both dialects; for a two-segment name this is byte-identical
-/// to the old head-insertion (`camera/cam0` -> `camera/v1/cam0`).
-/// Major 0 keeps the frozen base name; a topic without a `/` has no dialect form.
-pub fn dialect_topic(base: &str, major: u8) -> Option<String> {
-    if major == 0 {
-        return Some(base.to_string());
-    }
-    let (head, last) = base.rsplit_once('/')?;
-    Some(format!("{head}/v{major}/{last}"))
 }
 
 /// v1 extension header + 3 plane descriptors for a packed I420 payload
@@ -99,7 +104,7 @@ pub fn write_packed_i420_ext(
     put(&0u32.to_le_bytes()); // flags
     put(&(payload_len as u32).to_le_bytes());
     put(&[3u8]); // plane_count
-    put(&[1u8]); // wire_minor
+    put(&[CURRENT_WIRE_MINOR]); // wire_minor
     put(&0u16.to_le_bytes()); // reserved
     let planes = [
         (0usize, width, width, height),
@@ -120,6 +125,68 @@ pub fn ext_for_packed_i420(width: u32, height: u32, payload_len: usize) -> Optio
     write_packed_i420_ext(width, height, payload_len, &mut out)?;
     Some(out.to_vec())
 }
+
+/// Write the canonical MSF1 I420 extension with session_id + colorspace/quantization/transfer TLVs.
+/// Returns the number of bytes written into `out` (<= [`PACKED_I420_MSF1_EXT_LEN`]).
+#[allow(clippy::too_many_arguments)]
+pub fn write_packed_i420_msf1_ext(
+    width: u32,
+    height: u32,
+    payload_len: usize,
+    session_id: u64,
+    colorspace: u8,
+    quantization: u8,
+    transfer: u8,
+    out: &mut [u8; PACKED_I420_MSF1_EXT_LEN],
+) -> Option<usize> {
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return None;
+    }
+    let y = (width as usize).checked_mul(height as usize)?;
+    let c = (width as usize / 2).checked_mul(height as usize / 2)?;
+    if payload_len != y + 2 * c {
+        return None;
+    }
+    let mut pos = 0usize;
+    let mut put = |bytes: &[u8]| {
+        out[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    };
+    put(&MAGIC);
+    let ext_len = PACKED_I420_EXT_LEN + 12 + 8 + 8 + 8;
+    put(&(ext_len as u32).to_le_bytes());
+    put(&0u32.to_le_bytes()); // flags
+    put(&(payload_len as u32).to_le_bytes());
+    put(&[3u8]);
+    put(&[CURRENT_WIRE_MINOR]);
+    put(&0u16.to_le_bytes());
+    let planes = [
+        (0usize, width, width, height),
+        (y, width / 2, width / 2, height / 2),
+        (y + c, width / 2, width / 2, height / 2),
+    ];
+    for (offset, stride, w, h) in planes {
+        put(&(offset as u32).to_le_bytes());
+        put(&stride.to_le_bytes());
+        put(&w.to_le_bytes());
+        put(&h.to_le_bytes());
+    }
+    let mut put_tlv = |tag: u16, value: &[u8]| {
+        put(&tag.to_le_bytes());
+        put(&(value.len() as u16).to_le_bytes());
+        put(value);
+        let pad = (4 - (value.len() % 4)) % 4;
+        for _ in 0..pad {
+            put(&[0u8]);
+        }
+    };
+    put_tlv(TLV_SESSION_ID, &session_id.to_le_bytes());
+    put_tlv(TLV_COLORSPACE, &[colorspace]);
+    put_tlv(TLV_QUANTIZATION, &[quantization]);
+    put_tlv(TLV_TRANSFER, &[transfer]);
+    debug_assert_eq!(pos, ext_len);
+    Some(pos)
+}
 /// Validate a v1 extension slice (after the 36B FrameMeta prefix) and return the tight
 /// packed-I420 payload zero-copy. Rejects non-canonical planes/lengths; no heap allocation
 /// on the consumer hot path.
@@ -128,6 +195,12 @@ pub fn packed_i420_payload(meta: FrameMeta, extra: &[u8]) -> Result<&[u8], LinkE
     if meta.version != 1 {
         return Err(err(format!("wire major {} is not v1", meta.version)));
     }
+    if meta.format != 1 {
+        return Err(err(format!(
+            "unsupported pixel format {} (this round accepts I420/format=1 only)",
+            meta.format
+        )));
+    }
     if extra.len() < EXT_FIXED_LEN {
         return Err(err(format!("too short: {} < {EXT_FIXED_LEN}", extra.len())));
     }
@@ -135,13 +208,19 @@ pub fn packed_i420_payload(meta: FrameMeta, extra: &[u8]) -> Result<&[u8], LinkE
         return Err(err("bad magic".into()));
     }
     let ext_len = u32::from_le_bytes(extra[4..8].try_into().expect("4 bytes")) as usize;
-    let _flags = u32::from_le_bytes(extra[8..12].try_into().expect("4 bytes"));
+    let flags = u32::from_le_bytes(extra[8..12].try_into().expect("4 bytes"));
     let payload_len = u32::from_le_bytes(extra[12..16].try_into().expect("4 bytes")) as usize;
     let plane_count = extra[16] as usize;
-    let _wire_minor = extra[17];
+    let wire_minor = extra[17];
     let reserved = u16::from_le_bytes(extra[18..20].try_into().expect("2 bytes"));
     if reserved != 0 {
         return Err(err(format!("reserved must be 0, got {reserved}")));
+    }
+    if flags & FLAG_RESERVED_MASK != 0 {
+        return Err(LinkError::UnsupportedFlags { flags });
+    }
+    if wire_minor > CURRENT_WIRE_MINOR && flags & FLAG_REQUIRED_EXTENSION != 0 {
+        return Err(LinkError::UnsupportedMinor { minor: wire_minor, max: CURRENT_WIRE_MINOR });
     }
     if plane_count != MAX_PLANES {
         return Err(err(format!("packed I420 requires {MAX_PLANES} planes, got {plane_count}")));
@@ -221,6 +300,12 @@ impl<'a> FrameExtV1<'a> {
         if meta.version != 1 {
             return Err(err(format!("wire major {} is not v1", meta.version)));
         }
+        if meta.format != 1 {
+            return Err(err(format!(
+                "unsupported pixel format {} (this round accepts I420/format=1 only)",
+                meta.format
+            )));
+        }
 
         let ext = &data[FrameMeta::WIRE_LEN..];
         if ext[0..4] != MAGIC {
@@ -235,6 +320,12 @@ impl<'a> FrameExtV1<'a> {
 
         if reserved != 0 {
             return Err(err(format!("reserved must be 0, got {reserved}")));
+        }
+        if flags & FLAG_RESERVED_MASK != 0 {
+            return Err(LinkError::UnsupportedFlags { flags });
+        }
+        if wire_minor > CURRENT_WIRE_MINOR && flags & FLAG_REQUIRED_EXTENSION != 0 {
+            return Err(LinkError::UnsupportedMinor { minor: wire_minor, max: CURRENT_WIRE_MINOR });
         }
         if plane_count > MAX_PLANES {
             return Err(err(format!("plane_count {plane_count} > {MAX_PLANES}")));
@@ -316,12 +407,21 @@ impl<'a> FrameExtV1<'a> {
     pub fn tlv(&self, tag: u16) -> Option<&'a [u8]> {
         self.tlvs.iter().find(|t| t.tag == tag).map(|t| t.value)
     }
+
+    pub fn session_id(&self) -> Option<u64> {
+        let v = self.tlv(TLV_SESSION_ID)?;
+        let bytes: [u8; 8] = v.try_into().ok()?;
+        Some(u64::from_le_bytes(bytes))
+    }
+
+    pub fn colorspace(&self) -> Option<u8> {
+        self.tlv(TLV_COLORSPACE).and_then(|v| v.first().copied())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FrameTopic;
 
     fn push_u32(v: &mut Vec<u8>, x: u32) {
         v.extend_from_slice(&x.to_le_bytes());
@@ -520,14 +620,67 @@ mod tests {
         assert!(packed_i420_payload(meta, &extra[..EXT_FIXED_LEN - 1]).is_err());
     }
     #[test]
-    fn dialect_topic_names() {
-        // Two-segment names keep the exact old behaviour (byte-identical).
-        assert_eq!(dialect_topic("camera/cam0", 0).as_deref(), Some("camera/cam0"));
-        assert_eq!(dialect_topic("camera/cam0", 1).as_deref(), Some("camera/v1/cam0"));
-        // Post-migration three-segment name: the version goes before the last segment,
-        // so the stage wildcard `video/raw/*` still matches the v1 topic.
-        assert_eq!(dialect_topic("video/raw/cam0", 1).as_deref(), Some("video/raw/v1/cam0"));
-        assert!(FrameTopic::new("video/raw/v1/cam0").matches("video/raw/*"));
-        assert_eq!(dialect_topic("nodialect", 1), None);
+    fn minor_and_flags_contract() {
+        let payload = i420_payload();
+        let ext = ext_for_packed_i420(4, 2, payload.len()).unwrap();
+        let meta = FrameMeta { width: 4, height: 2, format: 1, version: 1, ..Default::default() };
+        let mut base = meta.encode().to_vec();
+        base.extend_from_slice(&ext);
+        base.extend_from_slice(&payload);
+        for minor in [0u8, 1] {
+            let mut data = base.clone();
+            data[36 + 17] = minor;
+            assert!(FrameExtV1::parse(&data).is_ok(), "minor {minor} must parse");
+        }
+        // Newer minor with REQUIRED_EXTENSION=0 is skippable.
+        let mut data = base.clone();
+        data[36 + 17] = 2;
+        assert!(FrameExtV1::parse(&data).is_ok());
+        // Newer minor with REQUIRED_EXTENSION=1 must be rejected.
+        data[36 + 8..36 + 12].copy_from_slice(&FLAG_REQUIRED_EXTENSION.to_le_bytes());
+        assert!(matches!(
+            FrameExtV1::parse(&data),
+            Err(LinkError::UnsupportedMinor { minor: 2, .. })
+        ));
+        // Reserved flag bit rejected.
+        let mut data = base.clone();
+        data[36 + 8..36 + 12].copy_from_slice(&2u32.to_le_bytes());
+        assert!(matches!(FrameExtV1::parse(&data), Err(LinkError::UnsupportedFlags { .. })));
+        let mut data = base.clone();
+        data[36 + 17] = 255;
+        assert!(FrameExtV1::parse(&data).is_ok());
+        // Non-I420 format rejected.
+        let mut data = base.clone();
+        data[16] = 2;
+        assert!(FrameExtV1::parse(&data).is_err());
+    }
+
+    #[test]
+    fn packed_msf1_ext_writes_typed_tlvs() {
+        let payload = i420_payload();
+        let mut ext = [0u8; PACKED_I420_MSF1_EXT_LEN];
+        let n = write_packed_i420_msf1_ext(
+            4,
+            2,
+            payload.len(),
+            0x0102_0304_0506_0708,
+            1,
+            2,
+            3,
+            &mut ext,
+        )
+        .expect("msf1 ext");
+        let mut data =
+            FrameMeta { width: 4, height: 2, format: 1, version: 1, ..Default::default() }
+                .encode()
+                .to_vec();
+        data.extend_from_slice(&ext[..n]);
+        data.extend_from_slice(&payload);
+        let parsed = FrameExtV1::parse(&data).expect("parse");
+        assert_eq!(parsed.session_id(), Some(0x0102_0304_0506_0708));
+        assert_eq!(parsed.colorspace(), Some(1));
+        assert_eq!(parsed.tlv(TLV_QUANTIZATION), Some(&[2u8][..]));
+        assert_eq!(parsed.tlv(TLV_TRANSFER), Some(&[3u8][..]));
+        assert_eq!(parsed.wire_minor, CURRENT_WIRE_MINOR);
     }
 }

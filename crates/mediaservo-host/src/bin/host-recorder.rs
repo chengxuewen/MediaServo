@@ -219,14 +219,6 @@ async fn main() -> ExitCode {
         );
         return ExitCode::from(1);
     }
-    let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
-        Ok(w) => w.legacy_v0,
-        Err(e) => {
-            tracing::error!("recorder: {e}");
-            return ExitCode::from(1);
-        }
-    };
-
     // deck-disable round (2026-12-09 D8): with deck's ffmpeg backend off, Recorder::record()
     // would fail INSIDE its blocking worker, log one line, and still return Ok(()) —
     // a silent "recorded nothing". Refuse up front instead, before any Recorder exists.
@@ -286,20 +278,7 @@ async fn main() -> ExitCode {
         Vec::new();
     let mut ids: Vec<String> = Vec::new();
     for cam in &cams {
-        let base_topic = format!("video/raw/{}", cam.id);
-        let topic_name = if legacy_v0 {
-            base_topic.clone()
-        } else {
-            match mediaservo_link::frame_v1::dialect_topic(&base_topic, 1) {
-                Some(t) => t,
-                None => {
-                    stop_and_finish(&stops, tasks).await;
-                    tracing::error!("recorder: v1 topic dialect unavailable for {base_topic}");
-                    return ExitCode::from(1);
-                }
-            }
-        };
-        let topic = FrameTopic::new(topic_name);
+        let topic = FrameTopic::new(mediaservo_link::catalog::video_raw(&cam.id));
         let frames = match bus.subscribe(&topic) {
             Ok(f) => f,
             Err(e) => {

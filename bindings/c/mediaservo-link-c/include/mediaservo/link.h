@@ -53,6 +53,7 @@ extern "C" {
  * be reported as BUS and were indistinguishable from a real bus failure. */
 #define MEDIASERVO_LINK_ERR_ACL_DENIED (-8) /* topic outside the allowed set of publish/subscribe/attach_open */
 #define MEDIASERVO_LINK_ERR_TOPIC_CONFLICT (-9) /* topic already has an active publisher (single-publisher rule) */
+#define MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10) /* token/caps or service attrs wire version mismatch (run `host token renew <dir>` when token is stale) */
 
 /* Capability ceiling for credential-free attaches (wire major the SDK can speak at most). */
 #define MEDIASERVO_LINK_WIRE_MAJOR_MAX 1
@@ -148,6 +149,20 @@ typedef void (*mediaservo_topic_cb)(const char *topic, uint32_t alive_nodes, voi
 
 /* Enumerate PublishSubscribe services. No attach/token required. */
 mediaservo_err_t mediaservo_link_list_topics(mediaservo_topic_cb cb, void *user);
+
+/* Detailed topic enumeration: catalog schema/version + static service attributes.
+ * `attributes` is a ';'-separated list of key=value pairs; pointers are valid only inside the callback. */
+typedef struct {
+    const char *topic;
+    uint32_t alive_nodes;
+    uint8_t wire_major;
+    uint8_t wire_minor;
+    const char *schema;
+    const char *attributes;
+} mediaservo_topic_info_t;
+
+typedef void (*mediaservo_topic_info_cb)(const mediaservo_topic_info_t *info, void *user);
+mediaservo_err_t mediaservo_link_list_topics_info(mediaservo_topic_info_cb cb, void *user);
 
 /* Publish one frame (ACL check + SHM loan + send, blocking). meta is a 36B field bag
  * (read field-by-field); payload may be NULL if and only if len == 0 (metadata-only frame). */

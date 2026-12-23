@@ -70,3 +70,18 @@ Every SDD acceptance criterion maps to a `#[test]`. Naming: `test_{sdd_id}_{scen
   `docs/plans/on-demand-publish/acceptance-manifest.tsv` and checked by
   `scripts/check-test-manifest.sh`. Full requires a 120s idle window and a
   600s soak before closure; required lanes never pass via SKIP.
+
+## FrameBus wire evolution (0.2.0-rc.1) test additions
+
+- `crates/mediaservo-link/tests/version_mismatch.rs`: pixel v0-only token/caps rejection vs JSON
+  readability, missing/wrong service attributes (`MissingAttributes`/`VersionMismatch`), non-I420/v0
+  pixel rejection, subscriber-only `probe_publishers == 0`, list_topics attrs/schema.
+- `crates/mediaservo-host/tests/token_migration.rs`: stale v0-only token scan, `host token renew`
+  backup + ACL preservation + `[0,1]` upgrade + idempotence.
+- Frame envelope unit tests cover `wire_minor` 0/1/2/255, `flags bit0 REQUIRED_EXTENSION`, reserved
+  flag rejection, typed session/colorspace/quantization/transfer TLVs, and format=1-only rejection.
+- Gates: `scripts/check-frame-meta-layout.sh` (36B + MSF1 constants),
+  `scripts/check-topic-catalog.sh --self-test` (seeded legacy alias must fail), and
+  `scripts/e2e-framebus-wire-v1.sh --isolated [--negative]` (isolated bus, fresh namespaces).
+- Performance: `scripts/bench-multipublish.sh` and `scripts/bench-video-copy.sh --wire v1` assert
+  single-write (`publish_write_passes == frames`) and `wire=v1/minor=1`; no dual publish ratio gate.

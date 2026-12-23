@@ -19,6 +19,48 @@ teams); for development process details, consult git log directly. Newest versio
   `docs/modules/34-site-deployment.md` / `35-container-ops-manual.md` /
   `docs/reference/diag-channels.md` remote-debug guidance.
 
+## v0.2.0-rc.1 (2026-12-23) — Stable topic + MSF1 v1 wire contract
+
+### Breaking
+- v0 视频 topic/双发/`wire.legacy_v0` 行为退役；`video/raw/<id>` 只承载 MSF1 v1，
+  旧 `video/raw/v1/<id>` 别名与 `dialect_topic` 删除。
+- 像素路径 token/caps `wire_versions` 必须含 `1`；混合消费者默认 `[0,1]`；
+  旧 v0-only token 像素发布/订阅明确拒绝 `VersionMismatch`，JSON/控制/诊断
+  主题仍按 `wire.major=0` 工作；需运行 `host token renew <dir>` 备份并补齐能力。
+- viewer/top/stats、C/C++/Python/Node SDK、host、diag、server-diag 必须整套
+  同步升级；同名 topic 不允许新旧格式混跑（service attributes 不匹配直接报错）。
+- 像素路径本轮只接受 I420（`format=1`）；NV12/RGBA 发布/消费明确拒绝，留待
+  后续独立性能计划；C ABI 新增 additive 错误码
+  `MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10)` 与
+  `mediaservo_link_list_topics_info`。
+
+### Changed
+- FrameBus 增加 catalog 单一来源（topic/schema/version/ACL/attrs）、iceoryx2
+  service attributes 校验、只读 publisher-count 探针（拓扑不再用 alive_nodes
+  掩盖无发布者）与 `VersionMismatch`/`MissingAttributes`/`UnsupportedMinor`/
+  `UnsupportedFlags` 明确错误。
+- MSF1 v1 信封支持固定 36B FrameMeta + 固定扩展头 + 平面描述 + TLV
+  （session_id/colorspace/quantization/transfer）；`flags bit0=REQUIRED_EXTENSION`，
+  保留位与未知 required minor 拒绝，未知可跳过 TLV 兼容。
+- 热路径恢复单写 + direct-to-SHM（`publish_write_passes == frames`）；capturer
+  只发布 canonical `video/raw/<id>`，streamer/recorder/monitor/tools 同步切 v1；
+  `wire.legacy_v0` 仅解析并 WARN 忽略。
+- diag/server-diag 主题从 catalog 生成，MCAP slice metadata 记录 `wire_contract`
+  （topic schema/version/class）；host-diag/server-diag 经 open-attach 校验 attrs。
+- 版本 `0.2.0-rc.1`：Cargo workspace/Cargo.lock/绑定包/Dockerfile/.env/openapi
+  版本面同步；新增 `scripts/check-topic-catalog.sh`、
+  `scripts/e2e-framebus-wire-v1.sh`、`tests/version_mismatch.rs`、
+  `tests/token_migration.rs` 并接入 quick/full/CI 门禁。
+
+### Upgrade / Migration / Rollback
+- 按 `docs/modules/31-upgrade-migration.md` 手工目录升级：先清点外部 v0
+  消费者，停止旧实例，`host token renew <dir>`（自动备份并补齐 `[0,1]`），
+  `host doctor` 检查，再启动新实例；同名 topic 禁止新旧进程混跑。
+- 回滚：使用完整旧版本目录 + 旧 key/token 备份；不要用新二进制读取旧 v0
+  topic（同名服务属性不兼容会明确拒绝），也不要混用旧/新二进制。
+- 旧 v0 `video/raw/v1/<id>` 别名不再提供迁移桥；若未来有破坏性大版本，仅允许
+  迁移窗口的 `v<N>/...` 别名 + 临时 bridge，并带 TTL/指标/删除门。
+
 ## v0.1.8-rc.1 (2026-12-22) — RC version scheme + packaging RC gate + Release defaults
 
 ### Added

@@ -5,10 +5,10 @@ Live topic list on the left, one textured tile per checked topic on the right. B
 
 ```text
 +----------------------+----------------------------------------------+
-| refresh   alive: 3   |  video/raw/cam0  wire=0 I420 1920x1080       |
+| refresh   alive: 3   |  video/raw/cam0  wire=1 I420 1920x1080       |
 | [x] video/raw/cam0   |  fps=30.0  2.1ms p99=4.8 gaps=0 bytes=3110400|
-| [x] video/raw/v1/cam0|  +----------------------------------------+  |
-| [ ] video/stitch     |  |                texture                 |  |
+| [ ] video/proc/s0    |  +----------------------------------------+  |
+| [ ] telemetry/…      |  |                texture                 |  |
 +----------------------+----------------------------------------------+
 ```
 
@@ -27,11 +27,11 @@ Live topic list on the left, one textured tile per checked topic on the right. B
 # subscribe every discovered topic at startup (default: check the first one; click All in the UI)
 ./mediaservo-framebus-viewer --all
 
-# print the bus topic list and exit (no credential needed)
+# print the bus topic list and exit (no credential needed; includes wire/schema/attrs)
 ./mediaservo-framebus-viewer --list-topics
 
-# preselect topics (repeatable), refresh period
-./mediaservo-framebus-viewer --topic video/raw/cam0 --topic video/raw/v1/cam0 --refresh-ms 1000
+# preselect canonical topics (repeatable), refresh period
+./mediaservo-framebus-viewer --topic video/raw/cam0 --refresh-ms 1000
 
 # build capability marker (release packaging requires profile=desktop)
 ./mediaservo-framebus-viewer --version
@@ -89,9 +89,9 @@ console/TUI tools only.
 
 ## What it shows
 
-- `wire` = `FrameMeta.version`; the tile decodes v1 extension/planes/TLV with the same reference
-  parser as the console examples (`examples/common/frame_v1.h`). `wire>1` prints
-  `wire=N unsupported` and does not parse the payload.
+- `wire` = `FrameMeta.version`; canonical pixel frames are MSF1 v1 (`wire=1/minor=1`) and the tile
+  decodes the extension/planes/TLV with `examples/sdk/common/frame_v1.h`. Legacy v0 pixel frames are
+  rejected by the bus; JSON/telemetry topics stay `wire=0`.
 - `fps` is measured on arrival (not publisher timestamps), `latency` uses `ts_epoch_ns` (fallback
   `ts_mono_ns`), `p99` over the last 300 frames, `gaps` from `seq` jumps (latest-only staging drops
   show up here), `bytes` = last payload length.
@@ -113,7 +113,9 @@ stage the viewer only when it says `x11=yes` (J1/J4).
 
 ## Limits
 
-- The viewer subscribes to the enumerated topic names (topic-as-dialect already separates v0/v1);
-  it does not synthesize `base/v<major>/<id>` names.
+- The viewer subscribes only to enumerated canonical catalog topic names (`video/raw/<id>` etc.);
+  version aliases such as `video/raw/v1/<id>` no longer exist and are never synthesized.
+- Service attributes are verified on subscribe; missing/mismatched wire attrs show an explicit
+  `MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10)` error band instead of an empty tile.
 - One tile per checked topic; each 1080p I420 frame is ~3.1 MB, so check only what you need.
 - Same-UID processes can impersonate each other; isolate with separate users / `security.socket_group`.

@@ -21,7 +21,7 @@ use crate::tee::LineSink;
 /// FrameBus topic for a log role — the bus namespace has no leading slash
 /// (same family as `telemetry/...`); all roles aggregate into the MCAP
 /// `/diag/log` channel at write time.
-const BUS_LOG_PREFIX: &str = "diag/log/";
+const BUS_LOG_PREFIX: &str = mediaservo_link::catalog::DIAG_LOG_PREFIX;
 
 /// Parameterized bus sink/drain settings (ruling 3/21): defaults keep legacy behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +90,7 @@ impl FrameBusSink {
     pub fn with_config(bus: std::sync::Arc<FrameBus>, role: &str, config: BusSinkConfig) -> Self {
         Self {
             bus,
-            topic: FrameTopic::new(format!("{BUS_LOG_PREFIX}{role}")),
+            topic: FrameTopic::new(mediaservo_link::catalog::diag_log(role)),
             seq: AtomicU64::new(0),
             started: std::time::Instant::now(),
             publish_failures: AtomicU64::new(0),

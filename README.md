@@ -88,4 +88,13 @@ Windows: planned, not yet supported (win-64 is not declared in pixi.toml platfor
 
 ## License
 
+## FrameBus wire contract (0.2.0-rc.1)
+
+Canonical `video/raw/<id>` carries MSF1 v1 only (36B FrameMeta + MSF1 extension/TLV, I420-only),
+with catalog single-source topic names, iceoryx2 service attributes, token/caps wire-version gates,
+read-only publisher probing, and single-write direct-to-SHM publish. Legacy `video/raw/v1/<id>`,
+`dialect_topic` and dual publish are retired; old v0-only tokens need `host token renew <dir>` and
+JSON/telemetry/control/diag topics remain `wire.major=0`. See `docs/modules/21-link-ipc.md` and
+`docs/modules/31-upgrade-migration.md`.
+
 Apache 2.0

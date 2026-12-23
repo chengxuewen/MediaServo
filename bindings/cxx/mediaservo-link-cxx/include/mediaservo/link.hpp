@@ -354,23 +354,47 @@ inline Result<Bus> Bus::attach_auth(const std::string &endpoint, const std::stri
 }
 
 /// One topic discovered on the frame bus (alive_nodes counts all connected nodes in iceoryx2
-/// 0.9.3).
+/// 0.9.3; publisher/subscriber counts require a read-only probe).
 struct TopicInfo {
     std::string topic;
-    std::uint32_t alive_nodes;
+    std::uint32_t alive_nodes = 0;
+    std::uint8_t wire_major = 0;
+    std::uint8_t wire_minor = 0;
+    std::string schema;
+    std::vector<std::pair<std::string, std::string>> attributes;
 };
 
 namespace detail {
-inline void topic_trampoline(const char *topic, std::uint32_t alive_nodes, void *user) {
+inline void topic_info_trampoline(const mediaservo_topic_info_t *info, void *user) {
     auto *out = static_cast<std::vector<TopicInfo> *>(user);
-    out->push_back(TopicInfo{std::string(topic), alive_nodes});
+    TopicInfo t;
+    t.topic = info->topic ? info->topic : "";
+    t.alive_nodes = info->alive_nodes;
+    t.wire_major = info->wire_major;
+    t.wire_minor = info->wire_minor;
+    t.schema = info->schema ? info->schema : "";
+    if (info->attributes) {
+        std::string raw(info->attributes);
+        std::size_t pos = 0;
+        while (pos < raw.size()) {
+            auto end = raw.find(';', pos);
+            auto item = raw.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+            auto eq = item.find('=');
+            if (eq != std::string::npos) {
+                t.attributes.emplace_back(item.substr(0, eq), item.substr(eq + 1));
+            }
+            if (end == std::string::npos) break;
+            pos = end + 1;
+        }
+    }
+    out->push_back(std::move(t));
 }
 } // namespace detail
 
 /// Enumerate PublishSubscribe services (no attach/token required).
 inline Result<std::vector<TopicInfo>> list_topics() {
     std::vector<TopicInfo> out;
-    int rc = mediaservo_link_list_topics(&detail::topic_trampoline, &out);
+    int rc = mediaservo_link_list_topics_info(&detail::topic_info_trampoline, &out);
     if (rc != MEDIASERVO_OK) {
         return Result<std::vector<TopicInfo>>(tl::unexpect, detail::make_error(rc));
     }

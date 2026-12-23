@@ -12,6 +12,7 @@ pub mod acl;
 pub mod bridge;
 pub mod bus;
 pub mod caps;
+pub mod catalog;
 pub mod error;
 pub mod frame;
 pub mod frame_v1;
@@ -23,10 +24,11 @@ pub mod token;
 
 pub use acl::{NodeAcl, Role};
 pub use bus::framebus::{
-    CleanupRetry, DeadNodeCleanup, FrameBus, OpenPreset, RawCleanupState, cleanup_dead_nodes_in_scope,
-    cleanup_with_retry,
+    CleanupRetry, DeadNodeCleanup, FrameBus, OpenPreset, RawCleanupState,
+    cleanup_dead_nodes_in_scope, cleanup_with_retry,
 };
 pub use caps::Caps;
+pub use catalog::{TopicClass, TopicSpec};
 pub use error::LinkError;
 pub use frame::{FrameMeta, FrameRef, FrameStream};
 pub use id::{FrameTopic, NodeId};

@@ -101,3 +101,11 @@ python3 scripts/agents/check_docs_links.py
 The selftest proves the clippy deny gate fails on seeded `println!` /
 `eprintln!` fixtures and passes on a clean fixture; it does not modify the
 working tree.
+
+## FrameBus log topics (0.2.0-rc.1)
+
+`diag/log/<role>` topics are catalog JSON (`wire.major=0`, schema `json.diag.log.v1`) and require
+matching service attributes; `host-diag`/`server-diag` verify attributes on open-attach and log
+explicit `VersionMismatch`/`MissingAttributes` instead of silently waiting. Capturer logs report
+`wire=v1/minor=1` and `publish_write_passes == frames`; legacy `publish v0/v1` dual-write messages
+are gone.

@@ -106,7 +106,11 @@ async fn publisher_discovery_visible_in_snapshot() {
     let tok = CapabilityToken::sign(&acl, 3600, &sk).unwrap();
     let bus = FrameBus::attach("", &tok, &vk).unwrap();
     let topic = FrameTopic::new(format!("video/raw/e1e2/{}/raw", std::process::id()));
-    bus.publish(&topic, &[1u8, 2, 3], &FrameMeta::default()).unwrap();
+    let payload = vec![1u8; 12];
+    let ext = mediaservo_link::frame_v1::ext_for_packed_i420(4, 2, payload.len()).unwrap();
+    let meta =
+        FrameMeta { seq: 1, width: 4, height: 2, format: 1, version: 1, ..Default::default() };
+    bus.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
 
     let monitor = TopologyMonitor::new_with_grace(String::new(), Duration::ZERO);
     let snap = monitor.collect();
@@ -114,4 +118,74 @@ async fn publisher_discovery_visible_in_snapshot() {
         snap.actual_topics.iter().any(|t| t == &topic),
         "the publisher topic should appear in the snapshot's actual_topics: {snap:#?}"
     );
+    bus.close().unwrap();
+}
+
+fn token_for(role: Role, node: &str) -> (CapabilityToken, Ed25519VerifyingKey) {
+    let sk = Ed25519SigningKey::from_pem(PRIV_PEM.as_bytes());
+    let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
+    let acl = NodeAcl::for_role(NodeId::new(node), role);
+    (CapabilityToken::sign(&acl, 3600, &sk).unwrap(), vk)
+}
+
+#[tokio::test]
+async fn probe_reports_publisher_truth_and_degrades_without_bus() {
+    let pid = std::process::id();
+    let cam = format!("probe{pid}");
+    let host_toml = format!("sources:\n  - id: \"{cam}\"\n    mode: \"generator\"\n    fps: 30\n");
+    let topic = FrameTopic::new(mediaservo_link::catalog::video_raw(&cam));
+
+    // Subscriber-only service must not mask a missing publisher.
+    let (sub_tok, sub_vk) = token_for(Role::Processor, &format!("sub-{pid}"));
+    let sub_bus = FrameBus::attach("", &sub_tok, &sub_vk).unwrap();
+    let _sub_stream = sub_bus.subscribe(&topic).unwrap();
+
+    let (probe_tok, probe_vk) = token_for(Role::Monitor, &format!("probe-{pid}"));
+    let probe_bus = std::sync::Arc::new(FrameBus::attach("", &probe_tok, &probe_vk).unwrap());
+    let monitor = TopologyMonitor::new_with_grace(host_toml.clone(), Duration::ZERO)
+        .with_probe_bus(Some(probe_bus.clone()));
+    let snap = monitor.collect();
+    assert!(
+        snap.mismatches.contains(&Mismatch::PublisherMissing { topic: topic.as_str().into() }),
+        "subscriber-only must report PublisherMissing: {snap:#?}"
+    );
+    assert!(
+        !snap.mismatches.iter().any(|m| matches!(m, Mismatch::ProbeUnavailable { .. })),
+        "probe bus was attached: {snap:#?}"
+    );
+
+    // A real publisher makes the probe report Publishers(1).
+    let (pub_tok, pub_vk) = token_for(Role::Capture, &format!("pub-{pid}"));
+    let pub_bus = FrameBus::attach("", &pub_tok, &pub_vk).unwrap();
+    let payload = vec![0x11u8; 12];
+    let ext = mediaservo_link::frame_v1::ext_for_packed_i420(4, 2, payload.len()).unwrap();
+    let meta =
+        FrameMeta { seq: 1, width: 4, height: 2, format: 1, version: 1, ..Default::default() };
+    pub_bus.publish_segments(&topic, &[&ext, &payload], &meta).unwrap();
+    let snap2 = monitor.collect();
+    assert!(
+        !snap2
+            .mismatches
+            .iter()
+            .any(|m| matches!(m, Mismatch::PublisherMissing { topic: t } if t == topic.as_str())),
+        "publisher present: {snap2:#?}"
+    );
+
+    // Without a probe bus: degrade to ProbeUnavailable, never a false PublisherMissing.
+    let degraded = TopologyMonitor::new_with_grace(host_toml, Duration::ZERO);
+    let snap3 = degraded.collect();
+    assert!(
+        snap3.mismatches.iter().any(|m| matches!(m, Mismatch::ProbeUnavailable { .. })),
+        "expected ProbeUnavailable: {snap3:#?}"
+    );
+    assert!(
+        !snap3.mismatches.iter().any(|m| matches!(m, Mismatch::PublisherMissing { .. })),
+        "degraded probe must not report PublisherMissing: {snap3:#?}"
+    );
+    pub_bus.close().unwrap();
+    sub_bus.close().unwrap();
+    drop(monitor);
+    if let Ok(bus) = std::sync::Arc::try_unwrap(probe_bus) {
+        let _ = bus.close();
+    }
 }

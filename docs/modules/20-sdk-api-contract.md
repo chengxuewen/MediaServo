@@ -389,3 +389,16 @@ struct sizes, error codes and version fields live in the headers and are never c
   reports `Failed` and the server's same-generation retry drives re-activation.
 - Other language bindings stay Always and track this additive contract in a
   later round; `publish_mode` is immutable per producer.
+
+## Link SDK wire-evolution contract (0.2.0-rc.1)
+
+- `mediaservo_link.h` adds `MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10)` (mapped for
+  `VersionMismatch`/`MissingAttributes`/`UnsupportedMinor`/`UnsupportedFlags`) and additive
+  `mediaservo_link_list_topics_info` (schema/wire major/minor/attributes); `mediaservo_link_list_topics`
+  and `mediaservo_link_bus_wire_major` remain source-compatible.
+- C++ `TopicInfo` gains `wire_major`/`wire_minor`/`schema`/`attributes`; Python exports
+  `ERR_VERSION_MISMATCH = -10`. Pixel topics require token/caps `wire_versions` containing `1`;
+  JSON/control/diag topics stay `wire.major=0` and are not pixel-gated.
+- `FrameMeta` remains 36B fixed (layout gate); pixel frames are MSF1 v1 only (`format=1` I420),
+  `flags bit0=REQUIRED_EXTENSION`, bits1..31 reserved must be zero. Channel/topic names come from
+  `crates/mediaservo-link/src/catalog.rs`; `video/raw/v1/<id>` and `dialect_topic` are removed.

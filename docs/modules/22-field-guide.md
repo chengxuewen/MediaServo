@@ -101,3 +101,17 @@ Full example: `examples/c/field/vehicle_push.c`
 - In `on_demand` mode the built-in `PushSession::start_video_frames` generator
   is rejected with `InvalidState` (it bypasses the publish gate); submit frames
   through `PublishGate::submit_video_i420` or keep `always` mode.
+
+## Field troubleshooting: wire/capability errors (0.2.0-rc.1)
+
+- `version mismatch on video/raw/<id>: required wire.major=1, available=[...], schema=video.msf1.packed`
+  means a stale token/caps lacks `1` or an old service lacks matching attributes. Run
+  `msrtc-host token renew <dir>` (backs up and adds `[0,1]`), inspect `caps.json`
+  (`wire_versions` must include 1), and recreate old SHM services after stopping the instance.
+  JSON/telemetry topics are unaffected by this pixel gate.
+- `MissingAttributes` means an existing service was created without the catalog attributes (old
+  build/residue); do not mix old/new processes on the same topic name.
+- `video/raw/v1/<id>`, `wire.legacy_v0: true` dual publish and legacy `camera/*` grants are retired;
+  `host doctor` flags old tokens and `host token renew` rewrites patterns to canonical `video/raw/*`.
+- Verify single-write v1 with `capture stats`: `wire=v1/minor=1` and
+  `publish_write_passes == frames`; `frame_v1` gates cover reserved flags/minor and I420-only rejection.

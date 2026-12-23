@@ -129,7 +129,16 @@ int main(int argc, char** argv) {
             return 1;
         }
         for (const auto& info : listed.value()) {
-            std::printf("%s\talive=%u\n", info.topic.c_str(), static_cast<unsigned>(info.alive_nodes));
+            std::string attrs;
+            for (const auto& kv : info.attributes) {
+                if (!attrs.empty()) attrs += ";";
+                attrs += kv.first + "=" + kv.second;
+            }
+            std::printf("%s\talive=%u\twire=%u.%u\tschema=%s\tattrs=%s\n", info.topic.c_str(),
+                        static_cast<unsigned>(info.alive_nodes),
+                        static_cast<unsigned>(info.wire_major),
+                        static_cast<unsigned>(info.wire_minor), info.schema.c_str(),
+                        attrs.c_str());
         }
         return 0;
     }

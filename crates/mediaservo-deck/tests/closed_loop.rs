@@ -100,14 +100,22 @@ async fn camera_framebus_recorder_roundtrip() {
                         seq,
                         width: f.format.width,
                         height: f.format.height,
-                        format: 1, // I420
-                        version: FrameMeta::WIRE_VERSION,
+                        format: 1,  // I420
+                        version: 1, // canonical MSF1 pixel wire major
                         is_keyframe: seq.is_multiple_of(30),
                         ts_mono_ns: f.pts * 1000,
                         ts_epoch_ns: 0,
                     };
                     let payload = frame_to_payload(&f);
-                    if let Err(e) = pub_bus.publish(&pub_topic, &payload, &meta) {
+                    let Some(ext) = mediaservo_link::frame_v1::ext_for_packed_i420(
+                        meta.width,
+                        meta.height,
+                        payload.len(),
+                    ) else {
+                        tracing::error!("bad I420 shape {}x{}", meta.width, meta.height);
+                        break;
+                    };
+                    if let Err(e) = pub_bus.publish_segments(&pub_topic, &[&ext, &payload], &meta) {
                         tracing::error!("publish failed: {e}");
                         break;
                     }
@@ -185,6 +193,7 @@ impl LinkFrames {
 impl mediaservo_deck::record::Frames for LinkFrames {
     async fn next(&mut self) -> Option<VideoFrame> {
         let f = self.stream.recv().await?;
-        Some(payload_to_frame(f.meta(), f.payload()))
+        let payload = f.payload_i420().ok()?;
+        Some(payload_to_frame(f.meta(), payload))
     }
 }

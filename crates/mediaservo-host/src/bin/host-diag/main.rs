@@ -373,10 +373,12 @@ fn main() {
             // One writer/task per slice: self-sampled system/gpu/process/event
             // plus log/telemetry frames share the same MCAP file.
             let log_topics: Vec<String> =
-                log_roles.iter().map(|r| format!("diag/log/{r}")).collect();
+                log_roles.iter().map(|r| mediaservo_link::catalog::diag_log(r)).collect();
             let mut topics = log_topics.clone();
-            topics.extend(stream_ids.iter().map(|id| format!("telemetry/stream/{id}")));
-            topics.extend(source_ids.iter().map(|id| format!("telemetry/video/{id}")));
+            topics
+                .extend(stream_ids.iter().map(|id| mediaservo_link::catalog::telemetry_stream(id)));
+            topics
+                .extend(source_ids.iter().map(|id| mediaservo_link::catalog::telemetry_video(id)));
             // Ruling 20=A: the runtime `log_level` gates what enters the mcap.
             // Shared atomic so a hot reload (polled every 1s by the outer
             // loop) and TTL expiry apply without waiting for the next slice.

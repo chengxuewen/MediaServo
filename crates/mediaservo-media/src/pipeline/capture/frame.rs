@@ -27,8 +27,10 @@ impl FrameMeta {
     }
 }
 
+type FreePool = HashMap<(u32, u32), Vec<Vec<u8>>>;
+
 struct PoolInner {
-    free: Mutex<HashMap<(u32, u32), Vec<Vec<u8>>>>,
+    free: Mutex<FreePool>,
     depth: usize,
     /// Slot allocations (CC38 allocation counter: steady-state conversion must not grow this).
     allocs: AtomicU64,

@@ -168,7 +168,9 @@ pub(super) fn spawn_slice_window_task(
             {
                 let threshold = level_threshold.load(Ordering::Relaxed);
                 drain_logs(streams_v, |frame| {
-                    if let Some(source) = frame.topic.strip_prefix("telemetry/video/") {
+                    if let Some(source) =
+                        frame.topic.strip_prefix(mediaservo_link::catalog::TELEMETRY_VIDEO_PREFIX)
+                    {
                         let ts_wall = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_secs_f64())

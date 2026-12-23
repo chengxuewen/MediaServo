@@ -2,15 +2,16 @@
 //! so `scripts/e2e-link-compat.sh` can drive old/new consumers without the capturer.
 //!
 //! Usage: framebus_compat_pub <mode> <topic> [fps]
-//!   v0           36B prefix (version=0) + packed I420
-//!   v1           prefix(version=1) + MSF1 ext (3 planes) + packed I420
-//!   dual         v0 to `video/raw/<id>`, v1 to `video/raw/v1/<id>` (window multi-publish shape)
-//!   v1-tlv       v1 + unknown TLV tag 0x00FF (consumer must skip it)
-//!   v1-minor1    v1 with wire_minor=1 + unknown TLV
-//!   v1-truncated header says payload_len=full, actual payload is short (consumer must reject)
-//!   v2           prefix(version=2) + opaque payload (consumer must deliver, not parse)
+//!   v1            canonical MSF1 v1 (wire_minor=1) + packed I420
+//!   v1-tlv        v1 + unknown TLV tag 0x00FF (consumer must skip it)
+//!   v1-minor2     v1 with wire_minor=2 and flags=0 (skippable)
+//!   v1-required2  v1 with wire_minor=2 and REQUIRED_EXTENSION flag (consumer must reject)
+//!   v1-truncated  header says payload_len=full, actual payload is short (consumer must reject)
+//!   v0            legacy pixel v0 (publisher must reject with VersionMismatch)
+//!   dual          legacy alias `video/raw/v1/<id>` (must be rejected/absent)
+//!   v2            legacy unknown pixel major (must be rejected)
 //!
-//! Frames are 16x16 I420 (384 bytes) except v2 (32 opaque bytes); default 20 fps.
+//! Frames are 16x16 I420 (384 bytes); default 20 fps.
 
 use mediaservo_common::path_safe;
 use mediaservo_link::frame_v1::{EXT_FIXED_LEN, MAGIC, PLANE_DESC_LEN};
@@ -80,9 +81,6 @@ fn main() {
     let tok = CapabilityToken::sign(&acl, 3600, &sk).expect("sign token");
     let bus = FrameBus::attach("", &tok, &vk).expect("attach");
     let base = FrameTopic::new(topic.clone());
-    let v1_topic = FrameTopic::new(
-        mediaservo_link::frame_v1::dialect_topic(&topic, 1).expect("dialect topic"),
-    );
 
     let mut seq = 0u64;
     loop {
@@ -99,11 +97,21 @@ fn main() {
         };
         let mut meta = v0_meta;
         match mode.as_str() {
-            "v0" => bus.publish(&base, &vec![0x5Au8; I420_LEN], &v0_meta).expect("publish"),
-            "v1" | "v1-tlv" | "v1-minor1" | "v1-truncated" => {
-                let tlv = mode != "v1";
-                let minor = if mode == "v1-minor1" { 1 } else { 0 };
-                let ext = v1_ext(minor, tlv);
+            "v0" => {
+                if let Err(e) = bus.publish(&base, &vec![0x5Au8; I420_LEN], &v0_meta) {
+                    println!("REJECTED v0: {e}");
+                    return;
+                }
+            }
+            "v1" | "v1-tlv" | "v1-minor2" | "v1-required2" | "v1-truncated" => {
+                let tlv = matches!(mode.as_str(), "v1-tlv" | "v1-minor2" | "v1-required2");
+                let minor = match mode.as_str() {
+                    "v1-minor2" | "v1-required2" => 2,
+                    _ => 1,
+                };
+                let flags = if mode == "v1-required2" { 1u32 } else { 0 };
+                let mut ext = v1_ext(minor, tlv);
+                ext[8..12].copy_from_slice(&flags.to_le_bytes());
                 let mut data = payload(&ext, I420_LEN);
                 if mode == "v1-truncated" {
                     data.truncate(ext.len() + I420_LEN / 2); // header still says full payload_len
@@ -112,15 +120,27 @@ fn main() {
                 bus.publish(&base, &data, &meta).expect("publish v1");
             }
             "dual" => {
-                bus.publish(&base, &vec![0x5Au8; I420_LEN], &v0_meta).expect("publish v0");
-                let ext = v1_ext(0, false);
+                // Old alias no longer exists in the catalog: publishing must fail.
+                let alias = FrameTopic::new(format!(
+                    "video/raw/v1/{}",
+                    topic.rsplit('/').next().unwrap_or("compat")
+                ));
                 meta.version = 1;
-                bus.publish(&v1_topic, &payload(&ext, I420_LEN), &meta).expect("publish v1");
+                match bus.publish(&alias, &vec![0x5Au8; I420_LEN], &meta) {
+                    Ok(()) => panic!("legacy v1 alias must not be publishable"),
+                    Err(e) => {
+                        println!("REJECTED dual: {e}");
+                        return;
+                    }
+                }
             }
             "v2" => {
                 meta.version = 2;
                 meta.format = 4; // opaque to v1 consumers
-                bus.publish(&base, &[0xEEu8; 32], &meta).expect("publish v2");
+                if let Err(e) = bus.publish(&base, &[0xEEu8; 32], &meta) {
+                    println!("REJECTED v2: {e}");
+                    return;
+                }
             }
             other => {
                 eprintln!("unknown mode {other}");

@@ -11,10 +11,12 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mediaservo_link::FrameBus;
 use mediaservo_link::FrameTopic;
+use mediaservo_link::error::TopicLive;
 
 use crate::translate;
 
@@ -24,9 +26,13 @@ pub enum Mismatch {
     ProcessMissing {
         name: String,
     },
-    /// Expected camera topic has no active connection (publisher process alive but no publisher on the bus).
+    /// Expected camera topic has zero active publishers (read-only probe; subscribers do not mask it).
     PublisherMissing {
         topic: String,
+    },
+    /// The read-only probe bus is unavailable (no token / attach failure); publisher checks are degraded.
+    ProbeUnavailable {
+        reason: String,
     },
 }
 
@@ -85,15 +91,12 @@ impl OxmgrClient {
 
     /// `oxmgr list --json` → process list. Returns Err on failure (caller logs, C15).
     pub fn list(&self) -> Result<Vec<OxProcess>, String> {
-        let out = Command::new(&self.bin)
-            .args(["list", "--json"])
-            .output()
-            .map_err(|e| {
-                format!(
-                    "oxmgr list exec failed ({}): {e} — use the package bin/oxmgr or put oxmgr on PATH",
-                    self.bin.display()
-                )
-            })?;
+        let out = Command::new(&self.bin).args(["list", "--json"]).output().map_err(|e| {
+            format!(
+                "oxmgr list exec failed ({}): {e} — use the package bin/oxmgr or put oxmgr on PATH",
+                self.bin.display()
+            )
+        })?;
         if !out.status.success() {
             return Err(format!(
                 "oxmgr list non-zero exit: {}",
@@ -116,6 +119,8 @@ pub struct TopologyMonitor {
     grace: Duration,
     started: Instant,
     oxmgr: OxmgrClient,
+    /// Read-only probe bus (agent token). `None` degrades publisher checks to ProbeUnavailable.
+    probe_bus: Option<Arc<FrameBus>>,
 }
 
 /// One topology snapshot (data basis for E2/E3).
@@ -149,7 +154,7 @@ impl TopologyMonitor {
 
     /// Explicit grace + start point (E1 review: host-agent starts at main entry, covering the slow gateway connect window).
     pub fn new_at(host_toml: String, grace: Duration, started: Instant) -> Self {
-        Self { host_toml, grace, started, oxmgr: OxmgrClient::new() }
+        Self { host_toml, grace, started, oxmgr: OxmgrClient::new(), probe_bus: None }
     }
 
     /// For tests: inject the oxmgr client (no daemon dependency).
@@ -159,7 +164,14 @@ impl TopologyMonitor {
             grace,
             started: Instant::now(),
             oxmgr: OxmgrClient::with_bin(PathBuf::from("/nonexistent/oxmgr")),
+            probe_bus: None,
         }
+    }
+
+    /// Attach the read-only probe bus used for publisher-count checks.
+    pub fn with_probe_bus(mut self, probe_bus: Option<Arc<FrameBus>>) -> Self {
+        self.probe_bus = probe_bus;
+        self
     }
 
     /// Whether the startup window is still in effect.
@@ -180,14 +192,14 @@ impl TopologyMonitor {
                 Vec::new()
             })
             .into_iter()
-            .map(|src| FrameTopic::new(format!("video/raw/{}", src.id)))
+            .map(|src| FrameTopic::new(mediaservo_link::catalog::video_raw(&src.id)))
             .collect();
 
         let actual_processes = self.oxmgr.list().unwrap_or_else(|e| {
             tracing::warn!("oxmgr list failed: {e}");
             Vec::new()
         });
-        // Discovered actual: only topics with active connections (alive_nodes >= 1) count
+        // Discovered actual (for logs): only topics with active connections (alive_nodes >= 1) count.
         let actual_topics: Vec<FrameTopic> = FrameBus::list_topics()
             .unwrap_or_else(|e| {
                 tracing::warn!("FrameBus discovery failed: {e}");
@@ -198,8 +210,31 @@ impl TopologyMonitor {
             .map(|t| t.topic)
             .collect();
 
-        let mismatches =
-            diff(&expected_processes, &expected_topics, &actual_processes, &actual_topics);
+        // Publisher truth comes from the read-only probe (subscribers do not mask a missing publisher).
+        let mismatches = match &self.probe_bus {
+            Some(probe) => {
+                let mut published = Vec::new();
+                for topic in &expected_topics {
+                    match probe.probe_publishers(topic) {
+                        TopicLive::Publishers(n) if n > 0 => published.push(topic.clone()),
+                        TopicLive::Publishers(_) | TopicLive::Absent => {}
+                        TopicLive::Incompatible(why) => {
+                            tracing::warn!(topic = %topic.as_str(), "publisher probe incompatible: {why}");
+                        }
+                    }
+                }
+                diff(&expected_processes, &expected_topics, &actual_processes, &published)
+            }
+            None => {
+                let mut m = diff(&expected_processes, &[], &actual_processes, &[]);
+                if !expected_topics.is_empty() {
+                    m.push(Mismatch::ProbeUnavailable {
+                        reason: "no token/probe bus attached".to_string(),
+                    });
+                }
+                m
+            }
+        };
         TopologySnapshot {
             expected_processes,
             actual_processes,
@@ -285,11 +320,11 @@ mod oxmgr_resolution_tests {
         assert_eq!(got, path_dir.join("oxmgr"));
         // 3. without PATH hit -> ~/.local/bin/oxmgr
         let empty_path = std::env::join_paths([t.path().join("empty")]).unwrap();
-        let got =
-            find_oxmgr_in(Some(t.path()), Some(empty_path.as_os_str()), Some(&home)).unwrap();
+        let got = find_oxmgr_in(Some(t.path()), Some(empty_path.as_os_str()), Some(&home)).unwrap();
         assert_eq!(got, home_bin.join("oxmgr"));
         // 4. nowhere -> explicit migration hint (not a silent legacy path)
-        let err = find_oxmgr_in(Some(t.path()), Some(empty_path.as_os_str()), Some(t.path())).unwrap_err();
+        let err = find_oxmgr_in(Some(t.path()), Some(empty_path.as_os_str()), Some(t.path()))
+            .unwrap_err();
         assert!(err.contains("bin/oxmgr") && err.contains("PATH"), "{err}");
     }
 

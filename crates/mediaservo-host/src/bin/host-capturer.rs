@@ -168,10 +168,9 @@ fn select_backend(
 /// The generator ignores Err returned by the sink; publish failures are logged here (C15, no silent frame drop).
 struct FrameBusSink {
     bus: Arc<FrameBus>,
-    /// Base (v0) topic: `video/raw/<id>`.
+    /// Canonical pixel topic: `video/raw/<id>` (MSF1 v1 only).
     topic: FrameTopic,
-    /// Publish v0 alongside the v1 dialect topic (`wire.legacy_v0`).
-    legacy_v0: bool,
+    session_id: u64,
     seq: AtomicU64,
     /// S0 T0 stage timings (capture cadence / pack-convert / publish).
     stats: Arc<CaptureStats>,
@@ -181,31 +180,25 @@ struct FrameBusSink {
 }
 
 fn build_v1_header(
-    base_topic: &FrameTopic,
     seq: u64,
     width: u32,
     height: u32,
     payload_len: usize,
     keyframe: bool,
     ts_mono_ns: u64,
-) -> Option<(FrameTopic, FrameMeta, [u8; mediaservo_link::frame_v1::PACKED_I420_EXT_LEN])> {
-    let Some(v1_topic_name) = mediaservo_link::frame_v1::dialect_topic(base_topic.as_str(), 1)
-    else {
-        tracing::error!(topic = %base_topic.as_str(), "v1 topic dialect unavailable (no '/')");
-        return None;
-    };
-    let mut ext = [0u8; mediaservo_link::frame_v1::PACKED_I420_EXT_LEN];
-    if mediaservo_link::frame_v1::write_packed_i420_ext(width, height, payload_len, &mut ext)
-        .is_none()
-    {
-        tracing::error!(
-            width,
-            height,
-            len = payload_len,
-            "v1 extension unavailable (bad I420 shape)"
-        );
-        return None;
-    }
+    session_id: u64,
+) -> Option<(FrameMeta, [u8; mediaservo_link::frame_v1::PACKED_I420_MSF1_EXT_LEN], usize)> {
+    let mut ext = [0u8; mediaservo_link::frame_v1::PACKED_I420_MSF1_EXT_LEN];
+    let ext_len = mediaservo_link::frame_v1::write_packed_i420_msf1_ext(
+        width,
+        height,
+        payload_len,
+        session_id,
+        1, // colorspace: BT.709 (canonical tag value)
+        0, // quantization: unspecified
+        1, // transfer: BT.709
+        &mut ext,
+    )?;
     let meta = FrameMeta {
         seq,
         width,
@@ -216,7 +209,7 @@ fn build_v1_header(
         ts_mono_ns,
         ts_epoch_ns: 0,
     };
-    Some((FrameTopic::new(v1_topic_name), meta, ext))
+    Some((meta, ext, ext_len))
 }
 
 /// Report a publish failure; returns true when the link error is fatal (token ACL/permanent open error).
@@ -241,70 +234,45 @@ fn report_publish_error(
     false
 }
 
-/// Publish one packed I420 frame: v0 (`video/raw/<id>`) and v1 (`video/raw/v1/<id>`, MSF1 extension).
-/// Window multi-publish (PLAN §1.9.5, ruling 6): both dialect topics carry the same seq/timestamps;
-/// the v1 copy costs one extra SHM copy per frame.
-#[allow(clippy::too_many_arguments)] // capture pump parameter group (8 args after D274); bundling = separate refactor
+/// Publish one packed I420 frame to the canonical `video/raw/<id>` topic as MSF1 v1 (single write).
+#[allow(clippy::too_many_arguments)] // capture pump parameter group; bundling = separate refactor
 fn publish_i420(
     bus: &FrameBus,
-    base_topic: &FrameTopic,
-    legacy_v0: bool,
+    topic: &FrameTopic,
     seq: &AtomicU64,
     keyframe: bool,
     width: u32,
     height: u32,
     ts_mono_ns: u64,
+    session_id: u64,
     segments: &[&[u8]],
 ) -> u64 {
-    let mut passes = 0u64;
     let seq = seq.fetch_add(1, Ordering::Relaxed);
     let payload_len = segments.iter().map(|s| s.len()).sum::<usize>();
-    if legacy_v0 {
-        let meta = FrameMeta {
-            seq,
-            width,
-            height,
-            format: FORMAT_I420,
-            version: 0,
-            is_keyframe: keyframe,
-            ts_mono_ns,
-            ts_epoch_ns: 0,
-        };
-        match bus.publish_segments(base_topic, segments, &meta) {
-            Ok(()) => passes += 1,
-            Err(e) => {
-                if report_publish_error("v0", base_topic, seq, &e) {
-                    return passes;
-                }
-            }
-        }
-    }
-    let Some((v1_topic, meta, ext)) =
-        build_v1_header(base_topic, seq, width, height, payload_len, keyframe, ts_mono_ns)
+    let Some((meta, ext, ext_len)) =
+        build_v1_header(seq, width, height, payload_len, keyframe, ts_mono_ns, session_id)
     else {
-        return passes;
+        tracing::error!(width, height, len = payload_len, "MSF1 v1 extension unavailable");
+        return 0;
     };
-    // S3 v1 scatter write: meta + MSF1 extension + payload segments, no join allocation.
-    let empty: &[u8] = &[];
-    let mut v1_segments = [empty; 4];
     if segments.len() > 3 {
         tracing::error!(
             segments = segments.len(),
             "I420 publish supports at most 3 payload segments"
         );
-        return passes;
+        return 0;
     }
-    v1_segments[0] = &ext;
+    let empty: &[u8] = &[];
+    let mut v1_segments = [empty; 4];
+    v1_segments[0] = &ext[..ext_len];
     v1_segments[1..=segments.len()].copy_from_slice(segments);
-    match bus.publish_segments(&v1_topic, &v1_segments[..segments.len() + 1], &meta) {
-        Ok(()) => passes += 1,
+    match bus.publish_segments(topic, &v1_segments[..segments.len() + 1], &meta) {
+        Ok(()) => 1,
         Err(e) => {
-            if report_publish_error("v1", &v1_topic, seq, &e) {
-                return passes;
-            }
+            report_publish_error("v1", topic, seq, &e);
+            0
         }
     }
-    passes
 }
 
 impl VideoSink<BoxVideoFrame> for FrameBusSink {
@@ -336,12 +304,12 @@ impl VideoSink<BoxVideoFrame> for FrameBusSink {
         let passes = publish_i420(
             &self.bus,
             &self.topic,
-            self.legacy_v0,
             &self.seq,
             keyframe,
             buf.width(),
             buf.height(),
             (frame.timestamp_us.max(0) as u64) * 1000,
+            self.session_id,
             &segments,
         );
         let publish_ns = publish_start.elapsed().as_nanos() as u64;
@@ -407,17 +375,19 @@ fn reopen_with_backoff(
 fn publish_direct_frame(
     raw: &RawCapturedFrame<'_>,
     bus: &FrameBus,
-    base_topic: &FrameTopic,
+    topic: &FrameTopic,
     seq: u64,
     keyframe: bool,
+    session_id: u64,
     stats: &CaptureStats,
 ) -> Result<(u64, u64, u64), CaptureError> {
     let width = raw.width();
     let height = raw.height();
     let payload_len = (width as usize) * (height as usize) * 3 / 2;
-    let Some((v1_topic, meta, ext)) =
-        build_v1_header(base_topic, seq, width, height, payload_len, keyframe, raw.ts_mono_ns())
+    let Some((meta, ext, ext_len)) =
+        build_v1_header(seq, width, height, payload_len, keyframe, raw.ts_mono_ns(), session_id)
     else {
+        tracing::error!(width, height, "MSF1 v1 extension unavailable for direct frame");
         return Ok((raw.capture_wait_ns(), 0, 0));
     };
     let mut convert_err: Option<String> = None;
@@ -426,7 +396,7 @@ fn publish_direct_frame(
     // SAFETY: the converter writes every payload byte on Ok; on Err the closure
     // returns Err and FrameBus drops the loan without publishing/sending.
     let publish_result = unsafe {
-        bus.publish_with_payload_uninit(&v1_topic, &[&ext], payload_len, &meta, |dst| {
+        bus.publish_with_payload_uninit(topic, &[&ext[..ext_len]], payload_len, &meta, |dst| {
             let convert_start = Instant::now();
             match raw.convert_to_compact_i420_into_uninit(dst) {
                 Ok(()) => {
@@ -448,7 +418,7 @@ fn publish_direct_frame(
         stats.record_write_passes(1);
     }
     if let Err(e) = publish_result {
-        report_publish_error("v1", &v1_topic, seq, &e);
+        report_publish_error("v1", topic, seq, &e);
     }
     let publish_ns = op_start.elapsed().as_nanos().saturating_sub(convert_ns as u128) as u64;
     Ok((raw.capture_wait_ns(), convert_ns, publish_ns))
@@ -460,7 +430,7 @@ fn run_v4l2_capture(
     mut backend: V4l2Backend,
     bus: Arc<FrameBus>,
     topic: FrameTopic,
-    legacy_v0: bool,
+    session_id: u64,
     _reconnect_ms: u64,
     stats: Arc<CaptureStats>,
     status_pub: Arc<StatusPublisher>,
@@ -509,7 +479,7 @@ fn run_v4l2_capture(
         if FATAL_PUBLISH.load(Ordering::Acquire) {
             return;
         }
-        let direct = !legacy_v0 && backend.supports_direct_i420();
+        let direct = backend.supports_direct_i420();
         let frame_result: Result<(u64, u64, u64), CaptureError> = if direct {
             backend.read_frame_with(|raw| {
                 if healthy_since.elapsed() >= Duration::from_secs(10) {
@@ -518,7 +488,7 @@ fn run_v4l2_capture(
                 let keyframe = first_after_reconnect || keyframe_signal.take_request();
                 first_after_reconnect = false;
                 let seq_val = seq.fetch_add(1, Ordering::Relaxed);
-                publish_direct_frame(raw, &bus, &topic, seq_val, keyframe, &stats)
+                publish_direct_frame(raw, &bus, &topic, seq_val, keyframe, session_id, &stats)
             })
         } else {
             backend.read_frame().map(|frame| {
@@ -533,12 +503,12 @@ fn run_v4l2_capture(
                 let passes = publish_i420(
                     &bus,
                     &topic,
-                    legacy_v0,
                     &seq,
                     keyframe,
                     frame.width,
                     frame.height,
                     frame.ts_mono_ns,
+                    session_id,
                     &segments,
                 );
                 let publish_ns = publish_start.elapsed().as_nanos() as u64;
@@ -730,15 +700,12 @@ async fn main() -> ExitCode {
     });
     let status_pub = Arc::new(StatusPublisher::new(bus.clone(), &cam.id));
     let keyframe_signal = Arc::new(KeyframeSignal::new());
-    let topic = FrameTopic::new(format!("video/raw/{}", cam.id));
-    // window multi-publish (PLAN §1.9.5): v0 + v1 by default, `wire.legacy_v0: false` = v1 only
-    let legacy_v0 = match mediaservo_host::translate::wire_config(&cfg_text) {
-        Ok(w) => w.legacy_v0,
-        Err(e) => {
-            tracing::error!("capturer: {e}");
-            return await_config_fix_or_shutdown(&args.config, &args.token).await;
-        }
-    };
+    let topic = FrameTopic::new(mediaservo_link::catalog::video_raw(&cam.id));
+    let session_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ u64::from(std::process::id());
     // ponytail: reopening a fixed topic across processes relies on residue cleanup (C25 covers tests only; production mechanism belongs to the C2 plan).
 
     let backend_ctx = backend_context(&cam.backend);
@@ -761,11 +728,10 @@ async fn main() -> ExitCode {
     )
     .is_some();
     let stats_extra = format!(
-        "source={} {backend_ctx} wire=legacy_v0:{},WIRE_VERSION:{},msf1:{} diag_enabled={} diag_config_version={} host_diag_in_roster={}",
+        "source={} {backend_ctx} wire=v1/minor=1,msf1:{},canonical_topic:{},diag_enabled={} diag_config_version={} host_diag_in_roster={}",
         cam.mode.as_str(),
-        legacy_v0,
-        FrameMeta::WIRE_VERSION,
         msf1,
+        mediaservo_link::catalog::video_raw(&cam.id),
         diag_enabled,
         diag_config_version,
         host_diag_in_roster
@@ -797,7 +763,7 @@ async fn main() -> ExitCode {
                 Box::new(FrameBusSink {
                     bus: bus.clone(),
                     topic: topic.clone(),
-                    legacy_v0,
+                    session_id,
                     seq: AtomicU64::new(0),
                     stats: stats.clone(),
                     last_frame_at: std::sync::Mutex::new(None),
@@ -881,7 +847,7 @@ async fn main() -> ExitCode {
                         backend,
                         capture_bus,
                         capture_topic,
-                        legacy_v0,
+                        session_id,
                         reconnect_ms,
                         capture_stats,
                         capture_status,

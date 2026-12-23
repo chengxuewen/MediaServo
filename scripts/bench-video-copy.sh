@@ -10,7 +10,7 @@
 #
 # Flags:
 #   --profile debug|release   build/parse profile (default debug)
-#   --wire v1|dual            wire.legacy_v0=false|true (default v1)
+#   --wire v1                 canonical single-write MSF1 v1 (default; dual retired)
 #   --secs N                  synthetic run seconds (default 11 -> two 5s windows)
 #   --soak N                  alias for --secs N
 #   --out FILE                write a 2-line TSV (header + row) to FILE
@@ -19,9 +19,8 @@
 #                             synthetic default on; CI may pass --no-assert to record TSV)
 #
 # Thresholds are frozen from docs/plans/video-copy-optimization/PLAN.md §1.5.4:
-#   Release v1-only: frames >= 145/5s, drops == 0, publish_ms <= 2ms, writes/frame == 1
-#   Debug   v1-only: frames >= 140/5s, drops == 0, publish_ms <= 5ms, writes/frame == 1
-#   dual: writes/frame == 2 (v0+v1)
+#   Release v1: frames >= 145/5s, drops == 0, publish_ms <= 2ms, writes/frame == 1
+#   Debug   v1: frames >= 140/5s, drops == 0, publish_ms <= 5ms, writes/frame == 1
 # This script NEVER deletes /tmp/iceoryx2 or /dev/shm/iox2_*; cleanup only removes
 # its own mktemp dir.
 set -euo pipefail
@@ -43,7 +42,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --mode) MODE="${2:?--mode needs synthetic|log}"; shift 2 ;;
         --profile) PROFILE="${2:?--profile needs debug|release}"; shift 2 ;;
-        --wire) WIRE="${2:?--wire needs v1|dual}"; shift 2 ;;
+        --wire) WIRE="${2:?--wire needs v1}"; shift 2 ;;
         --secs) SECS="${2:?--secs needs a value}"; shift 2 ;;
         --soak) SECS="${2:?--soak needs a value}"; shift 2 ;;
         --log) LOG="${2:?--log needs a file}"; shift 2 ;;
@@ -57,7 +56,7 @@ while [ $# -gt 0 ]; do
 done
 
 case "$PROFILE" in debug|release) ;; *) echo "bad --profile '$PROFILE' (debug|release)" >&2; exit 2 ;; esac
-case "$WIRE" in v1|dual) ;; *) echo "bad --wire '$WIRE' (v1|dual)" >&2; exit 2 ;; esac
+case "$WIRE" in v1) ;; *) echo "bad --wire '$WIRE' (only canonical v1; dual retired)" >&2; exit 2 ;; esac
 case "$MODE" in synthetic|log) ;; *) echo "bad --mode '$MODE' (synthetic|log)" >&2; exit 2 ;; esac
 if [ "$MODE" = log ] && [ -z "$LOG" ]; then
     echo "bench-video-copy: --mode log requires --log FILE" >&2; exit 2
@@ -92,7 +91,6 @@ if [ "$MODE" = synthetic ]; then
     BUS_ROOT="$TMP/iox2"
     BUS_PREFIX="bench$(printf '%s' "$$" | tail -c 16)"
     mkdir -p "$BUS_ROOT" "$TMP/inst"
-    LEGACY=$([ "$WIRE" = dual ] && echo true || echo false)
     cat > "$TMP/host.yaml" <<EOF
 sources:
   - id: "generator"
@@ -100,8 +98,6 @@ sources:
     width: 1920
     height: 1080
     fps: 30
-wire:
-  legacy_v0: $LEGACY
 EOF
     MEDIASERVO_BRAND=msrtc "$HOST_BIN" init "$TMP/inst" >"$TMP/init.log" 2>&1 \
         || { echo "host init failed:"; tail -20 "$TMP/init.log"; exit 1; }
@@ -154,7 +150,9 @@ capture_wait_ms = float(field("capture_wait_ms"))
 drops = int(field("drops"))
 reconnects = int(field("reconnects"))
 cpu_pct = float(field("cpu_pct"))
-wire_flag = field("wire").split("legacy_v0:")[-1].split(",")[0]
+wire_flag = field("wire")
+if not wire_flag.startswith("v1/minor=1"):
+    sys.exit(f"FAIL: wire={wire_flag} is not v1/minor=1")
 
 if do_assert:
     if mode == "synthetic":
@@ -163,8 +161,6 @@ if do_assert:
     else:
         min_frames = 150 if profile == "release" else 140
         max_publish = 2.0 if profile == "release" else 5.0
-    expected_wire = "false" if wire == "v1" else "true"
-    expected_passes = 1 if wire == "v1" else 2
     problems = []
     if frames < min_frames:
         problems.append(f"frames={frames} < {min_frames}")
@@ -172,12 +168,8 @@ if do_assert:
         problems.append(f"drops={drops} != 0")
     if publish_ms > max_publish:
         problems.append(f"publish_ms={publish_ms} > {max_publish}")
-    if wire_flag != expected_wire:
-        problems.append(f"wire legacy_v0:{wire_flag} != {expected_wire}")
-    if passes != frames * expected_passes:
-        problems.append(
-            f"publish_write_passes={passes} != frames*{expected_passes}={frames * expected_passes}"
-        )
+    if passes != frames:
+        problems.append(f"publish_write_passes={passes} != frames={frames}")
     if problems:
         sys.exit("FAIL: " + "; ".join(problems) + f" (log={log_path})")
 

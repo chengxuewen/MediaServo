@@ -18,7 +18,7 @@ from ._ffi import MediaServoError, cstr
 __all__ = [
     "LinkError", "SignalConfig", "SignalSession", "Bus", "Stream", "FrameMeta", "version",
     "ERR_OK", "ERR_INVALID_ARG", "ERR_CONNECT", "ERR_SEND", "ERR_BUS", "ERR_STATE", "ERR_INTERNAL",
-    "ERR_CLOSED", "ERR_ACL_DENIED", "ERR_TOPIC_CONFLICT", "ROLE_HOST", "ROLE_PUSHER",
+    "ERR_CLOSED", "ERR_ACL_DENIED", "ERR_TOPIC_CONFLICT", "ERR_VERSION_MISMATCH", "ROLE_HOST", "ROLE_PUSHER",
     "ROLE_CLIENT", "ROLE_PULLER",
 ]
 
@@ -33,6 +33,7 @@ ERR_INTERNAL = -6
 ERR_CLOSED = -7
 ERR_ACL_DENIED = -8
 ERR_TOPIC_CONFLICT = -9
+ERR_VERSION_MISMATCH = -10
 
 # Accepted role spellings (sdk-dx S3: named constants instead of bare strings).
 ROLE_HOST = "Host"

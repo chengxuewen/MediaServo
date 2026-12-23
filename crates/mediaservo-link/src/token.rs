@@ -48,15 +48,16 @@ pub struct CapabilityToken(String);
 
 impl CapabilityToken {
     /// Ed25519 signature (jsonwebtoken `Algorithm::EdDSA`). **HS256 is forbidden** (symmetric - the key holder can forge, D238).
+    /// Default capability issuers are mixed consumers: `[0, 1]` (0 = JSON/control, 1 = MSF1 pixels).
     pub fn sign(
         acl: &NodeAcl,
         ttl_secs: u64,
         signing_key: &Ed25519SigningKey,
     ) -> Result<Self, crate::LinkError> {
-        Self::sign_with_wire_versions(acl, ttl_secs, signing_key, vec![0])
+        Self::sign_with_wire_versions(acl, ttl_secs, signing_key, vec![0, 1])
     }
 
-    /// Sign with an explicit wire-major capability set (host token issue uses `[0,1]` during migration).
+    /// Sign with an explicit wire-major capability set (mixed consumers default to `[0,1]`).
     pub fn sign_with_wire_versions(
         acl: &NodeAcl,
         ttl_secs: u64,
@@ -198,9 +199,9 @@ mod tests {
         assert_eq!(claims.wire_versions.iter().copied().max().unwrap_or(0), 0);
     }
 
-    /// The explicit signer still writes `[0]` (old-host shape) so an old consumer attaches as v0.
+    /// The default signer writes the mixed-consumer capability set `[0, 1]`.
     #[test]
-    fn sign_without_window_claims_negotiates_v0() {
+    fn sign_without_window_claims_negotiates_mixed_capabilities() {
         let sk = Ed25519SigningKey::from_pem(
             b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIObCg8b+Le6kKOI/+pE+4+YhXUlr6X6h7q8p/MjvHmXT\n-----END PRIVATE KEY-----\n",
         );
@@ -211,6 +212,6 @@ mod tests {
                 b"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgXprEbnahCZoZtLpiUqR0ruqtzEfRXk/Gl/6F6PEm4o=\n-----END PUBLIC KEY-----\n",
             ))
             .expect("verify");
-        assert_eq!(claims.wire_versions, vec![0]);
+        assert_eq!(claims.wire_versions, vec![0, 1]);
     }
 }

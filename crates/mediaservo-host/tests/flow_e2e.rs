@@ -63,8 +63,10 @@ async fn flow_stats_from_simulated_publisher() {
     // simulated publisher (Capture role): 30fps x 45 frames, ts_mono stepping 33.33ms (C17 monotonic)
     let (pub_tok, pub_vk) = token(Role::Capture, &format!("capture-{pid}"));
     let bus = FrameBus::attach("", &pub_tok, &pub_vk).expect("publisher attach");
-    let topic = FrameTopic::new(format!("video/raw/{cam_id}"));
-    let payload = vec![7u8; 100];
+    let topic = FrameTopic::new(mediaservo_link::catalog::video_raw(&cam_id));
+    let payload = vec![7u8; 320 * 240 * 3 / 2];
+    let ext = mediaservo_link::frame_v1::ext_for_packed_i420(320, 240, payload.len())
+        .expect("packed I420 ext");
     let mut ts = 1_000_000_000u64;
     for _ in 0..45 {
         let meta = FrameMeta {
@@ -72,10 +74,11 @@ async fn flow_stats_from_simulated_publisher() {
             width: 320,
             height: 240,
             format: 1,
+            version: 1,
             ts_mono_ns: ts,
             ..Default::default()
         };
-        bus.publish(&topic, &payload, &meta).expect("publish frame");
+        bus.publish_segments(&topic, &[&ext, &payload], &meta).expect("publish frame");
         ts += 33_333_333;
         tokio::time::sleep(Duration::from_millis(33)).await;
     }
@@ -94,7 +97,12 @@ async fn flow_stats_from_simulated_publisher() {
         "fps should be ~30 (ts_mono steps 33.33ms), got {}",
         tf.fps
     );
-    assert!((1500..4500).contains(&tf.bps), "bps should be ~100B x 30 = 3000, got {}", tf.bps);
+    let expected_bps = ((payload.len() + ext.len()) as u64) * 30;
+    assert!(
+        tf.bps > expected_bps / 2 && tf.bps < expected_bps * 2,
+        "bps should be near v1 frame bytes x 30 = {expected_bps}, got {}",
+        tf.bps
+    );
     assert!(!tf.stalled, "while publishing it must not be stalled: {snap:#?}");
 
     // stop publishing -> stalled after the short floor(300ms) (data-plane fact, no grace)

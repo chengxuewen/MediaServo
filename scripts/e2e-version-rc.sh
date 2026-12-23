@@ -22,7 +22,7 @@ ok() { echo "  ok   $1"; }
 bad() { echo "FAIL: $1"; FAIL=1; }
 
 echo "== 1. version syntax + ordering =="
-for v in 0.1.7 0.1.7-rc.1 0.1.7-rc.2 0.1.7-rc.10 0.1.8-rc.1; do
+for v in 0.1.7 0.1.7-rc.1 0.1.7-rc.2 0.1.7-rc.10 0.2.0-rc.1; do
     ms_semver_valid "$v" && ok "valid $v" || bad "valid $v rejected"
 done
 for v in "" 0.1 0.1.7-rc2 0.1.7-RC2 0.1.7-rc.02 0.1.7-rc.0 0.1.7-weak.1 \
@@ -30,8 +30,8 @@ for v in "" 0.1 0.1.7-rc2 0.1.7-RC2 0.1.7-rc.02 0.1.7-rc.0 0.1.7-weak.1 \
     if ms_semver_valid "$v"; then bad "invalid '$v' accepted"; else ok "rejected '$v'"; fi
 done
 
-sorted=$(printf '%s\n' 0.1.7 0.1.7-rc.10 0.1.6 0.1.7-rc.2 0.1.8-rc.1 0.1.7-rc.1 | ms_semver_sort | tr '\n' ' ')
-[ "$sorted" = "0.1.6 0.1.7-rc.1 0.1.7-rc.2 0.1.7-rc.10 0.1.7 0.1.8-rc.1 " ] \
+sorted=$(printf '%s\n' 0.1.7 0.1.7-rc.10 0.1.6 0.1.7-rc.2 0.2.0-rc.1 0.1.7-rc.1 | ms_semver_sort | tr '\n' ' ')
+[ "$sorted" = "0.1.6 0.1.7-rc.1 0.1.7-rc.2 0.1.7-rc.10 0.1.7 0.2.0-rc.1 " ] \
     && ok "SemVer order" || bad "SemVer order: '$sorted'"
 [ "$(ms_semver_cmp 0.1.7-rc.2 0.1.7)" = -1 ] && [ "$(ms_semver_cmp 0.1.7 0.1.7)" = 0 ] \
     && [ "$(ms_semver_cmp 0.1.7-rc.10 0.1.7-rc.2)" = 1 ] \
@@ -47,18 +47,18 @@ if ms_candidate_core_allowed 0.1.7-rc.2 "$TMP/CHANGELOG.fixture.md"; then
 else
     ok "0.1.7-rc.2 rejected as candidate"
 fi
-ms_candidate_core_allowed 0.1.8-rc.1 "$TMP/CHANGELOG.fixture.md" \
-    && ok "0.1.8-rc.1 accepted as candidate" || bad "0.1.8-rc.1 rejected"
+ms_candidate_core_allowed 0.2.0-rc.1 "$TMP/CHANGELOG.fixture.md" \
+    && ok "0.2.0-rc.1 accepted as candidate" || bad "0.2.0-rc.1 rejected"
 if ms_candidate_core_allowed 0.1.7-rc.2 "$ROOT/CHANGELOG.md"; then
     bad "fixture core 0.1.7-rc.2 must be rejected against repo CHANGELOG.md"
 else
     ok "repo CHANGELOG rejects released-core RC"
 fi
-ms_candidate_core_allowed 0.1.8-rc.1 "$ROOT/CHANGELOG.md" \
-    && ok "repo CHANGELOG allows unpublished-core RC" || bad "repo CHANGELOG rejected 0.1.8-rc.1"
+ms_candidate_core_allowed 0.2.0-rc.1 "$ROOT/CHANGELOG.md" \
+    && ok "repo CHANGELOG allows unpublished-core RC" || bad "repo CHANGELOG rejected 0.2.0-rc.1"
 
 echo "== 2b. packaging RC requirement =="
-for v in 0.1.8-rc.1 0.1.7-rc.2; do
+for v in 0.2.0-rc.1 0.1.7-rc.2; do
     ms_require_rc_version "$v" "test" >/dev/null 2>&1 && ok "package accepts RC $v" \
         || bad "package rejects RC $v"
 done

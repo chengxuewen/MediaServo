@@ -116,6 +116,8 @@ gate "bindings fresh self-test" bash scripts/check-bindings-fresh.selftest.sh
 # ── compile surface ──
 gate "check --workspace"          cargo check --workspace
 gate "frame meta layout"          bash scripts/check-frame-meta-layout.sh
+gate "topic catalog"              bash scripts/check-topic-catalog.sh
+gate "topic catalog self-test"    bash scripts/check-topic-catalog.sh --self-test
 # J3 negative gate: on a box without X11 headers an EXPLICIT viewer build must refuse
 # (it must never silently produce a dummy-only binary). The all-targets form is covered
 # by the "gui example" gate below, which must stay green there.
@@ -141,7 +143,8 @@ gate "host logging contract"      cargo test -p mediaservo-host --test logging_c
 gate "foxglove config"            cargo test -p mediaservo-host --test foxglove_config
 gate "host logging deterministic" cargo test -p mediaservo-host --test capturer_framebus --test capture_stats_baseline
 gate "host logging bin units"     cargo test -p mediaservo-host --bin host-capturer --bin host-streamer --bin host-diag --bin host-controller --bin host-emergency --bin host-recorder --bin host-agent --bin host-audio
-gate "host token acl preflight"   cargo test -p mediaservo-host --test token_cli --test doctor --test config_cli --test token_runtime_acl
+gate "host token acl preflight"   cargo test -p mediaservo-host --test token_cli --test doctor --test config_cli --test token_runtime_acl --test token_migration
+gate "link version/attrs"         cargo test -p mediaservo-link --test version_mismatch --test acl --test token
 gate "server diag bin units"      cargo test -p mediaservo-server --no-default-features --bin server-diag
 gate "v1 fuzz (frame_v1)"         cargo test -p mediaservo-link --lib frame_v1
 # video-copy T1/T2/T3/T5: U1-U5 targeted unit/e2e surface (isolated bus in tests).
@@ -161,6 +164,8 @@ fi
 # ── heavy gates (--full) ──
 if [ "$FULL" = 1 ]; then
     gate "build-c cdylibs"        "$PIXI" run build-c
+    gate "wire v1 isolated e2e"   bash scripts/e2e-framebus-wire-v1.sh --isolated
+    gate "wire v1 negative e2e"   bash scripts/e2e-framebus-wire-v1.sh --isolated --negative
     # full backstop (N3): the build legs above have run; assert the matrix here.
     # Same SKIP-shape rule as quick: the decision is made here, not exit-2.
     if [ -f target/debug/host-recorder ] && [ -f target/debug/libmediaservo_deck.so ]; then

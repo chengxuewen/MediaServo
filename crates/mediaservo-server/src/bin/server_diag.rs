@@ -93,7 +93,7 @@ fn next_slice_path(out_dir: &Path, seq: &mut u64) -> PathBuf {
 }
 
 fn room_replay_topic(room: &str) -> String {
-    format!("diag/room/{room}")
+    mediaservo_link::catalog::diag_room(room)
 }
 
 fn parse_manual_room(note: &str) -> Option<String> {
@@ -572,7 +572,7 @@ fn run(args: Args) -> Result<(), String> {
     sys.refresh_all();
 
     let mut topics: Vec<String> =
-        SERVER_LOG_ROLES.iter().map(|r| format!("diag/log/{r}")).collect();
+        SERVER_LOG_ROLES.iter().map(|r| mediaservo_link::catalog::diag_log(r)).collect();
     topics.extend(SERVER_TELEMETRY.iter().map(|t| t.to_string()));
     let attached = attach_log_subscriber_scoped(OpenPreset::ServerDiag, &topics)
         .map_err(|e| format!("bus attach: {e}"))?;

@@ -6,8 +6,9 @@
 
 /// Generate ros_bridge.yaml text (hand-built, fixed structure, no yaml dependency).
 ///
-/// Fixed topic naming: `video/raw/<source-id>`, `vision/<source-id>` (mirrors source id),
-/// `stream/<stream-id>`. `token_path` written verbatim (caller ensures the absolute path).
+/// Canonical topics only: `video/raw/<source-id>` (MSF1 v1) and `vision/<source-id>`.
+/// `token_path` written verbatim (caller ensures the absolute path). `streams` is accepted for
+/// signature compatibility but no longer emits a legacy `stream/*` section.
 pub fn ros_bridge(cameras: &[String], streams: &[String], token_path: &str) -> String {
     ros_bridge_with_caps(cameras, streams, token_path, None)
 }
@@ -19,6 +20,7 @@ pub fn ros_bridge_with_caps(
     token_path: &str,
     caps_path: Option<&str>,
 ) -> String {
+    let _ = streams;
     let mut out = String::from(
         "# generated from host.yaml — do not edit (host init single source of truth for ROS node config)\n",
     );
@@ -27,11 +29,8 @@ pub fn ros_bridge_with_caps(
         out.push_str(&format!("caps_path: {caps}\n"));
     }
     out.push_str("topics:\n");
-    push_section(&mut out, "raw", cameras.iter().map(|id| format!("video/raw/{id}")));
-    // Window multi-publish (PLAN §1.9.5): new nodes pick the v1 dialect, old nodes keep the base name.
-    push_section(&mut out, "raw_v1", cameras.iter().map(|id| format!("video/raw/v1/{id}")));
-    push_section(&mut out, "vision", cameras.iter().map(|id| format!("vision/{id}")));
-    push_section(&mut out, "stream", streams.iter().map(|id| format!("stream/{id}")));
+    push_section(&mut out, "raw", cameras.iter().map(|id| crate::catalog::video_raw(id)));
+    push_section(&mut out, "vision", cameras.iter().map(|id| crate::catalog::vision(id)));
     out
 }
 

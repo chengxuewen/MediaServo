@@ -470,8 +470,11 @@ int main(int argc, char** argv) {
         }
         for (const auto& info : listed.value()) {
             if (info.topic.empty() || topics.size() >= kMaxTopics) continue;
-            // ruling 34: no --topic = the source plane (camera/<id> and camera/v1/<id>).
+            // ruling 34: no --topic = canonical source plane video/raw/<id> (MSF1 v1).
             if (!framebus_tools::is_source_topic(info.topic)) continue;
+            std::printf("[topic] %s wire=%u.%u schema=%s\n", info.topic.c_str(),
+                        static_cast<unsigned>(info.wire_major),
+                        static_cast<unsigned>(info.wire_minor), info.schema.c_str());
             topics.push_back(info.topic);
         }
     }

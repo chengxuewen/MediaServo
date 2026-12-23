@@ -29,17 +29,20 @@ fn main() {
     let bus = FrameBus::attach("", &tok, &vk).expect("attach");
     // 1080p I420 = 1920*1080*3/2 = 3_110_400 bytes
     let frame = vec![0xABu8; 3_110_400];
+    let ext = mediaservo_link::frame_v1::ext_for_packed_i420(1920, 1080, frame.len())
+        .expect("1080p MSF1 extension");
     let topic_name = topic.clone();
     let meta = FrameMeta {
         seq: 7,
         width: 1920,
         height: 1080,
-        format: 1, // I420
-        version: FrameMeta::WIRE_VERSION,
+        format: 1,  // I420
+        version: 1, // canonical MSF1 pixel wire major
         is_keyframe: true,
         ts_mono_ns: 0,
         ts_epoch_ns: 0,
     };
-    bus.publish(&FrameTopic::new(topic), &frame, &meta).expect("publish");
+    let topic = FrameTopic::new(topic);
+    bus.publish_segments(&topic, &[&ext, &frame], &meta).expect("publish");
     println!("published 3110400 bytes to {topic_name}");
 }

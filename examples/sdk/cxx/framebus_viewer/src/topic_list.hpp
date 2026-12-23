@@ -12,6 +12,9 @@ namespace framebus_viewer {
 struct TopicEntry {
     std::string name;
     std::uint32_t alive_nodes = 0;
+    std::uint8_t wire_major = 0;
+    std::uint8_t wire_minor = 0;
+    std::string schema;
     bool checked = false;
 };
 

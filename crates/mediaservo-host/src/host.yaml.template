@@ -9,19 +9,17 @@
 #   room: "my-car1"                      # vehicle room; see note above
 #   local_port: 17980                    # local gateway port
 
-# -- wire: window multi-publish (PLAN §1.9.5) ---------------------------------
-# v1 era default: publishers emit video/raw/<id> (v0) and
-# video/raw/v1/<id> (v1).
-# Set legacy_v0: false to publish v1 only (early v0 retirement / rollback).
-# wire:
-#   legacy_v0: true
+# -- wire: retired migration field ---------------------------------------------
+# `wire.legacy_v0` is parsed for backwards compatibility but ignored (WARN):
+# canonical `video/raw/<id>` is MSF1 v1 only (no v0 dual publish, no
+# version alias).
 
 # -- security: local bus auth (PLAN §1.9.11) ----------------------------------
 # open_subscribe = read-only no-token topics (empty = secure default).
 # consumers = local auth policy (user -> role/wire majors); host-agent issues
-# short-lived tokens.
+# short-lived tokens. Mixed consumers default to wire_versions: [0, 1].
 # security:
-#   open_subscribe: ["camera/*", "video/*"]
+#   open_subscribe: ["video/raw/*", "telemetry/video/*"]
 #   socket_group: mediaservo  # shared group (root: 0660; unset = same-uid)
 #   consumers:
 #     - name: ros-stitch

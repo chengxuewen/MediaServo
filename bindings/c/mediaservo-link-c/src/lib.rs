@@ -73,6 +73,8 @@ pub const MEDIASERVO_LINK_ERR_ACL_DENIED: c_int = -8;
 /// Additive (2026-12 migration): previously folded into `ERR_BUS`, which made a rename
 /// collision look like a bus failure. Existing consumers keep working; only new branches see it.
 pub const MEDIASERVO_LINK_ERR_TOPIC_CONFLICT: c_int = -9;
+/// Additive (2026-12 wire evolution): token/caps or service-attribute wire version mismatch.
+pub const MEDIASERVO_LINK_ERR_VERSION_MISMATCH: c_int = -10;
 
 thread_local! {
     /// Last error message of the calling thread (read via mediaservo_link_last_error).
@@ -97,6 +99,10 @@ fn link_error_code(e: &mediaservo_link::LinkError) -> c_int {
     match e {
         E::AclDenied { .. } => MEDIASERVO_LINK_ERR_ACL_DENIED,
         E::TopicConflict { .. } => MEDIASERVO_LINK_ERR_TOPIC_CONFLICT,
+        E::VersionMismatch { .. }
+        | E::MissingAttributes { .. }
+        | E::UnsupportedMinor { .. }
+        | E::UnsupportedFlags { .. } => MEDIASERVO_LINK_ERR_VERSION_MISMATCH,
         E::Attach(_) => MEDIASERVO_LINK_ERR_INVALID_ARG,
         E::Closed => MEDIASERVO_LINK_ERR_CLOSED,
         _ => MEDIASERVO_LINK_ERR_BUS,
@@ -899,6 +905,68 @@ pub extern "C" fn mediaservo_link_bus_wire_major(
 pub type mediaservo_topic_cb =
     Option<unsafe extern "C" fn(topic: *const c_char, alive_nodes: u32, user: *mut c_void)>;
 
+/// Detailed topic enumeration record (catalog schema/version + static attributes).
+#[repr(C)]
+pub struct mediaservo_topic_info_t {
+    pub topic: *const c_char,
+    pub alive_nodes: u32,
+    pub wire_major: u8,
+    pub wire_minor: u8,
+    pub schema: *const c_char,
+    pub attributes: *const c_char,
+}
+
+#[allow(non_camel_case_types)]
+pub type mediaservo_topic_info_cb =
+    Option<unsafe extern "C" fn(info: *const mediaservo_topic_info_t, user: *mut c_void)>;
+
+/// Enumerate PublishSubscribe services with schema/version/attributes. No attach/token required.
+#[unsafe(no_mangle)]
+pub extern "C" fn mediaservo_link_list_topics_info(
+    cb: mediaservo_topic_info_cb,
+    user: *mut c_void,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(cb) = cb else {
+            set_last_error("mediaservo_link_list_topics_info: callback required");
+            return MEDIASERVO_LINK_ERR_INVALID_ARG;
+        };
+        match FrameBus::list_topics() {
+            Ok(topics) => {
+                for t in topics {
+                    let Ok(name) = CString::new(t.topic.as_str()) else { continue };
+                    let Ok(schema) = CString::new(t.schema.clone()) else { continue };
+                    let attrs = t
+                        .attributes
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(";");
+                    let Ok(attrs) = CString::new(attrs) else { continue };
+                    let info = mediaservo_topic_info_t {
+                        topic: name.as_ptr(),
+                        alive_nodes: t.alive_nodes as u32,
+                        wire_major: t.wire_major,
+                        wire_minor: t.wire_minor,
+                        schema: schema.as_ptr(),
+                        attributes: attrs.as_ptr(),
+                    };
+                    unsafe { cb(&info, user) };
+                }
+                MEDIASERVO_OK
+            }
+            Err(e) => {
+                set_last_error(format!("mediaservo_link_list_topics_info: {e}"));
+                MEDIASERVO_LINK_ERR_BUS
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        set_last_error("mediaservo_link_list_topics_info: panic");
+        MEDIASERVO_LINK_ERR_INTERNAL
+    })
+}
+
 /// Enumerate PublishSubscribe services. No attach/token required (topology/debug view).
 #[unsafe(no_mangle)]
 pub extern "C" fn mediaservo_link_list_topics(cb: mediaservo_topic_cb, user: *mut c_void) -> c_int {
@@ -1449,7 +1517,7 @@ mod tests {
         let rc = mediaservo_link_version(buf.as_mut_ptr() as *mut c_char, buf.len());
         assert_eq!(rc, MEDIASERVO_OK);
         let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const c_char) }.to_str().unwrap();
-        assert!(s.starts_with("0.1."), "version: {s}");
+        assert_eq!(s, env!("CARGO_PKG_VERSION"), "version: {s}");
     }
 
     #[test]
@@ -1763,8 +1831,11 @@ mod tests {
     #[test]
     fn bus_subscribe_null_fails() {
         let _ser = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let rc =
-            mediaservo_link_bus_subscribe(ptr::null_mut(), c"video/raw/0".as_ptr(), ptr::null_mut());
+        let rc = mediaservo_link_bus_subscribe(
+            ptr::null_mut(),
+            c"video/raw/0".as_ptr(),
+            ptr::null_mut(),
+        );
         assert_eq!(rc, MEDIASERVO_LINK_ERR_INVALID_ARG);
     }
 
@@ -1873,7 +1944,8 @@ mod tests {
         let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
         let endpoint = CString::new("").unwrap();
         let suffix = std::process::id();
-        let topic = CString::new(format!("video/raw/ct-{suffix}")).unwrap();
+        let topic =
+            CString::new(mediaservo_link::catalog::video_raw(&format!("ct-{suffix}"))).unwrap();
         let vk_s = CString::new(vk.pem()).unwrap();
         let token_for = |node: &str, role: Role| {
             let acl = NodeAcl::for_role(NodeId::new(node), role);
@@ -1911,16 +1983,18 @@ mod tests {
         // 4. Publish
         let meta = mediaservo_frame_meta_t {
             seq: 7,
-            width: 640,
-            height: 480,
+            width: 4,
+            height: 2,
             format: 1,
-            version: FrameMeta::WIRE_VERSION,
+            version: 1,
             is_keyframe: 1,
             reserved: 0,
             ts_mono_ns: 1000,
             ts_epoch_ns: 2000,
         };
-        let payload = [0xAAu8; 64];
+        let ext = mediaservo_link::frame_v1::ext_for_packed_i420(4, 2, 12).unwrap();
+        let mut payload = ext;
+        payload.extend_from_slice(&[0xAAu8; 12]);
         let rc = mediaservo_link_bus_publish(
             bus,
             topic.as_ptr(),
@@ -1955,13 +2029,13 @@ mod tests {
         // Reading packed-struct fields requires read_unaligned (E0793)
         unsafe {
             assert_eq!(ptr::addr_of!(out_meta.seq).read_unaligned(), 7);
-            assert_eq!(ptr::addr_of!(out_meta.width).read_unaligned(), 640);
-            assert_eq!(ptr::addr_of!(out_meta.height).read_unaligned(), 480);
+            assert_eq!(ptr::addr_of!(out_meta.width).read_unaligned(), 4);
+            assert_eq!(ptr::addr_of!(out_meta.height).read_unaligned(), 2);
             assert_eq!(ptr::addr_of!(out_meta.format).read_unaligned(), 1);
             assert_eq!(ptr::addr_of!(out_meta.is_keyframe).read_unaligned(), 1);
         }
-        assert_eq!(out_len, 64);
-        assert_eq!(&buf[..64], &payload);
+        assert_eq!(out_len, payload.len());
+        assert_eq!(&buf[..out_len], payload.as_slice());
 
         // 6. Close
         assert_eq!(mediaservo_link_stream_close(stream), MEDIASERVO_OK);
@@ -1993,7 +2067,8 @@ mod tests {
         let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
         let endpoint = CString::new("").unwrap();
         let suffix = std::process::id();
-        let topic = CString::new(format!("video/raw/cb-{suffix}")).unwrap();
+        let topic =
+            CString::new(mediaservo_link::catalog::video_raw(&format!("cb-{suffix}"))).unwrap();
         let vk_s = CString::new(vk.pem()).unwrap();
         let token_for = |node: &str, role: Role| {
             let acl = NodeAcl::for_role(NodeId::new(node), role);
@@ -2035,16 +2110,18 @@ mod tests {
         );
         let meta = mediaservo_frame_meta_t {
             seq: 1,
-            width: 64,
-            height: 32,
+            width: 4,
+            height: 2,
             format: 1,
-            version: 0,
+            version: 1,
             is_keyframe: 1,
             reserved: 0,
             ts_mono_ns: 0,
             ts_epoch_ns: 0,
         };
-        let payload = [0x55u8; 32];
+        let ext = mediaservo_link::frame_v1::ext_for_packed_i420(4, 2, 12).unwrap();
+        let mut payload = ext;
+        payload.extend_from_slice(&[0x55u8; 12]);
         assert_eq!(
             mediaservo_link_bus_publish(
                 bus,
@@ -2096,7 +2173,9 @@ mod tests {
         let vk = Ed25519VerifyingKey::from_pem(PUB_PEM.as_bytes());
         let endpoint = CString::new("").unwrap();
         let suffix = std::process::id();
-        let topic = CString::new(format!("video/raw/selfstop-{suffix}")).unwrap();
+        let topic =
+            CString::new(mediaservo_link::catalog::video_raw(&format!("selfstop-{suffix}")))
+                .unwrap();
         let vk_s = CString::new(vk.pem()).unwrap();
         let token_for = |node: &str, role: Role| {
             let acl = NodeAcl::for_role(NodeId::new(node), role);
@@ -2138,16 +2217,18 @@ mod tests {
         );
         let meta = mediaservo_frame_meta_t {
             seq: 1,
-            width: 64,
-            height: 32,
+            width: 4,
+            height: 2,
             format: 1,
-            version: 0,
+            version: 1,
             is_keyframe: 1,
             reserved: 0,
             ts_mono_ns: 0,
             ts_epoch_ns: 0,
         };
-        let payload = [0x55u8; 32];
+        let ext = mediaservo_link::frame_v1::ext_for_packed_i420(4, 2, 12).unwrap();
+        let mut payload = ext;
+        payload.extend_from_slice(&[0x55u8; 12]);
         for _ in 0..3 {
             assert_eq!(
                 mediaservo_link_bus_publish(
@@ -2207,5 +2288,29 @@ mod error_code_mapping {
         );
         assert_eq!(link_error_code(&LinkError::Closed), MEDIASERVO_LINK_ERR_CLOSED);
         assert_eq!(link_error_code(&LinkError::Bus("shm".into())), MEDIASERVO_LINK_ERR_BUS);
+    }
+
+    #[test]
+    fn version_and_attribute_errors_have_dedicated_code() {
+        let vm = LinkError::VersionMismatch {
+            topic: "video/raw/cam0".into(),
+            required: 1,
+            available: vec![0],
+            schema: "video.msf1.packed".into(),
+        };
+        assert_eq!(link_error_code(&vm), MEDIASERVO_LINK_ERR_VERSION_MISMATCH);
+        let missing = LinkError::MissingAttributes {
+            topic: "video/raw/cam0".into(),
+            missing: vec!["wire.major".into()],
+        };
+        assert_eq!(link_error_code(&missing), MEDIASERVO_LINK_ERR_VERSION_MISMATCH);
+        assert_eq!(
+            link_error_code(&LinkError::UnsupportedMinor { minor: 2, max: 1 }),
+            MEDIASERVO_LINK_ERR_VERSION_MISMATCH
+        );
+        assert_eq!(
+            link_error_code(&LinkError::UnsupportedFlags { flags: 2 }),
+            MEDIASERVO_LINK_ERR_VERSION_MISMATCH
+        );
     }
 }

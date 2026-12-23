@@ -183,7 +183,7 @@ impl FlowMonitor {
         let mut camera_states = HashMap::new();
         let mut tasks = Vec::new();
         for src in sources {
-            let topic = FrameTopic::new(format!("video/raw/{}", src.id));
+            let topic = FrameTopic::new(mediaservo_link::catalog::video_raw(&src.id));
             // Stall threshold = max(stall_floor, 2 x the expected frame interval) (when the fps is known)
             let threshold = stall_threshold(stall_floor, src.fps);
             match bus.subscribe(&topic) {
@@ -195,7 +195,7 @@ impl FlowMonitor {
                 Err(e) => tracing::error!("failed to subscribe to {}: {e}", topic.as_str()),
             }
             // CC41: camera state topic (Monitor/Pusher subscribe telemetry/video/*; N3=B).
-            let status_topic = FrameTopic::new(format!("telemetry/video/{}", src.id));
+            let status_topic = FrameTopic::new(mediaservo_link::catalog::telemetry_video(&src.id));
             match bus.subscribe(&status_topic) {
                 Ok(stream) => {
                     let state = Arc::new(Mutex::new(None));
@@ -208,7 +208,7 @@ impl FlowMonitor {
             }
         }
         for s in streams {
-            let topic = FrameTopic::new(format!("telemetry/stream/{}", s.id));
+            let topic = FrameTopic::new(mediaservo_link::catalog::telemetry_stream(&s.id));
             match bus.subscribe(&topic) {
                 Ok(stream) => {
                     let state = Arc::new(Mutex::new(StreamState::default()));
@@ -237,7 +237,7 @@ impl FlowMonitor {
             };
             let stalled = st.last_arrival.is_none_or(|t| t.elapsed() > *threshold);
             let camera = name
-                .strip_prefix("video/raw/")
+                .strip_prefix(mediaservo_link::catalog::VIDEO_RAW_PREFIX)
                 .and_then(|id| self.camera_states.get(id))
                 .and_then(|s| s.lock().expect("camera state lock").clone());
             out.topics.push(TopicFlow {

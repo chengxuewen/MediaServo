@@ -359,5 +359,11 @@ the same payload and `log_time` as the mcap slice written at the same point.
 
 ## Change discipline
 
+- Wire evolution 0.2.0-rc.1: FrameBus topic names come from `mediaservo_link::catalog`; JSON/diag
+  topics stay `wire.major=0` with catalog service attributes (`wire.schema`, `topic.class`), and
+  open-attach subscribes verify attrs (`VersionMismatch`/`MissingAttributes` on mismatch/Missing).
+  MCAP slice metadata (`diag.host`/server metadata) includes a `wire_contract` JSON object listing
+  each configured topic's `schema`/`wire_major`/`wire_minor`/`class`; Foxglove channel schema names
+  and log-channel mapping are unchanged.
 - Channel-name change → update `channels.rs` + this file + plan §1.5 (three places in sync; channel names are a host/server shared contract).
 - Field change → update `sampler.rs` + this file; **add only, never change** (once fields are written into existing mcap files they are historical evidence; renaming one is falsifying evidence).

@@ -1,9 +1,9 @@
 //! Multiproc crash-recovery test child: keeps publishing frames to the given topic (default 10fps small frames) until killed.
 //!
 //! Usage: framebus_pub_loop <topic> [frame_bytes] [fps] [wire_major] [json]
-//!   wire_major=0 (default): v0 payload, meta.version=0
-//!   wire_major=1: v1 payload (MSF1 extension + 3 I420 planes), meta.version=1;
-//!                 frame_bytes is derived from 1920x1080 (3110400) and the argument is ignored.
+//!   wire_major=1 (default for pixel topics): MSF1 v1 payload, meta.version=1
+//!   wire_major=0 (default for `json`): JSON/telemetry fixture, meta.version=0
+//!   frame_bytes is derived from 1920x1080 (3110400) when wire_major=1.
 
 use mediaservo_common::path_safe;
 use mediaservo_link::{
@@ -50,7 +50,10 @@ fn main() {
         std::process::exit(2)
     });
     let topic = args.first().cloned().unwrap_or_else(|| "video/raw/crash".to_string());
-    let wire: u8 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
+    // json = a telemetry-style publisher (Recorder role, telemetry/* grant, FORMAT_JSON payload).
+    let json = args.get(4).map(|v| v == "json").unwrap_or(false);
+    let default_wire = if json { 0 } else { 1 };
+    let wire: u8 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(default_wire);
     let frame_bytes: usize = if wire == 1 {
         1920 * 1080 * 3 / 2
     } else {
@@ -61,8 +64,6 @@ fn main() {
     } else {
         (16u32, 16u32)
     };
-    // json = a telemetry-style publisher (Recorder role, telemetry/* grant, FORMAT_JSON payload).
-    let json = args.get(4).map(|v| v == "json").unwrap_or(false);
     let fps: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(10);
     let interval = std::time::Duration::from_millis(1000 / fps);
 

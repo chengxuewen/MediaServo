@@ -1,6 +1,6 @@
 {
   "name": "mediaservo",
-  "version": "0.1.8-rc.1",
+  "version": "0.2.0-rc.1",
   "description": "MediaServo Node.js bindings — napi-rs direct bindings to the Rust SDK (field/link/deck)",
   "type": "module",
   "main": "lib/index.mjs",

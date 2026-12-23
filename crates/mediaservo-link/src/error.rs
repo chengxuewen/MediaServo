@@ -56,10 +56,10 @@ fn acl_denied_message(
 /// **Expires with the migration** — delete this function once the window closes
 /// (a stale hint sends people to a name that no longer exists).
 fn migration_hint(topic: &str) -> Option<String> {
-    if let Some(rest) = topic.strip_prefix("camera/v1/") {
-        return Some(format!("video/raw/v1/{rest}"));
-    }
     if let Some(rest) = topic.strip_prefix("camera/") {
+        return Some(format!("video/raw/{rest}"));
+    }
+    if let Some(rest) = topic.strip_prefix("video/raw/v1/") {
         return Some(format!("video/raw/{rest}"));
     }
     // Old `video/<id>` meant "processed frame"; the raw tree now owns the prefix.
@@ -95,6 +95,26 @@ pub enum LinkError {
     /// single-publisher conflict (D239): topic already has a publisher.
     #[error("topic already has a publisher: {topic}")]
     TopicConflict { topic: String },
+
+    /// Token/caps or service-attribute wire version mismatch.
+    #[error(
+        "version mismatch on {topic}: required wire.major={required}, available={available:?}, schema={schema}; refresh a stale token with `msrtc-host token renew <dir>`"
+    )]
+    VersionMismatch { topic: String, required: u8, available: Vec<u8>, schema: String },
+
+    /// A topic service exists without the catalog-required attributes.
+    #[error(
+        "topic {topic} is missing required service attributes {missing:?}; recreate the service with current MediaServo (same topic name cannot mix old/new wire formats)"
+    )]
+    MissingAttributes { topic: String, missing: Vec<String> },
+
+    /// Frame extension minor is newer than this SDK supports and requires an unknown extension.
+    #[error("unsupported frame wire_minor {minor} (this SDK supports up to {max})")]
+    UnsupportedMinor { minor: u8, max: u8 },
+
+    /// Frame extension flags contain reserved bits.
+    #[error("unsupported frame flags 0x{flags:08x}: reserved flag bits must be zero")]
+    UnsupportedFlags { flags: u32 },
 
     /// capability token invalid (verify failed / expired / malformed).
     #[error("token invalid: {0}")]

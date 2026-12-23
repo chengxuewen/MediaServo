@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 36B FrameMeta layout gate (PLAN §1.7 B0a): compile a C and a C++ probe, assert size + every field offset.
-# The prefix is frozen for all wire majors; changing it must be an intentional edit to common.h and this baseline.
+# 36B FrameMeta + MSF1 v1 layout gate (PLAN §1.7 B0a + wire evolution).
+# Compiles C/C++ probes, asserts size + every FrameMeta field offset, and pins the MSF1
+# fixed-header/plane/TLV constants from examples/sdk/common/frame_v1.h.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -53,12 +54,26 @@ int main() {
 }
 EOF
 
+cat > "$tmp/msf1_probe.c" <<'EOF'
+#include <stddef.h>
+#include "frame_v1.h"
+_Static_assert(MSF1_EXT_FIXED_LEN == 20u, "MSF1 fixed header must be 20B");
+_Static_assert(MSF1_PLANE_DESC_LEN == 16u, "MSF1 plane descriptor must be 16B");
+_Static_assert(MSF1_MAX_PLANES == 3u, "MSF1 max planes must be 3");
+_Static_assert(MSF1_TLV_HEADER_LEN == 4u, "MSF1 TLV header must be 4B");
+_Static_assert(MSF1_CURRENT_WIRE_MINOR == 1u, "MSF1 current minor must be 1");
+_Static_assert(sizeof(msf1_plane_t) == 16u, "msf1_plane_t must be 16B");
+int main(void) { return 0; }
+EOF
+
 INC="bindings/c/include"
 "$CC" -std=c11 -Wall -Wextra -Werror -I "$INC" "$tmp/probe.c" -o "$tmp/probe_c"
 "$CXX" -std=c++11 -Wall -Wextra -Werror -I "$INC" "$tmp/probe.cpp" -o "$tmp/probe_cpp"
+"$CC" -std=c11 -Wall -Wextra -Werror -I examples/sdk/common "$tmp/msf1_probe.c" -o "$tmp/msf1_probe"
 
 c_out="$("$tmp/probe_c")"
 cpp_out="$("$tmp/probe_cpp")"
+"$tmp/msf1_probe"
 
 fail=0
 if [ "$c_out" != "$EXPECTED" ]; then
@@ -74,4 +89,4 @@ if [ "$cpp_out" != "$EXPECTED" ]; then
     fail=1
 fi
 
-[ "$fail" -eq 0 ] && echo "FRAME META LAYOUT PASS ($EXPECTED)" || exit 1
+[ "$fail" -eq 0 ] && echo "FRAME META LAYOUT PASS ($EXPECTED; MSF1 20/16/3/4 minor=1)" || exit 1

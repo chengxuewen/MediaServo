@@ -48,6 +48,9 @@ void TopicList::refresh(const std::vector<std::string>& preselect, bool check_so
             TopicEntry e;
             e.name = info.topic;
             e.alive_nodes = info.alive_nodes;
+            e.wire_major = info.wire_major;
+            e.wire_minor = info.wire_minor;
+            e.schema = info.schema;
             auto it = checked.find(e.name);
             e.checked = it != checked.end() ? it->second : false;
             next.push_back(std::move(e));
@@ -77,7 +80,7 @@ void TopicList::refresh(const std::vector<std::string>& preselect, bool check_so
         const bool any = std::any_of(next.begin(), next.end(),
                                      [](const TopicEntry& e) { return e.checked; });
         if (!any) {
-            // ruling 34: no --topic/--all = the source plane (camera/<id> and its v1 twin),
+            // ruling 34: no --topic/--all = canonical source plane `video/raw/<id>`,
             // not the first topic alphabetically (which could be a foreign or telemetry one).
             for (auto& e : next) {
                 if (framebus_tools::is_source_topic(e.name)) e.checked = true;
@@ -107,7 +110,13 @@ void TopicList::draw(const std::function<void(const std::string&, bool)>& on_tog
         }
         if (!screenshot_) {
             ImGui::SameLine();
-            ImGui::TextDisabled("(%u)", static_cast<unsigned>(e.alive_nodes));
+            if (e.wire_major != 0 || !e.schema.empty()) {
+                ImGui::TextDisabled("(alive=%u wire=%u.%u %s)", static_cast<unsigned>(e.alive_nodes),
+                                    static_cast<unsigned>(e.wire_major),
+                                    static_cast<unsigned>(e.wire_minor), e.schema.c_str());
+            } else {
+                ImGui::TextDisabled("(%u)", static_cast<unsigned>(e.alive_nodes));
+            }
         }
         ImGui::PopID();
     }

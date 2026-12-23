@@ -68,7 +68,7 @@ fn publisher() -> FrameBus {
     publisher_for(Role::Recorder, "stream")
 }
 
-fn publish_source_status(bus: &FrameBus) {
+fn publish_source_status(bus: &FrameBus, cam_id: &str) {
     let payload = serde_json::json!({
         "state": "running",
         "reason": null,
@@ -76,14 +76,14 @@ fn publish_source_status(bus: &FrameBus) {
     })
     .to_string();
     bus.publish(
-        &FrameTopic::new("telemetry/video/cam0"),
+        &FrameTopic::new(mediaservo_link::catalog::telemetry_video(cam_id)),
         payload.as_bytes(),
         &FrameMeta { format: FrameMeta::FORMAT_JSON, ts_mono_ns: 1, ..Default::default() },
     )
     .expect("publish source status");
 }
 
-fn publish_telemetry(bus: &FrameBus, bytes_sent: u64, frames_encoded: u32) {
+fn publish_telemetry(bus: &FrameBus, stream_id: &str, bytes_sent: u64, frames_encoded: u32) {
     let payload = serde_json::json!({
         "bytes_sent": bytes_sent,
         "frames_encoded": frames_encoded,
@@ -99,7 +99,7 @@ fn publish_telemetry(bus: &FrameBus, bytes_sent: u64, frames_encoded: u32) {
     })
     .to_string();
     bus.publish(
-        &FrameTopic::new("telemetry/stream/s0"),
+        &FrameTopic::new(mediaservo_link::catalog::telemetry_stream(stream_id)),
         payload.as_bytes(),
         &FrameMeta { format: FrameMeta::FORMAT_JSON, ts_mono_ns: 1, ..Default::default() },
     )
@@ -117,11 +117,24 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
     std::fs::create_dir_all(inst.join("etc")).unwrap();
     std::fs::create_dir_all(inst.join("run")).unwrap();
     let config = inst.join("etc/host.yaml");
+    let pid = std::process::id();
+    let cam_id = format!("cam{pid}");
+    let stream_id = format!("s{pid}");
     std::fs::write(
         &config,
-        "sources:\n  - id: cam0\nstreams:\n  - id: s0\n    source: cam0\nsignaling:\n  psk: \"topsecret-psk\"\n  server_url: \"ws://example/ws\"\ndiag:\n  out_dir: run/diag\n  slice_duration_secs: 2\n  slice_size_bytes: 1048576\n  runtime:\n    log_level: info\n    sample_interval_secs: 1\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 30\n",
+        format!("sources:\n  - id: {cam_id}\nstreams:\n  - id: {stream_id}\n    source: {cam_id}\nsignaling:\n  psk: \"topsecret-psk\"\n  server_url: \"ws://example/ws\"\ndiag:\n  out_dir: run/diag\n  slice_duration_secs: 4\n  slice_size_bytes: 1048576\n  runtime:\n    log_level: info\n    sample_interval_secs: 4\n    janitor_max_bytes: 1048576\n    janitor_max_generations: 3\n    janitor_period_secs: 30\n"),
     )
     .unwrap();
+
+    // Isolated FrameBus namespace so stale global services (old wire attrs) cannot affect this test.
+    let bus_root = inst.join("iox2");
+    std::fs::create_dir_all(&bus_root).unwrap();
+    let bus_prefix = format!("diagtest{}", std::process::id());
+    // SAFETY: this test binary has a single test; the child inherits the environment.
+    unsafe {
+        std::env::set_var("MEDIASERVO_FRAMEBUS_ROOT", &bus_root);
+        std::env::set_var("MEDIASERVO_FRAMEBUS_PREFIX", &bus_prefix);
+    }
 
     let log_path = inst.join("run/diag-sampling.log");
     let out = std::fs::File::create(&log_path).unwrap();
@@ -139,28 +152,31 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
 
     let bus = publisher();
     let source_bus = publisher_for(Role::Capture, "source");
-    std::thread::sleep(Duration::from_millis(500));
-    publish_telemetry(&bus, 500, 15);
-    publish_source_status(&source_bus);
-    std::thread::sleep(Duration::from_secs(1));
-    publish_telemetry(&bus, 1500, 45);
+    // Give host-diag time to attach, then deliver two telemetry samples inside the same 2s slice
+    // so the bitrate delta is computed.
+    std::thread::sleep(Duration::from_millis(1200));
+    publish_source_status(&source_bus, &cam_id);
+    for i in 1..=10u64 {
+        publish_telemetry(&bus, &stream_id, 500 * i, 15 * i as u32);
+        std::thread::sleep(Duration::from_millis(150));
+    }
 
     assert!(
         wait_until(Duration::from_secs(12), || has_closed_slice_with(
             &out_dir,
             "/diag/media/stream",
-            "s0"
+            &stream_id
         )),
-        "no closed slice with /diag/media/stream s0 sample; log: {}",
+        "no closed slice with /diag/media/stream sample; log: {}",
         std::fs::read_to_string(&log_path).unwrap_or_default()
     );
     assert!(
         wait_until(Duration::from_secs(12), || has_closed_slice_with(
             &out_dir,
             "/diag/media/source",
-            "cam0"
+            &cam_id
         )),
-        "no closed slice with /diag/media/source cam0 sample; log: {}",
+        "no closed slice with /diag/media/source sample; log: {}",
         std::fs::read_to_string(&log_path).unwrap_or_default()
     );
     assert!(
@@ -178,7 +194,10 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
         .filter(|(t, _)| t == "/diag/media/stream")
         .filter_map(|(_, d)| serde_json::from_str(d).ok())
         .collect();
-    assert!(media.iter().any(|m| m["stream"] == "s0"), "media sample missing stream: {media:?}");
+    assert!(
+        media.iter().any(|m| m["stream"] == stream_id.as_str()),
+        "media sample missing stream: {media:?}"
+    );
     assert!(media.iter().any(|m| m["fps"].as_f64() == Some(30.0)));
     assert!(
         media.iter().any(|m| m["bps"].as_f64().unwrap_or(0.0) > 0.0),
@@ -196,8 +215,8 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
         .filter_map(|(_, d)| serde_json::from_str(d).ok())
         .collect();
     assert!(
-        source.iter().any(|m| m["source"] == "cam0" && m["state"] == "running"),
-        "media source sample missing cam0/running: {source:?}"
+        source.iter().any(|m| m["source"] == cam_id.as_str() && m["state"] == "running"),
+        "media source sample missing {cam_id}/running: {source:?}"
     );
     assert!(source.iter().any(|m| m["ts_wall"].is_number()));
     assert!(
@@ -222,7 +241,7 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
         .filter(|(t, _)| t == "/diag/rtp")
         .filter_map(|(_, d)| serde_json::from_str(d).ok())
         .collect();
-    assert!(rtp.iter().any(|r| r["stream"] == "s0"), "rtp sample missing: {rtp:?}");
+    assert!(rtp.iter().any(|r| r["stream"] == stream_id.as_str()), "rtp sample missing: {rtp:?}");
     assert!(rtp.iter().any(|r| r["rtt_ms"].as_f64() == Some(12.5)));
     assert!(rtp.iter().any(|r| r["ssrc"].as_u64() == Some(7)));
     assert!(rtp.iter().any(|r| r["packets_sent"].as_u64() == Some(90)));
@@ -269,14 +288,16 @@ fn metadata_process_media_rtp_samples_land_in_real_slices() {
                     md.metadata.get("io_semantics").map(String::as_str),
                     Some(mediaservo_diag::metadata::io_semantics())
                 );
-                assert!(md.metadata.get("topology").unwrap().contains("s0"));
+                assert!(md.metadata.get("topology").unwrap().contains(&stream_id));
+                let wire = md.metadata.get("wire_contract").expect("wire_contract metadata");
+                assert!(wire.contains("video.msf1.packed"), "wire_contract: {wire}");
                 assert!(
                     summary.attachment_indexes.iter().any(|ai| {
                         let att = mcap::read::attachment(&bytes, ai).unwrap();
                         let text = String::from_utf8_lossy(&att.data);
                         att.name == mediaservo_diag::metadata::CONFIG_ATTACHMENT_NAME
                             && text.contains("redacted:sha256:")
-                            && text.contains("cam0")
+                            && text.contains(&cam_id)
                             && !text.contains("topsecret-psk")
                     }),
                     "redacted host.yaml attachment missing/leaked in {}",

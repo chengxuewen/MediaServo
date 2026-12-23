@@ -13,11 +13,14 @@ use mediaservo_link::{
 /// Side-aware and longest-prefix-first; anything not named here passes through untouched.
 pub fn rewrite_topic_pattern(pattern: &str, publish: bool) -> Option<String> {
     let p = pattern;
-    if p == "camera/v1/*" {
-        return Some("video/raw/v1/*".into());
+    if p == "camera/v1/*" || p == "video/raw/v1/*" {
+        return Some("video/raw/*".into());
     }
     if let Some(rest) = p.strip_prefix("camera/v1/") {
-        return Some(format!("video/raw/v1/{rest}"));
+        return Some(format!("video/raw/{rest}"));
+    }
+    if let Some(rest) = p.strip_prefix("video/raw/v1/") {
+        return Some(format!("video/raw/{rest}"));
     }
     if p == "video/*" {
         return Some(if publish { "video/proc/*".into() } else { "video/*".into() });
@@ -48,6 +51,7 @@ pub fn rewrite_topic_pattern(pattern: &str, publish: bool) -> Option<String> {
 pub struct RenewalPlan {
     pub publish_changed: bool,
     pub subscribe_changed: bool,
+    pub wire_versions_changed: bool,
     pub publish_before: Vec<String>,
     pub publish_after: Vec<String>,
     pub subscribe_before: Vec<String>,
@@ -56,8 +60,21 @@ pub struct RenewalPlan {
 
 impl RenewalPlan {
     pub fn changed(&self) -> bool {
-        self.publish_changed || self.subscribe_changed
+        self.publish_changed || self.subscribe_changed || self.wire_versions_changed
     }
+}
+
+/// `token renew` upgrades legacy capability sets to the mixed-consumer `[0, 1]` contract.
+pub fn normalize_renew_wire_versions(versions: &[u8]) -> Vec<u8> {
+    let mut out = versions.to_vec();
+    for major in [0u8, 1u8] {
+        if !out.contains(&major) {
+            out.push(major);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn put_new_token(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -113,9 +130,12 @@ fn planned_acl(claims: &Claims) -> (NodeAcl, RenewalPlan, u64) {
     } else {
         (false, false)
     };
+    let wire_versions_changed =
+        normalize_renew_wire_versions(&claims.wire_versions) != claims.wire_versions;
     let plan = RenewalPlan {
         publish_changed,
         subscribe_changed,
+        wire_versions_changed,
         publish_before,
         publish_after: acl.publish_allow.clone(),
         subscribe_before,
@@ -401,6 +421,7 @@ where
         changed: bool,
         publish_changed: bool,
         subscribe_changed: bool,
+        wire_changed: bool,
     }
     let mut prepared: Vec<Prepared> = Vec::new();
     let mut originals: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -417,8 +438,7 @@ where
                 path.display()
             ));
         }
-        let wire =
-            if claims.wire_versions.is_empty() { vec![0u8] } else { claims.wire_versions.clone() };
+        let wire = normalize_renew_wire_versions(&claims.wire_versions);
         let token = CapabilityToken::sign_with_wire_versions(&acl_after, ttl, &signing, wire)
             .map_err(|e| format!("{}: signing failed: {e} (no files modified)", path.display()))?;
         let new_bytes = TokenFile::encode(&token, &vk);
@@ -433,6 +453,7 @@ where
             changed: plan.changed(),
             publish_changed: plan.publish_changed,
             subscribe_changed: plan.subscribe_changed,
+            wire_changed: plan.wire_versions_changed,
         });
     }
 
@@ -469,6 +490,9 @@ where
             }
             if item.subscribe_changed {
                 what.push("subscribe");
+            }
+            if item.wire_changed {
+                what.push("wire_versions");
             }
             lines.push(format!(
                 "renewed {}: {}/{} — patterns rewritten to the current tree ({})",
@@ -516,9 +540,11 @@ mod tests {
     }
 
     #[test]
-    fn dialect_is_matched_before_the_generic_rule() {
-        assert_eq!(rewrite("camera/v1/cam0", true).unwrap(), "video/raw/v1/cam0");
-        assert_eq!(rewrite("camera/v1/*", true).unwrap(), "video/raw/v1/*");
+    fn legacy_dialect_patterns_collapse_to_canonical_raw() {
+        assert_eq!(rewrite("camera/v1/cam0", true).unwrap(), "video/raw/cam0");
+        assert_eq!(rewrite("camera/v1/*", true).unwrap(), "video/raw/*");
+        assert_eq!(rewrite("video/raw/v1/cam0", true).unwrap(), "video/raw/cam0");
+        assert_eq!(rewrite("video/raw/v1/*", false).unwrap(), "video/raw/*");
     }
 
     #[test]
@@ -557,5 +583,15 @@ mod tests {
         assert!(is_fatal_link_open_error(&acl_denied));
         assert!(!is_fatal_link_open_error(&LinkError::Bus("SystemInFlux".into())));
         assert!(is_fatal_link_open_error(&LinkError::Bus("IncompatibleTypes".into())));
+        assert!(is_fatal_link_open_error(&LinkError::VersionMismatch {
+            topic: "video/raw/cam0".into(),
+            required: 1,
+            available: vec![0],
+            schema: "video.msf1.packed".into(),
+        }));
+        assert!(is_fatal_link_open_error(&LinkError::MissingAttributes {
+            topic: "video/raw/cam0".into(),
+            missing: vec!["wire.major".into()],
+        }));
     }
 }

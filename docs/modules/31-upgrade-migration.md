@@ -392,3 +392,45 @@ Instance 3: blue → green (starts after instance 2's green is ready)
 On-demand (`on_demand`) mode keeps default always behavior when not configured.
 
 Mixed-version fallback: negotiated<5 hosts always.
+
+---
+
+## FrameBus wire evolution 0.2.0-rc.1 (v0 → stable topic + MSF1 v1)
+
+Canonical `video/raw/<id>` now carries **MSF1 v1 only**; the old `video/raw/v1/<id>` alias, `raw_v1`
+bridge section, dual publish and `wire.legacy_v0` behavior are retired. Same-name topics cannot mix
+old/new wire formats: iceoryx2 service attributes (`wire.major=1`, `wire.schema=video.msf1.packed`,
+`formats=i420`, `topic.class=video.raw`, `layout_hash`) are verified on open and mismatches fail with
+`VersionMismatch` / `MissingAttributes` (C ABI `MEDIASERVO_LINK_ERR_VERSION_MISMATCH = -10`) instead of
+silent 0-fps.
+
+### Operator procedure
+
+1. **Inventory external v0 consumers** (ROS nodes, old SDK packages, old tools/tests). Migrate them or
+   keep them on an isolated old bus; do not mix old/new binaries on the same FrameBus namespace.
+2. **Stop the old instance** (`host stop <dir>`; confirm stopped before changing tokens/files).
+3. **Renew tokens**: `msrtc-host token renew <dir>` creates a `etc/link.bak-<stamp>/` backup, rewrites
+   legacy topic patterns (`camera/*` → `video/raw/*`, drops `video/raw/v1/*`/`camera/v1/*`), and upgrades
+   v0-only/missing `wire_versions` to `[0,1]` while preserving ACL/remaining TTL. `host doctor <dir>`
+   and `host link check <dir>` flag stale tokens; pixel publish/subscribe requires capability `1`.
+4. **Inspect config**: `wire.legacy_v0` is parsed only to emit a WARN and is ignored; odd/zero source
+   dimensions are rejected at config load (`video/raw/<id>` MSF1 I420 requires positive even dims).
+5. **Start new instance**; verify `host doctor <dir>`, services show `wire.major=1` / `video.msf1.packed`
+   and `video/raw/<id>` is the only raw topic. JSON/telemetry/control/diag topics remain `wire.major=0`
+   and are not blocked by the pixel capability gate.
+
+### Rollback
+
+- Keep the complete previous version directory + original `etc/link` backup (tokens/keys). Stop the new
+  instance, restore the old directory/token set, start the old binary set together. Never run new
+  binaries against old v0 pixel topics or mix old/new binaries on one bus; the service attribute check
+  rejects that intentionally.
+- `wire.legacy_v0` no longer enables a compatibility window; if a future breaking major is needed, use
+  a time-boxed `v<N>/video/raw/<id>` alias + translation bridge with TTL/metrics/removal gate only.
+
+### Evidence & gates
+
+- `scripts/e2e-framebus-wire-v1.sh --isolated` (canonical chain) and `--isolated --negative`
+  (legacy v0 token/publisher rejection + token migration); `check-topic-catalog.sh`,
+  `check-frame-meta-layout.sh`, `tests/version_mismatch.rs`, `tests/token_migration.rs` are wired into
+  quick/full/CI gates (see `docs/plans/framebus-wire-evolution/PLAN.md`).

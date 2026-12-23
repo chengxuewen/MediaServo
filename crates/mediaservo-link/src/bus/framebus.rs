@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use iceoryx2::port::publisher::Publisher;
 use iceoryx2::prelude::*;
+use iceoryx2::service::attribute::{AttributeKey, AttributeValue};
 
 /// Per-topic subscriber cap (static config frozen at service creation; iceoryx2 0.9.3 defaults to only 8):
 /// after D282 defaults, "N streams sharing one source" is a legal steady state (09-21 incident: 8 streamers
@@ -173,6 +174,7 @@ fn next_topic_open_backoff_ms(current_ms: u64) -> u64 {
 
 use crate::acl::{NodeAcl, Role};
 use crate::caps::Caps;
+use crate::catalog;
 use crate::error::{LinkError, TopicLive};
 use crate::frame::{FrameMeta, FrameRef, FrameStream, StreamInner};
 use crate::id::{FrameTopic, NodeId};
@@ -198,11 +200,61 @@ const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 type TopicPublisher = Publisher<ipc_threadsafe::Service, [u8], ()>;
 
 /// Cross-process topic discovery result (E1 topology-monitoring data source, Momus MEDIUM-2 option 1).
+///
+/// `Service::list` exposes static attributes + connected node counts only; publisher/subscriber
+/// counts come from the read-only [`FrameBus::probe_publishers`] path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredTopic {
     pub topic: FrameTopic,
+    pub schema: String,
+    pub wire_major: u8,
+    pub wire_minor: u8,
+    pub attributes: Vec<(String, String)>,
     /// Active node instances on the service (0 = no live process connected to this topic).
     pub alive_nodes: usize,
+}
+
+fn normalize_wire_versions(versions: &[u8]) -> Vec<u8> {
+    if versions.is_empty() {
+        return vec![0];
+    }
+    let mut out = versions.to_vec();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn attribute_key(key: &str) -> Result<AttributeKey, LinkError> {
+    let key: AttributeKey = key
+        .try_into()
+        .map_err(|e| LinkError::Bus(format!("invalid attribute key {key:?}: {e:?}")))?;
+    Ok(key)
+}
+
+fn attribute_value(value: &str) -> Result<AttributeValue, LinkError> {
+    let value: AttributeValue = value
+        .try_into()
+        .map_err(|e| LinkError::Bus(format!("invalid attribute value {value:?}: {e:?}")))?;
+    Ok(value)
+}
+
+/// Build the catalog requirement verifier shared by `open_or_create` and read-only probes.
+fn catalog_attribute_verifier(topic: &FrameTopic) -> Result<AttributeVerifier, LinkError> {
+    let spec = catalog::spec(topic.as_str()).ok_or_else(|| {
+        LinkError::Bus(format!(
+            "topic {} is not in the FrameBus catalog (canonical topics only)",
+            topic.as_str()
+        ))
+    })?;
+    let mut verifier = AttributeVerifier::new();
+    for (key, value) in spec.attributes() {
+        let key = attribute_key(key)?;
+        let value = attribute_value(&value)?;
+        verifier = verifier
+            .require(&key, &value)
+            .map_err(|e| LinkError::Bus(format!("attribute verifier: {e:?}")))?;
+    }
+    Ok(verifier)
 }
 
 /// Frame bus (one instance per node; register-on-attach, D235).
@@ -219,8 +271,8 @@ pub struct FrameBus {
     node: Node<ipc_threadsafe::Service>,
     acl: NodeAcl,
     node_id: NodeId,
-    /// Negotiated wire major: min(token.wire_versions.max, SDK max). Missing claim = 0 (old host).
-    wire_major: u8,
+    /// Wire majors allowed by the token/caps capability set. Missing claim = `[0]` (v0-only).
+    wire_versions: Vec<u8>,
     /// Inner state of created streams (shutdown on close).
     streams: Mutex<Vec<Arc<StreamInner>>>,
     /// Cached publishers (held to keep the max_publishers(1) single-publisher lock + delivery reliability).
@@ -258,8 +310,20 @@ impl FrameBus {
                             .count()
                     })
                     .unwrap_or(0);
+                let attributes: Vec<(String, String)> = static_cfg
+                    .attributes()
+                    .iter()
+                    .map(|a| (a.key().to_string(), a.value().to_string()))
+                    .collect();
+                let attr = |key: &str| {
+                    attributes.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+                };
                 out.push(DiscoveredTopic {
                     topic: FrameTopic::new(static_cfg.name().as_str()),
+                    schema: attr("wire.schema").unwrap_or_default(),
+                    wire_major: attr("wire.major").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    wire_minor: attr("wire.minor").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    attributes,
                     alive_nodes: alive,
                 });
             }
@@ -281,7 +345,7 @@ impl FrameBus {
         let Ok(name) = topic.as_str().try_into() else {
             return TopicLive::Absent;
         };
-        let opened = self
+        let builder = self
             .node
             .service_builder(&name)
             .publish_subscribe::<[u8]>()
@@ -289,8 +353,11 @@ impl FrameBus {
             .subscriber_max_borrowed_samples(2)
             .enable_safe_overflow(true)
             .max_publishers(1)
-            .max_subscribers(MAX_SUBSCRIBERS_PER_TOPIC)
-            .open();
+            .max_subscribers(MAX_SUBSCRIBERS_PER_TOPIC);
+        let opened = match catalog_attribute_verifier(topic) {
+            Ok(verifier) => builder.open_with_attributes(&verifier),
+            Err(_) => builder.open(),
+        };
         match opened {
             Ok(service) => {
                 // `dynamic_config()` comes from the Service trait; count publishers, then
@@ -313,6 +380,11 @@ impl FrameBus {
         }
     }
 
+    /// Read-only publisher probe (topology contract): same public behaviour as [`Self::probe_topic_live`].
+    pub fn probe_publishers(&self, topic: &FrameTopic) -> TopicLive {
+        self.probe_topic_live(topic)
+    }
+
     /// Register-on-attach (D235): verify token (fail-closed) -> load ACL -> iceoryx2 node -> `Registry::register`.
     pub fn attach(
         endpoint: &str,
@@ -323,8 +395,7 @@ impl FrameBus {
         let claims = token.verify(verifying_key).map_err(|e| LinkError::Attach(e.to_string()))?;
         let acl = claims.acl.clone();
         let node_id = NodeId::new(claims.node_id.clone());
-        let wire_major =
-            claims.wire_versions.iter().copied().max().unwrap_or(0).min(FrameMeta::WIRE_MAJOR_MAX);
+        let wire_versions = normalize_wire_versions(&claims.wire_versions);
         let config = framebus_config();
         let node = NodeBuilder::new()
             .config(&config)
@@ -336,7 +407,7 @@ impl FrameBus {
             node,
             acl,
             node_id,
-            wire_major,
+            wire_versions,
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
             publish_write_passes: std::sync::atomic::AtomicU64::new(0),
@@ -347,14 +418,14 @@ impl FrameBus {
     /// never publish. The file is a policy input, not a hard ACL (a direct iceoryx2 process can bypass it).
     pub fn attach_local(caps_path: &str) -> Result<Self, LinkError> {
         let caps = Caps::from_file(caps_path)?;
-        let wire_major = caps.wire_major();
+        let wire_versions = normalize_wire_versions(&caps.wire_versions);
         let acl = NodeAcl {
             node_id: NodeId::new("local-observer"),
             role: Role::Monitor,
             publish_allow: Vec::new(),
             subscribe_allow: caps.open_subscribe,
         };
-        Self::attach_with_acl(acl, wire_major)
+        Self::attach_with_acl(acl, wire_versions)
     }
 
     /// Shared tail for credential-free attaches (link-open-subscribe B1): iceoryx2 node +
@@ -363,7 +434,7 @@ impl FrameBus {
     /// input because it is derived differently per entry (caps wire major vs the capability
     /// ceiling). `publishes` stays empty: credential-free buses never publish, and switching to
     /// `acl.publish_allow.clone()` would alter registry data for future callers.
-    fn attach_with_acl(acl: NodeAcl, wire_major: u8) -> Result<Self, LinkError> {
+    fn attach_with_acl(acl: NodeAcl, wire_versions: Vec<u8>) -> Result<Self, LinkError> {
         let config = framebus_config();
         let node = NodeBuilder::new()
             .config(&config)
@@ -380,7 +451,7 @@ impl FrameBus {
             node,
             node_id: acl.node_id.clone(),
             acl,
-            wire_major,
+            wire_versions,
             streams: Mutex::new(Vec::new()),
             publishers: Mutex::new(HashMap::new()),
             publish_write_passes: std::sync::atomic::AtomicU64::new(0),
@@ -456,10 +527,15 @@ impl FrameBus {
                 // no probe (adjudication 14=A — denial paths must not create resources).
                 return Err(preset_acl.denial(pattern, false, None));
             }
+            if !pattern.contains('*') && catalog::spec(pattern).is_none() {
+                return Err(LinkError::Attach(format!(
+                    "attach_open: topic '{pattern}' is not in the FrameBus catalog"
+                )));
+            }
         }
         let acl =
             NodeAcl { node_id, role: Role::Monitor, publish_allow: Vec::new(), subscribe_allow };
-        Self::attach_with_acl(acl, FrameMeta::WIRE_MAJOR_MAX)
+        Self::attach_with_acl(acl, vec![0, FrameMeta::WIRE_MAJOR_MAX])
     }
 
     /// Unified topic-service builder (pub/sub + probe must share config, review C1):
@@ -486,6 +562,13 @@ impl FrameBus {
         // retry with bounded exponential backoff so fast restart / sequential tests survive cleanup.
         let deadline = Instant::now() + TOPIC_OPEN_RETRY_BUDGET;
         let mut backoff_ms = TOPIC_OPEN_RETRY_INITIAL_MS;
+        let spec = catalog::spec(topic.as_str()).ok_or_else(|| {
+            LinkError::Bus(format!(
+                "topic {} is not in the FrameBus catalog (canonical topics only)",
+                topic.as_str()
+            ))
+        })?;
+        let verifier = catalog_attribute_verifier(topic)?;
         loop {
             match self
                 .node
@@ -496,11 +579,14 @@ impl FrameBus {
                 .enable_safe_overflow(true)
                 .max_publishers(1)
                 .max_subscribers(MAX_SUBSCRIBERS_PER_TOPIC)
-                .open_or_create()
+                .open_or_create_with_attributes(&verifier)
             {
                 Ok(service) => return Ok(service),
                 Err(e) => {
                     let msg = format!("{e:?}");
+                    if msg.contains("IncompatibleAttributes") {
+                        return Err(self.classify_attribute_error(topic, &spec));
+                    }
                     if !is_transient_topic_open_error(&msg) {
                         return Err(LinkError::Bus(format!("open topic service: {msg}")));
                     }
@@ -520,9 +606,83 @@ impl FrameBus {
         }
     }
 
-    /// Negotiated wire major (PLAN §1.9.6): min(token `wire_versions` max, SDK max); missing = 0.
+    fn classify_attribute_error(&self, topic: &FrameTopic, spec: &catalog::TopicSpec) -> LinkError {
+        let expected = spec.attributes();
+        let existing = topic
+            .as_str()
+            .try_into()
+            .ok()
+            .and_then(|name| {
+                self.node
+                    .service_builder(&name)
+                    .publish_subscribe::<[u8]>()
+                    .subscriber_max_buffer_size(2)
+                    .subscriber_max_borrowed_samples(2)
+                    .enable_safe_overflow(true)
+                    .max_publishers(1)
+                    .max_subscribers(MAX_SUBSCRIBERS_PER_TOPIC)
+                    .open()
+                    .ok()
+            })
+            .map(|service| {
+                service
+                    .attributes()
+                    .iter()
+                    .map(|a| (a.key().to_string(), a.value().to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let missing: Vec<String> = expected
+            .iter()
+            .filter(|(k, _)| !existing.iter().any(|(ek, _)| ek == k))
+            .map(|(k, _)| (*k).to_string())
+            .collect();
+        if !missing.is_empty() {
+            return LinkError::MissingAttributes { topic: topic.as_str().to_string(), missing };
+        }
+        let actual_major = existing
+            .iter()
+            .find(|(k, _)| k == "wire.major")
+            .and_then(|(_, v)| v.parse::<u8>().ok());
+        LinkError::VersionMismatch {
+            topic: topic.as_str().to_string(),
+            required: spec.wire_major,
+            available: actual_major.into_iter().collect(),
+            schema: spec.schema.to_string(),
+        }
+    }
+
+    fn check_topic_capability(&self, topic: &FrameTopic) -> Result<catalog::TopicSpec, LinkError> {
+        let spec = catalog::spec(topic.as_str()).ok_or_else(|| {
+            LinkError::Bus(format!(
+                "topic {} is not in the FrameBus catalog (canonical topics only)",
+                topic.as_str()
+            ))
+        })?;
+        if spec.requires_wire_capability() && !self.wire_versions.contains(&spec.wire_major) {
+            return Err(LinkError::VersionMismatch {
+                topic: topic.as_str().to_string(),
+                required: spec.wire_major,
+                available: self.wire_versions.clone(),
+                schema: spec.schema.to_string(),
+            });
+        }
+        Ok(spec)
+    }
+
+    /// Negotiated wire major: max allowed major (min with SDK max); missing claim = 0.
     pub fn wire_major(&self) -> u8 {
-        self.wire_major
+        normalize_wire_versions(&self.wire_versions)
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .min(FrameMeta::WIRE_MAJOR_MAX)
+    }
+
+    /// Wire capability set allowed by this bus's token/caps.
+    pub fn wire_versions(&self) -> &[u8] {
+        &self.wire_versions
     }
 
     /// Publish one frame: ACL check -> single-publisher check -> cached publisher -> loan into SHM -> send -> record active publisher.
@@ -557,6 +717,24 @@ impl FrameBus {
         if !self.acl.can_publish(topic) {
             let live = self.probe_topic_live(topic);
             return Err(self.acl.denial(topic.as_str(), true, Some(live)));
+        }
+        let spec = self.check_topic_capability(topic)?;
+        if spec.is_pixel() {
+            if meta.version != spec.wire_major {
+                return Err(LinkError::VersionMismatch {
+                    topic: topic.as_str().to_string(),
+                    required: spec.wire_major,
+                    available: vec![meta.version],
+                    schema: spec.schema.to_string(),
+                });
+            }
+            if meta.format != FrameMeta::FORMAT_I420 {
+                return Err(LinkError::Bus(format!(
+                    "pixel topic {} only accepts I420 format=1 (got format={})",
+                    topic.as_str(),
+                    meta.format
+                )));
+            }
         }
         // D239 single publisher: another node already publishes this topic -> conflict (process-local fast check)
         if let Some(existing) =
@@ -678,6 +856,7 @@ impl FrameBus {
             let live = self.probe_topic_live(topic);
             return Err(self.acl.denial(topic.as_str(), false, Some(live)));
         }
+        let spec = self.check_topic_capability(topic)?;
         let service = self.topic_service(topic)?;
         let subscriber = service
             .subscriber_builder()
@@ -746,7 +925,25 @@ impl FrameBus {
                         match decoded {
                             // S3: keep the iceoryx2 Sample alive inside FrameRef (zero-copy borrow;
                             // payload() skips the 36B meta prefix).
-                            Some(Ok(meta)) => inner.deliver(FrameRef::from_sample(meta, sample)),
+                            Some(Ok(meta)) => {
+                                let frame = FrameRef::from_sample(meta, sample);
+                                if spec.is_pixel()
+                                    && let Err(e) = frame.payload_i420()
+                                {
+                                    static PIXEL_WARNED: std::sync::atomic::AtomicBool =
+                                        std::sync::atomic::AtomicBool::new(false);
+                                    if !PIXEL_WARNED
+                                        .swap(true, std::sync::atomic::Ordering::Relaxed)
+                                    {
+                                        tracing::warn!(
+                                            topic = %topic_for_thread.as_str(),
+                                            "FrameBus rejected non-v1/invalid pixel frame: {e}"
+                                        );
+                                    }
+                                    continue;
+                                }
+                                inner.deliver(frame);
+                            }
                             // N4: rejected frames must speak up (C15); once per subscriber thread to avoid hot-path flooding
                             Some(Err(e)) => {
                                 static VERSION_WARNED: std::sync::atomic::AtomicBool =
@@ -856,13 +1053,9 @@ mod dead_node_cleanup_tests {
 
         // Failure that persists after the single bounded retry is reported, not retried forever.
         let mut calls = 0;
-        let out = cleanup_with_retry(Duration::from_millis(10), |blocking| {
+        let out = cleanup_with_retry(Duration::from_millis(10), |_blocking| {
             calls += 1;
-            if blocking {
-                RawCleanupState { cleanups: 0, failed_cleanups: 1 }
-            } else {
-                RawCleanupState { cleanups: 0, failed_cleanups: 1 }
-            }
+            RawCleanupState { cleanups: 0, failed_cleanups: 1 }
         });
         assert_eq!(calls, 2);
         assert!(out.retried);
@@ -880,7 +1073,9 @@ mod dead_node_cleanup_tests {
 
     #[test]
     fn invalid_scope_fails_closed_without_fallback() {
-        assert!(cleanup_dead_nodes_in_scope("", "iox_0123456789ab_", Duration::from_millis(1)).is_err());
+        assert!(
+            cleanup_dead_nodes_in_scope("", "iox_0123456789ab_", Duration::from_millis(1)).is_err()
+        );
         assert!(
             cleanup_dead_nodes_in_scope("/tmp/x", "bad prefix*", Duration::from_millis(1)).is_err()
         );
@@ -888,13 +1083,18 @@ mod dead_node_cleanup_tests {
 
     #[test]
     fn active_node_in_scope_is_preserved_by_dead_node_cleanup() {
-        let root = std::env::temp_dir()
-            .join(format!("msrtc-cleanup-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = std::env::temp_dir().join(format!(
+            "msrtc-cleanup-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         let prefix = "iox_abcdef012345_";
         let cfg = config_with_overrides(Some(&root.to_string_lossy()), Some(prefix)).unwrap();
         let node = NodeBuilder::new().config(&cfg).create::<ipc_threadsafe::Service>().unwrap();
         let id = format!("{:?}", node.id());
-        let out = cleanup_dead_nodes_in_scope(&root.to_string_lossy(), prefix, Duration::from_millis(10)).unwrap();
+        let out =
+            cleanup_dead_nodes_in_scope(&root.to_string_lossy(), prefix, Duration::from_millis(10))
+                .unwrap();
         assert_eq!(out.prefix, prefix);
         assert_eq!(out.failed_cleanups, 0, "{out:?}");
         assert_eq!(out.cleanups, 0, "all nodes in scope are alive: {out:?}");

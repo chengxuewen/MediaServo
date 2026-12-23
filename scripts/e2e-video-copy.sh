@@ -17,25 +17,18 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/e2e-video-copy.XXXXXX")
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 
-note "capturer v1-only window (isolated bus)"
-cargo test -p mediaservo-host --test capturer_framebus v1_only_window_skips_v0_topic -- --nocapture \
-    || fail "capturer v1-only window test"
+note "capturer canonical v1 (isolated bus)"
+cargo test -p mediaservo-host --test capturer_framebus -- --nocapture \
+    || fail "capturer canonical v1 tests"
 
-note "synthetic 1080p30 Debug v1-only (1 SHM write/frame)"
+note "synthetic 1080p30 Debug canonical v1 (1 SHM write/frame)"
 bash scripts/bench-video-copy.sh --mode synthetic --profile debug --wire v1 --secs 6 --out "$TMP/v1.tsv" \
-    || fail "synthetic debug v1-only bench"
+    || fail "synthetic debug v1 bench"
 cat "$TMP/v1.tsv" 2>/dev/null || true
-
-note "rollback synthetic 1080p30 Debug dual v0+v1 (2 SHM writes/frame)"
-bash scripts/bench-video-copy.sh --mode synthetic --profile debug --wire dual --secs 6 --no-build --out "$TMP/dual.tsv" \
-    || fail "synthetic debug dual bench"
-cat "$TMP/dual.tsv" 2>/dev/null || true
-if [ -f "$TMP/v1.tsv" ] && [ -f "$TMP/dual.tsv" ]; then
+if [ -f "$TMP/v1.tsv" ]; then
     v1_w=$(awk -F'\t' 'NR==2 {print $6}' "$TMP/v1.tsv")
-    dual_w=$(awk -F'\t' 'NR==2 {print $6}' "$TMP/dual.tsv")
     [ "$v1_w" = "1.00" ] || fail "v1 write_passes/frame=$v1_w (expected 1.00)"
-    [ "$dual_w" = "2.00" ] || fail "dual write_passes/frame=$dual_w (expected 2.00)"
-    echo "OK: wire flip/rollback passes/frame v1=$v1_w dual=$dual_w"
+    echo "OK: single-write passes/frame v1=$v1_w (dual retired)"
 fi
 
 note "host-streamer v1-only gateway e2e"

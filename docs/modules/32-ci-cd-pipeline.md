@@ -61,3 +61,17 @@ Release packaging is driven by `mediaservo.sh package` (see `README.md`); the ma
 Cross-compile release matrix, multi-arch registry publish, tag-triggered GitHub Release automation, coverage collection (tarpaulin/Codecov), and `cargo deny` remain future work rather than current pipeline behavior.
 
 > See `.github/workflows/ci.yml`, `.github/workflows/docker.yml`, and `scripts/all-gates.sh` for the executable source of truth.
+
+## Wire evolution gates (0.2.0-rc.1)
+
+- Quick (`all-gates.sh`, CI `test`/`cargo test` job): `check-frame-meta-layout.sh`,
+  `check-topic-catalog.sh` + `--self-test`, `cargo test -p mediaservo-link --test version_mismatch
+  --test acl --test token`, `cargo test -p mediaservo-host --test token_cli --test token_runtime_acl
+  --test token_migration`.
+- Linux CI job `wire-v1-e2e` / full local gates: `scripts/e2e-framebus-wire-v1.sh --isolated`
+  (capturer/agent/streamer/host-diag + available tools on a private FrameBus root/prefix) and
+  `--isolated --negative` (v0-only token/publisher rejection, migration tests). Runners without
+  optional FFmpeg/deck or X11 tool capabilities record explicit `SKIP` lines; the canonical wire
+  assertions still fail loud.
+- Tools/SDK lanes: `e2e-sdk-examples.sh`, `e2e-framebus-tools.sh`, `e2e-viewer*.sh`,
+  `e2e-link-compat.sh` run canonical v1 rows and assert no `video/raw/v1` alias appears.

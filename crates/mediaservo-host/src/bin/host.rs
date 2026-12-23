@@ -804,8 +804,7 @@ fn format_stop_survivors(
     dir: &Path,
     survivors: &[mediaservo_host::conflict::SurvivorInfo],
 ) -> (Vec<String>, bool) {
-    let home_raw =
-        mediaservo_host::translate::oxmgr_home(dir).to_string_lossy().into_owned();
+    let home_raw = mediaservo_host::translate::oxmgr_home(dir).to_string_lossy().into_owned();
     let home = mediaservo_host::residue::normalize_owner_path(&home_raw).unwrap_or(home_raw);
     let mut lines = Vec::new();
     let mut current = 0usize;
@@ -1052,14 +1051,11 @@ fn cmd_start(args: &mut impl Iterator<Item = String>) -> i32 {
         eprintln!("start: warning: {w}");
     }
     let mut conflicts = mediaservo_host::upgrade_guard::detect_conflicts(&mine, &others);
-    let self_pids =
-        mediaservo_host::upgrade_guard::live_agent_pids_for_dir(&dir);
+    let self_pids = mediaservo_host::upgrade_guard::live_agent_pids_for_dir(&dir);
     let known_pids: std::collections::HashSet<u32> =
         others.iter().flat_map(|o| o.pids.iter().copied()).collect();
     for r in mediaservo_host::conflict::diagnose_port(mine.local_port) {
-        if r.pid == std::process::id()
-            || self_pids.contains(&r.pid)
-            || known_pids.contains(&r.pid)
+        if r.pid == std::process::id() || self_pids.contains(&r.pid) || known_pids.contains(&r.pid)
         {
             continue;
         }
@@ -1077,14 +1073,16 @@ fn cmd_start(args: &mut impl Iterator<Item = String>) -> i32 {
         for c in &conflicts {
             eprintln!(
                 "  conflict field={} other_dir={} pid={} unit={} ours={} theirs={}",
-                c.field, c.other_dir, c.pid,
+                c.field,
+                c.other_dir,
+                c.pid,
                 if c.unit.is_empty() { "-" } else { &c.unit },
-                c.self_value, c.other_value
+                c.self_value,
+                c.other_value
             );
         }
         let unknown = conflicts.iter().any(|c| c.other_dir == "<unknown>");
-        let mut dirs: Vec<String> =
-            conflicts.iter().map(|c| c.other_dir.clone()).collect();
+        let mut dirs: Vec<String> = conflicts.iter().map(|c| c.other_dir.clone()).collect();
         dirs.sort();
         dirs.dedup();
         if unknown {
@@ -1117,12 +1115,7 @@ fn cmd_start(args: &mut impl Iterator<Item = String>) -> i32 {
         if !proceed {
             return 1;
         }
-        return takeover_and_start(
-            &dir,
-            &mine,
-            std::path::Path::new(&dirs[0]),
-            wait_ready,
-        );
+        return takeover_and_start(&dir, &mine, std::path::Path::new(&dirs[0]), wait_ready);
     }
     // No conflicts: normal start (read-only preflight touched nothing).
     run_start_core(&dir, "start", wait_ready).0
@@ -1137,8 +1130,7 @@ struct SavedUnit {
 }
 
 fn systemd_unit_dir() -> std::path::PathBuf {
-    std::path::Path::new(&std::env::var("HOME").unwrap_or_default())
-        .join(".config/systemd/user")
+    std::path::Path::new(&std::env::var("HOME").unwrap_or_default()).join(".config/systemd/user")
 }
 
 fn systemctl_run(args: &[&str]) -> Result<std::process::ExitStatus, String> {
@@ -1155,14 +1147,10 @@ fn capture_units_for_dir(dir: &Path) -> Vec<SavedUnit> {
     for name in units {
         let path = systemd_unit_dir().join(&name);
         let content = std::fs::read_to_string(&path).unwrap_or_default();
-        let enabled = systemctl_run(&["--user", "is-enabled", &name])
-            .map(|s| s.success())
-            .unwrap_or_else(|_| {
-                systemd_unit_dir()
-                    .join("default.target.wants")
-                    .join(&name)
-                    .exists()
-            });
+        let enabled =
+            systemctl_run(&["--user", "is-enabled", &name]).map(|s| s.success()).unwrap_or_else(
+                |_| systemd_unit_dir().join("default.target.wants").join(&name).exists(),
+            );
         out.push(SavedUnit { name, path, content, enabled });
     }
     out
@@ -1205,7 +1193,9 @@ fn restore_units(units: &[SavedUnit], verb: &str) -> bool {
     for u in units {
         if u.enabled {
             match systemctl_run(&["--user", "enable", &u.name]) {
-                Ok(st) if st.success() => println!("{verb}: re-enabled old autostart unit {}", u.name),
+                Ok(st) if st.success() => {
+                    println!("{verb}: re-enabled old autostart unit {}", u.name)
+                }
                 Ok(st) => {
                     eprintln!(
                         "{verb}: warning: systemctl --user enable {} exited {} (degraded)",
@@ -1260,7 +1250,9 @@ fn stop_old_instance(old_dir: &Path) -> Result<(), String> {
     // stopped for takeover purposes.
     if mediaservo_host::upgrade_guard::live_agent_pids_for_dir(old_dir).is_empty() {
         if let Some(err) = &last_err {
-            eprintln!("takeover: old host stop reported non-zero ({err}); old agent is gone — continuing");
+            eprintln!(
+                "takeover: old host stop reported non-zero ({err}); old agent is gone — continuing"
+            );
         }
         return Ok(());
     }
@@ -1285,7 +1277,13 @@ fn stop_old_instance(old_dir: &Path) -> Result<(), String> {
                 list.env(k, v);
             }
             let out = list.args(["list", "--json"]).output().map_err(|e| {
-                format!("old instance oxmgr list failed: {e}{}", last_err.as_deref().map(|s| format!(" (old host stop: {s})")).unwrap_or_default())
+                format!(
+                    "old instance oxmgr list failed: {e}{}",
+                    last_err
+                        .as_deref()
+                        .map(|s| format!(" (old host stop: {s})"))
+                        .unwrap_or_default()
+                )
             })?;
             if !out.status.success() {
                 return Err(format!(
@@ -1331,7 +1329,11 @@ fn stop_old_instance(old_dir: &Path) -> Result<(), String> {
 }
 
 /// Wait until old agent processes for `old_dir` are gone and the shared local_port is free.
-fn wait_local_release(old_dir: &Path, port: u16, timeout: std::time::Duration) -> Result<(), String> {
+fn wait_local_release(
+    old_dir: &Path,
+    port: u16,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let pids = mediaservo_host::upgrade_guard::live_agent_pids_for_dir(old_dir);
@@ -1461,7 +1463,11 @@ fn rollback_to_old(
     // 5. bounded old health check
     let old_port = old_summary
         .map(|s| s.local_port)
-        .or_else(|| mediaservo_host::upgrade_guard::read_instance_summary(old_dir).ok().map(|s| s.local_port))
+        .or_else(|| {
+            mediaservo_host::upgrade_guard::read_instance_summary(old_dir)
+                .ok()
+                .map(|s| s.local_port)
+        })
         .unwrap_or(mediaservo_host::gateway::DEFAULT_LOCAL_PORT);
     if rollback_errors.is_empty() {
         match old_health_check(old_dir, old_port, std::time::Duration::from_secs(15)) {
@@ -1477,11 +1483,7 @@ fn rollback_to_old(
         }
     }
     eprintln!("rollback: FAILED — both states:");
-    eprintln!(
-        "  old dir {}: errors={:?}",
-        old_dir.display(),
-        rollback_errors
-    );
+    eprintln!("  old dir {}: errors={:?}", old_dir.display(), rollback_errors);
     eprintln!("  new dir {}: stopped; unit(s) unregistered", new_dir.display());
     eprintln!("  manual commands (old dir):");
     eprintln!("    <old-dir>/bin/<brand>-host start {}", old_dir.display());
@@ -1519,7 +1521,9 @@ fn takeover_and_start(
         .as_ref()
         .map(|s| s.local_port)
         .or_else(|| {
-            mediaservo_host::upgrade_guard::read_instance_summary(new_dir).ok().map(|s| s.local_port)
+            mediaservo_host::upgrade_guard::read_instance_summary(new_dir)
+                .ok()
+                .map(|s| s.local_port)
         })
         .unwrap_or(mediaservo_host::gateway::DEFAULT_LOCAL_PORT);
     if let Err(e) = wait_local_release(old_dir, port, std::time::Duration::from_secs(15)) {
@@ -1529,7 +1533,8 @@ fn takeover_and_start(
     }
     // 4. start new (+ wait-ready)
     let (code, rep) = run_start_core(new_dir, "start", wait_ready);
-    let healthy = code == 0 && rep.as_ref().is_none_or(|r| r.ok) && wait_ready.is_none_or(|_| rep.is_some());
+    let healthy =
+        code == 0 && rep.as_ref().is_none_or(|r| r.ok) && wait_ready.is_none_or(|_| rep.is_some());
     if !healthy {
         eprintln!(
             "takeover: new instance did not pass start/health (exit code {code}) — auto-rollback"
@@ -2421,8 +2426,8 @@ fn role_name(r: &Role) -> &'static str {
 
 /// G1: `host token issue --all` — issue the standard vehicle token set from host.yaml (idempotent,
 /// skip existing — D-H10 fixed tokens):
-///   etc/link/<src>.token     Capture  publish video/raw/<src> + video/raw/v1/<src> (window multi-publish, ruling 27)
-///   etc/link/<stream>.token  Pusher   subscribe video/raw/<src> + video/raw/v1/<src> + vision/<src> + publish telemetry/*
+///   etc/link/<src>.token     Capture  publish video/raw/<src> (MSF1 v1) + telemetry/video/* + diag/log/*
+///   etc/link/<stream>.token  Pusher   subscribe video/raw/<src> + vision/<src> + telemetry/video/* + publish telemetry/*
 ///   etc/link/recorder.token  Recorder matrix default (subscribe video/vision + publish telemetry + diag/log)
 ///   etc/link/agent.token     Monitor matrix default (subscribe video/* + telemetry/* + diag/log/*)
 /// The ROS token (--for-ros) is not auto-issued — ROS presence is optional.
@@ -2465,11 +2470,9 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 dir,
                 Role::Capture,
                 format!("host-capturer-{}", src.id),
-                // ruling 27: window multi-publish needs both dialects; CC25 adds the camera
-                // status topic + cross-cutting log channel to the explicit list.
+                // canonical MSF1 v1 raw topic + camera status + cross-cutting log channel.
                 vec![
-                    format!("video/raw/{}", src.id),
-                    format!("video/raw/v1/{}", src.id),
+                    mediaservo_link::catalog::video_raw(&src.id),
                     "telemetry/video/*".to_string(),
                     "diag/log/*".to_string(),
                 ],
@@ -2495,12 +2498,10 @@ fn issue_all(dir: &Path, ttl: u64) -> i32 {
                 dir,
                 Role::Pusher,
                 format!("host-streamer-{}", s.id),
-                // ruling 27: subscribe both raw-frame dialects; vision keeps its single topic;
-                // CC25 adds the camera status topic (telemetry/video/<source>).
+                // canonical raw + vision + camera status topic.
                 vec![
-                    format!("video/raw/{src}"),
-                    format!("video/raw/v1/{src}"),
-                    format!("vision/{src}"),
+                    mediaservo_link::catalog::video_raw(&src),
+                    mediaservo_link::catalog::vision(&src),
                     "telemetry/video/*".to_string(),
                 ],
                 &out,
@@ -3307,19 +3308,32 @@ fn cmd_doctor(args: &mut impl Iterator<Item = String>) -> i32 {
                 let rep = mediaservo_host::upgrade_guard::compare_summaries(n, o);
                 println!(
                     "[info] compare old={} new={} sources {}->{} streams {}->{} room {}->{} local_port {}->{} identity mode={} old={} new={}",
-                    old_dir.display(), dir.display(),
-                    rep.sources.old, rep.sources.new,
-                    rep.streams.old, rep.streams.new,
-                    rep.room.old, rep.room.new,
-                    rep.local_port.old, rep.local_port.new,
-                    rep.identity.mode, rep.identity.old_device_id, rep.identity.new_device_id
+                    old_dir.display(),
+                    dir.display(),
+                    rep.sources.old,
+                    rep.sources.new,
+                    rep.streams.old,
+                    rep.streams.new,
+                    rep.room.old,
+                    rep.room.new,
+                    rep.local_port.old,
+                    rep.local_port.new,
+                    rep.identity.mode,
+                    rep.identity.old_device_id,
+                    rep.identity.new_device_id
                 );
                 if rep.identity.mode == "missing" {
-                    println!("[fail] identity missing in {} — create identity.json or copy old identity", dir.display());
+                    println!(
+                        "[fail] identity missing in {} — create identity.json or copy old identity",
+                        dir.display()
+                    );
                     failed += 1;
                 }
                 if rep.identity.enroll_pending {
-                    println!("[warn] identity mode={} requires enroll approval before switching (device_id={})", rep.identity.mode, rep.identity.new_device_id);
+                    println!(
+                        "[warn] identity mode={} requires enroll approval before switching (device_id={})",
+                        rep.identity.mode, rep.identity.new_device_id
+                    );
                 }
                 (Some(n.clone()), true)
             }
@@ -3396,8 +3410,7 @@ fn silence_stdout<T>(f: impl FnOnce() -> T) -> T {
 
 /// JSON doctor mode: single JSON object on stdout, diagnostics on stderr, strict redaction.
 fn cmd_doctor_json(dir: &Path, compare: Option<&Path>, wait_ready_secs: Option<u64>) -> i32 {
-    let (text, code) =
-        silence_stdout(|| doctor_json_build(dir, compare, wait_ready_secs));
+    let (text, code) = silence_stdout(|| doctor_json_build(dir, compare, wait_ready_secs));
     println!("{text}");
     code
 }
@@ -3448,17 +3461,27 @@ fn doctor_json_build(
             checks.push(ug::Check {
                 name: "oxfile".into(),
                 ok: ox_ok,
-                detail: if ox_ok { "oxfile generated".into() } else { "oxfile generation failed".into() },
+                detail: if ox_ok {
+                    "oxfile generated".into()
+                } else {
+                    "oxfile generation failed".into()
+                },
             });
             let roster = mediaservo_host::link_tokens::roster_token_paths(dir);
             let (tok_ok, detail) = match roster {
-                Ok(roster) => match mediaservo_host::link_tokens::scan_link_tokens(dir, Some(&roster)) {
-                    Ok(scan) => (
-                        !scan.has_referenced_issues(),
-                        format!("link token ACL: {} checked, {} stale/invalid referenced", scan.total, scan.stale_referenced.len() + scan.invalid_referenced.len()),
-                    ),
-                    Err(e) => (false, format!("link token scan failed: {e}")),
-                },
+                Ok(roster) => {
+                    match mediaservo_host::link_tokens::scan_link_tokens(dir, Some(&roster)) {
+                        Ok(scan) => (
+                            !scan.has_referenced_issues(),
+                            format!(
+                                "link token ACL: {} checked, {} stale/invalid referenced",
+                                scan.total,
+                                scan.stale_referenced.len() + scan.invalid_referenced.len()
+                            ),
+                        ),
+                        Err(e) => (false, format!("link token scan failed: {e}")),
+                    }
+                }
                 Err(e) => (false, format!("token roster unavailable: {e}")),
             };
             checks.push(ug::Check { name: "token_acl".into(), ok: tok_ok, detail });
@@ -3484,7 +3507,9 @@ fn doctor_json_build(
         ok: id_ok,
         detail: match &new_dev {
             Some(id) => format!("identity present ({})", ug::mask_device_id(id)),
-            None if compare.is_some() => "identity missing — copy old identity or init+enroll".into(),
+            None if compare.is_some() => {
+                "identity missing — copy old identity or init+enroll".into()
+            }
             None => "identity missing (PSK fallback)".into(),
         },
     });
@@ -3497,8 +3522,10 @@ fn doctor_json_build(
                     ok: true,
                     detail: format!(
                         "sources {}->{} streams {}->{} identity={}",
-                        rep.sources.old, rep.sources.new,
-                        rep.streams.old, rep.streams.new,
+                        rep.sources.old,
+                        rep.sources.new,
+                        rep.streams.old,
+                        rep.streams.new,
                         rep.identity.mode
                     ),
                 });
@@ -3511,10 +3538,18 @@ fn doctor_json_build(
                 compare_report = Some(rep);
             }
             (Err(e), _) => {
-                checks.push(ug::Check { name: "compare".into(), ok: false, detail: format!("new dir: {e}") });
+                checks.push(ug::Check {
+                    name: "compare".into(),
+                    ok: false,
+                    detail: format!("new dir: {e}"),
+                });
             }
             (_, Err(e)) => {
-                checks.push(ug::Check { name: "compare".into(), ok: false, detail: format!("old dir: {e}") });
+                checks.push(ug::Check {
+                    name: "compare".into(),
+                    ok: false,
+                    detail: format!("old dir: {e}"),
+                });
             }
         }
         if let Ok(old_cfg) = std::fs::read_to_string(old_dir.join("etc/host.yaml"))
@@ -3558,7 +3593,8 @@ fn doctor_json_build(
             format!("{} conflict(s)", conflicts.len())
         },
     });
-    let unit_files = ug::read_user_units(&std::env::var("HOME").map(PathBuf::from).unwrap_or_default());
+    let unit_files =
+        ug::read_user_units(&std::env::var("HOME").map(PathBuf::from).unwrap_or_default());
     let mut seen_units: Vec<(String, String)> = Vec::new();
     for u in ug::units_for_dir(dir, &unit_files)
         .into_iter()
@@ -3836,8 +3872,7 @@ fn owner_instance_dir(owner_home: &str) -> Option<std::path::PathBuf> {
 }
 fn owner_autostart_unit(owner_home: &str) -> Option<String> {
     let instance_dir = owner_instance_dir(owner_home)?;
-    let units_dir =
-        std::path::Path::new(&std::env::var("HOME").ok()?).join(".config/systemd/user");
+    let units_dir = std::path::Path::new(&std::env::var("HOME").ok()?).join(".config/systemd/user");
     let current = startup_unit_name(&instance_dir);
     if units_dir.join(&current).exists() {
         return Some(current);
@@ -3864,12 +3899,9 @@ fn owner_autostart_unit(owner_home: &str) -> Option<String> {
         let owner_key = format!("OXMGR_HOME={owner_home}");
         let data_key = format!("OXMGR_DATA_DIR={owner_home}");
         let matched = text.lines().any(|line| {
-            line.trim()
-                .strip_prefix("Environment=")
-                .is_some_and(|kv| {
-                    kv.split_whitespace()
-                        .any(|p| p == owner_key.as_str() || p == data_key.as_str())
-                })
+            line.trim().strip_prefix("Environment=").is_some_and(|kv| {
+                kv.split_whitespace().any(|p| p == owner_key.as_str() || p == data_key.as_str())
+            })
         });
         if matched {
             return Some(name);
@@ -3917,7 +3949,9 @@ fn stop_owner_via_oxmgr(owner_home: &str) -> Result<Vec<String>, String> {
         env.iter().find(|(k, _)| k == "OXMGR_DAEMON_ADDR").map(|(_, v)| v.as_str()).unwrap_or("");
     if !probe_oxmgr_addr(daemon_addr) {
         if stopped_systemd {
-            lines.push(format!("clean: oxmgr daemon stopped with systemd unit (owner={owner_home})"));
+            lines.push(format!(
+                "clean: oxmgr daemon stopped with systemd unit (owner={owner_home})"
+            ));
             return Ok(lines);
         }
         return Err(format!("oxmgr daemon unreachable at {daemon_addr}"));

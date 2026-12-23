@@ -164,9 +164,6 @@ async fn capturer_publishes_i420_frames_to_framebus() {
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
     let topic = FrameTopic::new(format!("video/raw/{id}"));
     let stream = bus.subscribe(&topic).expect("subscribe video/raw/cam0");
-    // Window multi-publish (PLAN §1.9.5): the same capturer also publishes the v1 dialect topic.
-    let v1_topic = FrameTopic::new(format!("video/raw/v1/{id}"));
-    let v1_stream = bus.subscribe(&v1_topic).expect("subscribe video/raw/v1/cam0");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_host-capturer"));
@@ -195,14 +192,20 @@ async fn capturer_publishes_i420_frames_to_framebus() {
         assert_eq!(m.width, 640, "width should be consumed from config (width: 640)");
         assert_eq!(m.height, 480, "height should be consumed from config (height: 480)");
         assert_eq!(m.format, 1, "format should be I420(1)");
-        // Ruling 4/6 (topic-as-dialect): video/raw/<id> carries the frozen v0 prefix; v1 frames ride
-        // video/raw/v1/<id> once window multi-publish lands. This test consumes the v0 topic.
-        assert_eq!(m.version, 0, "video/raw/<id> is the v0 dialect topic");
+        assert_eq!(m.version, 1, "video/raw/<id> carries canonical MSF1 v1");
         assert_eq!(
-            frame.payload().len(),
+            frame.payload_i420().expect("MSF1 v1 payload").len(),
             640 * 480 * 3 / 2,
             "payload should be the compact I420 size"
         );
+        let mut full = m.encode().to_vec();
+        full.extend_from_slice(frame.payload());
+        let ext =
+            mediaservo_link::frame_v1::FrameExtV1::parse(&full).expect("v1 extension must parse");
+        assert_eq!(ext.planes.len(), 3, "packed I420 advertises 3 planes");
+        assert_eq!(ext.wire_minor, 1);
+        assert!(ext.session_id().is_some(), "session_id TLV must be present");
+        assert_eq!(ext.colorspace(), Some(1));
         if let Some(prev) = last_seq {
             assert!(m.seq > prev, "seq should strictly increase: {prev} -> {}", m.seq);
         }
@@ -210,24 +213,6 @@ async fn capturer_publishes_i420_frames_to_framebus() {
         ts_positive |= m.ts_mono_ns > 0;
     }
     assert!(ts_positive, "ts_mono_ns should be non-zero (C17 monotonic clock)");
-
-    // v1 dialect: prefix(version=1) + MSF1 extension + packed I420; the stream delivers the
-    // extension + payload after the 36B prefix, so reattach the meta to parse.
-    for _ in 0..2 {
-        let frame = tokio::time::timeout(Duration::from_secs(10), v1_stream.recv())
-            .await
-            .expect("v1 recv timeout - capturer published no v1 frames")
-            .expect("v1 frame");
-        let m = frame.meta();
-        assert_eq!(m.version, 1, "video/raw/v1/<id> must carry wire major 1");
-        assert_eq!((m.width, m.height, m.format), (640, 480, 1));
-        let mut full = m.encode().to_vec();
-        full.extend_from_slice(frame.payload());
-        let ext =
-            mediaservo_link::frame_v1::FrameExtV1::parse(&full).expect("v1 extension must parse");
-        assert_eq!(ext.planes.len(), 3, "packed I420 advertises 3 planes");
-        assert_eq!(ext.payload.len(), 640 * 480 * 3 / 2);
-    }
 
     // ready line (evidence startup completed)
     let mut out = String::new();
@@ -314,16 +299,16 @@ async fn capturer_publishes_camera_status_on_telemetry_video() {
     assert_eq!(status.code(), Some(0), "expected graceful exit 0");
 }
 
-/// PLAN §1.10 row #6: `wire.legacy_v0: false` publishes the v1 dialect only; the v0 topic stays silent.
+/// `wire.legacy_v0` is parsed but ignored: canonical `video/raw/<id>` publishes MSF1 v1 once.
 #[tokio::test]
-async fn v1_only_window_skips_v0_topic() {
+async fn canonical_v1_ignores_legacy_v0_field() {
     let bus_env = IsolatedBus::new();
     let id = format!("camv1{}", std::process::id());
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg_path = dir.path().join("host.yaml");
     std::fs::write(
         &cfg_path,
-        format!("sources:\n  - id: \"{id}\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\nwire:\n  legacy_v0: false\n"),
+        format!("sources:\n  - id: \"{id}\"\n    mode: \"generator\"\n    width: 640\n    height: 480\n    fps: 30\nwire:\n  legacy_v0: true\n"),
     )
     .expect("write host.yaml");
 
@@ -333,10 +318,8 @@ async fn v1_only_window_skips_v0_topic() {
 
     let (sub_tok, sub_vk) = token(Role::Recorder, "test-recorder-v1only");
     let bus = FrameBus::attach("", &sub_tok, &sub_vk).expect("subscriber attach");
-    let v0_stream =
-        bus.subscribe(&FrameTopic::new(format!("video/raw/{id}"))).expect("subscribe v0");
-    let v1_stream =
-        bus.subscribe(&FrameTopic::new(format!("video/raw/v1/{id}"))).expect("subscribe v1");
+    let stream =
+        bus.subscribe(&FrameTopic::new(format!("video/raw/{id}"))).expect("subscribe canonical");
 
     let log = tempfile::NamedTempFile::new().expect("log file");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_host-capturer"));
@@ -353,15 +336,15 @@ async fn v1_only_window_skips_v0_topic() {
     bus_env.apply(&mut cmd);
     let mut child = cmd.spawn().expect("spawn host-capturer");
 
-    let frame = tokio::time::timeout(Duration::from_secs(10), v1_stream.recv())
+    let frame = tokio::time::timeout(Duration::from_secs(10), stream.recv())
         .await
-        .expect("v1 recv timeout - v1-only mode published nothing")
-        .expect("v1 frame");
-    assert_eq!(frame.meta().version, 1, "v1-only mode must still publish the v1 dialect");
-
+        .expect("recv timeout - canonical v1 published nothing")
+        .expect("frame");
+    assert_eq!(frame.meta().version, 1, "canonical video/raw/<id> must be MSF1 v1");
+    assert_eq!(frame.payload_i420().expect("v1 payload").len(), 640 * 480 * 3 / 2);
     assert!(
-        tokio::time::timeout(Duration::from_millis(800), v0_stream.recv()).await.is_err(),
-        "legacy_v0=false must leave video/raw/<id> silent"
+        bus.subscribe(&FrameTopic::new(format!("video/raw/v1/{id}"))).is_err(),
+        "legacy v1 alias must not be accepted by the catalog"
     );
 
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };

@@ -59,7 +59,7 @@ esac
 
 start_publisher() {
     rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
-    "$ROOT/target/debug/framebus_pub_loop" video/raw/v1/sdk 3110400 30 1 >"$TMP/pub.log" 2>&1 &
+    "$ROOT/target/debug/framebus_pub_loop" video/raw/sdk 3110400 30 1 >"$TMP/pub.log" 2>&1 &
     PUB_PID=$!
     sleep 1
 }
@@ -70,14 +70,17 @@ env "$RUNTIME_PATH_VAR=$ROOT/target/debug" "$STATS" --token "$TOKEN" --duration 
     --interval-ms 500 >"$TMP/stats.out" 2>"$TMP/stats.err"
 rc=$?
 [ "$rc" = 0 ] || FAIL_MSG "stats exited $rc ($(tail -1 "$TMP/stats.err"))"
-grep -q '^\[stats\] topic=video/raw/v1/sdk wire=1 .*fps=[0-9]' "$TMP/stats.out" ||
+grep -q '^\[stats\] topic=video/raw/sdk wire=1 .*fps=[0-9]' "$TMP/stats.out" ||
     FAIL_MSG "stats printed no wire=1 [stats] line"
+grep -q 'video/raw/v1/' "$TMP/stats.out" && FAIL_MSG "stats output contains legacy v1 alias" || true
 env "$RUNTIME_PATH_VAR=$ROOT/target/debug" "$TOP" --token "$TOKEN" --duration "$DURATION" \
     >"$TMP/top.out" 2>"$TMP/top.err"
 rc=$?
 [ "$rc" = 0 ] || FAIL_MSG "top exited $rc ($(tail -1 "$TMP/top.err"))"
-grep -q '^\[stats\] topic=video/raw/v1/sdk wire=1 ' "$TMP/top.out" ||
+grep -q '^\[stats\] topic=video/raw/sdk wire=1 ' "$TMP/top.out" ||
     FAIL_MSG "top (piped) did not degrade to the stats line format"
+grep -q '^\[topic\] video/raw/sdk wire=1\.1 schema=video.msf1.packed' "$TMP/top.out" ||
+    FAIL_MSG "top discovery did not print canonical wire/schema metadata"
 grep -q '^\[bus\] wire=1' "$TMP/top.out" || FAIL_MSG "top (piped) printed no [bus] wire line"
 
 NOTE "no-arg discovery (U1 parity with the viewer)"

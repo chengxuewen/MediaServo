@@ -76,7 +76,20 @@ pub fn spawn_status_reporter(
     stopped_events: Arc<std::sync::Mutex<Vec<CameraStatusJson>>>,
 ) {
     tokio::spawn(async move {
-        let mut topology = TopologyMonitor::new_at(host_toml.clone(), DEFAULT_GRACE, started);
+        let probe_bus = match &token {
+            Some((tok, vk)) => match mediaservo_link::FrameBus::attach("", tok, vk) {
+                Ok(b) => Some(std::sync::Arc::new(b)),
+                Err(e) => {
+                    tracing::warn!(
+                        "topology probe bus attach failed: {e} -- publisher checks degraded"
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
+        let mut topology = TopologyMonitor::new_at(host_toml.clone(), DEFAULT_GRACE, started)
+            .with_probe_bus(probe_bus);
         let mut flow = match &token {
             Some((tok, vk)) => match FlowMonitor::attach(host_toml, tok, vk) {
                 Ok(m) => Some(m),
@@ -130,6 +143,9 @@ pub fn spawn_status_reporter(
                         }
                         Mismatch::PublisherMissing { topic } => {
                             tracing::warn!(topic = %topic, "topology mismatch: the expected camera has no active publisher");
+                        }
+                        Mismatch::ProbeUnavailable { reason } => {
+                            tracing::warn!(reason = %reason, "topology probe unavailable: publisher checks degraded (not reporting PublisherMissing)");
                         }
                     }
                 }
@@ -247,7 +263,17 @@ fn reattach_monitors(
         tracing::warn!(path = %cfg_path.display(), "monitor re-attach: host.yaml unreadable -- keeping current monitors");
         return;
     };
-    *topology = TopologyMonitor::new(host_toml.clone());
+    let probe_bus = match token {
+        Some((tok, vk)) => match mediaservo_link::FrameBus::attach("", tok, vk) {
+            Ok(b) => Some(std::sync::Arc::new(b)),
+            Err(e) => {
+                tracing::warn!("monitor re-attach: topology probe bus attach failed: {e}");
+                None
+            }
+        },
+        None => None,
+    };
+    *topology = TopologyMonitor::new(host_toml.clone()).with_probe_bus(probe_bus);
     *flow = match token {
         Some((tok, vk)) => match FlowMonitor::attach(host_toml, tok, vk) {
             Ok(m) => Some(m),
@@ -749,7 +775,8 @@ mod tests {
             Some(ConfigFlagsEcho { pending: false, error: false, conflict: false })
         );
         let now = crate::config_core::static_config_hash(v2).unwrap();
-        let lines = crate::config_core::ledger::config_status_lines(&Ledger::load(dir.path()), &now);
+        let lines =
+            crate::config_core::ledger::config_status_lines(&Ledger::load(dir.path()), &now);
         let joined = lines.join("\n");
         assert!(joined.contains("= matches"), "status file row: {joined}");
         assert!(joined.contains("[consistent]"), "last push consistent: {joined}");

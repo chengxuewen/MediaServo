@@ -96,9 +96,10 @@ fn rejects_zero_fps_with_clear_error() {
         .output()
         .expect("spawn host-streamer");
     assert_eq!(out.status.code(), Some(1), "invalid fps should exit 1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("fps"), "should name the fps field, got: {stderr}");
-    assert!(stderr.contains('0'), "should contain the actual invalid value 0, got: {stderr}");
+    let combined =
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(combined.contains("fps"), "should name the fps field, got: {combined}");
+    assert!(combined.contains('0'), "should contain the actual invalid value 0, got: {combined}");
 }
 
 /// Read the child process log (stdout+stderr merged into one file).

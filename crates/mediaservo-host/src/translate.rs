@@ -97,29 +97,17 @@ fn default_wire_versions() -> Vec<u8> {
     vec![0, 1]
 }
 
-/// [wire] section (PLAN §1.9.5): window multi-publish switch for publishers.
+/// `[wire]` legacy migration field: parsed but ignored (canonical `video/raw/<id>` is MSF1 v1 only).
 #[derive(Debug, Default, Deserialize)]
 struct WireSection {
-    /// v1 era default: publish `video/raw/<id>` (v0) alongside `video/raw/v1/<id>`. `false` = v1 only
-    /// (early v0 retirement / rollback).
-    #[serde(default = "default_legacy_v0")]
+    #[serde(default)]
     legacy_v0: bool,
 }
 
-fn default_legacy_v0() -> bool {
-    true
-}
-
-/// Public view of the wire window for host-capturer.
-#[derive(Debug, Clone)]
+/// Public view of the retired wire window (kept for callers/tests; `legacy_v0` is always false).
+#[derive(Debug, Clone, Default)]
 pub struct WireConfig {
     pub legacy_v0: bool,
-}
-
-impl Default for WireConfig {
-    fn default() -> Self {
-        Self { legacy_v0: true }
-    }
 }
 
 /// Two-stage host static parse: parse the YAML value tree, strip the
@@ -129,13 +117,21 @@ fn parse_host_config(cfg: &str) -> Result<HostConfig, String> {
     let doc: serde_yaml::Value =
         serde_yaml::from_str(cfg).map_err(|e| format!("host.yaml parse failed: {e}"))?;
     let static_doc = mediaservo_diag::config::strip_diag_runtime(&doc);
-    serde_yaml::from_value(static_doc).map_err(|e| format!("host.yaml parse failed: {e}"))
+    let hc: HostConfig =
+        serde_yaml::from_value(static_doc).map_err(|e| format!("host.yaml parse failed: {e}"))?;
+    if let Some(wire) = &hc.wire {
+        let _ = wire.legacy_v0; // parsed only so old configs deserialize; value is ignored
+        tracing::warn!(
+            "host.yaml [wire].legacy_v0 is retired and ignored; video/raw/<id> is MSF1 v1 only"
+        );
+    }
+    Ok(hc)
 }
 
-/// Parse the `[wire]` block (missing block = migration default: v0 + v1).
+/// Legacy wire-window query: the field is ignored, v0 dual publish no longer exists.
 pub fn wire_config(cfg: &str) -> Result<WireConfig, String> {
-    let hc: HostConfig = parse_host_config(cfg)?;
-    Ok(WireConfig { legacy_v0: hc.wire.map(|w| w.legacy_v0).unwrap_or(true) })
+    let _ = parse_host_config(cfg)?;
+    Ok(WireConfig { legacy_v0: false })
 }
 
 /// Public view of the security block for host init/host-agent.
@@ -1274,13 +1270,21 @@ pub fn camera_configs(cfg: &str) -> Result<Vec<SourceConfig>, String> {
                 c.id
             ));
         }
+        let width = c.width.or(d.width).unwrap_or(DEFAULT_SOURCE_WIDTH);
+        let height = c.height.or(d.height).unwrap_or(DEFAULT_SOURCE_HEIGHT);
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(format!(
+                "host.yaml parse failed: video source {} dimensions {width}x{height} invalid (v1 MSF1 I420 requires positive even width/height)",
+                c.id
+            ));
+        }
         out.push(SourceConfig {
             id: c.id,
             // the mode identity key lives on entries only (D282 revision); neither set → generator (original stub generation semantics, existing compat)
             mode: c.mode.unwrap_or(SourceMode::Generator),
             backend,
-            width: c.width.or(d.width).unwrap_or(DEFAULT_SOURCE_WIDTH),
-            height: c.height.or(d.height).unwrap_or(DEFAULT_SOURCE_HEIGHT),
+            width,
+            height,
             fps,
             input: c.input, // the source address is an identity key, entry layer only (D282 revision)
             reconnect_ms: c.reconnect_ms.or(d.reconnect_ms),
@@ -1574,13 +1578,28 @@ security:
     }
 
     #[test]
-    fn wire_config_defaults_to_multi_publish_and_can_disable_v0() {
+    fn wire_config_parses_legacy_field_but_ignores_it() {
         let d = wire_config("sources: []\nstreams: []\n").unwrap();
-        assert!(d.legacy_v0, "missing [wire] = migration default (v0 + v1)");
+        assert!(!d.legacy_v0, "missing [wire] = canonical v1 only");
         let off = wire_config("wire:\n  legacy_v0: false\n").unwrap();
-        assert!(!off.legacy_v0, "explicit false = v1 only");
+        assert!(!off.legacy_v0, "legacy false = canonical v1 only");
         let on = wire_config("wire:\n  legacy_v0: true\n").unwrap();
-        assert!(on.legacy_v0);
+        assert!(!on.legacy_v0, "legacy true is parsed but ignored (no dual publish)");
+    }
+
+    #[test]
+    fn odd_or_zero_dimensions_are_rejected_at_config_load() {
+        for dims in [
+            "width: 641\n    height: 480",
+            "width: 640\n    height: 481",
+            "width: 0\n    height: 480",
+        ] {
+            let cfg = format!("sources:\n  - id: cam0\n    {dims}\nstreams: []\n");
+            let err = camera_configs(&cfg).unwrap_err();
+            assert!(err.contains("dimensions"), "{err}");
+        }
+        let ok = "sources:\n  - id: cam0\n    width: 640\n    height: 480\nstreams: []\n";
+        assert_eq!(camera_configs(ok).unwrap()[0].width, 640);
     }
 
     #[test]

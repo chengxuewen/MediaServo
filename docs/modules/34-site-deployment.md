@@ -453,3 +453,15 @@ MEDIASERVO_FOXGLOVE_LIVE_ENDPOINTS=server=ws://127.0.0.1:18765
   `verify_slice`. Do not read `.tmp` and clean the cache per retention policy.
 - `host.yaml`/`server.yaml` template comments keep the same default-off
   loopback bridge; the same SSH-tunnel env mapping works for host targets.
+
+## Wire evolution rollout note (0.2.0-rc.1)
+
+- Upgrade host + SDK + tools + diag together; `video/raw/<id>` is MSF1 v1 only and the old
+  `video/raw/v1/<id>` alias/dual publish is gone. Same-name topic old/new processes cannot coexist
+  (service attributes reject with `VersionMismatch`).
+- Deployment order: inventory external v0 consumers → stop instance → `host token renew <dir>`
+  (backup + `[0,1]` capability) → `host doctor <dir>` → start new instance. JSON/telemetry/control/diag
+  topics remain `wire.major=0`; old v0-only tokens are only rejected on pixel paths.
+- Rollback uses the complete old directory/token backup; never mix old/new binaries or run a new
+  binary against old v0 topics. Evidence gates: `scripts/e2e-framebus-wire-v1.sh --isolated
+  [--negative]`, `check-topic-catalog.sh`, `token_migration`.

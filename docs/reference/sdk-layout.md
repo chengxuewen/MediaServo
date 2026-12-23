@@ -134,3 +134,8 @@ family (`linux`/`darwin`/`win32`, `amd64`/`arm64`); the python wheel keeps pip's
   `build/deploy/package bindings`).
 - The published registry step (npm/PyPI) is out of scope here — this tree ships
   offline artifacts + tarballs.
+- Wire evolution 0.2.0-rc.1 layout additions: `crates/mediaservo-link/src/catalog.rs` (topic/schema/
+  attrs single source), `tests/version_mismatch.rs`, `tests/token_migration.rs`,
+  `scripts/check-topic-catalog.sh`, `scripts/e2e-framebus-wire-v1.sh`; C ABI adds
+  `MEDIASERVO_LINK_ERR_VERSION_MISMATCH (-10)` and `mediaservo_link_list_topics_info`; C++ `TopicInfo`
+  exposes wire/schema/attributes.

@@ -12,9 +12,9 @@ pub struct FrameMeta {
     /// Pixel format (0=unknown, 1=I420, 2=NV12, 3=RGBA, 4=JSON payload - not pixels,
     /// e.g. E2 streamer push-status on telemetry/* topics).
     pub format: u8,
-    /// Metadata version (for evolution, D243): wire major. encode writes [`Self::WIRE_VERSION`] for v0.
-    /// decode parses the 36B common prefix for any version; unknown majors are delivered to the consumer
-    /// (which must reject them explicitly, never silently mis-parse the extension).
+    /// Metadata version (for evolution, D243): wire major. Pixel frames carry version=1 (MSF1);
+    /// non-pixel/JSON fixtures default to [`Self::WIRE_VERSION`] (0). decode parses the 36B common
+    /// prefix for any version; unknown majors are rejected explicitly by consumers.
     pub version: u8,
     pub is_keyframe: bool,
     pub ts_mono_ns: u64,
@@ -22,13 +22,18 @@ pub struct FrameMeta {
 }
 
 impl FrameMeta {
+    /// Pixel format markers (D243 enum); this round pixel paths accept I420 only.
+    pub const FORMAT_I420: u8 = 1;
+    pub const FORMAT_NV12: u8 = 2;
+    pub const FORMAT_RGBA: u8 = 3;
     /// JSON payload format marker (E2 stats topic wire format; not pixel data).
     pub const FORMAT_JSON: u8 = 4;
 
-    /// Current wire-format version. 0 = the historical value (all deployed bytes are v0) - **zero breakage on rollout**;
-    /// future evolution bumps this constant and adds a compat window in decode.
+    /// Non-pixel/generic fixture default (wire major 0). Pixel frames use 1 (MSF1).
     pub const WIRE_VERSION: u8 = 0;
-    /// Wire major range accepted by this SDK: v0 (frozen) and v1 (extension).
+    /// Canonical pixel wire major (MSF1 envelope).
+    pub const PIXEL_WIRE_VERSION: u8 = 1;
+    /// Wire major range known to this SDK: 0 (JSON/legacy fixtures) and 1 (MSF1 pixels).
     pub const WIRE_MAJOR_MIN: u8 = 0;
     pub const WIRE_MAJOR_MAX: u8 = 1;
     /// Highest wire minor this SDK understands within a major; unknown minor is handled by TLV skipping.
@@ -112,15 +117,18 @@ impl FrameRef {
             FramePayload::Sample(sample) => &sample[FrameMeta::WIRE_LEN..],
         }
     }
-    /// Tight-I420 payload for the frame's wire major, zero-copy.
-    /// v0 returns the raw payload; v1 validates MSF1 and strips the extension (packed I420 only).
+    /// Tight-I420 payload for a v1 (MSF1) frame, zero-copy. Legacy v0 pixel frames are rejected
+    /// explicitly — canonical `video/raw/<id>` carries MSF1 v1 only.
     pub fn payload_i420(&self) -> Result<&[u8], crate::LinkError> {
         let raw = match &self.payload {
             FramePayload::Owned(v) => v.as_slice(),
             FramePayload::Sample(sample) => &sample[FrameMeta::WIRE_LEN..],
         };
         match self.meta.version {
-            0 => Ok(raw),
+            0 => Err(crate::LinkError::Bus(
+                "legacy v0 pixel frame rejected; video/raw/<id> requires MSF1 v1 (renew/upgrade publisher)"
+                    .into(),
+            )),
             1 => crate::frame_v1::packed_i420_payload(self.meta, raw),
             v => Err(crate::LinkError::Bus(format!("unsupported wire major {v}"))),
         }
@@ -267,9 +275,9 @@ mod tests {
         let meta_v2 = FrameMeta { version: 2, ..meta_v1 };
         assert!(FrameRef::new(meta_v2, vec![1, 2, 3]).payload_i420().is_err());
         let meta_v0 = FrameMeta { version: 0, ..meta_v1 };
-        assert_eq!(
-            FrameRef::new(meta_v0, payload.clone()).payload_i420().unwrap(),
-            payload.as_slice()
+        assert!(
+            FrameRef::new(meta_v0, payload.clone()).payload_i420().is_err(),
+            "legacy v0 pixel frame must be rejected explicitly"
         );
     }
 }

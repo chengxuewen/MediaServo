@@ -27,12 +27,14 @@ async fn multiproc_zero_copy_1080p() {
         .await
         .expect("recv timeout")
         .expect("frame");
-    assert_eq!(frame.payload().len(), 3_110_400, "payload should be the 1080p I420 size");
+    let i420 = frame.payload_i420().expect("canonical v1 MSF1 payload");
+    assert_eq!(i420.len(), 3_110_400, "payload should be the 1080p I420 size");
     assert_eq!(frame.meta().seq, 7);
+    assert_eq!(frame.meta().version, 1);
     assert_eq!(frame.meta().width, 1920);
     assert_eq!(frame.meta().height, 1080);
     assert!(
-        frame.payload().iter().all(|&b| b == 0xAB),
+        i420.iter().all(|&b| b == 0xAB),
         "1080p payload bytes must survive the multiproc scatter-write path"
     );
     let status = child.wait().expect("wait child");

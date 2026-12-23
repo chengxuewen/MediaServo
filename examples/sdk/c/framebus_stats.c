@@ -4,7 +4,7 @@
  * Subscribes to every shared video topic (or the ones given with --topic) and prints one stats line
  * per topic every --interval-ms from inside the frame callback:
  *
- *   [stats] topic=camera/cam0 wire=1 fmt=I420 1920x1080 fps=30.0 latency_avg_ms=12.34 frames=90 gaps=0 bad=0 planes=3
+ *   [stats] topic=video/raw/cam0 wire=1 fmt=I420 1920x1080 fps=30.0 latency_avg_ms=12.34 frames=90 gaps=0 bad=0 planes=3
  *
  * Build (inside the SDK tree, lib in ../lib):
  *   cc -std=c11 -O2 -I include -I examples/sdk/common examples/sdk/c/framebus_stats.c \
@@ -12,7 +12,7 @@
  *
  * Usage:
  *   ./framebus_stats --token /path/etc/link/ros-vision.token --duration 5
- *   ./framebus_stats --caps  /path/etc/link/caps.json --topic camera/cam0 --duration 5
+ *   ./framebus_stats --caps  /path/etc/link/caps.json --topic video/raw/cam0 --duration 5
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -173,14 +173,22 @@ typedef struct {
     size_t count;
 } topic_list_t;
 
-static void on_topic(const char* topic, uint32_t alive_nodes, void* user) {
+static void on_topic_info(const mediaservo_topic_info_t* info, void* user) {
     topic_list_t* list = (topic_list_t*)user;
-    (void)alive_nodes;
-    if (list->count >= MAX_TOPICS || topic == NULL || topic[0] == '\0') {
+    if (list->count >= MAX_TOPICS || info == NULL || info->topic == NULL ||
+        info->topic[0] == '\0') {
         return;
     }
-    snprintf(list->topics[list->count], TOPIC_LEN, "%s", topic);
+    /* canonical source plane only (video/raw/<id>, no legacy v1 alias) */
+    if (strncmp(info->topic, "video/raw/", 10) != 0 ||
+        strncmp(info->topic, "video/raw/v1/", 13) == 0) {
+        return;
+    }
+    snprintf(list->topics[list->count], TOPIC_LEN, "%s", info->topic);
     list->count++;
+    printf("[topic] %s wire=%u.%u schema=%s\n", info->topic,
+           (unsigned)info->wire_major, (unsigned)info->wire_minor,
+           info->schema != NULL ? info->schema : "");
 }
 
 static void usage(const char* argv0) {
@@ -289,7 +297,7 @@ int main(int argc, char** argv) {
             listed.count++;
         }
     } else {
-        rc = mediaservo_link_list_topics(&on_topic, &listed);
+        rc = mediaservo_link_list_topics_info(&on_topic_info, &listed);
         if (rc != MEDIASERVO_OK) {
             char err[512];
             mediaservo_link_last_error(err, sizeof(err));

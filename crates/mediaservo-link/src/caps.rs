@@ -37,6 +37,11 @@ impl Caps {
     pub fn wire_major(&self) -> u8 {
         self.wire_versions.iter().copied().max().unwrap_or(0).min(FrameMeta::WIRE_MAJOR_MAX)
     }
+
+    /// Capability gate: does caps allow the pixel wire major? Missing field = `[0]` (safe old default).
+    pub fn supports_major(&self, major: u8) -> bool {
+        if self.wire_versions.is_empty() { major == 0 } else { self.wire_versions.contains(&major) }
+    }
 }
 
 #[cfg(test)]
@@ -54,7 +59,17 @@ mod tests {
     fn missing_fields_are_secure_defaults() {
         let c = Caps::parse("{}").unwrap();
         assert_eq!(c.wire_major(), 0);
+        assert!(c.supports_major(0));
+        assert!(!c.supports_major(1), "old caps without wire_versions cannot read pixels");
         assert!(c.open_subscribe.is_empty());
+    }
+
+    #[test]
+    fn supports_major_checks_exact_capability() {
+        let c = Caps::parse(r#"{"wire_versions":[0,1]}"#).unwrap();
+        assert!(c.supports_major(0) && c.supports_major(1));
+        let old = Caps::parse(r#"{"wire_versions":[0]}"#).unwrap();
+        assert!(!old.supports_major(1));
     }
 
     #[test]

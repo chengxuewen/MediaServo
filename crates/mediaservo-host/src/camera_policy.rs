@@ -334,7 +334,7 @@ impl StatusPublisher {
     pub fn new(bus: Arc<FrameBus>, source_id: &str) -> Self {
         Self {
             bus,
-            topic: FrameTopic::new(format!("telemetry/video/{source_id}")),
+            topic: FrameTopic::new(mediaservo_link::catalog::telemetry_video(source_id)),
             seq: AtomicU64::new(0),
             last: Mutex::new(None),
             started: Instant::now(),

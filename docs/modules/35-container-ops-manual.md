@@ -341,11 +341,14 @@ configuration via the admin UI, or edit inside the volume and recreate).
   reminder.
 - Troubleshooting symptoms: Monitor “Select streams” empty / Web UI cannot play
   and server `/api/admin/sfu/stats` shows zero video producers with streamer
-  logs `subscribe video/raw/<id> failed ... allowed: camera/...`; capturer logs
-  repeating `publish v0/v1 failed: acl denied` and high CPU (`ACL deny publish`
-  log flood). Modern streamer/capturer exit non-zero with a single `token renew`
-  hint instead of retrying without bound. After repair verify `link check`
-  passes and server `list_producers` shows the stream producer.
+  logs `subscribe video/raw/<id> failed ... allowed: camera/...` or
+  `version mismatch ... required wire.major=1`; capturer logs repeating
+  `publish v1 failed` / `ACL deny publish` and high CPU (`ACL deny publish`
+  log flood). `token renew` backs up and upgrades old v0-only capabilities to
+  `[0,1]` while preserving ACL/TTL. Modern streamer/capturer exit non-zero with
+  a single `token renew` hint instead of retrying without bound. After repair
+  verify `link check` passes and server `list_producers` shows the stream
+  producer.
 - Backup hygiene: `etc/link.bak-*` and `signing.pem` contain credentials/private
   keys; keep them owner-only (0700/0600), do not commit them, and delete old
   backups after verification.

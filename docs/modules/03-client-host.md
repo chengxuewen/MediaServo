@@ -153,8 +153,11 @@ decoded-frame callback). There is **no in-band clock-offset correction**.
   running state cannot be confirmed. `token renew` prints a restart reminder
   because running processes read tokens at startup.
 - Symptom of stale tokens: `host-streamer` logs `subscribe video/raw/<id> failed
-  ... allowed: camera/...`, server `/api/admin/sfu/stats` shows 0 video
-  producers, Monitor “Select streams” is empty and Web UI cannot play;
-  capturers may show `publish v0/v1 failed: acl denied` log floods and high CPU.
-  Modern streamer/capturer processes now exit non-zero with a single
-  `token renew` hint instead of retrying endlessly.
+  ... allowed: camera/...` or `version mismatch ... required wire.major=1 ...
+  refresh a stale token with msrtc-host token renew <dir>`, server
+  `/api/admin/sfu/stats` shows 0 video producers, Monitor “Select streams” is
+  empty and Web UI cannot play; capturers may show `publish v1 failed: ...` /
+  `ACL deny publish` log floods and high CPU. Old tokens carry legacy grants
+  (`camera/*`) or `wire_versions:[0]`; `token renew` backs up and upgrades them
+  to `[0,1]` while preserving ACL/TTL. Modern streamer/capturer processes exit
+  non-zero with a single `token renew` hint instead of retrying endlessly.

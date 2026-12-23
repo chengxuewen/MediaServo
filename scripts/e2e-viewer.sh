@@ -66,44 +66,34 @@ esac
 
 start_publishers() {
     rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
-    "$ROOT/target/debug/framebus_pub_loop" video/raw/sdk 3110400 30 0 >"$TMP/pub0.log" 2>&1 &
+    "$ROOT/target/debug/framebus_pub_loop" video/raw/sdk 3110400 30 1 >"$TMP/pub.log" 2>&1 &
     PUB_PID=$!
-    "$ROOT/target/debug/framebus_pub_loop" video/raw/v1/sdk 3110400 30 1 >"$TMP/pub1.log" 2>&1 &
-    local v1_pid=$!
     sleep 1
-    echo "$v1_pid" > "$TMP/v1.pid"
 }
 
 stop_publishers() {
     [ -n "$PUB_PID" ] && kill "$PUB_PID" 2>/dev/null || true
     [ -n "$PUB_PID" ] && wait "$PUB_PID" 2>/dev/null || true
     PUB_PID=
-    if [ -f "$TMP/v1.pid" ]; then
-        kill "$(cat "$TMP/v1.pid")" 2>/dev/null || true
-        rm -f "$TMP/v1.pid"
-    fi
 }
 
-start_v0_only() {
-    rm -rf /tmp/iceoryx2 /dev/shm/iox2_* 2>/dev/null || true
-    "$ROOT/target/debug/framebus_pub_loop" video/raw/sdk 3110400 30 0 >"$TMP/pub0.log" 2>&1 &
-    PUB_PID=$!
-    sleep 1
+start_v1_only() {
+    start_publishers
 }
 
 NOTE "dummy driver (headless)"
 start_publishers
 out=$(env SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS="$DURATION" "$RUNTIME_PATH_VAR=$ROOT/target/debug" \
     timeout $((DURATION + 30)) "$VIEWER" --token "$TOKEN" \
-    --topic video/raw/sdk --topic video/raw/v1/sdk --duration "$DURATION" 2>"$TMP/dummy.err" || true)
+    --topic video/raw/sdk --duration "$DURATION" 2>"$TMP/dummy.err" || true)
 stop_publishers
 echo "$out" | tail -4
-echo "$out" | grep -q '^\[frame\] t=.*topics=2' || FAIL_MSG "dummy: no '[frame] ... topics=2' line"
+echo "$out" | grep -q '^\[frame\] t=.*topics=1' || FAIL_MSG "dummy: no '[frame] ... topics=1' line"
 frames=$(echo "$out" | sed -n 's/.* frames=\([0-9][0-9]*\).*/\1/p' | tail -1)
 [ -n "$frames" ] && [ "$frames" -gt 0 ] || FAIL_MSG "dummy: no frames consumed (got '${frames:-none}')"
 
 NOTE "deterministic screenshot (dummy renderer, pixel baseline)"
-start_v0_only
+start_v1_only
 env SDL_VIDEODRIVER=dummy MSRTC_RUN_SECS=3 "$RUNTIME_PATH_VAR=$ROOT/target/debug" \
     "$VIEWER" --token "$TOKEN" --topic video/raw/sdk \
     --screenshot-out "$TMP/shot.ppm" --duration 3 >"$TMP/shot.out" 2>"$TMP/shot.err" || true
@@ -135,7 +125,7 @@ if command -v Xvfb >/dev/null 2>&1 && command -v import >/dev/null 2>&1 && comma
     sleep 1
     start_publishers
     ( env DISPLAY="$DISP" MSRTC_RUN_SECS=8 "$RUNTIME_PATH_VAR=$ROOT/target/debug" \
-        "$VIEWER" --token "$TOKEN" --topic video/raw/sdk --topic video/raw/v1/sdk \
+        "$VIEWER" --token "$TOKEN" --topic video/raw/sdk \
         --duration 8 >"$TMP/xvfb.out" 2>"$TMP/xvfb.err" ) &
     VIEW_PID=$!
     sleep 3
@@ -150,7 +140,7 @@ if command -v Xvfb >/dev/null 2>&1 && command -v import >/dev/null 2>&1 && comma
         echo "screenshot: $dims, ${colors} colors"
         [ "$dims" = "1280x800" ] || FAIL_MSG "xvfb: screenshot size $dims != 1280x800"
         [ "${colors:-0}" -gt 16 ] || FAIL_MSG "xvfb: screenshot looks flat (${colors} colors)"
-        grep -q '^\[frame\] t=.*topics=2' "$TMP/xvfb.out" || FAIL_MSG "xvfb: viewer did not consume both topics"
+        grep -q '^\[frame\] t=.*topics=1' "$TMP/xvfb.out" || FAIL_MSG "xvfb: viewer did not consume the topic"
     fi
 else
     echo "SKIP: Xvfb/ImageMagick not installed (dummy gate still ran); pixel baseline stays pending a display-capable CI image"
