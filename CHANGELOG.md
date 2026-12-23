@@ -19,6 +19,18 @@ teams); for development process details, consult git log directly. Newest versio
   `docs/modules/34-site-deployment.md` / `35-container-ops-manual.md` /
   `docs/reference/diag-channels.md` remote-debug guidance.
 
+## v0.2.0-rc.3 (2026-12-23) — Relocatable package RUNPATHs
+
+### Fixed
+- 打包随包的 `msrtc-framebus-{stats,top,viewer}`（host）与
+  `mediaservo-framebus-{stats,top,viewer}`（SDK）在安装阶段将 ELF RUNPATH
+  固定为 `$ORIGIN/../lib`，去除构建机 `target/{debug,release}` / `.pixi`
+  绝对路径；修复目标机优先加载旧 `libmediaservo_link.so` 导致的
+  `undefined symbol: mediaservo_link_list_topics_info`（PIT-347）。
+- 新增 `scripts/gate-package-rpath.sh`（`--self-test` + 真实包校验）并接入
+  `all-gates.sh` 与 `e2e-package.sh`，约束随包 ELF 不带绝对 RUNPATH，
+  FrameBus 工具必须解析包内 link 库（C91）。
+
 ## v0.2.0-rc.2 (2026-12-23) — Host gateway + deploy identity stability
 
 ### Fixed
