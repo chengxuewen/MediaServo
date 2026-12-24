@@ -122,6 +122,10 @@ TAG=<tag>                          # image pin (rollback = re-pin the old tag)
 MEDIASERVO_SFU_ANNOUNCED_IP=<IP>   # see §3.1 multi-NIC hard rule
 MEDIASERVO_ADMIN_PASSWORD=<pass>    # first-boot admin bootstrap (see §5)
 SSH_PORT=2222                      # host-side ssh maintenance port
+# Plain-HTTP sites (default compose Caddy on 8080 / host-agent 9800):
+# MEDIASERVO_ALLOW_INSECURE_HTTP=1  # explicit opt-in; the server refuses non-loopback plain HTTP otherwise
+# TLS sites: terminate at Caddy/your proxy and configure tls: or
+# auth.allow_insecure_http in etc/server.yaml instead (leave the flag unset).
 ```
 
 ```bash

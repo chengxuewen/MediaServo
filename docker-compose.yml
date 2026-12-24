@@ -37,6 +37,10 @@ services:
       # which on multi-NIC hosts is often an unreachable internal interface —
       # signaling works, media silently fails.
       MEDIASERVO_SFU_ANNOUNCED_IP: ${MEDIASERVO_SFU_ANNOUNCED_IP:?set MEDIASERVO_SFU_ANNOUNCED_IP in .env — site-reachable IP, multi-NIC explicit-fill}
+      # The server refuses plain HTTP on non-loopback (0.0.0.0) unless explicitly
+      # allowed. Plain-HTTP sites set MEDIASERVO_ALLOW_INSECURE_HTTP=1 in .env
+      # (explicit opt-in); TLS sites configure TLS instead. Empty/unset keeps the guard.
+      MEDIASERVO_ALLOW_INSECURE_HTTP: ${MEDIASERVO_ALLOW_INSECURE_HTTP:-}
       # first-boot admin bootstrap (init step 3); persisted in the etc volume.
       MEDIASERVO_ADMIN_PASSWORD: ${MEDIASERVO_ADMIN_PASSWORD:?set MEDIASERVO_ADMIN_PASSWORD in .env — first-boot admin account}
       # Runtime memory budget shared by the server diag ring (A5); resolved

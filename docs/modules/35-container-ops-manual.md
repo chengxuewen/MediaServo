@@ -76,6 +76,7 @@ docker compose --env-file .env ps
 | `MEDIASERVO_SFU_ANNOUNCED_IP` | SFU announced IP | **on multi-NIC hosts you MUST set the client-reachable IP explicitly** (auto-detection takes the first IP and silently breaks media) |
 | `MEDIASERVO_ADMIN_PASSWORD` | first-boot admin password | written to the account table on first boot; change it via the admin UI afterwards |
 | `SSH_PORT` | host ssh port (default 2222) | change when it collides with an existing host sshd |
+| `MEDIASERVO_ALLOW_INSECURE_HTTP` | explicit plain-HTTP opt-in (`1`) | required for the default plain-HTTP compose entry (`:8080` / `:9800`); leave unset and configure TLS/`auth.allow_insecure_http` for TLS sites — the server refuses non-loopback plain HTTP otherwise |
 
 **Optional**
 
