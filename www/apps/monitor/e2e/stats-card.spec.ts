@@ -46,7 +46,8 @@ test.describe('mini-stats card (prototype .tile-stats)', () => {
     const keys = await first.locator('.ms-grid .ms-k').allTextContents();
     expect(keys).toEqual(['FPS', 'RES', 'BIT', 'JIT', 'LAT', 'RTT', 'DEC', 'LOSS']);
     const dec = await first.locator('.ms-cell', { hasText: 'DEC' }).locator('.ms-v').textContent();
-    expect(dec).toBe('—'); // no decoder-time source -> honest placeholder
+    // live metrics may report decoder time; demo/no-source keeps the em-dash placeholder
+    expect(dec ?? '').toMatch(/^(—|\d+(\.\d+)?ms)$/);
     // the centered idle line is suppressed while the card is on (no duplicated info)
     expect(await style(page, '.video-player.nvr .tile-idle', 'opacity')).toBe('0');
   });

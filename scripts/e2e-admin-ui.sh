@@ -252,9 +252,9 @@ echo "== Playwright live intercom suite (real floor + SFU audio via vite entry) 
 echo "== Playwright monitor M6 suite =="
 (cd www/apps/monitor && M6_MONITOR_URL="http://localhost:$MONITOR_PORT" pnpm exec playwright test \
     guard.spec.ts shell.spec.ts demo.spec.ts elastic.spec.ts layout-gallery.spec.ts pixel-align.spec.ts \
-    responsive-matrix.spec.ts stagebar-metrics.spec.ts tile-chrome.spec.ts toolbar-icons.spec.ts \
-    wall-regression.spec.ts wall-style.spec.ts wall.spec.ts picker.spec.ts alert.spec.ts finishing.spec.ts \
-    --reporter=line)
+    responsive-matrix.spec.ts stagebar-metrics.spec.ts stats-card.spec.ts tile-chrome.spec.ts toolbar-icons.spec.ts \
+    rail.spec.ts zoom-stats.spec.ts wall-regression.spec.ts wall-style.spec.ts wall.spec.ts picker.spec.ts \
+    alert.spec.ts finishing.spec.ts --reporter=line)
 
 echo "== ui-conformance (dual screenshots + diff ledger, CRITICAL=0 blocking) =="
 if [ -d "$ROOT/../../docs/plans/auth-unification/evidence" ]; then

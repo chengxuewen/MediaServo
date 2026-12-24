@@ -458,6 +458,7 @@ test('M12 audio actually flows: the receiver plays the sender', async ({ page, r
   const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const member = await ctx.newPage();
+    await member.bringToFront();
     await joinAs(member);
     // Two separate failures deserve two messages: no element at all (signalling)
     // vs an element that never plays (media/autoplay).

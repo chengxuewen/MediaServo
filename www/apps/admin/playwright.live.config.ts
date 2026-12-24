@@ -11,10 +11,10 @@ import * as path from 'node:path';
  * committed: a generated 88 KB binary would only be noise in the diff).
  */
 function fakeAudioFile(): string {
-  const file = path.join(os.tmpdir(), 'mediaservo-live-tone.wav');
+  const file = path.join(os.tmpdir(), 'mediaservo-live-tone-15s.wav');
   if (fs.existsSync(file)) return file;
   const rate = 44_100;
-  const samples = rate; // 1 s
+  const samples = rate * 15; // 15 s: M12 joins after the media grace; a 1 s file runs dry
   const buf = Buffer.alloc(44 + samples * 2);
   buf.write('RIFF', 0);
   buf.writeUInt32LE(36 + samples * 2, 4);
