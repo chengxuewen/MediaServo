@@ -336,18 +336,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "argon2"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
-dependencies = [
- "base64ct",
- "blake2",
- "cpufeatures 0.2.17",
- "password-hash",
-]
-
-[[package]]
 name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1072,15 +1060,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7eff00be299a18769011411c9def0d827e8f2d7bf0c3dbf53633147a8867fd1f"
 dependencies = [
  "no_std_io2",
-]
-
-[[package]]
-name = "blake2"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
-dependencies = [
- "digest 0.10.7",
 ]
 
 [[package]]
@@ -2469,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "examples"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "eframe",
  "egui",
@@ -3595,7 +3574,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
 ]
 
 [[package]]
@@ -4644,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-client"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -4662,7 +4640,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-client-c"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "mediaservo-client",
  "mediaservo-common",
@@ -4675,11 +4653,11 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-client-cxx"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 
 [[package]]
 name = "mediaservo-codec"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "ffmpeg-the-third",
  "gstreamer",
@@ -4692,7 +4670,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-common"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "async-trait",
  "hmac",
@@ -4714,7 +4692,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-deck"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "ffmpeg-the-third",
  "mediaservo-codec",
@@ -4727,7 +4705,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-deck-c"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "mediaservo-codec",
  "mediaservo-deck",
@@ -4737,11 +4715,11 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-deck-cxx"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 
 [[package]]
 name = "mediaservo-diag"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "foxglove",
  "futures-util",
@@ -4767,7 +4745,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-field"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "mediaservo-codec",
  "mediaservo-common",
@@ -4783,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-field-c"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "mediaservo-field",
  "tokio",
@@ -4791,11 +4769,11 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-field-cxx"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 
 [[package]]
 name = "mediaservo-gates"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "serde_json",
  "serde_yaml",
@@ -4804,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-host"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4847,7 +4825,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-link"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4867,7 +4845,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-link-c"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "mediaservo-common",
  "mediaservo-link",
@@ -4877,11 +4855,11 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-link-cxx"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 
 [[package]]
 name = "mediaservo-media"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "chrono",
  "image",
@@ -4896,7 +4874,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-node"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "mediaservo-common",
  "mediaservo-deck",
@@ -4912,16 +4890,14 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-server"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
- "argon2",
  "axum",
  "axum-server",
  "base64 0.22.1",
  "chrono",
  "dashmap 6.2.1",
  "ed25519-dalek",
- "fs2",
  "futures-util",
  "hmac",
  "http",
@@ -4937,8 +4913,6 @@ dependencies = [
  "pkcs8",
  "prometheus-client",
  "rand_core 0.6.4",
- "regex",
- "reqwest",
  "rust-embed",
  "rustls",
  "rustls-pemfile",
@@ -4963,7 +4937,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-weaknet"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "axum",
  "chrono",
@@ -4979,7 +4953,7 @@ dependencies = [
 
 [[package]]
 name = "mediaservo-webrtc"
-version = "0.2.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "bytes",
  "cxx",
@@ -5919,17 +5893,6 @@ dependencies = [
  "redox_syscall 0.5.18",
  "smallvec",
  "windows-link",
-]
-
-[[package]]
-name = "password-hash"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166"
-dependencies = [
- "base64ct",
- "rand_core 0.6.4",
- "subtle",
 ]
 
 [[package]]
@@ -6916,7 +6879,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "webpki-roots",
 ]
 
 [[package]]
@@ -8984,15 +8946,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "url",
  "web-sys",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "1.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
-dependencies = [
- "rustls-pki-types",
 ]
 
 [[package]]

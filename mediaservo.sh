@@ -2752,7 +2752,7 @@ first. Formal X.Y.Z or invalid versions are refused.
 Examples:
   ./mediaservo.sh package host --release
   ./mediaservo.sh package sdk-field --release
-  ./mediaservo.sh package image --tag 0.2.0-rc.1
+  ./mediaservo.sh package image --tag 0.2.0-rc.3
 Unpack: tar xzf pkg.tar.gz -C <prefix> --strip-components=1
 PKEOF
                 exit 0

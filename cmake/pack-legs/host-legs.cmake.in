@@ -36,16 +36,25 @@ set(ENV{MEDIASERVO_BRAND} "@RUST_BRAND@")
 if(DEFINED RUNTIME_LIB_DIR AND NOT RUNTIME_LIB_DIR STREQUAL "")
     set(ENV{LD_LIBRARY_PATH} "${RUNTIME_LIB_DIR}")
 endif()
+# PIT-283: only a fresh staging/package tree must omit identity.json. A live
+# redeploy keeps the site's existing identity so its server approval survives.
+if(EXISTS "${_root}/identity.json")
+    set(_msrtc_identity_existed TRUE)
+else()
+    set(_msrtc_identity_existed FALSE)
+endif()
 execute_process(COMMAND "${_root}/bin/@HOST_BIN_NAME@" init "${_root}"
                 RESULT_VARIABLE _irc)
 if(NOT _irc EQUAL 0)
     message(FATAL_ERROR "Error: ${_root}/bin/@HOST_BIN_NAME@ init failed (exit code ${_irc})")
 endif()
 
-# PIT-283 (2026-12-07 ruling A): the staged `init` writes a build-machine identity.json
-# (device_id). Never ship it — a site's init skips when it exists, so every site would
-# inherit the build machine's id. Remove it here; site init regenerates per-instance.
-file(REMOVE "${_root}/identity.json")
+# PIT-283 (2026-12-07 ruling A): a fresh staged `init` writes a build-machine
+# identity.json; never ship it. If the prefix already had a site identity (live
+# redeploy), init kept it and we must preserve it.
+if(NOT _msrtc_identity_existed)
+    file(REMOVE "${_root}/identity.json")
+endif()
 
 # env.sh one-shot activation (carrying arch MED5 — generated at deploy; relocatable:
 # derived relative to itself, never hardcoded). Bytes pinned against the baseline tar.

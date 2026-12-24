@@ -124,6 +124,8 @@ elif [ ! -x "$BIN/mediaservo-host" ]; then
 else
     echo "OK: host tar extracts to a versioned top dir $HOST_ROOT/"
 fi
+# PIT-347: shipped FrameBus tools must pin $ORIGIN/../lib (no build-host RUNPATH).
+bash scripts/gate-package-rpath.sh "$HOST_TGZ" || FAIL=1
 if command -v oxmgr >/dev/null 2>&1 && [ -x "$BIN/mediaservo-host" ]; then
     out=$(env MEDIASERVO_BRAND=mediaservo PATH="$BIN:$PATH" "$BIN/mediaservo-host" doctor "$PKG_DIR" 2>&1 || true)
     echo "$out" | grep -q "all checks passed" || { echo "FAIL: doctor not all-passed after extraction"; echo "$out" | tail -8; FAIL=1; }
@@ -265,6 +267,8 @@ PYRC
 fi
 echo "$LIST" | grep -q "^$SDK_ROOT/docs/sdk-cxx/client.md$" && { echo "FAIL: sdk-field package polluted by cockpit-side docs"; FAIL=1; }
 echo "OK: SDK package key files complete (versioned top dir $SDK_ROOT/ + lib triplet real files+symlinks + include + python + wheel + node + .pc + cmake + sdk-field-version.txt)"
+# PIT-347: SDK tar's shipped FrameBus tools carry the same pin.
+bash scripts/gate-package-rpath.sh "$SDK_TGZ" || FAIL=1
 
 # ── V1b cockpit-half package (sdk-client standalone form) ──
 # pre-existing bug caught at first-ever execution of this section (10-22): MSRTC_CLI was

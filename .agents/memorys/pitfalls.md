@@ -355,6 +355,7 @@
 | PIT-344 | Foxglove Log 面板单 topic 无通配——per-role `/diag/log/<role>` 需 N 个面板；MCAP 应聚合到单 `/diag/log` 用 `name` 分 Namespace (2026-12-17) |
 | PIT-345 | CC25 限制 telemetry/video/* 仅 Capture 角色可发布；共享 iceoryx2 环境会令 host-diag 订阅 attach 报 SystemInFlux (2026-12-18) |
 | PIT-346 | 共享 iceoryx2 总线可用项目本地 config/iceoryx2.toml 隔离；官方 Foxglove Studio 2.9.0/网页版有账号登录墙 (2026-12-18) |
+| PIT-347 | 随包预编译 FrameBus 工具携带构建机绝对 RUNPATH，目标机优先加载旧 libmediaservo_link.so 报 undefined symbol (2026-12-23) |
 <!-- END:memory-index -->
 
 ## PIT-01: macOS -ObjC linker flag (2026-07-20)
@@ -3162,3 +3163,10 @@ encoder_status 回调缺浏览器字段 → 连接质量显示 0）。非渲染�
 - **解法**: e2e 在临时工作目录写 `config/iceoryx2.toml`（独立 `root-path` 与 `prefix`）并让 host-diag/发布者以该 cwd 运行，实现 clean-bus 隔离且不触碰 live host SHM；O-4 保持 blocked，需用户登录 Foxglove Studio 后连接 `ws://127.0.0.1:8765` 核验 Log/Plot/Raw Messages/Namespaces 并记录证据。
 - **验证**: `bash scripts/e2e-foxglove-bridge.sh` → `e2e-foxglove-bridge: OK`（8 通道 jsonschema 全过）；live bridge Python WS 实测真实 `/diag/log` level 2/3/4（capturer-generator/capturer-warn）。
 - **禁止**: 在共享活动实例环境清空 `/tmp/iceoryx2`；把签名/网页自造客户端或仅 mcap/schema 校验当作真实 Foxglove Studio UI 验收。
+
+## PIT-347: 随包预编译 FrameBus 工具携带构建机绝对 RUNPATH，目标机优先加载旧 libmediaservo_link.so 报 undefined symbol (2026-12-23)
+- **症状**: 解压 `msrtc-host-0.2.0-rc.2-linux-arm64.tar.gz` 后运行 `./bin/msrtc-framebus-top|stats|viewer` 报 `undefined symbol: mediaservo_link_list_topics_info`（msrtv055 截图）；同包 `lib/libmediaservo_link.so` 实际导出该符号。
+- **根因**: 三个工具由 `install(PROGRAMS target/examples/bin/...)` 从构建树直接拷入包/出树，CMake 不重写 RPATH；工具 RUNPATH 为 `.../target/{debug,release}:.../.pixi/envs/default/lib:$ORIGIN/../lib:...`，清空 `LD_LIBRARY_PATH` 后 `ldd` 仍解析到构建机 `target/.../libmediaservo_link.so.0`。目标机若有同路径旧构建库（rc.1 之前，无新 C ABI 符号），动态加载器先命中旧库。`BUILD_RPATH "$ORIGIN/../lib"` 仅影响 CMake 自动项，显式 `-Wl,-rpath` 仍在。
+- **解法**: 新增 `cmake/install-fix-framebus-rpath.cmake`，在 `MediaServoAppTree.cmake`（host）与 `MediaServoBindings.cmake`（SDK delivery tree）install 阶段扫描 `bin/*framebus-{stats,top,viewer}`，用 readelf 取旧 RUNPATH 后 `file(RPATH_CHANGE ... NEW_RPATH "$ORIGIN/../lib")`；新增 `scripts/gate-package-rpath.sh`（`--self-test` + 真实 tar 校验）并接入 `all-gates.sh` 与 `e2e-package.sh`。
+- **验证**: `bash scripts/gate-package-rpath.sh --self-test` 通过（合成污染 ELF 被改为 `$ORIGIN/../lib`，无关 binary 保持原 RPATH）；旧 rc.2 host tar 跑 gate 红（positive control）；rc.3 host/sdk/sdk-native tar gate 通过；`env -u LD_LIBRARY_PATH ldd` 解析到包内 `bin/../lib/libmediaservo_link.so.0`。
+- **禁止**: 用 `install(PROGRAMS)` 直接把带构建期 RPATH 的可执行文件拷入包而不规范化 RUNPATH；只清 `LD_LIBRARY_PATH` 或只看 `readelf -d` 里是否存在 `$ORIGIN/../lib` 就认为包可迁移；把设备 `undefined symbol` 当作库版本缺失而盲目重编库。

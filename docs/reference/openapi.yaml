@@ -4,7 +4,7 @@ info:
   description: |
     Signaling relay, room management, health, and monitoring API for MediaServo.
     WebSocket signaling at `/ws` is not described here (handled separately).
-  version: 0.2.0
+  version: 0.2.0-rc.3
   contact:
     name: MediaServo Team
     email: team@mediaservo.dev

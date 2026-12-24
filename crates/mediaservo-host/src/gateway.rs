@@ -151,6 +151,48 @@ struct State {
     negotiation_seq: u64,
 }
 
+/// Result of scanning untagged Sdp/ICE owner candidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerScan {
+    Empty,
+    Unique(u64),
+    Multiple,
+}
+
+fn scan_owner_ids(ids: impl Iterator<Item = u64>) -> OwnerScan {
+    let mut unique: Option<u64> = None;
+    let mut multiple = false;
+    for id in ids {
+        match unique {
+            None => unique = Some(id),
+            Some(existing) if existing == id => {}
+            Some(_) => multiple = true,
+        }
+    }
+    if multiple {
+        OwnerScan::Multiple
+    } else if let Some(id) = unique {
+        OwnerScan::Unique(id)
+    } else {
+        OwnerScan::Empty
+    }
+}
+
+/// Resolve the sole matching owner without allocating; only an empty primary set falls back.
+fn resolve_unique_owner(
+    primary: impl Iterator<Item = u64>,
+    fallback: impl Iterator<Item = u64>,
+) -> Option<u64> {
+    match scan_owner_ids(primary) {
+        OwnerScan::Unique(id) => Some(id),
+        OwnerScan::Multiple => None,
+        OwnerScan::Empty => match scan_owner_ids(fallback) {
+            OwnerScan::Unique(id) => Some(id),
+            OwnerScan::Empty | OwnerScan::Multiple => None,
+        },
+    }
+}
+
 impl State {
     /// Attach an explicit gateway-local negotiation tag to an outgoing Sdp/ICE message so the
     /// downstream answer/candidates can be routed to the originating child without a global slot.
@@ -435,30 +477,26 @@ impl State {
                     .filter(|id| self.conns.contains_key(id));
                 let now = Instant::now();
                 let unique_owner = || {
-                    let mut owners: Vec<u64> = self
+                    let recent = |t: &Instant| now.duration_since(*t) <= NEGOTIATION_RECENT_TTL;
+                    let primary = self
                         .active_negotiations
                         .iter()
-                        .filter_map(|(id, t)| {
-                            (now.duration_since(*t) <= NEGOTIATION_RECENT_TTL).then_some(*id)
-                        })
-                        .chain(self.candidate_only.iter().filter_map(|(id, t)| {
-                            (now.duration_since(*t) <= NEGOTIATION_RECENT_TTL).then_some(*id)
-                        }))
-                        .filter(|id| self.conns.contains_key(id))
-                        .collect();
-                    if owners.is_empty() {
-                        owners = self
-                            .completed_negotiations
-                            .iter()
-                            .filter_map(|(id, t)| {
-                                (now.duration_since(*t) <= NEGOTIATION_RECENT_TTL).then_some(*id)
-                            })
-                            .filter(|id| self.conns.contains_key(id))
-                            .collect();
-                    }
-                    owners.sort_unstable();
-                    owners.dedup();
-                    (owners.len() == 1).then_some(owners[0])
+                        .filter(|(_, t)| recent(t))
+                        .map(|(id, _)| *id)
+                        .chain(
+                            self.candidate_only
+                                .iter()
+                                .filter(|(_, t)| recent(t))
+                                .map(|(id, _)| *id),
+                        )
+                        .filter(|id| self.conns.contains_key(id));
+                    let fallback = self
+                        .completed_negotiations
+                        .iter()
+                        .filter(|(_, t)| recent(t))
+                        .map(|(id, _)| *id)
+                        .filter(|id| self.conns.contains_key(id));
+                    resolve_unique_owner(primary, fallback)
                 };
                 if let Some(conn_id) = matched.or_else(unique_owner) {
                     if is_sdp {
@@ -1382,5 +1420,28 @@ mod tests {
             handle.take_config_push().is_none(),
             "a mismatched push must not enter the pending slot"
         );
+    }
+
+    #[test]
+    fn resolve_unique_owner_empty_does_not_panic() {
+        assert_eq!(resolve_unique_owner(std::iter::empty(), std::iter::empty()), None);
+    }
+
+    #[test]
+    fn resolve_unique_owner_single_and_duplicate_id() {
+        assert_eq!(resolve_unique_owner([7].into_iter(), std::iter::empty()), Some(7));
+        assert_eq!(resolve_unique_owner([7, 7].into_iter(), std::iter::empty()), Some(7));
+    }
+
+    #[test]
+    fn resolve_unique_owner_multiple_returns_none() {
+        assert_eq!(resolve_unique_owner([7, 8].into_iter(), [9].into_iter()), None);
+    }
+
+    #[test]
+    fn resolve_unique_owner_falls_back_only_when_primary_empty() {
+        assert_eq!(resolve_unique_owner(std::iter::empty(), [9].into_iter()), Some(9));
+        assert_eq!(resolve_unique_owner([7, 8].into_iter(), [9].into_iter()), None);
+        assert_eq!(resolve_unique_owner(std::iter::empty(), [9, 10].into_iter()), None);
     }
 }

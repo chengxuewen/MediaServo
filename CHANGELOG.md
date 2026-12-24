@@ -61,6 +61,31 @@ teams); for development process details, consult git log directly. Newest versio
   independent route+rate limit, mandatory reason, audit events and
   webhook/syslog/SMTP alerts with retries; runbook
   `docs/reference/break-glass-runbook.md`.
+## v0.2.0-rc.3 (2026-12-23) — Relocatable package RUNPATHs
+
+### Fixed
+- 打包随包的 `msrtc-framebus-{stats,top,viewer}`（host）与
+  `mediaservo-framebus-{stats,top,viewer}`（SDK）在安装阶段将 ELF RUNPATH
+  固定为 `$ORIGIN/../lib`，去除构建机 `target/{debug,release}` / `.pixi`
+  绝对路径；修复目标机优先加载旧 `libmediaservo_link.so` 导致的
+  `undefined symbol: mediaservo_link_list_topics_info`（PIT-347）。
+- 新增 `scripts/gate-package-rpath.sh`（`--self-test` + 真实包校验）并接入
+  `all-gates.sh` 与 `e2e-package.sh`，约束随包 ELF 不带绝对 RUNPATH，
+  FrameBus 工具必须解析包内 link 库（C91）。
+
+## v0.2.0-rc.2 (2026-12-23) — Host gateway + deploy identity stability
+
+### Fixed
+- host gateway 未带标签的 Sdp/ICE owner 判定不再对空候选索引 `owners[0]`
+  （修复 `gateway.rs:459` panic）；改为无分配纯函数扫描并补空/单/重复/多 owner
+  回归测试。
+- `deploy host` 仅从 fresh staging/package 树移除 `identity.json`；已有 prefix
+  的 live redeploy 保留站点 `device_id`，避免重复 enroll 审批（PIT-283 语义不变）。
+- 启动 preflight 忽略已删除临时实例（目录/`etc/host.yaml` 不存在）的 stale
+  warning；真实存在但不可读的实例仍保留告警。
+- 发布包进入目标配置含额外摄像头时，`host init` 会补齐缺失标准 token
+  （`issued N link tokens`）；包内 token 已覆盖配置时仍输出 `issued 0 link tokens`。
+
 
 ## v0.2.0-rc.1 (2026-12-23) — Stable topic + MSF1 v1 wire contract
 

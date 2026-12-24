@@ -77,6 +77,11 @@ Identity has two modes:
 - **New identity** — initialize a fresh identity on first init/deploy; this produces a
   new `device_id` that **must finish enroll approval on the server before switching**,
   otherwise the agent will stay in `enroll pending` / be rejected.
+- **Live re-deploy on the same prefix** — `deploy host --prefix <existing-prefix>` preserves an
+  existing `identity.json` (and therefore the server-approved `device_id`). PIT-283 still removes
+  `identity.json` only from a fresh staging/package tree; a site prefix never ships the build
+  machine's identity. Verify with `sha256sum <prefix>/identity.json` before/after or
+  `doctor <prefix> --compare <old-dir>`.
 
 ### 2. Read-only precheck (does not modify old or new dir)
 
