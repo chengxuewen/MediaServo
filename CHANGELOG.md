@@ -5,15 +5,17 @@ teams); for development process details, consult git log directly. Newest versio
 
 ## Unreleased
 
+## v0.3.0 (2026-12-24) — Standard OIDC + BFF session + unified Web UI
+
 ### Breaking
-- [server] [host] [sdk-client] [sdk-field] PSK/shared-secret auth is retired (0.2.0):
+- [server] [host] [sdk-client] [sdk-field] PSK/shared-secret auth is retired (0.3.0):
   first WS frame must be a credentialled `RoomJoin`; legacy PSK/old secret
   clients get error **4014** and disconnect; `MEDIASERVO_PSK`, `/api/admin/psk`,
   `SimplePskAuth`/`PskAuthenticator`, `--psk`, `list_rooms_psk` and binding PSK
   fields are removed. SDK/binding configs now take exactly one of `jwt` or
   `identity_dir`; `mediaservo-server admin migrate-devices` stages legacy
   `secret_hash` rows as `awaiting` and prints pre-bound enrollment tokens.
-  `MEDIASERVO_ABI_SOVERSION=1`, product version 0.2.0 (no compat window).
+  `MEDIASERVO_ABI_SOVERSION=1`, product version 0.3.0 (no compat window).
 - [server] Cockpit accounts are Argon2id PHC with lazy legacy-hash migration;
   browser sessions use HttpOnly/SameSite=Strict session cookies + CSRF +
   Origin/Fetch-Metadata; local `?token=` is off by default.
@@ -61,6 +63,7 @@ teams); for development process details, consult git log directly. Newest versio
   independent route+rate limit, mandatory reason, audit events and
   webhook/syslog/SMTP alerts with retries; runbook
   `docs/reference/break-glass-runbook.md`.
+
 ## v0.2.0-rc.3 (2026-12-23) — Relocatable package RUNPATHs
 
 ### Fixed
