@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 
 // V34: wall/empty-slot parity with portal-unified.html (light theme tokens):
 //   .tile-empty { border: 1px dashed var(--bd2)=#B9C1CE; border-radius: var(--r6)=6px;
-//                 gap: var(--sp6)=6px; color: var(--tx3)=#646E82; font-size: var(--fs11)=11px;
+//                 gap: var(--sp6)=6px; color: var(--tx3)=#5F6878; font-size: var(--fs11)=11px;
 //                 background: var(--sunken)=#E9EDF3 }
 //   markup: <svg class="ic"><use href="#i-grid"/></svg><span>Empty slot</span>
 //   .tiles { gap: var(--sp12)=12px }
@@ -27,7 +27,7 @@ test.describe('wall empty-slot parity', () => {
     expect(await style(page, '.tile-empty', 'border-width')).toBe('1px');
     expect(await style(page, '.tile-empty', 'border-color')).toBe('rgb(185, 193, 206)');
     expect(await style(page, '.tile-empty', 'border-radius')).toBe('6px');
-    expect(await style(page, '.tile-empty', 'color')).toBe('rgb(100, 110, 130)');
+    expect(await style(page, '.tile-empty', 'color')).toBe('rgb(95, 104, 120)');
     expect(await style(page, '.tile-empty', 'font-size')).toBe('11px');
     expect(await style(page, '.tile-empty', 'gap')).toBe('6px');
   });

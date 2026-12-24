@@ -139,7 +139,7 @@
 /* V19: single compact stage-bar row (52px), no wrap, insets 16 to align with the grid. */
 .wall-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; padding: 4px 16px; font-size: var(--ms-font-size-sm); color: var(--ms-color-text-muted); background: var(--ms-color-surface); border-bottom: 1px solid var(--ms-color-border); }
 .wt-sep { width: 1px; height: 20px; background: var(--ms-color-border); flex: 0 0 auto; }
-.live-chip { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: 1px solid var(--ms-color-success); background: var(--ms-color-success-soft); color: var(--ms-color-success); border-radius: 6px; font-size: 11px; font-weight: 700; letter-spacing: .5px; flex: 0 0 auto; }
+.live-chip { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: 1px solid var(--ms-color-success); background: var(--ms-color-success-soft); color: var(--ms-color-success-strong); border-radius: 6px; font-size: 11px; font-weight: 700; letter-spacing: .5px; flex: 0 0 auto; }
 .live-chip .live-dot { width: 7px; height: 7px; }
 .wt-label { margin-right: var(--ms-space-1); }
 .wt-hint { margin-left: auto; color: var(--ms-color-text-secondary); font-size: var(--ms-font-size-xs); }

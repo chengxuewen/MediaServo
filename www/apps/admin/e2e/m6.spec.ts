@@ -52,12 +52,16 @@ test.describe('M6 Web UI acceptance', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Settings has no critical axe violations', async ({ page }) => {
-    await page.goto('/settings');
-    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
-    const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
-    const critical = results.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious');
-    expect(critical.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+  test('authenticated pages have no critical/serious axe violations', async ({ page }) => {
+    const routes = ['/', '/monitor', '/devices', '/accounts', '/access', '/audit', '/admin', '/settings', '/bundles', '/rooms', '/vehicles', '/intercom'];
+    for (const route of routes) {
+      await page.goto(route);
+      await expect(page.locator('.header')).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+      const critical = results.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious');
+      expect(critical.map((v) => `${route} ${v.id}: ${v.nodes.length}`)).toEqual([]);
+    }
   });
 
   test('admin events WebSocket authenticates via cookie (no token in URL)', async ({ page }) => {

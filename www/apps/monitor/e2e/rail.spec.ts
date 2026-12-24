@@ -55,6 +55,7 @@ test.describe('V3 rail cards + drag + drawer', () => {
 // V45: rail cards show "<device> · <stream>" (the Produce.label), not just the room.
 test('rail card names show device and stream', async ({ page }) => {
   await page.goto('/?demo=1');
+  await expect(page.locator('.rail-card .rc-name').nth(2)).toBeVisible();
   const names = await page.locator('.rail-card .rc-name').allTextContents();
   expect(names.length).toBeGreaterThan(2);
   for (const n of names) expect(n).toMatch(/^VH-\d{2} · (front|rear|cabin)$/);
@@ -125,7 +126,7 @@ test('rail cards default to grey; only the selected card is blue', async ({ page
   const sel = page.locator('.rail-card.selected');
   await expect(sel).toHaveCount(1);
   const cs = await sel.evaluate((e) => { const c = getComputedStyle(e); return { bg: c.backgroundColor, bd: c.borderColor }; });
-  expect(cs.bg).toBe('rgb(238, 241, 255)'); // --accent-tint
+  expect(cs.bg).toBe('rgb(245, 247, 255)'); // --accent-tint
   expect(cs.bd).toBe('rgb(67, 97, 238)'); // --accent
   // the other cards stay grey
   const others = await page.locator('.rail-card:not(.selected)').evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));

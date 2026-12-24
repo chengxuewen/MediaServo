@@ -54,7 +54,7 @@ test.describe('layout gallery (prototype #colsPop)', () => {
     await openGallery(page);
     const sel = page.locator('.layout-gallery [role="option"][aria-selected="true"]');
     await expect(sel).toHaveCount(1);
-    expect(await sel.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(238, 241, 255)');
+    expect(await sel.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(245, 247, 255)');
     expect(await sel.evaluate((e) => getComputedStyle(e).color)).toBe('rgb(67, 97, 238)');
     expect(await sel.locator('.lo-check').evaluate((e) => getComputedStyle(e).opacity)).toBe('1');
     expect(await sel.locator('.lo-thumb i').first().evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgb(67, 97, 238)');

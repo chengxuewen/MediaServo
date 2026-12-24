@@ -26,6 +26,9 @@ export default function Intercom() {
     Record<string, { state?: string; mode?: string | null; grants?: string[]; queue?: unknown[] }>
   >({});
   const [error, setError] = useState<string | null>(null);
+  // WS floor mutations are asynchronous: let the command reach the server before
+  // re-reading the aggregate so the row does not stay on the previous state.
+  const FLOOR_MUTATION_SETTLE_MS = 250;
   /** Prototype footer `Auto-refresh`: default OFF, 5 s aggregate re-read. */
   const [autoRefresh, setAutoRefresh] = useState(false);
 
@@ -148,7 +151,9 @@ export default function Intercom() {
           // own socket and then asks for a re-read (the queue never rides the
           // broadcast wire, so the row would otherwise keep showing Q:n).
           canDispatch={['admin', 'dispatcher'].includes(getRole() ?? '')}
-          onMutation={() => void loadFloor()}
+          onMutation={() => {
+            window.setTimeout(() => void loadFloor(), FLOOR_MUTATION_SETTLE_MS);
+          }}
           autoRefresh={autoRefresh}
           onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
         />

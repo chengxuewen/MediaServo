@@ -50,15 +50,18 @@
   /* ---- color: brand (semantic; light defaults = prototype light mapping) ---- */
   --ms-color-primary: var(--ms-palette-blue);
   --ms-color-primary-hover: var(--ms-palette-blue-hi);
-  --ms-color-primary-soft: #eef1ff;           /* prototype light --accent-tint */
+  --ms-color-primary-soft: #f5f7ff;           /* prototype light --accent-tint (AA text on tint) */
   --ms-color-primary-soft-border: #d8deff;
 
   /* ---- color: semantic states ---- */
   --ms-color-danger: #e5484d;                 /* prototype light --danger */
+  --ms-color-danger-strong: #b3261e;          /* filled-danger text/bg AA */
   --ms-color-danger-soft: #fdecec;
   --ms-color-success: #1f9d55;                /* prototype light --ok */
+  --ms-color-success-strong: #166534;         /* AA success text on success-soft */
   --ms-color-success-soft: #e6f7ee;
   --ms-color-warning: #c97a00;                /* prototype light --warn */
+  --ms-color-warning-strong: #8a4b00;         /* AA warning text on warning-soft */
   --ms-color-warning-soft: #fdf3e2;
   --ms-color-accent: var(--ms-palette-blue);  /* prototype --accent (brand alias) */
   --ms-color-info: #0e7c86;                   /* prototype light --info */
@@ -66,9 +69,9 @@
   /* ---- color: text ---- */
   --ms-color-text: #141821;                   /* prototype --tx1 */
   --ms-color-text-secondary: #4a5364;         /* --tx2 */
-  --ms-color-text-tertiary: #646e82;          /* --tx3 (name historical: mid tone) */
-  --ms-color-text-muted: #9aa3b2;             /* --txdis */
-  --ms-color-text-faint: #9aa3b2;             /* alias of muted (prototype has 4 tiers) */
+  --ms-color-text-tertiary: #5f6878;          /* --tx3 (AA on muted surfaces) */
+  --ms-color-text-muted: #5f6878;             /* --txdis (darkened for WCAG AA on surfaces) */
+  --ms-color-text-faint: #5f6878;             /* alias of muted (prototype has 4 tiers) */
   --ms-color-text-inverse: #ffffff;           /* --txinv */
 
   /* ---- color: background / surfaces ---- */
@@ -150,10 +153,13 @@
   --ms-color-primary-soft-border: #37415a;                /* prototype dark --bd2 */
 
   --ms-color-danger: var(--ms-palette-red);
+  --ms-color-danger-strong: #b3261e;
   --ms-color-danger-soft: var(--ms-palette-red-tint);
   --ms-color-success: var(--ms-palette-green);
+  --ms-color-success-strong: var(--ms-palette-green-ink);
   --ms-color-success-soft: var(--ms-palette-green-tint);
   --ms-color-warning: var(--ms-palette-amber);
+  --ms-color-warning-strong: var(--ms-palette-amber);
   --ms-color-warning-soft: var(--ms-palette-amber-tint);
   --ms-color-accent: var(--ms-palette-blue);
   --ms-color-info: var(--ms-palette-cyan);    /* prototype dark --info */
