@@ -85,13 +85,21 @@ async fn connect(url: &str) -> Ws {
 }
 
 async fn recv(ws: &mut Ws) -> SignalingMessage {
-    let m = tokio::time::timeout(Duration::from_secs(8), ws.next())
-        .await
-        .expect("recv timeout")
-        .expect("stream ended")
-        .expect("ws error");
-    let text = m.to_text().expect("non-text frame").to_string();
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("unparsable frame {text}: {e}"))
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(8), ws.next())
+            .await
+            .expect("recv timeout")
+            .expect("stream ended")
+            .expect("ws error");
+        let text = m.to_text().expect("non-text frame").to_string();
+        let msg: SignalingMessage =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("unparsable frame {text}: {e}"));
+        // The server sends an auth ack (Error{code:0,"authenticated"}) before RoomJoin.
+        if matches!(&msg, SignalingMessage::Error { code: 0, .. }) {
+            continue;
+        }
+        return msg;
+    }
 }
 
 async fn send(ws: &mut Ws, msg: &SignalingMessage) {

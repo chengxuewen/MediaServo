@@ -124,6 +124,7 @@ impl SignalingClient {
                         "device {device_id} awaiting admin approval (not enrolled)"
                     )));
                 }
+                SignalingMessage::Error { code: 0, .. } => continue,
                 SignalingMessage::Error { code, message } => {
                     return Err(CoreError::Unknown(format!("room join failed [{code}]: {message}")));
                 }

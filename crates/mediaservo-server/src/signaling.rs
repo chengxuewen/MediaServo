@@ -1061,6 +1061,10 @@ async fn handle_socket(
     }
 
     tracing::info!("Auth phase complete, entering RoomJoin phase");
+    // Always send auth ack before RoomJoin: cookie/preauth, JWT and device clients
+    // (SfuConsumerClient / SfuMicProducer) wait for Error{code:0} to resolve auth.
+    let ack = SignalingMessage::Error { code: 0, message: "authenticated".into() };
+    let _ = ws_sender.lock().await.send(Message::Text(send_msg(&ack).unwrap())).await;
 
     // Bind the account session to this WS peer so logout/role-change can terminate it immediately.
     let mut session_disc_rx: Option<watch::Receiver<bool>> = None;

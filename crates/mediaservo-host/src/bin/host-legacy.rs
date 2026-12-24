@@ -588,7 +588,23 @@ async fn main() -> anyhow::Result<()> {
         let codec_stats =
             rtp_params.codecs.first().map(|c| c.mime_type.clone()).unwrap_or_default();
         let backend_req = config.encoder.backend.clone();
-        let mut ws_stats = ws_sender; // moved into the stats task (if/else branches are exclusive; the else branch moves independently)
+        // a1 liveness: keep reading the signaling socket and answer server pings so
+        // the SFU session is not dropped as silent after ws_ping_secs * ws_pong_miss.
+        let ws_sender = std::sync::Arc::new(tokio::sync::Mutex::new(ws_sender));
+        let ws_keep = std::sync::Arc::clone(&ws_sender);
+        let ws_keepalive = tokio::spawn(async move {
+            while let Some(msg) = ws_receiver.next().await {
+                match msg {
+                    Ok(Message::Ping(payload)) => {
+                        let _ = ws_keep.lock().await.send(Message::Pong(payload)).await;
+                    }
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => {}
+                }
+            }
+        });
+        background_tasks.push(ws_keepalive);
+        let ws_stats = ws_sender; // shared with the keepalive task
         let last_bytes_sent = std::sync::atomic::AtomicU64::new(0);
         let counter = std::sync::atomic::AtomicU32::new(0);
         // v3 (encode-time-stats T3): encode-time delta — ΔtotalEncodeTime / ΔframesEncoded
@@ -655,7 +671,7 @@ async fn main() -> anyhow::Result<()> {
                     avg_encode_ms,
                 };
                 if let Ok(json) = serde_json::to_string(&msg)
-                    && let Err(e) = ws_stats.send(Message::Text(json)).await
+                    && let Err(e) = ws_stats.lock().await.send(Message::Text(json)).await
                 {
                     tracing::warn!("SFU: EncoderStatus send error: {}", e);
                     break;
