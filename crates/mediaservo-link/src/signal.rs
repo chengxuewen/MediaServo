@@ -648,24 +648,32 @@ async fn read_join_response(
     receiver: &mut futures_util::stream::SplitStream<WsStream>,
     unwrap: bool,
 ) -> Result<SignalingMessage, LinkError> {
-    let joined = receiver
-        .next()
-        .await
-        .ok_or_else(|| LinkError::Signal("connection closed during room join".into()))?
-        .map_err(|e| LinkError::Signal(format!("RoomJoin read: {e}")))?;
-    match joined {
-        Message::Text(t) => {
-            if unwrap {
-                let env: LocalEnvelope = serde_json::from_str(&t)
-                    .map_err(|e| LinkError::Signal(format!("parse envelope response: {e}")))?;
-                Ok(env.msg)
-            } else {
-                serde_json::from_str::<SignalingMessage>(&t)
-                    .map_err(|e| LinkError::Signal(format!("parse RoomJoined: {e}")))
+    loop {
+        let joined = receiver
+            .next()
+            .await
+            .ok_or_else(|| LinkError::Signal("connection closed during room join".into()))?
+            .map_err(|e| LinkError::Signal(format!("RoomJoin read: {e}")))?;
+        match joined {
+            Message::Text(t) => {
+                let msg = if unwrap {
+                    let env: LocalEnvelope = serde_json::from_str(&t)
+                        .map_err(|e| LinkError::Signal(format!("parse envelope response: {e}")))?;
+                    env.msg
+                } else {
+                    serde_json::from_str::<SignalingMessage>(&t)
+                        .map_err(|e| LinkError::Signal(format!("parse RoomJoined: {e}")))?
+                };
+                // The server always sends Error{code:0} as the auth-phase ack before
+                // any challenge/RoomJoined; it is not the RoomJoin result.
+                if matches!(msg, SignalingMessage::Error { code: 0, .. }) {
+                    continue;
+                }
+                return Ok(msg);
             }
+            Message::Close(_) => return Err(LinkError::Signal("closed during room join".into())),
+            _ => return Err(LinkError::Signal("unexpected RoomJoined response".into())),
         }
-        Message::Close(_) => Err(LinkError::Signal("closed during room join".into())),
-        _ => Err(LinkError::Signal("unexpected RoomJoined response".into())),
     }
 }
 
@@ -961,5 +969,25 @@ mod tests {
     fn known_variant_still_parses() {
         let parsed = parse_incoming(r#"{"type":"room_leave","room_id":"r","peer_id":"p"}"#, false);
         assert!(matches!(parsed, Ok(Some(SignalingMessage::RoomLeave { .. }))));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connect_skips_auth_ack_before_room_join_result() {
+        use futures_util::{SinkExt, StreamExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = ws.next().await; // RoomJoin
+            let ack = SignalingMessage::Error { code: 0, message: "authenticated".into() };
+            ws.send(Message::Text(serde_json::to_string(&ack).unwrap())).await.unwrap();
+            let err = SignalingMessage::Error { code: 4010, message: "bad secret".into() };
+            ws.send(Message::Text(serde_json::to_string(&err).unwrap())).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        });
+        let client = SignalClient::new(&format!("ws://{addr}/ws"), "test-room", PeerRole::Host);
+        let err = client.connect().await.expect_err("mock sends terminal 4010 after ack");
+        assert!(err.to_string().contains("[4010]"), "auth ack must be skipped, got: {err}");
     }
 }
