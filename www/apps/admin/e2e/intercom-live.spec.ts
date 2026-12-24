@@ -111,8 +111,12 @@ test('M2 held: the hold survives past the server media grace (produce really wor
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
 
+  // Deployed entries add a reverse-proxy round trip: wait for the WS grant
+  // instead of reading the aggregate once (same poll shape as M3/M4/M5).
+  await expect
+    .poll(async () => (await floor(request, page)).grants.length, { timeout: 10_000 })
+    .toBe(1);
   const held = await floor(request, page);
-  expect(held.grants.length, 'grant should follow the PTT press').toBe(1);
   const holder = held.grants[0];
 
   // The proof: a peer with no producer is revoked after the grace window.
