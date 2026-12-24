@@ -159,7 +159,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
-      - name: video-copy targeted (U1-U5: link/media/host)
+      - name: "video-copy targeted (U1-U5: link/media/host)"
         if: matrix.os == 'ubuntu-latest'
         run: |
           cargo test -p mediaservo-link --test framebus --test framebus_multiproc --test frame
