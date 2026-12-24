@@ -91,6 +91,60 @@
       ]
     },
     {
+      "clientId": "mediaservo-backend-noaud",
+      "name": "MediaServo backend negative fixture (missing audience mapper)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "mediaservo-oidc-dev-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1:9801/api/auth/oidc/callback"
+      ],
+      "webOrigins": [
+        "http://127.0.0.1:9801"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://127.0.0.1:9801/admin/login"
+      },
+      "protocolMappers": [
+        {
+          "name": "ms_roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "ms_roles",
+            "claim.name": "ms_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "ms_device_scope",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "ms_device_scope",
+            "claim.name": "ms_device_scope",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
       "clientId": "mediaservo-device",
       "name": "MediaServo device service account (dev fixture)",
       "enabled": true,

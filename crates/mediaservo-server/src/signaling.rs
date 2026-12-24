@@ -356,8 +356,7 @@ impl SignalingServer {
     }
 
     /// test-only: register an owner for the room (the real path = the device RoomJoin branch, inserted at line 1105).
-    #[cfg(test)]
-    pub(crate) fn set_room_owner_for_test(&self, room_id: &str, device: &str) {
+    pub fn set_room_owner_for_test(&self, room_id: &str, device: &str) {
         self.room_owners.insert(room_id.to_string(), device.to_string());
     }
 

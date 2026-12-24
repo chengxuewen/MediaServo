@@ -278,4 +278,81 @@ PY
 
 echo "== real browser OIDC flow (Chromium against real Keycloak) =="
 node "$ROOT/www/scripts/oidc-real-browser.mjs" "$WEB_PORT" "$OIDC_DEV_PORT" admin msrtc-dev-pass
+
+# N3: real Keycloak client without the audience mapper must fail closed at callback.
+echo "== N3 negative: real Keycloak client without audience mapper =="
+kill "$SERVER_PID" 2>/dev/null || true
+wait "$SERVER_PID" 2>/dev/null || true
+python3 - "$LAB/etc/oidc.yaml" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+assert 'client_id: "mediaservo-backend"' in s
+open(p, 'w').write(s.replace('client_id: "mediaservo-backend"', 'client_id: "mediaservo-backend-noaud"', 1))
+PY
+MEDIASERVO_OIDC_CLIENT_SECRET="$CLIENT_SECRET" \
+    "$SERVER_BIN" run --config "$LAB/etc/server.yaml" >"$LAB/server-noaud.log" 2>&1 &
+SERVER_PID=$!
+UP=0
+for _ in $(seq 1 40); do
+    if curl --noproxy '*' -sf --max-time 2 "http://127.0.0.1:$WEB_PORT/health" >/dev/null 2>&1; then UP=1; break; fi
+    sleep 0.5
+done
+if [ "$UP" != 1 ]; then
+    echo "FAIL: noaud server not ready"; tail -40 "$LAB/server-noaud.log"; exit 1
+fi
+python3 - "$WEB_PORT" <<'PY'
+import sys, urllib.error, urllib.parse, urllib.request
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from html.parser import HTMLParser
+
+class LoopbackCookiePolicy(DefaultCookiePolicy):
+    def return_ok_secure(self, cookie, request):
+        host = (request.host or "").split(":")[0].strip("[]")
+        if cookie.secure and request.type == "http" and host in ("127.0.0.1", "localhost", "::1"):
+            return True
+        return super().return_ok_secure(cookie, request)
+
+class NoProxy(urllib.request.ProxyHandler):
+    def __init__(self):
+        super().__init__({})
+
+class LoginForm(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.action = None
+        self.inputs = {}
+        self.in_form = False
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form" and a.get("id") == "kc-form-login":
+            self.action = a.get("action")
+            self.in_form = True
+        elif tag == "input" and self.in_form and a.get("name"):
+            self.inputs[a["name"]] = a.get("value", "")
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.in_form = False
+
+base = f"http://127.0.0.1:{int(sys.argv[1])}"
+jar = CookieJar(policy=LoopbackCookiePolicy())
+op = urllib.request.build_opener(NoProxy(), urllib.request.HTTPCookieProcessor(jar))
+op.addheaders = [("User-Agent", "msrtc-oidc-noaud-e2e")]
+resp = op.open(base + "/api/auth/oidc/login?return_to=/api/auth/session", timeout=20)
+html = resp.read().decode()
+form = LoginForm(); form.feed(html)
+assert form.action, "Keycloak login form action not found"
+form.inputs["username"] = "admin"; form.inputs["password"] = "msrtc-dev-pass"
+req = urllib.request.Request(form.action, data=urllib.parse.urlencode(form.inputs).encode(), method="POST")
+try:
+    r = op.open(req, timeout=20)
+    raise AssertionError(f"missing audience must fail closed, got HTTP {r.status}")
+except urllib.error.HTTPError as e:
+    assert e.code == 400, f"missing audience must fail at callback with 400, got {e.code}"
+print("OK: missing-audience token rejected (callback 400)")
+PY
+grep -Eq "oidc token: missing/invalid aud|expected audience missing" "$LAB/server-noaud.log" || {
+    echo "FAIL: callback rejection was not the audience check"; tail -20 "$LAB/server-noaud.log"; exit 1
+}
+echo "OK: N3 real Keycloak missing-audience negative rejected (fail-closed)"
 echo "OIDC DEV E2E PASS"
