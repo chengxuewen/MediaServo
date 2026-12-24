@@ -14,6 +14,7 @@ import { test, expect, type Page, type APIRequestContext } from '@playwright/tes
  * hold surviving past the server's media grace.
  */
 
+const LIVE_BASE = process.env.M6_LIVE_URL || 'http://127.0.0.1:8080';
 const ROOM = 'talk-alpha';
 const EMPTY_ROOM = 'talk-charlie';
 
@@ -29,6 +30,7 @@ interface FloorRow {
 let cachedSdkToken: string | null = null;
 /** Harness-only SDK session for Playwright APIRequestContext setup calls (browser stays token-free). */
 async function token(request: APIRequestContext): Promise<string> {
+  if (process.env.M6_LIVE_ADMIN_TOKEN) return process.env.M6_LIVE_ADMIN_TOKEN;
   if (cachedSdkToken) return cachedSdkToken;
   for (let i = 0; i < 4; i++) {
     const res = await request.post('/api/auth/login', {
@@ -155,7 +157,7 @@ test('M3 queued: a second peer waits behind the holder', async ({ page, request,
     const row = await floor(request, page);
     expect(row.state).toBe('held');
 
-    await board.goto('http://127.0.0.1:8080/intercom');
+    await board.goto(`${LIVE_BASE}/intercom`);
     const line = board.locator('.msr-board-row', { hasText: ROOM });
     await expect(line.locator('.msr-qdepth')).toHaveText('Q:1');
     await expect(line).toHaveAttribute('data-state', 'held');
@@ -195,7 +197,7 @@ test('M11b one member counts once, however many connections it opens', async ({
   const ctx = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const member = await ctx.newPage();
-    await member.goto(`http://127.0.0.1:8080/intercom/${ROOM_11}`);
+    await member.goto(`${LIVE_BASE}/intercom/${ROOM_11}`);
     await expect(member.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 25_000 });
 
     await expect
@@ -224,7 +226,7 @@ test('M6 force-release: the board drops the holder, end to end', async ({ page, 
   const ctx = await browser.newContext({ storageState: '.auth/live.json' });
   try {
     const board = await ctx.newPage();
-    await board.goto('http://127.0.0.1:8080/intercom');
+    await board.goto(`${LIVE_BASE}/intercom`);
     const row = board.locator('.msr-board-row', { hasText: ROOM });
     await expect(row).toHaveAttribute('data-state', 'held');
     // V60 (O2=A): the holder column resolves the peer id through the roster the
@@ -269,7 +271,7 @@ async function setMode(
  */
 async function joinAs(page: Page, room = ROOM): Promise<void> {
   // The context was created with `.auth/live-dispatcher.json`: no form login here.
-  await page.goto(`http://127.0.0.1:8080/intercom/${room}`);
+  await page.goto(`${LIVE_BASE}/intercom/${room}`);
   await expect(page.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 20_000 });
   await expect
     .poll(
@@ -468,6 +470,9 @@ test('M12 audio actually flows: the receiver plays the sender', async ({ page, r
     // A real gesture satisfies any remaining autoplay guard (the login click is
     // enough in most runs, but this one is about media, not about forms).
     await member.mouse.click(8, 8);
+    await member.evaluate(() =>
+      Promise.all(Array.from(document.querySelectorAll('audio')).map((el) => el.play().catch(() => undefined))),
+    );
     const played = async () =>
       member.evaluate(() =>
         Array.from(document.querySelectorAll('audio')).reduce((max, el) => Math.max(max, el.currentTime), 0),
@@ -498,7 +503,7 @@ test('M13 queue clear empties the queue but keeps the holder', async ({ page, re
     await expect.poll(async () => (await floor(request, page)).queue.length, { timeout: 10_000 }).toBe(1);
 
     const board = await ctxBoard.newPage();
-    await board.goto('http://127.0.0.1:8080/intercom');
+    await board.goto(`${LIVE_BASE}/intercom`);
     const row = board.locator('.msr-board-row', { hasText: ROOM });
     const clear = row.getByRole('button', { name: 'Clear the waiting queue' });
     await clear.click(); // arm
@@ -537,7 +542,7 @@ test('M14 the group priority policy toggles and is persisted by the server', asy
   const ctx = await browser.newContext({ storageState: '.auth/live.json' });
   try {
     const board = await ctx.newPage();
-    await board.goto('http://127.0.0.1:8080/intercom');
+    await board.goto(`${LIVE_BASE}/intercom`);
     const row = board.locator('.msr-board-row', { hasText: ROOM });
     const prio = row.getByRole('button', { name: 'Toggle priority queue policy' });
     await expect(prio).toHaveAttribute('aria-pressed', String(before));
@@ -592,7 +597,7 @@ test('M15b a machine WITHOUT a microphone can still put a tone in the room', asy
   });
   try {
     const member = await ctx.newPage();
-    await member.goto('http://127.0.0.1:8080/intercom/talk-alpha');
+    await member.goto(`${LIVE_BASE}/intercom/talk-alpha`);
     // 5s is longer than grace+1, so "still held" can only mean the tone track
     // really produced (a silent/no track is revoked after the grace window).
     const five = member.getByRole('button', { name: '5s', exact: true });
@@ -662,7 +667,7 @@ test('M18 the room can see the tone is synthetic, not a voice', async ({ page, r
   const ctxB = await browser.newContext({ storageState: '.auth/live-dispatcher.json' });
   try {
     const b = await ctxB.newPage();
-    await b.goto('http://127.0.0.1:8080/intercom/talk-alpha');
+    await b.goto(`${LIVE_BASE}/intercom/talk-alpha`);
     await expect(b.locator('.msr-chan-ptt')).toBeEnabled({ timeout: 20_000 });
     // The other side reads "not a voice" instead of a person transmitting.
     await expect

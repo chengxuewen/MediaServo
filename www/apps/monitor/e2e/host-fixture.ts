@@ -8,9 +8,12 @@ import path from 'node:path';
 // into a device room (test-room); the monitor tree reads it from /sfu/stats (B5).
 const ROOT = path.resolve(process.cwd(), '../../..');
 const HOST_BIN = path.join(ROOT, 'target', 'debug', 'host-legacy');
+const HOST_CONFIG = process.env.M6_HOST_CONFIG;
 const BASE = 'http://127.0.0.1:9800';
 
 async function adminToken(): Promise<string> {
+  // Lab gate pre-issues one SDK token (avoids login rate-limit exhaustion across tests).
+  if (process.env.M6_LIVE_ADMIN_TOKEN) return process.env.M6_LIVE_ADMIN_TOKEN;
   // M6: browser storage has no token; harness uses the explicit SDK login entry.
   const res = await fetch(`${BASE}/api/auth/login`, {
     method: 'POST',
@@ -47,7 +50,8 @@ export const test = base.extend<{ hostProducer: { room: string } }>({
     let room = await producerRoom(token);
     let selfPid: number | null = null;
     if (!room && !existingHost()) {
-      const child = spawn(HOST_BIN, [], { cwd: ROOT, stdio: 'ignore', env: { ...process.env, RUST_LOG: 'info' } });
+      const args = HOST_CONFIG ? ['--config', HOST_CONFIG] : [];
+      const child = spawn(HOST_BIN, args, { cwd: ROOT, stdio: 'ignore', env: { ...process.env, RUST_LOG: 'info' } });
       selfPid = child.pid ?? null;
     }
     const deadline = Date.now() + 60_000; // own producer takes ~4-12s to start (S1-L1 note)

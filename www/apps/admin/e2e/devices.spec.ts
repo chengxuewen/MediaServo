@@ -36,6 +36,7 @@ async function reportPendingDevice(page: import('@playwright/test').Page, device
         try {
           const msg = JSON.parse(String(event.data)) as {
             type: string;
+            code?: number;
             nonce?: string;
             server_audience?: string;
             message?: string;
@@ -55,7 +56,7 @@ async function reportPendingDevice(page: import('@playwright/test').Page, device
             clearTimeout(timer);
             ws.close();
             resolve(id);
-          } else if (msg.type === 'error') {
+          } else if (msg.type === 'error' && msg.code !== 0) {
             clearTimeout(timer);
             reject(new Error(msg.message ?? 'pending device rejected'));
           }
@@ -156,7 +157,8 @@ test.describe('Devices surface (M6 / UI-3)', () => {
       await expect(page.getByRole('status', { name: '' }).filter({ hasText: 'No devices registered' }).first()).toBeVisible();
       return;
     }
-    await rows.nth(1).getByRole('button', { name: 'Open' }).click();
+    // Do not reset ms-dev-vehicle: it is the approved live host fixture used by SFU tests.
+    await page.getByRole('row').filter({ hasText: 'ms-dup-1' }).getByRole('button', { name: 'Open' }).click();
     const drawer = page.getByRole('dialog');
     await expect(drawer.getByRole('heading', { name: 'Overview' })).toBeVisible();
     await expect(drawer.getByRole('heading', { name: 'Identity & labels' })).toBeVisible();

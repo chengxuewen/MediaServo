@@ -16,6 +16,12 @@ export default defineConfig({
       testIgnore: /roles-(dispatcher|operator)\.spec\.ts|login\.spec\.ts|restart-heal\.spec\.ts|sfu\.spec\.ts|vehicle-.*\.spec\.ts|intercom-live\.spec\.ts/,
       use: { baseURL: ADMIN_URL, storageState: '.auth/admin.json' },
     },
+    // Live SFU video rendering (lab host fixture or M6_HOST_CONFIG).
+    {
+      name: 'live-media',
+      testMatch: /(sfu|restart-heal|vehicle-.*)\.spec\.ts/,
+      use: { baseURL: ADMIN_URL, storageState: '.auth/admin.json' },
+    },
     // dispatcher suite (H3 role-aware read-only view)
     {
       name: 'dispatcher',

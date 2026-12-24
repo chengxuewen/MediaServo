@@ -1,59 +1,66 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+const ROOM = process.env.M6_HOST_ROOM || 'test-room';
+
+async function waitForProducer(page: Page, timeoutMs = 30000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const rooms = await page.evaluate(async () => {
+      const res = await fetch('/api/admin/sfu/rooms', { credentials: 'same-origin' });
+      return res.ok ? res.json() : null;
+    });
+    const hit = rooms?.rooms?.find((r: { room_id: string }) => r.room_id === ROOM);
+    if (hit && hit.producers > 0) return;
+    await page.waitForTimeout(1000);
+  }
+  throw new Error(`producer for room ${ROOM} not ready within ${timeoutMs}ms`);
+}
 
 test('vehicle frame content: timestamp watermark + moving squares', async ({ page }) => {
-  await page.goto('http://127.0.0.1:9800/admin', { waitUntil: 'networkidle', timeout: 20000 });
-  const user = page.locator('input[type="text"], input[name="username"]').first();
-  if (await user.count()) {
-    await user.fill('admin');
-    await page.locator('input[type="password"]').first().fill('admin123');
-    await page.locator('button[type="submit"], button:has-text("Login")').first().click();
-    await page.waitForTimeout(1500);
-  }
-  await page.waitForTimeout(2500);
-  const play = page.locator('.device-group', { hasText: 'vehicle' }).locator('button').filter({ hasText: /^Play$/ }).first();
-  await play.click();
+  await page.goto('/monitor');
+  await expect(page.locator('.monitor-home')).toBeVisible();
+  await waitForProducer(page);
+  await page.locator('.open-picker').click();
+  await expect(page.locator('.st-device-name', { hasText: ROOM })).toBeVisible({ timeout: 15000 });
+  await page.locator('.st-group', { hasText: ROOM }).locator('.st-play-all').click();
+  const video = page.locator('.wall-grid .video-player video').first();
+  await expect(video).toBeVisible({ timeout: 15000 });
   await page.waitForFunction(() => {
-    const v = document.querySelector('video');
-    return v && v.readyState >= 2 && v.videoWidth > 0;
+    const v = document.querySelector('.wall-grid video') as HTMLVideoElement | null;
+    return !!v && v.readyState >= 2 && v.videoWidth > 0;
   }, { timeout: 20000 });
-  await page.waitForTimeout(1500); // wait a few frames
+  await page.waitForTimeout(1500);
 
-  // capture two frames (600ms apart — squares use motion_speed=3 so they should move)
-  const f1 = await page.evaluate(() => {
-    const v = document.querySelector('video')!;
-    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
-    c.getContext('2d')!.drawImage(v, 0, 0);
-    return c.toDataURL('image/png');
+  const result = await page.evaluate(async () => {
+    const v = document.querySelector('.wall-grid video') as HTMLVideoElement;
+    const grab = () => {
+      const c = document.createElement('canvas');
+      c.width = v.videoWidth;
+      c.height = v.videoHeight;
+      const ctx = c.getContext('2d')!;
+      ctx.drawImage(v, 0, 0);
+      return { data: ctx.getImageData(0, 0, c.width, c.height).data, width: c.width, height: c.height };
+    };
+    const a = grab();
+    await new Promise((r) => setTimeout(r, 600));
+    const b = grab();
+    let diffPixels = 0;
+    for (let i = 0; i < a.data.length; i += 16) {
+      if (
+        Math.abs(a.data[i] - b.data[i]) +
+        Math.abs(a.data[i + 1] - b.data[i + 1]) +
+        Math.abs(a.data[i + 2] - b.data[i + 2]) > 30
+      ) diffPixels += 1;
+    }
+    let cornerNonBlack = 0;
+    for (let y = 4; y < 40; y += 1) {
+      for (let x = 4; x < 200; x += 1) {
+        const i = (y * a.width + x) * 4;
+        if (a.data[i] + a.data[i + 1] + a.data[i + 2] > 60) cornerNonBlack += 1;
+      }
+    }
+    return { diffPixels, cornerNonBlack };
   });
-  await page.waitForTimeout(600);
-  const f2 = await page.evaluate(() => {
-    const v = document.querySelector('video')!;
-    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
-    c.getContext('2d')!.drawImage(v, 0, 0);
-    return c.toDataURL('image/png');
-  });
-
-  // frame-diff analysis (Node side: decode PNG → pixel compare)
-  const { createCanvas, loadImage } = await import('canvas');
-  const img1 = await loadImage(f1), img2 = await loadImage(f2);
-  const c1 = createCanvas(img1.width, img1.height).getContext('2d');
-  c1.drawImage(img1, 0, 0);
-  const d1 = c1.getImageData(0, 0, img1.width, img1.height).data;
-  const c2 = createCanvas(img2.width, img2.height).getContext('2d');
-  c2.drawImage(img2, 0, 0);
-  const d2 = c2.getImageData(0, 0, img2.width, img2.height).data;
-  let diffPixels = 0;
-  for (let i = 0; i < d1.length; i += 16) { // sampled
-    if (Math.abs(d1[i] - d2[i]) + Math.abs(d1[i+1] - d2[i+1]) + Math.abs(d1[i+2] - d2[i+2]) > 30) diffPixels++;
-  }
-  // top-left watermark region not pure black (TimestampOverlay TopLeft has text)
-  let cornerNonBlack = 0;
-  for (let y = 4; y < 40; y++) for (let x = 4; x < 200; x++) {
-    const i = (y * img1.width + x) * 4;
-    if (d1[i] + d1[i+1] + d1[i+2] > 60) cornerNonBlack++;
-  }
-  console.log(`frame-diff sampled: ${diffPixels} / non-black corner pixels: ${cornerNonBlack}`);
-  expect(diffPixels).toBeGreaterThan(50);      // squares are moving
-  expect(cornerNonBlack).toBeGreaterThan(100); // timestamp watermark present
-  console.log('[ok] frame content verified: moving squares + timestamp watermark');
+  expect(result.diffPixels).toBeGreaterThan(50);
+  expect(result.cornerNonBlack).toBeGreaterThan(100);
 });

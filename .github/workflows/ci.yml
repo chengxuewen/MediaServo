@@ -99,7 +99,7 @@ jobs:
           bash scripts/e2e-admin-auth.sh
 
   admin-ui:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -112,15 +112,21 @@ jobs:
           node-version: "20"
           cache: pnpm
           cache-dependency-path: www/pnpm-lock.yaml
-      - name: Build server binary
-        run: cargo build -p mediaservo-server --no-default-features
+      - name: Install mediasoup dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libuv1-dev libssl-dev libclang-dev
+      - name: Build server binary (SFU + embedded admin)
+        run: cargo build -p mediaservo-server --features admin-dashboard
+      - name: Build host-legacy producer fixture
+        run: cargo build -p mediaservo-host --bin host-legacy
       - name: Install web workspace dependencies
         working-directory: www
         run: pnpm install --frozen-lockfile
       - name: Install Playwright chromium
         working-directory: www/apps/admin
         run: pnpm exec playwright install --with-deps chromium
-      - name: Admin + monitor UI gate (vitest/lint/build/Playwright/axe)
+      - name: Admin + monitor + live media UI gate (Playwright/axe/conformance)
         run: bash scripts/e2e-admin-ui.sh
 
   check:

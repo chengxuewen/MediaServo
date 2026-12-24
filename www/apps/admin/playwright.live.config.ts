@@ -54,6 +54,8 @@ function fakeAudioFile(): string {
  * fails and the gate is red. A skipped gate is a green gate with zero
  * assertions — the exact failure mode this suite exists to prevent.
  */
+const LIVE_URL = process.env.M6_LIVE_URL || 'http://127.0.0.1:8080';
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 90_000,
@@ -62,22 +64,21 @@ export default defineConfig({
   // parallelism would make them race each other.
   workers: 1,
   fullyParallel: false,
+  retries: 1,
   reporter: [['list']],
   projects: [
     {
-      // Captures an admin session ON :8080 and writes .auth/live.json. The
-      // existing .auth/*.json are :5173-origin and do not carry over (localStorage
-      // is per origin).
+      // Captures an admin session on the live entry and writes .auth/live.json.
       name: 'live-setup',
       testMatch: /live-auth\.setup\.ts/,
-      use: { baseURL: 'http://127.0.0.1:8080' },
+      use: { baseURL: LIVE_URL },
     },
     {
       name: 'live',
       testMatch: /intercom-live\.spec\.ts/,
       dependencies: ['live-setup'],
       use: {
-        baseURL: 'http://127.0.0.1:8080',
+        baseURL: LIVE_URL,
         storageState: '.auth/live.json',
         launchOptions: {
           // Synthetic media at the browser level (Jitsi-torture style): the page

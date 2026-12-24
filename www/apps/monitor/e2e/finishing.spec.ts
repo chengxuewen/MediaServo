@@ -10,11 +10,13 @@ test.describe('Monitor finishing (B6)', () => {
     await page.locator('.st-play-all').first().click();
     await expect(page.locator('.wall-grid .vp-mini-stats')).toHaveCount(1, { timeout: 15000 });
 
+    await expect(page.locator('.wall-grid')).not.toHaveClass(/stats-on/);
     await page.locator('.global-stats-toggle').click();
-    await expect(page.locator('.wall-grid.stats-hidden')).toBeVisible();
-    await expect(page.locator('.wall-grid .vp-mini-stats')).toBeHidden();
+    await expect(page.locator('.wall-grid')).toHaveClass(/stats-on/);
+    await expect(page.locator('.global-stats-toggle')).toHaveAttribute('aria-pressed', 'true');
     await page.locator('.global-stats-toggle').click();
-    await expect(page.locator('.wall-grid .vp-mini-stats')).toBeVisible();
+    await expect(page.locator('.wall-grid')).not.toHaveClass(/stats-on/);
+    await expect(page.locator('.global-stats-toggle')).toHaveAttribute('aria-pressed', 'false');
   });
 
   test('single admin events WS connection (M6)', async ({ page }) => {
@@ -32,14 +34,20 @@ test.describe('Monitor finishing (B6)', () => {
     expect(active).toBe(1);
   });
 
-  test('V5 theme toggle switches to dark (K8)', async ({ page }) => {
+  test('V5 persisted theme is applied by the monitor (K8)', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('.monitor-home')).toBeVisible();
     const bgLight = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    await page.locator('.theme-toggle').click();
+    await page.evaluate(() => { try { localStorage.setItem('msrv_theme', 'dark'); } catch { /* ignore */ } });
+    await page.reload();
+    await expect(page.locator('.monitor-home')).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     const bgDark = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     expect(bgDark).not.toBe(bgLight);
+    await page.evaluate(() => { try { localStorage.setItem('msrv_theme', 'light'); } catch { /* ignore */ } });
+    await page.reload();
+    await expect(page.locator('.monitor-home')).toBeVisible();
+    await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark');
   });
 
   test('V5 Esc exits single-tile zoom (I8)', async ({ page, hostProducer }) => {

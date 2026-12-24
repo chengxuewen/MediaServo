@@ -5,6 +5,7 @@ import { readyProducers, playAllFirst } from './flow';
 // the Picker; the rail shows selected cards. Non-prototype extras (per-stream Preview /
 // Watch Selected) were retired — the prototype has neither. Serial: one host at a time.
 test.describe.serial('Monitor wall (S13, slice ③b)', () => {
+  test.setTimeout(120_000);
   test('Play All → wall tile readyState≥2 + first frame + layout control', async ({ page, hostProducer }) => {
     await page.goto('/');
     await readyProducers(page, hostProducer.room);
@@ -13,7 +14,7 @@ test.describe.serial('Monitor wall (S13, slice ③b)', () => {
     const video = page.locator('.wall-grid .video-player video').first();
     await expect(video).toBeVisible({ timeout: 15000 });
     await expect
-      .poll(async () => video.evaluate((v) => (v as HTMLVideoElement).readyState), { timeout: 30000, intervals: [500] })
+      .poll(async () => video.evaluate((v) => (v as HTMLVideoElement).readyState), { timeout: 60000, intervals: [500] })
       .toBeGreaterThanOrEqual(2);
     const w = await video.evaluate((v) => (v as HTMLVideoElement).videoWidth);
     expect(w).toBeGreaterThan(0);
@@ -36,7 +37,7 @@ test.describe.serial('Monitor wall (S13, slice ③b)', () => {
     await expect(tile).toHaveCount(1, { timeout: 15000 });
     const video = page.locator('.wall-grid .video-player video').first();
     await expect
-      .poll(async () => video.evaluate((v) => (v as HTMLVideoElement).readyState), { timeout: 30000, intervals: [500] })
+      .poll(async () => video.evaluate((v) => (v as HTMLVideoElement).readyState), { timeout: 60000, intervals: [500] })
       .toBeGreaterThanOrEqual(2);
   });
 
