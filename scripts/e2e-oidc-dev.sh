@@ -274,5 +274,8 @@ resp.read()
 assert resp.status == 401, resp.status
 conn.close()
 print("OK: RP-initiated logout redirect + session revoked")
-print("OIDC DEV E2E PASS")
 PY
+
+echo "== real browser OIDC flow (Chromium against real Keycloak) =="
+node "$ROOT/www/scripts/oidc-real-browser.mjs" "$WEB_PORT" "$OIDC_DEV_PORT" admin msrtc-dev-pass
+echo "OIDC DEV E2E PASS"

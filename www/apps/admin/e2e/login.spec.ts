@@ -105,6 +105,27 @@ test.describe('Login Page (local mode)', () => {
   });
 });
 test.describe('Login Page (break-glass entry)', () => {
+  test('break-glass success issues a cookie session and lands in the admin shell', async ({ page }) => {
+    const credential = process.env.M6_BREAK_GLASS_CREDENTIAL;
+    test.skip(!credential, 'M6_BREAK_GLASS_CREDENTIAL not set');
+    const user = process.env.M6_BREAK_GLASS_USER || 'bg-admin';
+    await page.goto('/login');
+    await page.getByRole('button', { name: 'Break-glass emergency sign-in' }).click();
+    const form = page.getByRole('form', { name: 'Break-glass emergency sign-in' });
+    await form.getByLabel('Emergency username').fill(user);
+    await form.getByLabel('Reason').fill('provider outage e2e');
+    await form.getByLabel('One-time credential').fill(credential!);
+    await form.getByRole('button', { name: 'Break-glass sign in' }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+    const stores = await page.evaluate(() => ({
+      local: Object.keys(localStorage),
+      session: Object.keys(sessionStorage),
+    }));
+    expect(stores.local.join(',')).not.toMatch(/token/i);
+    expect(stores.session.join(',')).not.toMatch(/token/i);
+  });
+
   test('break-glass entry is visible, validates input, and rejects non-emergency credentials generically', async ({ page }) => {
     await page.goto('/login');
     await page.getByRole('button', { name: 'Break-glass emergency sign-in' }).click();

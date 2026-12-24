@@ -20,11 +20,13 @@ LAB="$(mktemp -d "${TMPDIR:-/tmp}/ms-e2e-admin-ui.XXXXXX")"
 SERVER_PID=""
 ADMIN_PID=""
 MONITOR_PID=""
+WEBHOOK_PID=""
 cleanup() {
     for p in "$ADMIN_PID" "$MONITOR_PID"; do
         [ -n "$p" ] && kill -- -"$p" 2>/dev/null || true
     done
     [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
+    [ -n "$WEBHOOK_PID" ] && kill "$WEBHOOK_PID" 2>/dev/null || true
     if [ "${KEEP_ADMIN_UI_LAB:-0}" != 1 ]; then rm -rf "$LAB"; else echo "lab kept at $LAB"; fi
 }
 trap cleanup EXIT
@@ -80,10 +82,58 @@ devices:
     name: "Dev Vehicle"
     status: approved
 YAML
-chmod 600 "$LAB/etc/server.yaml" "$LAB/etc/accounts.yaml" "$LAB/etc/devices.yaml" 2>/dev/null || true
+# Expired enrollment token fixture (browser renders status=expired + disabled revoke).
+cat > "$LAB/etc/enrollment.yaml" <<'ENRFIX'
+schema_version: 1
+tokens:
+  deadbeef01:
+    prefix: deadbeef01
+    secret_hash: "fixture-expired-not-a-real-secret"
+    created_at: 1
+    expires_at: 2
+    status: unused
+    label: expired-fixture
+ENRFIX
+chmod 600 "$LAB/etc/server.yaml" "$LAB/etc/accounts.yaml" "$LAB/etc/devices.yaml" "$LAB/etc/enrollment.yaml" 2>/dev/null || true
+
+# Break-glass admin + one-time credential (browser success path, no local password).
+BG_USER=bg-admin
+MEDIASERVO_INSTANCE_DIR="$LAB" MEDIASERVO_BREAK_GLASS_PASSWORD='bg-pass-e2e-123' \
+    "$SERVER_BIN" admin break-glass create --username "$BG_USER" >/dev/null 2>"$LAB/bg.log" \
+    || { echo "FAIL: break-glass create failed"; cat "$LAB/bg.log"; exit 1; }
+export M6_BREAK_GLASS_USER="$BG_USER"
+M6_BREAK_GLASS_CREDENTIAL="$(MEDIASERVO_INSTANCE_DIR="$LAB" "$SERVER_BIN" admin break-glass credential --username "$BG_USER" --ttl 900 2>>"$LAB/bg.log")"
+[ -n "$M6_BREAK_GLASS_CREDENTIAL" ] || { echo "FAIL: break-glass credential not issued"; cat "$LAB/bg.log"; exit 1; }
+export M6_BREAK_GLASS_CREDENTIAL
+
+# Local webhook sink proves the break-glass login emits an out-of-band alert.
+cat > "$LAB/webhook.py" <<'WEBHOOK'
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("content-length", "0"))
+        body = self.rfile.read(n)
+        with open(sys.argv[2], "ab") as f:
+            f.write(body + b"\n")
+        self.send_response(200)
+        self.end_headers()
+    def log_message(self, *a):
+        pass
+srv = HTTPServer(("127.0.0.1", 0), H)
+with open(sys.argv[1], "w") as f:
+    f.write(str(srv.server_port))
+srv.serve_forever()
+WEBHOOK
+python3 "$LAB/webhook.py" "$LAB/webhook.port" "$LAB/webhook.log" >/dev/null 2>&1 &
+WEBHOOK_PID=$!
+for _ in $(seq 1 30); do [ -s "$LAB/webhook.port" ] && break; sleep 0.1; done
+WEBHOOK_PORT="$(cat "$LAB/webhook.port" 2>/dev/null || true)"
+[ -n "$WEBHOOK_PORT" ] || { echo "FAIL: break-glass webhook receiver not ready"; exit 1; }
 
 start_server() {
-    MEDIASERVO_ALLOW_DEV_CREDENTIALS=1 "$SERVER_BIN" run --config "$LAB/etc/server.yaml" >"$LAB/server.log" 2>&1 &
+    MEDIASERVO_ALLOW_DEV_CREDENTIALS=1 MEDIASERVO_BREAK_GLASS_WEBHOOK_URL="http://127.0.0.1:$WEBHOOK_PORT/hook" \
+        "$SERVER_BIN" run --config "$LAB/etc/server.yaml" >"$LAB/server.log" 2>&1 &
     SERVER_PID=$!
     UP=0
     for _ in $(seq 1 60); do
@@ -116,6 +166,12 @@ echo "== Playwright admin M6 suite =="
     diagnostics.spec.ts evidence.spec.ts roles.spec.ts roles-dispatcher.spec.ts roles-operator.spec.ts \
     nav-collapse.spec.ts shell-monitor.spec.ts --reporter=line)
 
+for _ in $(seq 1 25); do grep -q 'break_glass_login' "$LAB/webhook.log" 2>/dev/null && break; sleep 0.2; done
+grep -q 'break_glass_login' "$LAB/webhook.log" 2>/dev/null || {
+    echo "FAIL: break-glass alert webhook not received"; cat "$LAB/webhook.log" 2>/dev/null || true; exit 1;
+}
+echo "break-glass alert webhook received"
+
 echo "== restart server (fresh rate-limit buckets) for monitor suite =="
 kill "$SERVER_PID" 2>/dev/null || true
 wait "$SERVER_PID" 2>/dev/null || true
@@ -124,19 +180,39 @@ start_server
 
 echo "== Playwright monitor M6 suite =="
 (cd www/apps/monitor && M6_MONITOR_URL="http://localhost:$MONITOR_PORT" pnpm exec playwright test \
-    guard.spec.ts shell.spec.ts --reporter=line)
+    guard.spec.ts shell.spec.ts demo.spec.ts elastic.spec.ts layout-gallery.spec.ts pixel-align.spec.ts \
+    responsive-matrix.spec.ts stagebar-metrics.spec.ts tile-chrome.spec.ts toolbar-icons.spec.ts \
+    wall-regression.spec.ts wall-style.spec.ts --reporter=line)
 
-echo "== ui-conformance (dual screenshots + diff ledger) =="
-CONF_OUT="${UI_CONFORMANCE_OUT:-$ROOT/../../docs/plans/auth-unification/evidence/ui-conformance}"
+echo "== ui-conformance (dual screenshots + diff ledger, CRITICAL=0 blocking) =="
 if [ -d "$ROOT/../../docs/plans/auth-unification/evidence" ]; then
-    mkdir -p "$CONF_OUT"
-    (cd www/apps/admin && VISUAL_INSHELL=1 node ../../scripts/ui-conformance.mjs --page monitor --mode real \
-        --app "http://localhost:$ADMIN_PORT" --out "$CONF_OUT") >/dev/null || echo "WARN: monitor ui-conformance ledger failed"
-    (cd www/apps/admin && node ../../scripts/ui-conformance.mjs --page bundles \
-        --app "http://localhost:$ADMIN_PORT" --auth .auth/admin.json --out "$CONF_OUT") >/dev/null || echo "WARN: bundles ui-conformance ledger failed"
-    ls "$CONF_OUT" | head -20
+    CONF_OUT="${UI_CONFORMANCE_OUT:-$ROOT/../../docs/plans/auth-unification/evidence/ui-conformance}"
 else
-    echo "SKIP: parent evidence dir not colocated"
+    CONF_OUT="${UI_CONFORMANCE_OUT:-$LAB/ui-conformance}"
 fi
+mkdir -p "$CONF_OUT"
+rm -f "$CONF_OUT"/report-*.json "$CONF_OUT"/*.png
+(cd www/apps/admin && VISUAL_INSHELL=1 node ../../scripts/ui-conformance.mjs --page monitor --mode real \
+    --app "http://localhost:$ADMIN_PORT" --out "$CONF_OUT") >/dev/null
+(cd www/apps/admin && node ../../scripts/ui-conformance.mjs --page bundles \
+    --app "http://localhost:$ADMIN_PORT" --auth .auth/admin.json --out "$CONF_OUT") >/dev/null
+python3 - "$CONF_OUT" <<'CHECK'
+import glob, json, sys
+out = sys.argv[1]
+reports = sorted(glob.glob(out + "/report-*.json"))
+if len(reports) < 2:
+    print(f"FAIL: ui-conformance reports missing in {out} (got {len(reports)})")
+    sys.exit(1)
+bad = []
+for f in reports:
+    d = json.load(open(f))
+    for l in d.get("layoutLedger", []):
+        if l.get("critical"):
+            bad.append(f"{f.rsplit('/', 1)[-1]}:{l['region']}")
+if bad:
+    print("FAIL: ui-conformance CRITICAL layout diffs: " + ", ".join(bad))
+    sys.exit(1)
+print(f"ui-conformance CRITICAL=0 ({len(reports)} reports)")
+CHECK
 
 echo "ADMIN UI E2E PASS"

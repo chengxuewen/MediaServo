@@ -44,9 +44,9 @@ try {
   const protoBuf = await pp.screenshot();
   // Geometry ledger: bounding boxes of key chrome regions (layout-level, video-agnostic).
   const REG = page === 'bundles' ? [
-    ['sidebar', '.sidebar', '.sidebar'],
-    ['header', '.header', '.header'],
-    ['content', '#page-bundles .page-body', '.content'],
+    ['sidebar', '#sidebar', '.sidebar'],
+    ['header', '#topbar', '.header'],
+    ['content', '#main', '.content'],
   ] : [
     ['stagebar', '.stage-bar', '.wall-toolbar'],
     ['leftrail', '.stream-rail', '.stream-rail'],
@@ -78,6 +78,18 @@ try {
   const ip = await ctx.newPage();
   await ip.goto(IS_BUNDLES ? `${APP.replace(/\/$/, '')}/bundles` : INSHELL ? `${APP}/monitor${mode === 'demo' ? '?demo=1' : ''}` : APP + (mode === 'demo' ? '?demo=1' : ''));
   await ip.waitForSelector(IS_BUNDLES ? '#bundles-heading' : '.monitor-home');
+  if (!IS_BUNDLES) {
+    // Normalize toggleable chrome to the prototype default (alerts closed, playback
+    // bar open) so C2 geometry compares the same region state, not device prefs.
+    await ip.evaluate(() => {
+      const set = (label, want) => {
+        const b = document.querySelector(`[aria-label="${label}"]`);
+        if (b && (b.getAttribute('aria-pressed') === 'true') !== want) b.click();
+      };
+      set('Toggle alert panel', false);
+      set('Toggle playback bar', true);
+    });
+  }
   await ip.waitForTimeout(400);
   const implBuf = await ip.screenshot();
   const implRects = await grab(ip, 1);

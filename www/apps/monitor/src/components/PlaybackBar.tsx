@@ -34,14 +34,16 @@ export default function PlaybackBar({ events, demo = false }: { events: AuditEve
         <button className="pb-live" aria-disabled="true" title={REASON} data-reason={REASON}>● LIVE</button>
       </div>
       <div className="ctl-bot">
-        <Guard label="⏮" /><Guard label="⏸" /><Guard label="⏭" />
+        <div className="tl-track">
+          {demo && DEMO_BLOCKS.map(([s, w], i) => <span key={`b${i}`} className="tl-block" style={{ left: `${s * 100}%`, width: `${w * 100}%` }} />)}
+          {ticks.map((f, i) => <span key={i} className="tl-event" style={{ left: `${f * 100}%` }} />)}
+          <span className="tl-head-mark" style={{ left: `${liveFrac * 100}%` }} />
+        </div>
+        <div className="play-ctl">
+          <Guard label="⏮" /><Guard label="⏸" /><Guard label="⏭" />
+        </div>
+        <div className="tl-scale">{HOURS.map((h) => <span key={h}>{h}</span>)}</div>
       </div>
-      <div className="tl-track">
-        {demo && DEMO_BLOCKS.map(([s, w], i) => <span key={`b${i}`} className="tl-block" style={{ left: `${s * 100}%`, width: `${w * 100}%` }} />)}
-        {ticks.map((f, i) => <span key={i} className="tl-event" style={{ left: `${f * 100}%` }} />)}
-        <span className="tl-head-mark" style={{ left: `${liveFrac * 100}%` }} />
-      </div>
-      <div className="tl-scale">{HOURS.map((h) => <span key={h}>{h}</span>)}</div>
     </div>
   );
 }

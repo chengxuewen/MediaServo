@@ -510,6 +510,11 @@ export default function Home() {
                 return <span key={i} className="col-handle" style={{ left: `${left}%` }} onPointerDown={dragCol(i)} title="Drag to resize column" />;
               })}
           </div>
+          {/* V24: no "Playback" header — the bar lives in the center column like the
+              prototype (#live-layout .canvas > .ctl-bar), toggled from the stage-bar. */}
+          <div className={`bottom-zone${regions.bottom ? '' : ' collapsed'}`}>
+            <PlaybackBar events={events} demo={demo} />
+          </div>
         </div>
 
         <aside className={`mon-alerts${regions.right ? '' : ' collapsed'}`}>
@@ -521,12 +526,6 @@ export default function Home() {
             <AlertPanel events={events} producers={producers} onPlayRoom={playRoom} onFocusRoom={focusRoom} />
           </div>
         </aside>
-      </div>
-
-      {/* V24: no "Playback" header — the bar is shown/hidden only by the stage-bar
-          region toggle (prototype has no header row above the timeline). */}
-      <div className={`bottom-zone${regions.bottom ? '' : ' collapsed'}`}>
-        <PlaybackBar events={events} demo={demo} />
       </div>
 
       {pickerOpen && (

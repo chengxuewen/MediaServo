@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { test, expect } from '@playwright/test';
 
 // M6 / UI-3: unified devices, pending queue, enrollment tokens, drawer sections.
@@ -5,6 +6,67 @@ async function openDevices(page: import('@playwright/test').Page) {
   await page.goto('/');
   await page.locator('nav a', { hasText: 'Devices' }).click();
   await expect(page.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible();
+}
+
+// Report an unknown Ed25519 device through the real /ws handshake so the server's
+// in-memory pending queue has a browser-visible awaiting-approval entry.
+async function reportPendingDevice(page: import('@playwright/test').Page, deviceId: string) {
+  return page.evaluate(async (id) => {
+    const room = 'pending-e2e-room';
+    const toB64 = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+    const key = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    const pub = toB64(await crypto.subtle.exportKey('raw', key.publicKey));
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${scheme}://${location.host}/ws`);
+    let audience = 'mediaservo';
+    const settled = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('pending device WS timeout')), 10000);
+      ws.onerror = () => reject(new Error('pending device WS error'));
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          type: 'room_join',
+          room_id: room,
+          peer_role: 'host',
+          device_id: id,
+          device_pubkey: pub,
+          device_name: 'Pending E2E',
+        }));
+      };
+      ws.onmessage = async (event) => {
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type: string;
+            nonce?: string;
+            server_audience?: string;
+            message?: string;
+          };
+          if (msg.type === 'device_auth_challenge' && msg.nonce) {
+            audience = msg.server_audience || audience;
+            const nonce = Uint8Array.from(atob(msg.nonce), (c) => c.charCodeAt(0));
+            const bytes: number[] = [];
+            bytes.push(...new TextEncoder().encode('ms-device-auth-v2\0'), ...nonce);
+            for (const part of [id, room, audience]) {
+              const encoded = new TextEncoder().encode(part);
+              bytes.push((encoded.length >> 8) & 0xff, encoded.length & 0xff, ...encoded);
+            }
+            const sig = toB64(await crypto.subtle.sign('Ed25519', key.privateKey, new Uint8Array(bytes)));
+            ws.send(JSON.stringify({ type: 'device_auth_response', room_id: room, sig }));
+          } else if (msg.type === 'device_auth_pending') {
+            clearTimeout(timer);
+            ws.close();
+            resolve(id);
+          } else if (msg.type === 'error') {
+            clearTimeout(timer);
+            reject(new Error(msg.message ?? 'pending device rejected'));
+          }
+        } catch (err) {
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+    });
+    return settled;
+  }, deviceId);
 }
 
 test.describe('Devices surface (M6 / UI-3)', () => {
@@ -20,7 +82,7 @@ test.describe('Devices surface (M6 / UI-3)', () => {
     await expect(page.getByRole('group', { name: 'Filter by status' })).toBeVisible();
   });
 
-  test('issue token(s) -> one-time close protection -> CSV download -> revoke', async ({ page }) => {
+  test('issue token(s) -> CSV download -> one-time close protection -> revoke', async ({ page }) => {
     await openDevices(page);
     await page.getByLabel('Count (1–50)').fill('2');
     await page.getByLabel('Token TTL').selectOption('3600');
@@ -34,8 +96,29 @@ test.describe('Devices surface (M6 / UI-3)', () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toMatch(/\./);
 
-    // closing without saving -> discard confirm
+    // one-time CSV export downloads the same two plaintext tokens
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      dialog.getByRole('button', { name: /Download CSV/ }).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.csv$/);
+    const csvPath = await download.path();
+    if (!csvPath) throw new Error('CSV download has no path');
+    const csv = fs.readFileSync(csvPath, 'utf8');
+    const csvLines = csv.split('\n').filter(Boolean);
+    expect(csvLines[0]).toBe('prefix,token,expires_at,bound_device_id');
+    expect(csvLines).toHaveLength(3);
+    expect(csv).toContain(lines[0]);
+
+    // saved via CSV -> Done closes without a discard prompt
     await dialog.getByRole('button', { name: 'Done' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    // not saved -> closing prompts for discard confirmation
+    await page.getByLabel('Count (1–50)').fill('1');
+    await page.getByRole('button', { name: /Issue token\(s\)/ }).click();
+    const dialog2 = page.getByRole('dialog');
+    await dialog2.getByRole('button', { name: 'Done' }).click();
     const discard = page.getByRole('dialog').last();
     await expect(discard).toContainText('Discard the one-time token(s)?');
     await discard.getByRole('button', { name: 'Discard' }).click();
@@ -46,6 +129,22 @@ test.describe('Devices surface (M6 / UI-3)', () => {
     await expect(row).toBeVisible();
     await row.getByRole('button', { name: 'Revoke' }).click();
     await expect(page.getByText(`Enrollment token ${prefix} revoked`)).toBeVisible();
+  });
+
+  test('expired enrollment token renders expired state with revoke disabled', async ({ page }) => {
+    await openDevices(page);
+    const row = page.getByRole('row').filter({ hasText: 'deadbeef' });
+    await expect(row).toContainText('expired');
+    await expect(row.getByRole('button', { name: 'Revoke' })).toBeDisabled();
+  });
+
+  test('revoked device can be restored from the list', async ({ page }) => {
+    await openDevices(page);
+    const row = page.getByRole('row').filter({ hasText: 'ms-retired-1' });
+    await expect(row).toContainText('revoked');
+    await row.getByRole('button', { name: 'Restore' }).click();
+    await expect(page.getByText('Device ms-retired-1 restored from tombstone')).toBeVisible();
+    await expect(row).not.toContainText('revoked');
   });
 
   test('device drawer shows Overview / Identity & labels / Credentials & sessions', async ({ page }) => {
@@ -88,5 +187,20 @@ test.describe('Devices surface (M6 / UI-3)', () => {
     const dupRow = page.getByRole('row').filter({ hasText: 'ms-dup-1' });
     await dupRow.getByRole('button', { name: 'Open' }).click();
     await expect(page.getByRole('dialog').getByText(/Another device already uses this name/)).toBeVisible();
+  });
+
+  test('reported pending device is approved from the pending queue', async ({ page }) => {
+    await openDevices(page);
+    const deviceId = `ms-pending-${Date.now().toString(36)}`;
+    await reportPendingDevice(page, deviceId);
+    await page.reload();
+    await page.getByRole('heading', { name: 'Devices', exact: true }).waitFor();
+    const pendingRow = page.getByRole('row').filter({ hasText: deviceId });
+    await expect(pendingRow).toBeVisible();
+    await page.getByLabel(`Name for ${deviceId}`).fill('Approved unit');
+    await pendingRow.getByRole('button', { name: 'Approve' }).click();
+    await expect(page.getByText(new RegExp(`${deviceId} approved`))).toBeVisible();
+    await expect(page.getByText('No pending devices')).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: deviceId }).last()).toContainText('approved');
   });
 });

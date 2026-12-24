@@ -1134,7 +1134,7 @@ mod tests {
         let self_dir = t.join("self");
         std::fs::create_dir_all(&self_dir).unwrap();
         let (out, warnings) = collect_instance_summaries(
-            &[missing.clone()],
+            std::slice::from_ref(&missing),
             &self_dir,
             &HashMap::new(),
             &HashMap::new(),

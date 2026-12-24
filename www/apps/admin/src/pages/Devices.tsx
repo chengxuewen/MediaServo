@@ -817,7 +817,7 @@ export default function Devices({ initialQuery = '' }: { initialQuery?: string }
           </p>
           <textarea
             readOnly
-            value={issued.tokens.map((t) => `${t.prefix}.${t.token}`).join('\n')}
+            value={issued.tokens.map((t) => t.token).join('\n')}
             rows={Math.min(8, Math.max(2, issued.tokens.length))}
             onFocus={(e) => e.target.select()}
             aria-label="One-time enrollment tokens"

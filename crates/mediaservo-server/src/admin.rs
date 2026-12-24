@@ -1107,7 +1107,13 @@ async fn approve_pending_impl(
         device_id: device_id.clone(),
         actor: claims.sub.clone(),
     });
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "approved": device_id }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "device_id": device_id,
+            "note": "pending entry admitted",
+        })),
+    ))
 }
 
 // ── Accounts admin (unified-device-admin) ────────────────────────────────
